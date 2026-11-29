@@ -381,6 +381,17 @@ endif()
 target_precompile_headers(qcx-integrals PRIVATE
     <qcx/integrals/boys.hpp>)
 
+# TEMPORARY diagnostic, to be removed once the gcc-dispatch link is understood: print what the
+# static archive and the baseline tier object actually define in every dispatch build.
+if (QCX_ISA STREQUAL "dispatch" AND NOT MSVC AND NOT QCX_BUILD_SHARED)
+  add_custom_command(TARGET qcx-integrals POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E echo "diagnostic: defined isa_baseline kernel symbols, archive / tier object / archive member count:"
+    COMMAND sh -c "nm -C --defined-only $<TARGET_FILE:qcx-integrals> | grep -c 'boys::isa_baseline::kernel' || true"
+    COMMAND sh -c "nm -C --defined-only ${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/qcx-integrals.dir/__/external/boys/src/boys_tier_baseline.cpp.o | grep -c 'boys::isa_baseline::kernel' || true"
+    COMMAND sh -c "ar t $<TARGET_FILE:qcx-integrals> | grep -c boys_tier_baseline || true"
+    VERBATIM)
+endif()
+
 # The per-class instantiation matrix: the 2e triangle (LBra <= LKet <=
 # 2*QCX_INTEGRALS_LMAX) UNION the RI rectangle (LKet <= QCX_INTEGRALS_LMAX,
 # LBra <= 2*QCX_INTEGRALS_LMAX) - 154 classes at Lmax=6, 24 at Lmax=2 (a
