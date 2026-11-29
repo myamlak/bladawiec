@@ -455,6 +455,23 @@ jobs:
         run: python3 tools/check_docs_gate.py
       - name: Check ISA flags (tier units carry AVX2, clients carry none)
         run: python3 tools/check_isa_flags.py --isa dispatch --compile-commands build/${{ matrix.preset }}/compile_commands.json
+      # The inverse of the boys tier-symbol check: every external function a tier object
+      # defines must carry the tier token or be a reviewed tier entry. It catches the
+      # third-party and standard-library COMDAT bodies no inline-namespace token covers.
+      - name: Check tier objects (nothing but the tier in a tier unit)
+        run: |
+          python3 tools/check_tier_objects.py --self-test
+          python3 tools/check_tier_objects.py --mode nm --tool nm --build-dir build/${{ matrix.preset }}
+      # A planted std::vector body must fail the checker. A check that has never failed is a
+      # check nobody has read.
+      - name: Planted tier-object leak
+        run: |
+          printf '#include <vector>\nvoid PlantedLeak() { std::vector<double> v; v.push_back(1.0); }\n' > /tmp/planted.cpp
+          g++ -mavx2 -mfma -mf16c -c /tmp/planted.cpp -o /tmp/planted.o
+          if python3 tools/check_tier_objects.py --mode nm --tool nm --objects /tmp/planted.o; then
+            echo "the planted std::vector body was not caught" >&2
+            exit 1
+          fi
       - name: Test (routine selection, large excluded)
         run: ctest --test-dir build/${{ matrix.preset }} -LE large -j"$(nproc)" --output-on-failure
 
@@ -833,6 +850,12 @@ jobs:
       # default /fp:precise (a /fp:fast spelling is refused by the same check).
       - name: Check ISA flags (tier units carry /arch:AVX2, clients none)
         run: python tools/check_isa_flags.py --isa dispatch --compile-commands C:/bld/windows-msvc-dispatch-${{ matrix.link_mode }}/compile_commands.json
+      # The tier object's COFF symbol table, read with link.exe's dump mode: a stdlib or
+      # Eigen body emitted from a tier unit is a leaked external function and fails here.
+      - name: Check tier objects (nothing but the tier in a tier unit)
+        run: |
+          python tools/check_tier_objects.py --self-test
+          python tools/check_tier_objects.py --mode msvc-dump --tool link.exe --build-dir C:/bld/windows-msvc-dispatch-${{ matrix.link_mode }}
       - name: Test (routine selection, large excluded)
         run: ctest --test-dir C:/bld/windows-msvc-dispatch-${{ matrix.link_mode }} -LE large -j $env:NUMBER_OF_PROCESSORS --output-on-failure
 

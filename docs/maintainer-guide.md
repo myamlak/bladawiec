@@ -126,6 +126,17 @@ machine at that revision and is quoted as prior art; the dispatch build's own re
 the `avx2` build, at the revision that ships it and with its session canary beside it, is still
 owed.
 
+**The tier-object gate.** `tools/check_tier_objects.py` reads the symbol table of every object a
+tier target compiles and fails when an external function is neither tokened (`isa_avx2`) nor one
+of the reviewed tier entries. It is the inverse of `boys/tools/check_tier_symbols.py`: that tool
+proves no first-party name is defined by both tier sets, this one proves nothing else — no
+standard-library or third-party COMDAT body — is defined by a tier at all. A standard-library
+inline body emitted from a tier unit is a weak symbol the linker may keep over the baseline
+copy, and on a machine without AVX2 its symptom is an illegal instruction inside the library.
+Run it on Debug and Release objects (the dispatch CI legs run it after the build; the planted
+`std::vector` case must fail it), and treat a new symbol it reports as a leak to remove from the
+tier unit, never as an allowlist entry to add without a review.
+
 The link-mode comparison is `tools/bench/link_mode_comparison.py`: one hot call in a
 base revision and a head revision, reported as a ratio with the session canary and a
 pre-registered band. `--dry-run` prints the plan without building or launching
