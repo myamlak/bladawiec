@@ -2027,8 +2027,6 @@ struct RunGuess {
     std::optional<std::string> restartPath;
 };
 
-/// The machine-readable result of one run.
-/// \ingroup qcx-io
 /// The image's instruction-set identity (schema 52), emitted as the top-level
 /// `build` block: the tiers the binary carries and the one it selected on this
 /// host. Always present - every run is produced by an image that has both
@@ -2042,6 +2040,8 @@ struct RunBuild {
     std::string isaSelected;
 };
 
+/// The machine-readable result of one run.
+/// \ingroup qcx-io
 struct RunResult {
     /// The JSON schema version, serialized as "schema_version". Bump on
     /// any change a JSON consumer must notice (a key added or removed, a
