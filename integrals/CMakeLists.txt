@@ -146,6 +146,7 @@ endif()
 add_library(qcx-integrals ${QCX_MODULE_LIBRARY_TYPE}
   ${_qcxBoysModeSources}
   src/boys_build_record.cpp
+  src/boys_coefficients_anchor.cpp
   src/one_electron.cpp
   src/one_electron_gradient.cpp
   src/two_electron.cpp
