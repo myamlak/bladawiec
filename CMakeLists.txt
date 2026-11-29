@@ -824,9 +824,19 @@ elseif (QCX_ARCH_X86_64)
     # the source arithmetic is the two-rounding one at either tier; MSVC's
     # /fp:precise default already gives it, and nothing is added. nvcc's host
     # pass gets the same pin.
+    #
+    # The baseline target is STATED, not left to the compiler's default: a
+    # compiler built for an x86-64-v3 baseline predefines __AVX2__/__FMA__ and
+    # emits AVX2 code with no -mavx2 at all, which would silently leave both
+    # the portable tier and the Boys tier namespace (measured on the CI
+    # runner's GCC 15, 2026-11-29). -march=x86-64 is the plain baseline and is
+    # not a tier-implying spelling; the AVX2 tier units restate their own flag
+    # set in their directories, so this never reaches them.
     if (NOT MSVC)
         add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-ffp-contract=off>)
-        add_compile_options($<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-ffp-contract=off>)
+        add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-march=x86-64> $<$<COMPILE_LANGUAGE:CXX>:-mtune=generic>)
+        add_compile_options(
+            $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-ffp-contract=off,-march=x86-64,-mtune=generic>)
     endif()
 else()
     # No AVX2 tier exists here. FMA is baseline on arm64, so the compiler is

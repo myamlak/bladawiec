@@ -61,6 +61,12 @@ if (QCX_ISA STREQUAL "dispatch")
         ${_qcxBoysExt}/src/boys_tier_avx2.cpp
         ${_qcxBoysExt}/src/boys_simd.cpp
         ${_qcxBoysExt}/src/boys_orders_simd.cpp)
+    # The AVX2 tier, stated rather than detected: a compiler built for an
+    # AVX2 baseline predefines the feature macros everywhere, so detection
+    # cannot tell the carried tiers apart (see the parent's tier interfaces).
+    add_library(qcx-boys-avx2-stated INTERFACE)
+    target_compile_definitions(qcx-boys-avx2-stated INTERFACE BOYS_ISA_AVX2_FMA=1)
+    target_link_libraries(qcx-boys-tier-avx2 PRIVATE qcx-boys-avx2-stated)
     list(APPEND _qcxIsaAvx2Libraries qcx-boys-tier-avx2)
 endif()
 
