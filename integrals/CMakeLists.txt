@@ -398,30 +398,6 @@ endif()
 target_precompile_headers(qcx-integrals PRIVATE
     <qcx/integrals/boys.hpp>)
 
-# TEMPORARY diagnostic, to be removed once the gcc-dispatch link is understood: print what the
-# static archive and the baseline tier object actually define in every dispatch build.
-if (QCX_ISA STREQUAL "dispatch" AND NOT MSVC AND NOT QCX_BUILD_SHARED)
-  add_custom_command(TARGET qcx-integrals POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E echo "diagnostic: defined isa_baseline kernel symbols, archive / tier object / archive member count:"
-    COMMAND sh -c "nm -C --defined-only $<TARGET_FILE:qcx-integrals> | grep -c 'boys::isa_baseline::kernel' || true"
-    COMMAND sh -c "nm -C --defined-only ${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/qcx-integrals.dir/__/external/boys/src/boys_tier_baseline.cpp.o | grep -c 'boys::isa_baseline::kernel' || true"
-    COMMAND sh -c "ar t $<TARGET_FILE:qcx-integrals> | grep -c boys_tier_baseline || true"
-    COMMAND ${CMAKE_COMMAND} -E echo "diagnostic: the tier object's own view - total defined, kernel-named, first BoysSingle names, cmake and compiler versions:"
-    COMMAND sh -c "nm -C --defined-only ${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/qcx-integrals.dir/__/external/boys/src/boys_tier_baseline.cpp.o | wc -l"
-    COMMAND sh -c "nm -C --defined-only ${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/qcx-integrals.dir/__/external/boys/src/boys_tier_baseline.cpp.o | grep -c 'kernel' || true"
-    COMMAND sh -c "nm -C --defined-only ${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/qcx-integrals.dir/__/external/boys/src/boys_tier_baseline.cpp.o | grep -m2 'BoysSingle' || true"
-    COMMAND ${CMAKE_COMMAND} --version
-    COMMAND sh -c "${CMAKE_CXX_COMPILER} --version | head -1"
-    COMMAND ${CMAKE_COMMAND} -E echo "diagnostic: the compile command, the cache flags and the environment:"
-    COMMAND sh -c "grep '^CMAKE_CXX_FLAGS' ${CMAKE_BINARY_DIR}/CMakeCache.txt || true"
-    COMMAND sh -c "python3 -c \"import json;d=json.load(open('${CMAKE_BINARY_DIR}/compile_commands.json'));print([e['command'] for e in d if 'boys_tier_baseline' in e['file']][0])\" 2>&1 | head -2"
-    COMMAND sh -c "env | grep -iE '^(CXXFLAGS|CFLAGS|CPPFLAGS)=' || true"
-    COMMAND ${CMAKE_COMMAND} -E echo "diagnostic: the ninja edge's own FLAGS and the compiler's predefined AVX2 macros:"
-    COMMAND sh -c "grep -A8 'boys_tier_baseline.cpp.o:' ${CMAKE_BINARY_DIR}/build.ninja | grep '^  FLAGS' | head -1 || true"
-    COMMAND sh -c "echo | ${CMAKE_CXX_COMPILER} -dM -E -x c++ - | grep -E '__AVX2__|__FMA__|__AVX__' || echo no-avx2-predefines"
-    VERBATIM)
-endif()
-
 # The per-class instantiation matrix: the 2e triangle (LBra <= LKet <=
 # 2*QCX_INTEGRALS_LMAX) UNION the RI rectangle (LKet <= QCX_INTEGRALS_LMAX,
 # LBra <= 2*QCX_INTEGRALS_LMAX) - 154 classes at Lmax=6, 24 at Lmax=2 (a
