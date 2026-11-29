@@ -395,6 +395,10 @@ if (QCX_ISA STREQUAL "dispatch" AND NOT MSVC AND NOT QCX_BUILD_SHARED)
     COMMAND sh -c "nm -C --defined-only ${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/qcx-integrals.dir/__/external/boys/src/boys_tier_baseline.cpp.o | grep -m2 'BoysSingle' || true"
     COMMAND ${CMAKE_COMMAND} --version
     COMMAND sh -c "${CMAKE_CXX_COMPILER} --version | head -1"
+    COMMAND ${CMAKE_COMMAND} -E echo "diagnostic: the compile command, the cache flags and the environment:"
+    COMMAND sh -c "grep '^CMAKE_CXX_FLAGS' ${CMAKE_BINARY_DIR}/CMakeCache.txt || true"
+    COMMAND sh -c "python3 -c \"import json;d=json.load(open('${CMAKE_BINARY_DIR}/compile_commands.json'));print([e['command'] for e in d if 'boys_tier_baseline' in e['file']][0])\" 2>&1 | head -2"
+    COMMAND sh -c "env | grep -iE '^(CXXFLAGS|CFLAGS|CPPFLAGS)=' || true"
     VERBATIM)
 endif()
 
