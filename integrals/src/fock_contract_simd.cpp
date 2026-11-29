@@ -115,11 +115,12 @@ namespace {
 // compile-time sweep makes a drift a build failure at zero run-time cost.
 consteval bool BodyLayoutAgreesWithThePublicLayout() {
     // The shell sizes a contraction of l <= 6 produces (Cartesian 1,3,6,10,
-    // 15,21,28 times a contraction count of 1..3 reaches these), with the
-    // corner function indices checked for every tuple. The exhaustive sweep
-    // is the runtime FockContractBodyTest; a consteval product of every index
-    // would exceed the compiler's step budget.
-    constexpr std::size_t kSizes[] = {1, 2, 3, 6, 10, 15, 21, 28};
+    // 15,21,28 times a contraction count of 1..3 reaches these). The
+    // consteval check samples the smallest, a middle and the largest size in
+    // each dimension: clang's default constexpr step budget (about one
+    // million) does not fit the full product, and a build must not need a
+    // raised limit. The exhaustive sweep is the runtime FockContractBodyTest.
+    constexpr std::size_t kSizes[] = {1, 3, 28};
 
     for (const std::size_t nI : kSizes)
     {
