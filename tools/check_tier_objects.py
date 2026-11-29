@@ -84,6 +84,25 @@ ALLOWED_TEMPLATES = {
     },
 }
 
+# Compiler, CRT and standard-library helper symbols emitted on demand into every Debug object.
+# They are not first-party bodies and no tier chooses between two of them: the compiler emits one
+# scalar helper per image. A first-party body they might stand in for - the boys F16/Bf16 and
+# TierProbe constructors - is NOT here: those are tokenized in boys (v5.3.6), not allowlisted.
+# One reason per entry.
+ALLOWED_HELPERS = {
+    "avx2": {
+        "__empty_global_delete": "MSVC's global delete stub, emitted per TU; scalar",
+        "??_H@": "MSVC's vector-constructor iterator helper; scalar runtime support",
+        "fpclassify": "C library classification helper; scalar",
+        "??$bit_cast@": "std::bit_cast instantiation; tier-independent scalar type pun",
+        "_ZSt8bit_cast": "std::bit_cast instantiation (Itanium); scalar type pun",
+        "??$isinf@": "std::isinf instantiation; tier-independent scalar classification",
+        "_ZSt5isinf": "std::isinf instantiation (Itanium); scalar classification",
+        "??A?$array@": "std::array element access; a bounds read, not a vector body",
+        "_ZNSt5array": "std::array accessor (Itanium); a bounds read, not a vector body",
+    },
+}
+
 # The target directories CMake creates for the tier object libraries.
 TIER_TARGETS = ("qcx-isa-avx2", "qcx-isa-avx2-backend", "qcx-boys-tier-avx2")
 
@@ -134,14 +153,23 @@ def msvc_functions(obj: Path, tool: str):
     return found
 
 
-def objects_under(build_dir: Path):
+def objects_under(build_dir: Path, config: str | None):
+    """Every object under a tier target's directory.
+
+    A single-config generator puts the target at <build>/CMakeFiles/<target>.dir; a
+    multi-config one (Visual Studio, Xcode) puts it under the source directory and splits the
+    objects by configuration. Search for the target directory itself rather than assuming one
+    layout. --config keeps one configuration's objects when a multi-config build holds several.
+    """
     objects = []
     for target in TIER_TARGETS:
-        root = build_dir / "CMakeFiles" / f"{target}.dir"
-        if not root.is_dir():
-            continue
-        objects.extend(sorted(root.rglob("*.o")))
-        objects.extend(sorted(root.rglob("*.obj")))
+        for root in sorted(build_dir.rglob(f"{target}.dir")):
+            if not root.is_dir():
+                continue
+            found = sorted(root.rglob("*.o")) + sorted(root.rglob("*.obj"))
+            if config is not None:
+                found = [obj for obj in found if config in obj.parts]
+            objects.extend(found)
     return objects
 
 
@@ -155,6 +183,8 @@ def classify(tier: str, symbol: str):
         return "template"
     if any(entry in symbol for entry in ALLOWED_ENTRIES[tier]):
         return "entry"
+    if any(helper in symbol for helper in ALLOWED_HELPERS[tier]):
+        return "helper"
     return "leak"
 
 
@@ -163,6 +193,7 @@ def self_test(tier: str) -> int:
         "tokened": "boys::isa_avx2::kernel<double>",
         "entry": "_ZN3qcx10integrals8internal18AccumulateBlockAvx2EPKd",
         "template": "_ZN3qcx10integrals8internal21AccumulateBlockKernelINS1_23AccumulateBlockAvx2TagEEE",
+        "helper": "?__empty_global_delete@@YAXPEAX@Z",
         "leak": "_ZNSt6vectorIdSaIdEE17_M_realloc_insertIJRKdEEEvN9__gnu_cxx17__normal_iteratorIPdS1_EEDpOT_",
     }
     bad = [(want, kind) for want, kind in
@@ -178,6 +209,8 @@ def main() -> int:
     parser.add_argument("--mode", choices=("nm", "msvc-dump"), required=False)
     parser.add_argument("--tool", default=None, help="nm or link.exe/dumpbin")
     parser.add_argument("--build-dir", type=Path, default=None)
+    parser.add_argument("--config", default=None,
+                        help="keep one multi-config build type's objects (Debug, Release)")
     parser.add_argument("--objects", nargs="*", type=Path, default=[])
     parser.add_argument("--report", action="store_true")
     parser.add_argument("--self-test", action="store_true")
@@ -188,7 +221,7 @@ def main() -> int:
 
     objects = list(args.objects)
     if args.build_dir is not None:
-        objects.extend(objects_under(args.build_dir))
+        objects.extend(objects_under(args.build_dir, args.config))
     if not objects:
         print("FAIL: no tier objects found (is the dispatch build configured and built?)")
         return 1
