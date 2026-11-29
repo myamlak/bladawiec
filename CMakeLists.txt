@@ -853,6 +853,17 @@ else()
     add_compile_definitions(QcxIsaCarriesAvx2=0)
 endif()
 
+# WHETHER THE IMAGE DISPATCHES AT RUN TIME (QCX_ISA=dispatch): the one
+# configuration whose selected tier is a property of the host rather than of
+# the flags. The record's `build` block reads this and QcxIsaCarriesAvx2 to
+# state what the image carries and which tier it selected (Q-593 §4.1), which
+# is what makes the cross-tier claim checkable from a run's own record.
+if (QCX_ARCH_X86_64 AND QCX_ISA STREQUAL "dispatch")
+    add_compile_definitions(QcxIsaDispatch=1)
+else()
+    add_compile_definitions(QcxIsaDispatch=0)
+endif()
+
 # ===========================================================================
 # THE FIRST-PARTY LINK NAMES
 # ===========================================================================

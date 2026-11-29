@@ -235,7 +235,35 @@ TEST(ResultJsonTest, SchemaVersionIsFiftyOne) {
     // -nu_k partner of the +nu_k array beside it, in the same order, so an
     // exactly paired spectrum no longer has to be inferred. Keys added to an
     // optional block, so the number moves with them.
-    EXPECT_EQ(qcx::io::RunResult::kSchemaVersion, 51);
+    //
+    // v51 -> v52: the top-level `build` block gains `isa_tiers_carried` and
+    // `isa_selected`. Every run is produced by an image that can answer both,
+    // so the keys are always present, and a consumer reads which
+    // instruction-set lane produced the numbers instead of inferring it from
+    // the executable (Q-593 §4.1, the E1 definition of done).
+    EXPECT_EQ(qcx::io::RunResult::kSchemaVersion, 52);
+}
+
+TEST(ResultJsonTest, TheBuildBlockStatesTheImagesIsaIdentity) {
+    // Schema 52: the record's own statement of what the image carries and
+    // what the host selected.
+    qcx::io::RunResult result;
+    result.build.isaTiersCarried = {"baseline", "avx2"};
+    result.build.isaSelected = "avx2";
+
+    const std::string json = qcx::io::SerializeRunResultJson(result);
+    EXPECT_NE(json.find("\"build\""), std::string::npos);
+    EXPECT_NE(json.find("\"isa_selected\": \"avx2\""), std::string::npos);
+    EXPECT_NE(json.find("\"isa_tiers_carried\": ["), std::string::npos);
+    EXPECT_NE(json.find("\"baseline\""), std::string::npos);
+
+    // The baseline image's own answer, so the block is not a constant.
+    qcx::io::RunResult baseline;
+    baseline.build.isaTiersCarried = {"baseline"};
+    baseline.build.isaSelected = "baseline";
+
+    const std::string baselineJson = qcx::io::SerializeRunResultJson(baseline);
+    EXPECT_NE(baselineJson.find("\"isa_selected\": \"baseline\""), std::string::npos);
 }
 
 TEST(ResultJsonTest, MethodIsAlwaysWrittenAndNamesTheRunPath) {

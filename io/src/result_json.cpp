@@ -143,6 +143,12 @@ nlohmann::json SerializeSymmetryBlocking(const RunSymmetryBlocking& blocking) {
 std::string SerializeRunResultJson(const RunResult& result) {
     nlohmann::json document;
     document["schema_version"] = RunResult::kSchemaVersion;
+    // The image's ISA identity (schema 52): the tiers this binary carries and
+    // the one it selected on this host. It sits beside the schema version
+    // because it states what produced every number below - the record's own
+    // evidence for the cross-tier claim (Q-593 §4.1).
+    document["build"] = nlohmann::json{{"isa_tiers_carried", result.build.isaTiersCarried},
+                                       {"isa_selected", result.build.isaSelected}};
     // The coordinate unit the run's geometry was READ under (schema 28): the
     // resolved interpretation - "angstrom" for an absent [molecule] units key,
     // which is what every input file meant before the key existed. Always

@@ -2029,6 +2029,19 @@ struct RunGuess {
 
 /// The machine-readable result of one run.
 /// \ingroup qcx-io
+/// The image's instruction-set identity (schema 52), emitted as the top-level
+/// `build` block: the tiers the binary carries and the one it selected on this
+/// host. Always present - every run is produced by an image that has both
+/// answers - so a consumer never has to tell an absent block from a baseline
+/// one.
+struct RunBuild {
+    /// The carried tiers, in selection order (baseline first): "baseline",
+    /// "avx2", or both in a dispatch image.
+    std::vector<std::string> isaTiersCarried;
+    /// The tier selected on this host: "avx2" or "baseline".
+    std::string isaSelected;
+};
+
 struct RunResult {
     /// The JSON schema version, serialized as "schema_version". Bump on
     /// any change a JSON consumer must notice (a key added or removed, a
@@ -2272,7 +2285,13 @@ struct RunResult {
     /// existing eigenvalues hold +nu_k, and an exactly paired spectrum's
     /// partner is -nu_k, which the record previously made a consumer infer.
     /// Keys added to an optional block, so the number moved with them.
-    static constexpr int kSchemaVersion = 51;
+    ///
+    /// Schema 52 adds the top-level `build` block (RunBuild): the ISA tiers
+    /// the image carries and the one it selected on this host. A key added,
+    /// and a consumer must notice it because it is the record's own statement
+    /// of which instruction-set lane produced the numbers - the check the
+    /// cross-tier claim rests on (Q-593 §4.1, the E1 definition of done).
+    static constexpr int kSchemaVersion = 52;
 
     bool converged = false; ///< True when a convergence criterion fired.
     int iterations = 0; ///< Iterations spent; the budget when not converged.
@@ -2444,6 +2463,9 @@ struct RunResult {
 
     /// The resources_resolved block: the caps the run applied.
     RunResourcesResolved resourcesResolved;
+
+    /// The image's ISA identity: the carried tiers and the selected one.
+    RunBuild build;
 
     /// Wall times; total covers the whole run, scfLoop the SCF loop only.
     struct Timings {
