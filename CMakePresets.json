@@ -63,6 +63,26 @@
       }
     },
     {
+      "name": "windows-msvc-dispatch",
+      "displayName": "Windows MSVC, one image carrying both ISA tiers (local-only)",
+      "description": "windows-msvc with QCX_ISA=dispatch: every first-party translation unit compiles at the x86-64 baseline while the image carries the AVX2 bodies in integrals/isa_avx2/, and the Boys library's dispatcher selects the machine's tier once at start-up. The shipped configuration stays QCX_ISA=avx2 until the dispatch measurement clears the runtime-effectiveness rule in both link modes; this preset exists for that measurement and for the MSVC dispatch CI leg, never as a shipped configuration. QCX_ENABLE_CUDA cannot be combined with it (the configure refuses with the reason). Check the flags the tree emits with tools/check_isa_flags.py --isa dispatch.",
+      "inherits": "windows-msvc",
+      "binaryDir": "${sourceDir}/build/windows-msvc-dispatch",
+      "cacheVariables": {
+        "QCX_ISA": "dispatch"
+      }
+    },
+    {
+      "name": "windows-msvc-dispatch-shared",
+      "displayName": "Windows MSVC, both ISA tiers in the composed shared library (local-only)",
+      "description": "windows-msvc-shared with QCX_ISA=dispatch - read that preset's description for the one-image composition and windows-msvc-dispatch's for the tier axis; only the link mode differs. This is the MSVC shared arm of the dispatch acceptance measurement (the runtime-effectiveness rule is stated for both link modes).",
+      "inherits": "windows-msvc-shared",
+      "binaryDir": "${sourceDir}/build/windows-msvc-dispatch-shared",
+      "cacheVariables": {
+        "QCX_ISA": "dispatch"
+      }
+    },
+    {
       "name": "wsl-gcc",
       "displayName": "Linux GCC (CI; shipped integral ceiling, see ci.yml)",
       "description": "Debug parity configuration. It names no QCX_INTEGRALS_LMAX, so the configure takes the 6 that integrals/CMakeLists.txt ships (154 instantiated MD classes) - the bound the engine supports, and the only class matrix CI builds since the owner's 2026-10-20 ruling. It used to pin 2 (24 classes). AN EXISTING build/wsl-gcc TREE KEEPS THE OLD VALUE: the cache entry is set without FORCE, so a tree that already holds 2 goes on holding it; delete it or edit CMakeCache.txt rather than assume this preset moved it. The Debug selection skips the two footprint cases through the same fast-mode gate every other heavy numerical case uses; Release at 6 runs them, and the measurements are on the windows-msvc Configure note in ci.yml.",
@@ -103,6 +123,26 @@
       "binaryDir": "${sourceDir}/build/wsl-gcc-baseline",
       "cacheVariables": {
         "QCX_ISA": "baseline"
+      }
+    },
+    {
+      "name": "wsl-gcc-dispatch",
+      "displayName": "Linux GCC Release, one image carrying both ISA tiers (CI)",
+      "description": "wsl-gcc-release with QCX_ISA=dispatch: every first-party translation unit compiles at the x86-64 baseline while the image carries the AVX2 bodies in integrals/isa_avx2/, and the Boys library's dispatcher selects the machine's tier once at start-up. This is the shipped shape of the dispatch axis under test, so it keeps the Release build type and the shipped integral ceiling (154 classes) that every CI leg builds; the CI leg named linux-gcc-dispatch configures this preset. The shipped default stays QCX_ISA=avx2 until the dispatch measurement clears the runtime-effectiveness rule in both link modes.",
+      "inherits": "wsl-gcc-release",
+      "binaryDir": "${sourceDir}/build/wsl-gcc-dispatch",
+      "cacheVariables": {
+        "QCX_ISA": "dispatch"
+      }
+    },
+    {
+      "name": "wsl-clang-dispatch",
+      "displayName": "Linux Clang Release, one image carrying both ISA tiers (CI)",
+      "description": "wsl-gcc-dispatch's sibling on the other compiler - read that preset's description; only the compiler differs. It carries the clang PCH/flag interaction and clang's stricter intrinsics into the dispatch axis, which is the whole reason the pair exists.",
+      "inherits": "wsl-clang-release",
+      "binaryDir": "${sourceDir}/build/wsl-clang-dispatch",
+      "cacheVariables": {
+        "QCX_ISA": "dispatch"
       }
     },
     {

@@ -103,18 +103,50 @@ else()
     message(STATUS "qcx-integrals: Boys multiply-add route = fused (one rounding); submodule ${_qcxBoysPin}")
 endif()
 
-# The kernel's five translation units, not two. The option space is spread
-# across them - the C surface, the packed axis, the vector lanes, and the
-# option probe that measures which option is fastest on the machine it is
-# called on - and a consumer can only link what this list compiles. Leaving a
-# unit out does not remove the option, it removes the ability to reach it, and
-# it arrives at the linker as an undefined symbol rather than as an error here.
-add_library(qcx-integrals ${QCX_MODULE_LIBRARY_TYPE}
+# The library's runtime dispatch mode is a program-wide fact of the same kind
+# as the route and the seam: in a dispatch build the default entries are
+# declarations and the library defines them once, so every translation unit
+# that includes the library's headers has to announce the mode or the guard
+# refuses the program at start-up. It rides on this interface target for the
+# same reason the route does - the per-class MD object libraries reach the
+# headers through their PCH and link no further than qcx-core. Absent in the
+# other two configurations, where the library's default is 0.
+if (QCX_ISA STREQUAL "dispatch")
+    target_compile_definitions(qcx-boys-route INTERFACE BOYS_ISA_DISPATCH=1)
+    message(STATUS "qcx-integrals: Boys runtime dispatch = on (the image carries the baseline and AVX2 tiers)")
+endif()
+
+# The Boys translation units, by mode. A non-dispatch build compiles the whole
+# library into this module at the program's tier - the C surface, the packed
+# axis, the vector lanes, and the option probe that measures which option is
+# fastest on the machine it is called on. A dispatch build compiles the
+# tier-INDEPENDENT units here at the baseline (the dispatcher's library body,
+# the C surface, and the dispatcher itself) and moves the vector support units
+# out of this list: boys_simd.cpp and boys_orders_simd.cpp are compiled once
+# per tier (the baseline copy into this module, the AVX2 copy into isa_avx2/),
+# and the option probe is compiled once, inside the AVX2 copy, because what it
+# measures is the vector option space. A consumer can only link what this list
+# compiles; leaving a unit out of a mode does not remove an option, it removes
+# the ability to reach it, and it arrives at the linker as an undefined symbol
+# rather than as an error here.
+set(_qcxBoysModeSources
   ${_qcxBoysExt}/src/boys.cpp
-  ${_qcxBoysExt}/src/boys_c.cpp
-  ${_qcxBoysExt}/src/boys_orders_simd.cpp
-  ${_qcxBoysExt}/src/boys_probe.cpp
-  ${_qcxBoysExt}/src/boys_simd.cpp
+  ${_qcxBoysExt}/src/boys_c.cpp)
+if (QCX_ISA STREQUAL "dispatch")
+  list(APPEND _qcxBoysModeSources
+    ${_qcxBoysExt}/src/boys_dispatch.cpp
+    ${_qcxBoysExt}/src/boys_tier_baseline.cpp
+    ${_qcxBoysExt}/src/boys_simd.cpp
+    ${_qcxBoysExt}/src/boys_orders_simd.cpp)
+else()
+  list(APPEND _qcxBoysModeSources
+    ${_qcxBoysExt}/src/boys_orders_simd.cpp
+    ${_qcxBoysExt}/src/boys_probe.cpp
+    ${_qcxBoysExt}/src/boys_simd.cpp)
+endif()
+
+add_library(qcx-integrals ${QCX_MODULE_LIBRARY_TYPE}
+  ${_qcxBoysModeSources}
   src/boys_build_record.cpp
   src/one_electron.cpp
   src/one_electron_gradient.cpp
@@ -150,7 +182,10 @@ target_include_directories(qcx-integrals PUBLIC
 # The option probe's one translation unit exceeds MSVC's object-file section
 # limit. The library's own CMake states /bigobj for the same source (under
 # BOYS_BUILD_PROBE); this tree compiles the source into its own target, so the
-# request has to be repeated here or the TU fails with C1128.
+# request has to be repeated here or the TU fails with C1128. It applies to the
+# copy this target compiles (the non-dispatch modes); a dispatch build compiles
+# the probe in isa_avx2/, whose CMakeLists restates the request there - source
+# properties are scoped to the directory that sets them.
 if (MSVC)
     set_source_files_properties(${_qcxBoysExt}/src/boys_probe.cpp PROPERTIES COMPILE_OPTIONS "/bigobj")
 endif()
@@ -177,6 +212,34 @@ target_compile_definitions(qcx-integrals PUBLIC
     QcxIntegralsLMax=${QCX_INTEGRALS_LMAX}
     QcxIntegralsF32=$<BOOL:${QCX_INTEGRALS_F32}>
     QcxIntegralsFp16=$<BOOL:${QCX_INTEGRALS_FP16}>)
+
+# The dispatch build's three roles, stated where each belongs. The mode itself
+# (BOYS_ISA_DISPATCH=1) rides on qcx-boys-route, so every unit in the module
+# tree is a client of the dispatch image; a role definition is PRIVATE to the
+# units that own it, because the guard refuses a program whose units disagree
+# about it.
+if (QCX_ISA STREQUAL "dispatch")
+    # The dispatcher's own unit. It states BOYS_ISA_DISPATCH_DEFINE before its
+    # first include, so it defines the public default entries once; this
+    # module's PCH is the Boys front door compiled WITHOUT that definition,
+    # and include-once means the source's own include would never be reached,
+    # so it skips the PCH.
+    set_source_files_properties(${_qcxBoysExt}/src/boys_dispatch.cpp
+        PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+    # The baseline tier unit and its two vector support units: the first
+    # carried tier. No tier flag is stated - this directory IS the baseline in
+    # a dispatch build - and the PCH is skipped for the same reason: a
+    # precompiled front door registers as a client, and these units register
+    # as a carried tier. BOYS_SIMD_X86=1 is the answer the library's own CMake
+    # states for these units; the source would detect it on x86-64, and
+    # stating it keeps the flag set and the source's guard from drifting.
+    set_source_files_properties(
+        ${_qcxBoysExt}/src/boys_tier_baseline.cpp
+        ${_qcxBoysExt}/src/boys_simd.cpp
+        ${_qcxBoysExt}/src/boys_orders_simd.cpp
+        PROPERTIES COMPILE_DEFINITIONS "BOYS_ISA_TIER_UNIT=1;BOYS_SIMD_X86=1"
+                   SKIP_PRECOMPILE_HEADERS ON)
+endif()
 
 # The Boys-share probe's instrument, local-only and never in CI: it wraps the
 # engine's Boys seed call in the stamp counter and adds an elision switch, and
@@ -222,7 +285,8 @@ endif()
 # fock_contract_simd.cpp through this module's own eri_batch.hpp. The entry
 # points stay runtime-gated on BoysAvx2Available()/FockAvx2Available(); the
 # PCH skip remains because these units are compiled from the submodule's
-# sources and their own SIMD-heavy headers.
+# sources and their own SIMD-heavy headers. A dispatch build adds the two role
+# definitions above and compiles the remaining vector bodies in isa_avx2/.
 if (QCX_ARCH_X86_64)
     set_source_files_properties(${_qcxBoysExt}/src/boys_simd.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
     set_source_files_properties(src/internal/md_bra_simd.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
@@ -247,25 +311,16 @@ set_source_files_properties(${_qcxBoysExt}/src/boys.cpp PROPERTIES SKIP_PRECOMPI
 set_source_files_properties(${_qcxBoysExt}/src/boys_probe.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
 set_source_files_properties(${_qcxBoysExt}/src/boys_orders_simd.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
 
-# The Fock-contraction kernel's two copies. The kernel body is ONE template
-# (internal/fock_contract_kernel.hpp) and each copy is its own out-of-line
-# unit: the AVX2 copy here, entered only after the runtime cpuid check
-# (FockAvx2Available - the boys_simd.cpp dispatch shape, auto-vectorization
-# only, no hand-written intrinsics here), and the baseline copy in
-# fock_contract_scalar.cpp, which the dispatcher takes when that check is
-# false or the caller pinned the scalar contract.
-#
-# The baseline copy is the ONE first-party unit an avx2 build compiles
-# without the tier: a host whose processor has no AVX2 has to be able to run
-# the fallback, and until this unit existed the "scalar copy" was the AVX2
-# tier's codegen inside fock_build.cpp, so no build exercised the difference.
-# The per-source options are appended after the directory's tier flags, so
-# the last spelling wins (measured: /arch:AVX2 /arch:SSE2 emits SSE2, not
-# VEX). It also skips the PCH: this module's PCH is qcx/integrals/boys.hpp,
-# and a unit compiled at the baseline tier that includes a Boys header is
-# refused at start-up by the library's tier registry. Both copies are
-# skipped from the PCH for the same group-marker reason as the other SIMD
-# units.
+# The Fock-contraction kernel's two tier copies live in directories of their
+# own. The kernel body is ONE template (internal/fock_contract_kernel.hpp) and
+# each tier is its own out-of-line unit: the baseline body in isa_baseline/
+# fock_contract_scalar.cpp, compiled in every build, which the dispatcher takes
+# when FockAvx2Available() is false or the caller pinned the scalar contract;
+# and the AVX2 body in isa_avx2/fock_contract_avx2.cpp, compiled wherever the
+# image carries the vector tier. This unit (src/fock_contract_simd.cpp) is the
+# dispatcher: it defines the vector entry as the scalar body only when the
+# image does NOT carry one (QCX_ISA=baseline), so the two Fock builders link
+# without a conditional at their call sites.
 #
 # The header states "both copies must deliver bit-identical output". The
 # program-wide contraction pin in the root CMakeLists is what holds that: on
@@ -276,7 +331,9 @@ set_source_files_properties(${_qcxBoysExt}/src/boys_orders_simd.cpp PROPERTIES S
 # the clang leg (5 of the 49 H2O/STO-3G elements, max 4.44e-16) before the pin
 # was added. MSVC never contracts under its default /fp:precise - measured 0
 # fused in this tree's own Avx2 objects, Debug and Release, with /fp:fast at
-# /O2 as the 2-fused positive control.
+# /O2 as the 2-fused positive control. The isa_avx2 directory restates the pin
+# after its own vector flags for the same reason; a dispatch build's baseline
+# side inherits it from the root's baseline branch.
 if (QCX_ARCH_X86_64)
     set_source_files_properties(src/fock_contract_simd.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
 else()
@@ -296,6 +353,32 @@ endif()
 # rule as every other unit; a non-x86-64 target has no tier at all.
 add_subdirectory(isa_baseline)
 target_sources(qcx-integrals PRIVATE $<TARGET_OBJECTS:qcx-fock-scalar>)
+
+# The AVX2 copies' tier. isa_avx2/ is added whenever the image CARRIES the
+# vector bodies - QCX_ISA=avx2, where the whole tree compiles at that tier,
+# and QCX_ISA=dispatch, where the tree is baseline and these are its only AVX2
+# units - and not at the baseline, where the owning units define their
+# fallbacks and no vector body may exist. A non-x86-64 avx2 configure compiles
+# no vector tier either (QcxIsaCarriesAvx2 is 0 there), so it is not added.
+if (QCX_ARCH_X86_64 AND NOT QCX_ISA STREQUAL "baseline")
+    add_subdirectory(isa_avx2)
+    # The two integrals-side bodies join this module.
+    target_sources(qcx-integrals PRIVATE $<TARGET_OBJECTS:qcx-isa-avx2>)
+    # The host compute-profile copy is qcx-backend's unit - its caller and the
+    # state it reports live in that module, and the backend test binaries link
+    # only qcx-backend in the static configuration - although the source sits
+    # under isa_avx2/ because the AVX2 tier's units share one directory and
+    # one flag set. CMake resolves $<TARGET_OBJECTS:...> at generate time, so
+    # the later definition of the object library is not a problem; the
+    # objects are qcx-backend's archive members, never this module's.
+    target_sources(qcx-backend PRIVATE $<TARGET_OBJECTS:qcx-isa-avx2-backend>)
+    # The Boys library's AVX2 carried tier exists only in a dispatch build:
+    # see the source list above for why the other modes compile the support
+    # units into this module.
+    if (QCX_ISA STREQUAL "dispatch")
+        target_sources(qcx-integrals PRIVATE $<TARGET_OBJECTS:qcx-boys-tier-avx2>)
+    endif()
+endif()
 
 # PCH (mandatory on every target).
 target_precompile_headers(qcx-integrals PRIVATE

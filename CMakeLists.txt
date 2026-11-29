@@ -724,47 +724,86 @@ if (MSVC)
 endif()
 
 # ===========================================================================
-# THE PROGRAM'S INSTRUCTION-SET TIER: AVX2 + FMA, OR THE x86-64 BASELINE
+# THE PROGRAM'S INSTRUCTION-SET TIER: AVX2 + FMA, THE BASELINE, OR BOTH AT ONCE
 # ===========================================================================
 #
 # QCX_ISA selects the flag set every first-party translation unit is compiled
 # at. `avx2` is the default and the shipped configuration: the AVX2 + FMA tier
 # (owner ruling 2026-10-17). `baseline` is the x86-64 baseline, for a machine
-# that has no AVX2 and for checking that the portable paths still build. Either
-# value is ONE program-wide answer: the Boys kernel is header-defined, so every
-# unit that includes the library's headers compiles its own copy of the
-# arithmetic, and the library refuses at start-up a program whose units were
-# compiled at different tiers (boys/isa_tiers.hpp). A tier stated per file is
-# therefore not available - the measured proof is fock_contract_simd.cpp, a
-# Fock-contraction unit that reaches the library's headers through this tree's
-# own eri_batch.hpp and used to announce the vector tier by itself.
+# that has no AVX2 and for checking that the portable paths still build.
+# `dispatch` carries BOTH tiers in one image and selects one at run time (the
+# Boys library's dispatcher caches the selection on its first call): every
+# first-party unit is compiled at the baseline and the vector bodies live in
+# the AVX2 tier directories, compiled at AVX2 (integrals/isa_avx2/).
+#
+# avx2 and baseline are ONE program-wide answer: the Boys kernel is
+# header-defined, so every unit that includes the library's headers compiles
+# its own copy of the arithmetic, and the library refuses at start-up a
+# program whose units were compiled at different tiers (boys/isa_tiers.hpp). A
+# tier stated per file is therefore not available - the measured proof is
+# fock_contract_simd.cpp, a Fock-contraction unit that reaches the library's
+# headers through this tree's own eri_batch.hpp and used to announce the vector
+# tier by itself. A dispatch build keeps that rule for its client units (all
+# baseline) and separates the carried tiers by their token namespaces instead.
 #
 # The tier is stated on the directory, once, after the vendored trees and
 # before every first-party subdirectory, so every module, class object, test,
 # benchmark and the driver inherits it, and a target added later cannot miss
-# it. The per-file SIMD translation units state no tier of their own: their
-# CMake guards read QCX_ISA too, and their sources read the tier the flags
-# produced (QcxIsaAvx2Fma, qcx/backend/cpu_features.hpp), so a baseline
-# configure carries no /arch:AVX2 and no -mavx2/-mfma/-mf16c anywhere in the
-# first-party tree.
+# it. In a dispatch build this statement is the baseline every client unit is
+# compiled at; the tree's only AVX2 flag set is then the tier directory's
+# (integrals/isa_avx2/), which resets the inherited options and restates the
+# warning set and the contraction pin itself. The per-file SIMD translation
+# units state no tier of their own: their CMake guards read QCX_ISA too, and
+# their sources read the tier the flags produced (QcxIsaAvx2Fma,
+# qcx/backend/cpu_features.hpp), so a baseline configure carries no
+# /arch:AVX2 and no -mavx2/-mfma/-mf16c anywhere in the first-party tree, and
+# a dispatch configure carries them in the tier directory and nowhere else
+# (tools/check_isa_flags.py holds that to the compile database).
 #
 # The contraction pin is not separable from the tier. On GCC and Clang -mfma
 # is also a licence to fuse a bare `a * b + c` into one rounding, which the
 # x86-64 baseline does not give them; the library's published bits are the
-# two-rounding arithmetic at either tier. So the pin goes program-wide, and the
-# SIMD units' bit-identity with their scalar twins (simd_micro_gemm_test.cpp's
-# memcmp) depends on it. MSVC never contracts under its default /fp:precise,
-# which this tree never overrides with /fp:fast, so the baseline adds nothing
-# there.
+# two-rounding arithmetic at either tier, and a dispatch build's baseline
+# clients meet the AVX2 tier's bodies under the same promise. So the pin goes
+# program-wide, and the SIMD units' bit-identity with their scalar twins
+# (simd_micro_gemm_test.cpp's memcmp) depends on it. MSVC never contracts under
+# its default /fp:precise, which this tree never overrides with /fp:fast, so
+# the baseline adds nothing there.
 #
 # The CUDA host pass needs the same tier: nvcc hands -Xcompiler flags to the
 # host compiler, and a CUDA unit left at the scalar tier is the same mixed
-# program the tier guard refuses.
+# program the tier guard refuses. A dispatch build refuses CUDA below, rather
+# than carry a device lane at a tier of its own.
 set(QCX_ISA "avx2" CACHE STRING
-    "Instruction-set tier of every first-party translation unit: avx2 (the shipped AVX2 + FMA build) or baseline (the x86-64 baseline)")
-set_property(CACHE QCX_ISA PROPERTY STRINGS avx2 baseline)
-if (NOT QCX_ISA STREQUAL "avx2" AND NOT QCX_ISA STREQUAL "baseline")
-    message(FATAL_ERROR "QCX_ISA must be 'avx2' or 'baseline', got '${QCX_ISA}'")
+    "Instruction-set tier of every first-party translation unit: avx2 (the shipped AVX2 + FMA build), baseline (the x86-64 baseline), or dispatch (both tiers in one image, selected at run time)")
+set_property(CACHE QCX_ISA PROPERTY STRINGS avx2 baseline dispatch)
+if (NOT QCX_ISA MATCHES "^(avx2|baseline|dispatch)$")
+    message(FATAL_ERROR "QCX_ISA must be 'avx2', 'baseline' or 'dispatch', got '${QCX_ISA}'")
+endif()
+
+# The dispatch axis is the host's, not the device's: the CUDA lane is compiled
+# by nvcc, which does not take the host's flag set, so in a dispatch image it
+# would be a client at a tier of its own - the mixed program the tier guard
+# exists to refuse. A refusal with the reason, never a silent fallback.
+if (QCX_ISA STREQUAL "dispatch" AND QCX_ENABLE_CUDA)
+    message(FATAL_ERROR
+        "QCX_ISA=dispatch and QCX_ENABLE_CUDA=ON cannot be combined: the dispatch "
+        "image carries the host's tiers once and selects one for the program, while "
+        "nvcc compiles the CUDA lane at its own flag set, outside that axis. Set "
+        "QCX_ENABLE_CUDA=OFF, or QCX_ISA=avx2/baseline.")
+endif()
+
+# A dispatch build carries the AVX2 tier beside the baseline one, and the AVX2
+# flag set does not exist on a non-x86-64 target: both tier units would compile
+# at the baseline and define the same token namespace twice. Refuse the
+# combination rather than build a duplicate-definition image that is not the
+# portable promise.
+if (QCX_ISA STREQUAL "dispatch" AND NOT QCX_ARCH_X86_64)
+    message(FATAL_ERROR
+        "QCX_ISA=dispatch carries the AVX2 + FMA tier beside the baseline one and "
+        "this target is not x86-64: there is no AVX2 flag set to compile the second "
+        "tier with, so the two tier units would define the same entries. Set "
+        "QCX_ISA=baseline on this target.")
 endif()
 
 if (QCX_ARCH_X86_64 AND QCX_ISA STREQUAL "avx2")
@@ -780,10 +819,11 @@ if (QCX_ARCH_X86_64 AND QCX_ISA STREQUAL "avx2")
             $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-mavx2,-mfma,-mf16c,-ffp-contract=off>)
     endif()
 elseif (QCX_ARCH_X86_64)
-    # The x86-64 baseline: no tier flags at all. GCC and Clang still need the
-    # contraction pin, because the source arithmetic is the two-rounding one at
-    # either tier; MSVC's /fp:precise default already gives it, and nothing is
-    # added. nvcc's host pass gets the same pin.
+    # The x86-64 baseline, and with it the dispatch build's client side: no
+    # tier flags at all. GCC and Clang still need the contraction pin, because
+    # the source arithmetic is the two-rounding one at either tier; MSVC's
+    # /fp:precise default already gives it, and nothing is added. nvcc's host
+    # pass gets the same pin.
     if (NOT MSVC)
         add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-ffp-contract=off>)
         add_compile_options($<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-ffp-contract=off>)
@@ -795,6 +835,22 @@ else()
     if (NOT MSVC)
         add_compile_options(-ffp-contract=off)
     endif()
+endif()
+
+# WHETHER THE IMAGE CARRIES THE AVX2 BODY, which is the question a runtime
+# gate asks ("may this entry be entered in this build?"), as opposed to
+# QcxIsaAvx2Fma, which is the flags of the one translation unit asking. They
+# differ in exactly one configuration and that is the point of the axis: a
+# dispatch build's client units are baseline (QcxIsaAvx2Fma == 0) while the
+# image still carries the vector bodies, so a gate written on the unit's own
+# flags would never enter them. 1 at QCX_ISA=avx2 and in a dispatch build, 0 at
+# the baseline and on every other architecture. Program-wide because both
+# sides of a gate must answer alike, and because a header a consumer compiles
+# cannot derive it from its own flags.
+if (QCX_ARCH_X86_64 AND NOT QCX_ISA STREQUAL "baseline")
+    add_compile_definitions(QcxIsaCarriesAvx2=1)
+else()
+    add_compile_definitions(QcxIsaCarriesAvx2=0)
 endif()
 
 # ===========================================================================

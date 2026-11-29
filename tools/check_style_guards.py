@@ -90,6 +90,9 @@ TU_INCLUSION_MACROS = frozenset({"QCX_ERI_CUDA_HEADER_ONLY", "QCX_ERI_CUDA_FILE_
 # names are not project naming). Grows deliberately when a new library token
 # appears.
 ALLOWED_TOKENS = frozenset({
+    # The boys library's compile definitions (boys/isa_tiers.hpp), read by the
+    # build record: library tokens, not project naming.
+    "BOYS_ISA_AVX2_FMA", "BOYS_ISA_DISPATCH",
     "HOST_VM_INFO64",
     "HOST_VM_INFO64_COUNT",
     # macOS/POSIX API names in the platform memory probe (Apple's, not ours)

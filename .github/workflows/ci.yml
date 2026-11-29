@@ -124,9 +124,35 @@ name: CI
 #                         machinery is built around. See that job's note for
 #                         why the build type is the subject and not a flag.
 #
-# NEITHER IS WIRED INTO BRANCH PROTECTION, and .github/required-checks.txt
-# states the rule that keeps it that way: a name goes in that file only once a
-# leg has reported. Adding a leg here and a name there are two changes.
+# THE DISPATCH LEGS, ADDED WITH THE RUNTIME-DISPATCH WORK (2026-11-08). Four
+# jobs carry QCX_ISA=dispatch or the checker that holds a configuration to its
+# stated tier. NONE HAS REPORTED YET, and none is in
+# .github/required-checks.txt for that reason:
+#   linux-dispatch gcc/clang  Release dispatch build and the routine test
+#                         selection - the shipped shape of the axis under both
+#                         compilers (clang's stricter intrinsics and its
+#                         PCH/flag interaction are why the pair exists).
+#   windows-msvc-dispatch MSVC Release, static AND shared: the .def filter
+#                         (@isa_ excluded), /arch:AVX2 on the tier units, and
+#                         the no-PCH rule for them.
+#   linux-baseline        the scalar twin still builds and runs (the existing
+#                         wsl-gcc-baseline preset, which no CI leg used).
+#   linux-dispatch-qemu   the dispatch image under qemu-x86_64 -cpu Nehalem,
+#                         a CPU without AVX2, where an illegal instruction is
+#                         a hard signal rather than an unobserved path; the
+#                         leg fails if the emulator is unavailable rather than
+#                         silently skipping (the design's section 6.3).
+# The flag checker (tools/check_isa_flags.py) is a step on the avx2 Linux
+# entries, on linux-baseline (--isa baseline), on both dispatch jobs
+# (--isa dispatch) and on the Windows dispatch entries. Its dispatch mode
+# reads the object path of each compile command, because the Boys vector
+# support units are compiled once per tier and their source path alone cannot
+# say which tier a command is.
+#
+# NEITHER OF THE TWO LEGS ABOVE IS WIRED INTO BRANCH PROTECTION, and neither is
+# any dispatch leg; .github/required-checks.txt states the rule that keeps it
+# that way: a name goes in that file only once a leg has reported. Adding a leg
+# here and a name there are two changes.
 #
 # ARCHITECTURE, NOT COMPILER, and this is the whole point of the arm64 legs.
 # This tree's vector tiers are x86-only: the AVX2 micro-GEMMs, the CPUID
@@ -341,6 +367,12 @@ jobs:
         run: python3 tools/check_dag.py
       - name: Check docs-gate coverage
         run: python3 tools/check_docs_gate.py
+      # The configured tier is the compiled tier, read from the compile database
+      # the configure wrote: the avx2 entries carry the full flag set on every
+      # first-party unit except the named baseline copies. Before the axis grew
+      # a dispatch mode this was a manual tool; here it is a gate.
+      - name: Check ISA flags
+        run: python3 tools/check_isa_flags.py --isa avx2 --compile-commands build/${{ matrix.preset }}/compile_commands.json
       # Every entry runs tests. Debug and Release are not the same selection,
       # and the difference is a property of the build rather than of this step:
       # the fast-mode gate is the compile definition CMakeLists defines for
@@ -359,6 +391,171 @@ jobs:
       # carry RUN_SERIAL so they never overlap anything.
       - name: Test (large excluded; Debug runs the fast subset)
         run: ctest --test-dir build/${{ matrix.preset }} -LE large -j"$(nproc)" --output-on-failure
+
+  # -------------------------------------------------------------------------
+  # THE DISPATCH AXIS, linux: one image carries the baseline and AVX2 tiers and
+  # the Boys dispatcher selects the machine's tier on its first call. Two
+  # compilers because the axis has two independent failure modes - clang's
+  # stricter intrinsics and its PCH/flag interaction - and neither arm has
+  # reported yet (see the header's evidence note).
+  #
+  # The flag checker runs here in its dispatch mode: every first-party command
+  # outside the AVX2 tier object libraries must carry no -mavx2/-mfma/-mf16c,
+  # every tier command must carry them, and every command keeps the
+  # contraction pin. It reads the object path of each compile command because
+  # the Boys vector support units are compiled once per tier from the same
+  # submodule source.
+  # -------------------------------------------------------------------------
+  linux-dispatch:
+    name: linux-${{ matrix.compiler }}-dispatch
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - compiler: gcc
+            preset: wsl-gcc-dispatch
+          - compiler: clang
+            preset: wsl-clang-dispatch
+    env:
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          submodules: true
+
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: ccache-${{ matrix.compiler }}-dispatch-${{ github.sha }}
+          restore-keys: |
+            ccache-${{ matrix.compiler }}-dispatch-
+            ccache-${{ matrix.compiler }}-
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build wget ccache libboost-dev libboost-graph-dev libhdf5-dev
+          if [ "${{ matrix.compiler }}" = "clang" ]; then
+            wget -q https://apt.llvm.org/llvm.sh
+            chmod +x llvm.sh
+            sudo ./llvm.sh 21
+            sudo apt-get install -y libomp-21-dev
+          fi
+      - name: Configure
+        run: cmake --preset ${{ matrix.preset }}
+      - name: Build
+        run: cmake --build build/${{ matrix.preset }} -j"$(nproc)"
+      - name: ccache stats
+        run: ccache -s
+      - name: Check module DAG
+        run: python3 tools/check_dag.py
+      - name: Check docs-gate coverage
+        run: python3 tools/check_docs_gate.py
+      - name: Check ISA flags (tier units carry AVX2, clients carry none)
+        run: python3 tools/check_isa_flags.py --isa dispatch --compile-commands build/${{ matrix.preset }}/compile_commands.json
+      - name: Test (routine selection, large excluded)
+        run: ctest --test-dir build/${{ matrix.preset }} -LE large -j"$(nproc)" --output-on-failure
+
+  # -------------------------------------------------------------------------
+  # THE SCALAR TWIN, in CI for the first time: the wsl-gcc-baseline preset
+  # existed but no leg configured it, so nothing proved that a baseline tree
+  # still builds and runs. It is the Debug configuration the preset names; the
+  # heavy numerical cases self-skip through the build's fast-mode gate exactly
+  # as they do on every other Debug leg.
+  # -------------------------------------------------------------------------
+  linux-baseline:
+    name: linux-baseline gcc Debug
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          submodules: true
+
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: ccache-gcc-baseline-${{ github.sha }}
+          restore-keys: |
+            ccache-gcc-baseline-
+            ccache-gcc-
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build ccache libboost-dev libboost-graph-dev libhdf5-dev
+      - name: Configure
+        run: cmake --preset wsl-gcc-baseline
+      - name: Build
+        run: cmake --build build/wsl-gcc-baseline -j"$(nproc)"
+      - name: ccache stats
+        run: ccache -s
+      - name: Check module DAG
+        run: python3 tools/check_dag.py
+      - name: Check docs-gate coverage
+        run: python3 tools/check_docs_gate.py
+      - name: Check ISA flags (no first-party unit carries the tier)
+        run: python3 tools/check_isa_flags.py --isa baseline --compile-commands build/wsl-gcc-baseline/compile_commands.json
+      - name: Test (routine selection, large excluded; Debug runs the fast subset)
+        run: ctest --test-dir build/wsl-gcc-baseline -LE large -j"$(nproc)" --output-on-failure
+
+  # -------------------------------------------------------------------------
+  # THE BASELINE-EMULATION LEG (the design's section 6.3). The portable promise
+  # is "no illegal instruction on a machine without AVX2"; the runner has AVX2,
+  # so the honest test is a CPU model without it. qemu-x86_64 -cpu Nehalem
+  # executes the dispatch image with no AVX2 in CPUID: the dispatcher selects
+  # its baseline tier, and an AVX2 instruction anywhere on that path is a hard
+  # SIGILL rather than an unobserved path. THE EMULATOR IS REQUIRED: apt
+  # installs it in the step below, and the leg fails if it is unavailable
+  # rather than silently skipping - the whole point is that the check ran.
+  #
+  # The Boys tests exercise the dispatcher's public entries directly; the H2O
+  # SCF run then takes the same image through the Fock contraction, the MD
+  # transforms and the host compute-profile probe, all of which dispatch on the
+  # same selection and whose vector bodies are linked into the image.
+  # -------------------------------------------------------------------------
+  linux-dispatch-qemu:
+    name: linux-dispatch-qemu Nehalem
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          submodules: true
+
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: ccache-gcc-dispatch-qemu-${{ github.sha }}
+          restore-keys: |
+            ccache-gcc-dispatch-
+            ccache-gcc-
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build ccache qemu-user libboost-dev libboost-graph-dev libhdf5-dev
+      - name: Configure
+        run: cmake --preset wsl-gcc-dispatch
+      - name: Build
+        run: cmake --build build/wsl-gcc-dispatch -j"$(nproc)"
+      - name: ccache stats
+        run: ccache -s
+      # A leg that cannot emulate must fail, not pass with nothing checked.
+      - name: Assert the emulator is available
+        run: command -v qemu-x86_64
+      - name: Boys dispatch under a CPU without AVX2 (SIGILL is the signal)
+        run: qemu-x86_64 -cpu Nehalem build/wsl-gcc-dispatch/integrals/qcx-integrals-tests --gtest_filter='BoysTest.*:BoysAccuracyTest.*'
+      - name: Small SCF through the same image under the same CPU
+        run: |
+          cp benchmarks/data/r19-audit/tomls/h2o_def2svp_rhf__qfmm__rep1.toml /tmp/dispatch-h2o.toml
+          qemu-x86_64 -cpu Nehalem build/wsl-gcc-dispatch/driver/qcx run /tmp/dispatch-h2o.toml
 
   # -------------------------------------------------------------------------
   # linux-mpi: the QCX_ENABLE_MPI=ON build, on the Open MPI the image ships.
@@ -563,6 +760,81 @@ jobs:
       # shell, so the step scales with whichever runner it lands on.
       - name: Test (routine selection, large excluded; Debug runs the fast subset)
         run: ctest --test-dir C:/bld/windows-msvc-ci-${{ matrix.build_type }} -LE large -j $env:NUMBER_OF_PROCESSORS --output-on-failure
+
+  # -------------------------------------------------------------------------
+  # THE DISPATCH AXIS, windows: MSVC Release, static AND shared. The two arms
+  # answer different questions. The static one checks /arch:AVX2 on the tier
+  # units and none on the clients, and the tier units' no-PCH rule; the shared
+  # one additionally exercises the generated .def, whose filter must carry the
+  # dispatcher's public entries and no @isa_ tier symbol, and the composed
+  # library's nested tier objects. WRITTEN, NOT RUN - see the header's
+  # dispatch note; the .def count delta the design could not measure is what
+  # the shared arm will report.
+  # -------------------------------------------------------------------------
+  windows-msvc-dispatch:
+    name: windows-msvc-dispatch ${{ matrix.link_mode }}
+    runs-on: windows-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - link_mode: static
+            shared: OFF
+          - link_mode: shared
+            shared: ON
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          submodules: true
+
+      # The class-matrix build writes one precompiled header per instantiation class (154 at
+      # Lmax 6), and two runs died writing them with C1085/C1088. This removes the image's
+      # unused toolchains and prints the space it returned, so the run states its own headroom.
+      - name: Free runner disk space
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $before = (Get-PSDrive $env:SystemDrive.TrimEnd(':')).Free
+          @('C:\Program Files\Android', 'C:\Program Files\dotnet',
+            'C:\Program Files\Microsoft SDKs\Azure',
+            'C:\hostedtoolcache\windows\CodeQL', 'C:\hostedtoolcache\windows\Java_*',
+            'C:\hostedtoolcache\windows\Ruby', 'C:\hostedtoolcache\windows\go',
+            'C:\hostedtoolcache\windows\node', 'C:\ProgramData\Package Cache') |
+            ForEach-Object { Get-Item $_ -ErrorAction SilentlyContinue } |
+            ForEach-Object { Remove-Item $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
+          $after = (Get-PSDrive $env:SystemDrive.TrimEnd(':')).Free
+          'Freed {0:N1} GB; {1:N1} GB free on {2}' -f (($after - $before) / 1GB), ($after / 1GB), $env:SystemDrive
+
+      - uses: ilammy/msvc-dev-cmd@v1.13.0
+      - name: Restore vcpkg tree (cache)
+        uses: actions/cache@v4
+        with:
+          path: |
+            C:\vcpkg\installed\x64-windows
+            C:\vcpkg\packages
+          key: vcpkg-classic-x64-windows-v1-${{ hashFiles('.github/workflows/ci.yml', '.github/workflows/ci-windows-release.yml') }}
+      - name: Install Boost.Graph
+        run: vcpkg install boost-graph:x64-windows
+      # The dispatch configure: the same geometry as the windows-msvc entries -
+      # Ninja, Release, I/O off, the vcpkg toolchain, the shipped integral
+      # ceiling - with QCX_ISA=dispatch and the link mode of the matrix entry.
+      # QCX_ENABLE_CUDA stays off; the configure refuses the combination.
+      - name: Configure
+        run: cmake -S . -B C:/bld/windows-msvc-dispatch-${{ matrix.link_mode }} -G Ninja -DCMAKE_BUILD_TYPE=Release -DQCX_ENABLE_IO=OFF -DQCX_ISA=dispatch -DQCX_BUILD_SHARED=${{ matrix.shared }} -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake
+      - name: Build
+        run: cmake --build C:/bld/windows-msvc-dispatch-${{ matrix.link_mode }} -j $env:NUMBER_OF_PROCESSORS
+      - name: Check module DAG
+        run: python tools/check_dag.py
+      - name: Check docs-gate coverage
+        run: python tools/check_docs_gate.py
+      # The dispatch mode of the checker, on MSVC: /arch:AVX2 on the tier
+      # units, none on the baseline clients, and the contraction pin is MSVC's
+      # default /fp:precise (a /fp:fast spelling is refused by the same check).
+      - name: Check ISA flags (tier units carry /arch:AVX2, clients none)
+        run: python tools/check_isa_flags.py --isa dispatch --compile-commands C:/bld/windows-msvc-dispatch-${{ matrix.link_mode }}/compile_commands.json
+      - name: Test (routine selection, large excluded)
+        run: ctest --test-dir C:/bld/windows-msvc-dispatch-${{ matrix.link_mode }} -LE large -j $env:NUMBER_OF_PROCESSORS --output-on-failure
 
   # -------------------------------------------------------------------------
   # THE FIVE LEGS THIS FILE GAINED (2026-09-19): the sanitizer lane, the two

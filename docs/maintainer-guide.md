@@ -14,10 +14,14 @@ Boost and HDF5 come from a vcpkg tree, which the `windows-msvc` preset points at
 Every first-party translation unit is compiled at the AVX2 + FMA tier (`/arch:AVX2`, or
 `-mavx2 -mfma -mf16c -ffp-contract=off` with GCC and Clang), stated once in the root
 `CMakeLists.txt`. `QCX_ISA=baseline` selects the x86-64 baseline instead (the `-baseline`
-presets): no tier flag anywhere in the tree, and the same contraction pin on GCC and Clang. The
-default and the shipped configuration are unchanged. Either value is one program-wide tier
-because the Boys library — whose kernel is header-defined — refuses at start-up a program whose
-translation units disagree about the tier or the fp16 seam.
+presets): no tier flag anywhere in the tree, and the same contraction pin on GCC and Clang.
+`QCX_ISA=dispatch` is the third value: one image that carries both tiers, every first-party unit
+outside `integrals/isa_avx2/` compiled at the baseline tier, and the AVX2 + FMA bodies in that
+directory. The default and the shipped configuration are unchanged. `avx2` and `baseline` are one
+program-wide tier because the Boys library — whose kernel is header-defined — refuses at start-up a
+program whose translation units disagree about the tier or the fp16 seam. `dispatch` states the
+rule per unit instead: a unit that is not one of the library's tier units must be at the baseline
+tier, and the library's dispatcher selects from the tiers the image carries on the first call.
 
 ```powershell
 git clone --recurse-submodules <repository-url>
@@ -101,8 +105,26 @@ The options that matter when configuring:
 | `QCX_REFERENCE_REGENERATION_CHECK` | `OFF` | the local-only regeneration checks |
 | `QCX_TEST_TIMEOUT_SECONDS` | `2400` | the per-test timeout |
 | `QCX_INTEGRALS_LMAX` | `6` | the instantiation ceiling for the MD 2e/3c class matrix (6 is the supported bound and what CI builds; lower values build a reduced matrix for local compile-time experiments) |
-| `QCX_ISA` | `avx2` | the instruction-set tier every first-party translation unit compiles at. `avx2` is the shipped AVX2 + FMA tier; `baseline` compiles the x86-64 baseline: no `/arch:AVX2`, no `-mavx2`/`-mfma`/`-mf16c`, GCC and Clang keep `-ffp-contract=off`, MSVC keeps its `/fp:precise` default. Configure it through the `-baseline` presets. Measured cost of the baseline on the Boys stream: 8.67 -> 13.99 ns per call, 1.61x (reference machine for the 2026-10-17 tier ruling; 2.8 % of the ERI span). One first-party unit is exempt by name: `integrals/isa_baseline/fock_contract_scalar.cpp`, the Fock contraction's fallback body, which every build compiles without the tier so a processor without AVX2 can run the code the dispatcher selects for it; `tools/check_isa_flags.py` checks the flags a configured tree emits and requires that unit to carry none of the tier while every other unit carries it |
+| `QCX_ISA` | `avx2` | the instruction-set tier option for the first-party tree. `avx2` is the shipped AVX2 + FMA tier; `baseline` compiles the x86-64 baseline: no `/arch:AVX2`, no `-mavx2`/`-mfma`/`-mf16c`, GCC and Clang keep `-ffp-contract=off`, MSVC keeps its `/fp:precise` default. Configure either through the `-baseline` presets. Measured cost of the baseline on the Boys stream: 8.67 -> 13.99 ns per call, 1.61x (reference machine for the 2026-10-17 tier ruling; 2.8 % of the ERI span). `dispatch` builds one binary that carries both tiers and selects at run time: every first-party unit outside `integrals/isa_avx2/` compiles at the baseline tier (a consumer of the dispatch build must compile its own units at the baseline tier too; in that mode the library refuses a client that does not), the AVX2 + FMA bodies — the Fock contraction, `md_bra`, the host-profile AVX2 copy and the Boys tier unit — live in `integrals/isa_avx2/`, and the Boys dispatcher fixes the selection on the first default entry from the cached CPUID answer, so a machine without AVX2 runs the baseline bodies. Configure it with `-DQCX_ISA=dispatch`; a configure that asks for it together with `QCX_ENABLE_CUDA=ON` is refused, because the CUDA host pass is one program-wide tier. One first-party unit is exempt by name: `integrals/isa_baseline/fock_contract_scalar.cpp`, the Fock contraction's fallback body, which every build compiles without the tier so a processor without AVX2 can run the code the dispatcher selects for it; `tools/check_isa_flags.py` checks the flags a configured tree emits and requires that unit to carry none of the tier while every other unit carries it under `avx2`, and under `dispatch` only the units in `integrals/isa_avx2/` carry it |
 | `QCX_BUILD_SHARED` | `OFF` | composes one `qcx` shared library from the static first-party modules, so the process-wide state lives in one library image and consumers reach it through exported entries; every vendored tree stays static. Configure it through a `-shared` preset, which also sets PIC, ELF default visibility and the common `bin` output directory. The CUDA lane libraries stay static |
+
+**What the tiers promise, and what is measured.** The tiers are numerically exchangeable
+within the stated bounds, not merely alternative builds. At a fixed multiply-add route the Boys
+evaluation returns identical bits on every tier: both tiers implement the fused route as one
+correctly rounded step and the separate route as two roundings, and the contraction pin
+(`-ffp-contract=off`, MSVC's `/fp:precise` default) is program-wide in every tier — a dispatch
+build's tier units restate it rather than inherit it. Where a reduction's order genuinely
+changes between tiers — the BLAS-backed contractions, and the Fock AVX2 copy whose FMA route
+differs from the scalar copy — the promise is the bound the path's test carries, not bit
+identity. `BoysBuildRecord` prints the build shape, the carried tiers, the selected tier and the
+processor's answer, so a binary's own combination is read rather than inferred. The dispatch
+overhead is not measured yet: it is one cached load-and-compare branch at the default entry plus
+one non-inlined call into the tier body, and `avx2` remains the default and the shipped
+configuration until a link-mode comparison in both link modes clears its pre-registered band.
+The 1.61x figure in the `QCX_ISA` row is the 2026-10-17 ruling's reading on its reference
+machine at that revision and is quoted as prior art; the dispatch build's own reading against
+the `avx2` build, at the revision that ships it and with its session canary beside it, is still
+owed.
 
 The link-mode comparison is `tools/bench/link_mode_comparison.py`: one hot call in a
 base revision and a head revision, reported as a ratio with the session canary and a

@@ -1,15 +1,16 @@
 // The Boys kernel's build record (qcx/integrals/boys.hpp BoysBuildRecord).
 //
 // Every fact it prints is read from the library's own accessors at the moment
-// of the call: the version, the multiply-add route the values were computed at,
-// the arithmetic backends, the defaults the default entries instantiate, and
-// the fit routes this build carries. Nothing here restates a table, so a
-// library revision that moves a default moves this text, which is what makes an
-// inherited default visible rather than silent.
+// of the call: the version, the instruction-set tier report, the multiply-add
+// route the values were computed at, the arithmetic backends, the defaults the
+// default entries instantiate, and the fit routes this build carries. Nothing
+// here restates a table, so a library revision that moves a default moves this
+// text, which is what makes an inherited default visible rather than silent.
 //
-// The three facts that are this tree's and not the library's - the submodule
-// revision, the route this build asked for, and the labels the library gives no
-// name accessor for - are marked as such where they are printed.
+// The facts that are the build's own statements rather than a library accessor -
+// the submodule revision, the route this build asked for, the build shape and
+// this translation unit's tier flags, and the labels the library gives no name
+// accessor for - are marked as such where they are printed.
 
 #include "boys/boys_device_tables.hpp"
 #include "qcx/integrals/boys.hpp"
@@ -56,6 +57,48 @@ std::string_view BudgetLabel(boys::BoysBudget budget) {
 
 std::string_view RowBasisLabel(boys::RowBasis basis) {
     return basis == boys::RowBasis::kMeasured ? "measured" : "chosen";
+}
+
+// The tier label. boys reports the enum and publishes no name accessor for it,
+// so the spelling is written here, as the engine-budget and row-basis labels
+// are, and the note the record closes with says so.
+std::string_view TierLabel(bool avx2) {
+    return avx2 ? "AVX2 + FMA" : "baseline";
+}
+
+std::string_view TierLabel(boys::BoysIsaTier tier) {
+    return TierLabel(tier == boys::BoysIsaTier::kAvx2);
+}
+
+// The carried set as the report keeps it - two answers, beside the selected
+// tier, because an image can carry a tier it is not running.
+std::string CarriedTierLabels(const boys::BoysTierReport& report) {
+    std::string carried;
+
+    if (report.carriesBaseline)
+    {
+        carried = "baseline";
+    }
+
+    if (report.carriesAvx2)
+    {
+        if (!carried.empty())
+        {
+            carried += " and ";
+        }
+
+        carried += "AVX2 + FMA";
+    }
+
+    return carried.empty() ? "none" : carried;
+}
+
+// The build's shape. There is no accessor for the mode - it is a compile
+// definition every unit of the build reads - so it is stated here as this
+// build's fact, beside the library's carried-set answer.
+std::string_view BuildShapeLabel() {
+    return BOYS_ISA_DISPATCH != 0 ? "dispatcher: every carried tier in one image"
+                                  : "one compiled tier for the whole program";
 }
 
 // The seven axes one class's unnamed call compiles, read from the library's own
@@ -135,6 +178,38 @@ std::string BoysBuildRecord() {
            "  licence rather than an instruction - and the table below is the library's own\n"
            "  answer, measured where the kernels are. boys_build_record_test fails when the two\n"
            "  disagree.\n\n";
+
+    // The tier: this build's shape and this unit's flags are the build's own
+    // statements, printed apart from the library's report for the reason the
+    // route is - a flag is a licence, and the report is what the entries run.
+    // In a dispatch build every client unit compiles at the baseline tier, so
+    // "this unit's flags" and "selected tier" genuinely differ; that is the
+    // distinction this section exists to show.
+    record << "the instruction-set tiers (boys/isa_tiers.hpp)\n";
+    record << "  This build's shape and this unit's flags are what the build states; the\n"
+              "  carried set, the selected tier and the processor's answer are the library's,\n"
+              "  read from boys::BoysActiveTier at the moment of the call.\n\n";
+
+    const boys::BoysTierReport tiers = boys::BoysActiveTier();
+
+    record << Fact("build shape", BuildShapeLabel(), "BOYS_ISA_DISPATCH (this build)") << "\n";
+    record << Fact("this unit's flags", TierLabel(BOYS_ISA_AVX2_FMA != 0), "BOYS_ISA_AVX2_FMA")
+           << "\n";
+    record << Fact("carried tiers",
+                   CarriedTierLabels(tiers),
+                   "boys::BoysActiveTier().carriesBaseline/.carriesAvx2")
+           << "\n";
+    record << Fact("selected tier", TierLabel(tiers.selected), "boys::BoysActiveTier().selected")
+           << "\n";
+    record << Fact("processor",
+                   tiers.machineAvx2 ? "exposes AVX2 + FMA" : "does not expose AVX2 + FMA",
+                   "boys::BoysActiveTier().machineAvx2")
+           << "\n";
+    record << "  A compile-time build carries and runs the one tier its flags compile. A dispatch\n"
+              "  build carries every tier in the one image and fixes the selection on the first\n"
+              "  call; a tier unit missing from that image is refused at this call rather than\n"
+              "  reported as a shorter carried set. The processor's answer may disagree with\n"
+              "  either, which is why it is printed beside them.\n\n";
 
     record
         << "arithmetic backends (boys::backend::BoysBackends)\n"
@@ -241,9 +316,9 @@ std::string BoysBuildRecord() {
            "value for it on either surface, and a revision that moves either name moves what\n"
            "the row or the block prints.\n\n";
 
-    record << "Two labels above are spelled by this file rather than read, because the library\n"
-              "publishes no name accessor for them: the engine budget and the row basis. Every\n"
-              "value beside them is the library's.\n";
+    record << "Three labels above are spelled by this file rather than read, because the library\n"
+              "publishes no name accessor for them: the engine budget, the row basis and the\n"
+              "instruction-set tier. Every value beside them is the library's.\n";
 
     return record.str();
 }

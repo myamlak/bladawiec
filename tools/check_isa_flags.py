@@ -13,11 +13,23 @@ promises are the flags the compiler was handed.
       /arch:AVX2 on MSVC, -mavx2 -mfma -mf16c -ffp-contract=off on GCC/Clang,
       except the named baseline units (BASELINE_UNITS), which must carry
       none of the tier and must keep the contraction pin.
+  --isa dispatch: the same requirement split by unit. The tier object
+      libraries (TIER_OBJECT_TARGETS, and every source under a
+      TIER_DIRECTORIES directory) must carry the full tier and the
+      contraction pin; every other first-party command is a baseline client
+      of the dispatch image and must carry neither the tier nor /fp:fast, and
+      must keep the pin on GCC/Clang. A dispatch database with no tier unit in
+      it is refused as the wrong build.
 
 First-party means the module directories in tools/check_dag.py's ORDER, plus
 tests/, benchmarks/ and external/boys/ (the Boys sources compiled into
 qcx-integrals). third_party/ and external/excgrid/ are vendored and are added
-before the tier is stated, so they are out of scope.
+before the tier is stated, so they are out of scope. The tier units are
+identified by the target that compiles them (the object path in the compile
+command) as well as by their source directory, because a dispatch build
+compiles the Boys vector support units once per tier: the same source path
+appears in the database at both tiers, and only the target says which is
+which.
 
 Usage:
   python tools/check_isa_flags.py --isa baseline \
@@ -49,6 +61,20 @@ FIRST_PARTY_PREFIXES = tuple(ORDER) + ("tests", "benchmarks", "external/boys")
 # baseline unit - no tier flag, and the contraction pin - rather than as a
 # member of the tier; every other first-party command must carry the tier.
 BASELINE_UNITS = ("integrals/isa_baseline/fock_contract_scalar.cpp",)
+
+# The AVX2 tier's home. In a dispatch build every image-carried vector body
+# lives under these directories, compiled at the full tier; every other
+# first-party command is a baseline client. A source here is a tier unit
+# whatever target compiles it, which is the rule that catches a vector body
+# left in the wrong directory.
+TIER_DIRECTORIES = ("integrals/isa_avx2",)
+
+# The object libraries that ARE the tier in a dispatch build. The Boys vector
+# support units (boys_simd.cpp, boys_orders_simd.cpp, ...) live in the
+# submodule and are compiled once per tier, so their source path cannot say
+# which tier a command belongs to; the target that compiles it can, and CMake
+# writes the target into the object path of every compile command.
+TIER_OBJECT_TARGETS = ("qcx-isa-avx2", "qcx-isa-avx2-backend", "qcx-boys-tier-avx2")
 
 
 def compiler_of(command: str) -> str:
@@ -109,9 +135,36 @@ def check_avx2(path: str, command: str, compiler: str) -> list[str]:
     return findings
 
 
+def tier_target_of(entry: dict) -> str | None:
+    """Return the tier object library that compiles the entry, if any.
+
+    CMake writes the target into the object path of every compile command
+    (../CMakeFiles/<target>.dir/<source>.o), so the target identifies the
+    tier of a command whose source path cannot (the Boys support units are
+    compiled once per tier from the same submodule file). Both the `output`
+    field and the command line are searched: the first is what CMake writes,
+    the second is the same text and covers a generator that drops `output`.
+    """
+    haystack = " ".join(
+        part for part in (entry.get("output"), entry.get("command")) if part
+    ).replace("\\", "/")
+    for target in TIER_OBJECT_TARGETS:
+        if f"CMakeFiles/{target}.dir/" in haystack:
+            return target
+    return None
+
+
+def is_tier_unit(entry: dict, path: str) -> bool:
+    """Whether a first-party command is one of the dispatch build's tier units."""
+    if any(path == directory or path.startswith(directory + "/")
+           for directory in TIER_DIRECTORIES):
+        return True
+    return tier_target_of(entry) is not None
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--isa", required=True, choices=("avx2", "baseline"))
+    parser.add_argument("--isa", required=True, choices=("avx2", "baseline", "dispatch"))
     parser.add_argument("--compile-commands", required=True, type=Path)
     parser.add_argument("--source-dir", type=Path,
                         default=Path(__file__).resolve().parent.parent)
@@ -123,23 +176,38 @@ def main() -> int:
 
     entries = json.loads(arguments.compile_commands.read_text(encoding="utf-8"))
     source_root = arguments.source_dir.resolve()
-    check = check_baseline if arguments.isa == "baseline" else check_avx2
 
     findings: list[str] = []
     checked = 0
+    tier_checked = 0
     for entry in entries:
         path = first_party_source(entry, source_root)
         if path is None:
             continue
         command = entry.get("command") or " ".join(entry.get("arguments", []))
-        if arguments.isa == "avx2" and path in BASELINE_UNITS:
-            findings.extend(check_baseline(path, command, compiler_of(command)))
+        compiler = compiler_of(command)
+        if arguments.isa == "dispatch":
+            # The tier units carry the full tier; every other first-party
+            # command is a baseline client of the same image.
+            if is_tier_unit(entry, path):
+                findings.extend(check_avx2(path, command, compiler))
+                tier_checked += 1
+            else:
+                findings.extend(check_baseline(path, command, compiler))
+        elif arguments.isa == "avx2" and path in BASELINE_UNITS:
+            findings.extend(check_baseline(path, command, compiler))
         else:
-            findings.extend(check(path, command, compiler_of(command)))
+            check = check_baseline if arguments.isa == "baseline" else check_avx2
+            findings.extend(check(path, command, compiler))
         checked += 1
 
     if checked == 0:
         print(f"no first-party C++ commands in {arguments.compile_commands} - wrong database?")
+        return 2
+
+    if arguments.isa == "dispatch" and tier_checked == 0:
+        print(f"QCX_ISA=dispatch: no AVX2 tier command in {arguments.compile_commands} - "
+              "a dispatch database carries at least one tier unit")
         return 2
 
     if findings:
@@ -148,7 +216,11 @@ def main() -> int:
             print(f"  {finding}")
         return 1
 
-    print(f"QCX_ISA={arguments.isa}: {checked} first-party C++ commands carry the expected flags")
+    if arguments.isa == "dispatch":
+        print(f"QCX_ISA=dispatch: {checked} first-party C++ commands carry the expected flags "
+              f"({tier_checked} in the AVX2 tier units)")
+    else:
+        print(f"QCX_ISA={arguments.isa}: {checked} first-party C++ commands carry the expected flags")
     return 0
 
 
