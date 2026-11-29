@@ -313,7 +313,7 @@ same as no block: no correction is evaluated and the result carries no `dispersi
 
 | Key | Type | Meaning |
 |---|---|---|
-| `form` | string | `"d3"` (zero damping) or `"d4"` (the two-body Becke-Johnson energy); required when the block is written |
+| `form` | string | `"d3"` (zero damping) or `"d4"` (the default Becke-Johnson model: the two-body term plus the Axilrod-Teller-Muto three-body term); required when the block is written |
 | `preset` | string | a published parameter set of the selected form |
 | `s6`, `s8` | float | scale factors, shared by both forms |
 | `rs6`, `alpha6`, `rs8`, `alpha8` | float | D3 damping parameters |
@@ -333,8 +333,9 @@ The parameter source is exactly one of three:
 
 Refused rather than silently reinterpreted: a `preset` and numeric keys together (two parameter
 sources for one form); a key of the other form (`a1`/`a2` with `form = "d3"`, or `rs6`/`alpha6`/
-`rs8`/`alpha8` with `form = "d4"`); `s9` and `alp`, which are not parameters of the shipped D4
-energy; and a non-finite parameter.
+`rs8`/`alpha8` with `form = "d4"`); `s9` and `alp`, which are the preset-carried three-body
+settings rather than input keys (an explicit numeric `d4` set uses the default model's 1.0/16.0,
+and the record states them); and a non-finite parameter.
 
 The dispersion energy is a property of the geometry, not of the SCF. The run evaluates it once and
 adds it to `total_energy_hartree`; the electronic energy, the convergence criteria and the
@@ -342,10 +343,9 @@ residuals are untouched. The result records the resolved set that was used — s
 `dispersion` block in `docs/qcx-run-schema.md` §3.4.
 
 Two limits belong to the tables, not to the interface. Both forms cover elements up to radon
-(Z = 86; a higher element is refused by name), and D4 is refused on a **charged** molecule: the
-shipped two-body energy evaluates its electronegativity-equilibration charges at total charge 0,
-so a charged run would be given a number computed at the wrong charge. `form = "d3"` is
-charge-independent and remains available on those runs.
+(Z = 86; a higher element is refused by name). D4 evaluates its electronegativity-equilibration
+charges at the molecule's own total charge, so a charged molecule is evaluated at that charge
+rather than refused; `form = "d3"` is charge-independent.
 
 ```toml
 [dispersion]

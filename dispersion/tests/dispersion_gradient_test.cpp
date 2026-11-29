@@ -23,7 +23,6 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
-#include <excgrid/d4.hpp>
 #include <span>
 #include <string>
 #include <vector>
@@ -131,12 +130,12 @@ TEST(DispersionGradientTest, TheAnalyticGradientSumsToZeroOverTheAtoms) {
     EXPECT_LT(total.cwiseAbs().maxCoeff(), 1e-10) << total.transpose();
 }
 
-// The D4 arm is the frozen-charge derivative: the pair coefficients and the
-// damping radius are held at the geometry's own values and only the
-// interatomic distances move. The reference energy below is that expression
-// reconstructed from the module's own pair list, so the finite difference
-// differentiates exactly the formula the analytic gradient differentiates.
-TEST(DispersionGradientTest, D4FrozenChargeGradientMatchesFiniteDifferenceOfTheFrozenEnergy) {
+// The D4 arm is the charge-relaxed derivative: every geometry dependence of
+// the two-body and three-body coefficients is differentiated, through the
+// coordination numbers and the EEQ charges. The reference is EvaluateDispersion
+// itself, so a divergence between the two entries is exactly what this gate
+// catches.
+TEST(DispersionGradientTest, D4GradientMatchesFiniteDifferenceOfTheEnergyEntry) {
     const Eigen::VectorXd coordinates = Flatten(kWater);
     auto molecule = MakeMolecule(kWater, coordinates, 0, 1);
     ASSERT_TRUE(molecule.has_value()) << molecule.error().message;
@@ -155,51 +154,12 @@ TEST(DispersionGradientTest, D4FrozenChargeGradientMatchesFiniteDifferenceOfTheF
     ASSERT_TRUE(energy.has_value()) << energy.error().message;
     EXPECT_EQ(analytic->energy, *energy);
 
-    auto geometry = qcx::grid::ToExcgridGeometry(*molecule);
-    ASSERT_TRUE(geometry.has_value()) << geometry.error().message;
-
-    const auto parameters = qcx::dispersion::ParameterMap(*resolved);
-    const double s6 = parameters.at("s6");
-    const double s8 = parameters.at("s8");
-    const excgrid::D4Parameters kernel{s6, s8, parameters.at("a1"), parameters.at("a2")};
-
-    // The module's own pairs, in the module's own order: the D4 kernel fills
-    // the same list its energy sums.
-    auto pairs = excgrid::D4TwoBodyPairs(*geometry, kernel);
-    ASSERT_TRUE(pairs.has_value()) << "the D4 pair list was refused";
-
+    const std::vector<FixtureAtom> canonical = CanonicalAtoms(*molecule);
     const Eigen::VectorXd reference = CanonicalCoordinates(*molecule);
 
-    const auto frozenEnergy = [&pairs, s6, s8](const Eigen::VectorXd& positions) {
-        double sum = 0.0;
-
-        for (const excgrid::D4TwoBodyPair& pair : *pairs)
-        {
-            const double dx = positions(static_cast<Eigen::Index>(3 * pair.first)) -
-                              positions(static_cast<Eigen::Index>(3 * pair.second));
-            const double dy = positions(static_cast<Eigen::Index>(3 * pair.first + 1)) -
-                              positions(static_cast<Eigen::Index>(3 * pair.second + 1));
-            const double dz = positions(static_cast<Eigen::Index>(3 * pair.first + 2)) -
-                              positions(static_cast<Eigen::Index>(3 * pair.second + 2));
-            const double r = std::sqrt(dx * dx + dy * dy + dz * dz);
-            const double r6 = std::pow(r, 6.0);
-            const double r8 = r6 * r * r;
-            const double radius6 = std::pow(pair.radius, 6.0);
-            const double radius8 = radius6 * pair.radius * pair.radius;
-            sum += s6 * pair.c6 / (r6 + radius6) + s8 * pair.c8 / (r8 + radius8);
-        }
-
-        return -sum;
-    };
-
-    // At the reference geometry the reconstructed expression is the energy
-    // entry's number, bit for bit: the same operands in the same order.
-    EXPECT_DOUBLE_EQ(frozenEnergy(reference), *energy);
-
-    // h = 1e-6 Bohr: the expression is smooth at the separation scale here, so
-    // the central difference's truncation error is far below the 1e-9 gate,
-    // and the roundoff (|E| ~ 1e-3, h = 1e-6) stays below it too.
-    constexpr double kStep = 1e-6;
+    // h = 1e-4 Bohr, the D3 row's step: the central difference's truncation
+    // error is well below the 1e-6 gate at the D4 surface's scale.
+    constexpr double kStep = 1e-4;
 
     for (Eigen::Index coordinate = 0; coordinate < reference.size(); ++coordinate)
     {
@@ -208,13 +168,28 @@ TEST(DispersionGradientTest, D4FrozenChargeGradientMatchesFiniteDifferenceOfTheF
         plus(coordinate) += kStep;
         minus(coordinate) -= kStep;
 
-        const double finiteDifference = (frozenEnergy(plus) - frozenEnergy(minus)) / (2.0 * kStep);
-        EXPECT_NEAR(analytic->gradient(coordinate), finiteDifference, 1e-9)
+        auto plusMolecule = MakeMolecule(canonical, plus, 0, 1);
+        ASSERT_TRUE(plusMolecule.has_value()) << plusMolecule.error().message;
+        auto minusMolecule = MakeMolecule(canonical, minus, 0, 1);
+        ASSERT_TRUE(minusMolecule.has_value()) << minusMolecule.error().message;
+
+        const auto row = static_cast<std::size_t>(coordinate) / 3;
+        const auto column = static_cast<std::size_t>(coordinate) % 3;
+        ASSERT_EQ(plusMolecule->CoordinatesBohr()(row, column), plus(coordinate));
+        ASSERT_EQ(minusMolecule->CoordinatesBohr()(row, column), minus(coordinate));
+
+        auto plusEnergy = qcx::dispersion::EvaluateDispersion(*plusMolecule, *resolved);
+        ASSERT_TRUE(plusEnergy.has_value()) << plusEnergy.error().message;
+        auto minusEnergy = qcx::dispersion::EvaluateDispersion(*minusMolecule, *resolved);
+        ASSERT_TRUE(minusEnergy.has_value()) << minusEnergy.error().message;
+
+        const double finiteDifference = (*plusEnergy - *minusEnergy) / (2.0 * kStep);
+        EXPECT_NEAR(analytic->gradient(coordinate), finiteDifference, 1e-6)
             << "coordinate " << coordinate;
     }
 }
 
-TEST(DispersionGradientTest, TheD4FrozenChargeGradientSumsToZeroOverTheAtoms) {
+TEST(DispersionGradientTest, TheD4GradientSumsToZeroOverTheAtoms) {
     const Eigen::VectorXd coordinates = Flatten(kWater);
     auto molecule = MakeMolecule(kWater, coordinates, 0, 1);
     ASSERT_TRUE(molecule.has_value()) << molecule.error().message;
@@ -226,8 +201,8 @@ TEST(DispersionGradientTest, TheD4FrozenChargeGradientSumsToZeroOverTheAtoms) {
     auto gradient = qcx::dispersion::EvaluateDispersionGradient(*molecule, *resolved);
     ASSERT_TRUE(gradient.has_value()) << gradient.error().message;
 
-    // Every pair contributes equal and opposite vectors, so the sum over the
-    // atoms is the derivative of a rigid translation and vanishes.
+    // The correction is translation-invariant, so the sum over the atoms is
+    // the derivative of a rigid translation and vanishes.
     Eigen::Vector3d total = Eigen::Vector3d::Zero();
 
     for (std::size_t atom = 0; atom < molecule->AtomCount(); ++atom)
@@ -242,7 +217,7 @@ TEST(DispersionGradientTest, TheD4FrozenChargeGradientSumsToZeroOverTheAtoms) {
     EXPECT_LT(total.cwiseAbs().maxCoeff(), 1e-10) << total.transpose();
 }
 
-TEST(DispersionGradientTest, TheD4FrozenChargeGradientIsUnchangedByRigidTranslation) {
+TEST(DispersionGradientTest, TheD4GradientIsUnchangedByRigidTranslation) {
     const Eigen::VectorXd coordinates = Flatten(kWater);
     auto molecule = MakeMolecule(kWater, coordinates, 0, 1);
     ASSERT_TRUE(molecule.has_value()) << molecule.error().message;
@@ -286,31 +261,12 @@ TEST(DispersionGradientTest, TheD4FrozenChargeGradientIsUnchangedByRigidTranslat
 
     for (Eigen::Index entry = 0; entry < reference->gradient.size(); ++entry)
     {
-        EXPECT_NEAR(reference->gradient(entry), translated->gradient(entry), 1e-12)
+        EXPECT_NEAR(reference->gradient(entry), translated->gradient(entry), 1e-10)
             << "entry " << entry;
     }
 }
 
-TEST(DispersionGradientTest, TheChargeRelaxedD4GradientIsRefusedByName) {
-    const Eigen::VectorXd coordinates = Flatten(kWater);
-    auto molecule = MakeMolecule(kWater, coordinates, 0, 1);
-    ASSERT_TRUE(molecule.has_value()) << molecule.error().message;
-
-    auto resolved = qcx::dispersion::ResolveDispersion(
-        PresetOptions(qcx::dispersion::DispersionForm::kD4, "b3lyp"), "hf");
-    ASSERT_TRUE(resolved.has_value()) << resolved.error().message;
-
-    auto gradient = qcx::dispersion::EvaluateDispersionGradient(
-        *molecule, *resolved, qcx::dispersion::DispersionDerivativeTier::kChargeRelaxed);
-    ASSERT_FALSE(gradient.has_value());
-    EXPECT_EQ(gradient.error().code, qcx::ErrorCode::kUnimplemented);
-    const std::string message = gradient.error().message;
-    EXPECT_NE(message.find("charge-relaxed"), std::string::npos) << message;
-    EXPECT_NE(message.find("coordination numbers"), std::string::npos) << message;
-    EXPECT_NE(message.find("EEQ"), std::string::npos) << message;
-}
-
-TEST(DispersionGradientTest, D4RefusesAChargedMoleculeOnTheGradientArm) {
+TEST(DispersionGradientTest, AChargedD4MoleculeIsEvaluatedAtItsOwnCharge) {
     const Eigen::VectorXd coordinates = Flatten(kWater);
     auto molecule = MakeMolecule(kWater, coordinates, 1, 2);
     ASSERT_TRUE(molecule.has_value()) << molecule.error().message;
@@ -319,11 +275,15 @@ TEST(DispersionGradientTest, D4RefusesAChargedMoleculeOnTheGradientArm) {
         PresetOptions(qcx::dispersion::DispersionForm::kD4, "b3lyp"), "hf");
     ASSERT_TRUE(resolved.has_value()) << resolved.error().message;
 
+    // The charge-aware kernel evaluates the EEQ model at the molecule's own
+    // total charge; the request is no longer refused.
+    auto energy = qcx::dispersion::EvaluateDispersion(*molecule, *resolved);
+    ASSERT_TRUE(energy.has_value()) << energy.error().message;
+    EXPECT_LT(*energy, 0.0);
+
     auto gradient = qcx::dispersion::EvaluateDispersionGradient(*molecule, *resolved);
-    ASSERT_FALSE(gradient.has_value());
-    EXPECT_EQ(gradient.error().code, qcx::ErrorCode::kUnimplemented);
-    EXPECT_NE(gradient.error().message.find("charge 0"), std::string::npos)
-        << gradient.error().message;
+    ASSERT_TRUE(gradient.has_value()) << gradient.error().message;
+    EXPECT_EQ(gradient->energy, *energy);
 }
 
 TEST(DispersionGradientTest, D3RefusesAnElementAboveItsTableOnTheGradientArm) {

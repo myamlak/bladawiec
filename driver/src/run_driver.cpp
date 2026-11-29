@@ -7040,10 +7040,9 @@ qcx::Result<std::optional<qcx::io::RunTotalGradient>> BuildTotalGradientBlock(
     // The dispersion correction the run requested, resolved by the energy
     // path's own seam. An absent block adds no term and leaves the
     // dispersion term empty - never a zero-filled vector. A D4 request takes
-    // the module's frozen-charge gradient tier; a refusal from that entry
-    // (a charge-relaxed tier the module does not implement, a charged
-    // molecule, an uncovered element) is propagated by name, so a D4 run may
-    // still request the energy alone, as schema 41 allows.
+    // the module's charge-relaxed analytic gradient; a refusal from that entry
+    // (an uncovered element, a kernel-level refusal) is propagated by name, so
+    // a D4 run may still request the energy alone, as schema 41 allows.
     if (input.dispersion.has_value())
     {
         auto resolved = qcx::dispersion::ResolveDispersion(
@@ -7095,12 +7094,12 @@ qcx::Result<std::optional<qcx::io::RunTotalGradient>> BuildTotalGradientBlock(
         block.energies.dispersion = total->energies.dispersion;
 
         // The tier the properties entry took: a `d4` correction's C6 and C8
-        // are held at the energy's geometry's values (the module's only
-        // implemented tier), and the record names it. `d3` has one
+        // are differentiated through the coordination numbers and the EEQ
+        // charges, and the record names that analytic tier. `d3` has one
         // zero-damping derivative and names no tier.
         if (input.dispersion->form == qcx::dispersion::DispersionForm::kD4)
         {
-            block.dispersionTier = "frozen_charge";
+            block.dispersionTier = "charge_relaxed";
         }
     }
 

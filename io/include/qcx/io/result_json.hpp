@@ -2291,7 +2291,15 @@ struct RunResult {
     /// and a consumer must notice it because it is the record's own statement
     /// of which instruction-set lane produced the numbers - the check the
     /// cross-tier claim rests on (Q-593 §4.1, the E1 definition of done).
-    static constexpr int kSchemaVersion = 52;
+    ///
+    /// Schema 53 moves the dispersion tier to its analytic reading: the
+    /// `total_gradient.dispersion_tier` value is `"charge_relaxed"` (a `d4`
+    /// correction's C6/C8 are differentiated through the coordination numbers
+    /// and the EEQ charges), and a `d4` `dispersion.parameters` map gains `s9`
+    /// and `alp`, the Axilrod-Teller-Muto settings the evaluation sums. The
+    /// vocabulary and the key set move together, so a consumer reading the
+    /// tier must notice.
+    static constexpr int kSchemaVersion = 53;
 
     bool converged = false; ///< True when a convergence criterion fired.
     int iterations = 0; ///< Iterations spent; the budget when not converged.

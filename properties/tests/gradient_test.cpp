@@ -1139,11 +1139,11 @@ TEST(TotalGradientTest, TheD3DispersionTermIsAddedAndAgreesWithFiniteDifferences
     }
 }
 
-// The D4 arm's frozen-charge gradient is assembled into the total: the term is
-// the module's own vector, the energy is the module's own number, and the
-// term sums to zero over the atoms because every pair contributes equal and
-// opposite vectors.
-TEST(TotalGradientTest, TheD4FrozenChargeGradientIsAssembled) {
+// The D4 arm's charge-relaxed gradient is assembled into the total: the term
+// is the module's own vector, the energy is the module's own number, and the
+// term sums to zero over the atoms because the correction is
+// translation-invariant.
+TEST(TotalGradientTest, TheD4GradientIsAssembled) {
     const auto basis = MakeH2oSto3gBasis();
     ASSERT_TRUE(basis.has_value()) << basis.error().message;
     const auto molecule = MakeMolecule(Geometry{});

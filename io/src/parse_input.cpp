@@ -2312,17 +2312,17 @@ qcx::Result<RunInput> ParseRunInput(std::string_view tomlText) {
         {
             return std::unexpected(
                 Err(qcx::ErrorCode::kInvalidArgument,
-                    "dispersion.s9 is not taken: the shipped D4 energy is the "
-                    "Becke-Johnson two-body term (s6, s8, a1, a2); remove the key, a "
-                    "three-body term is not implemented"));
+                    "dispersion.s9 is not taken: it is the Axilrod-Teller-Muto scale the preset "
+                    "carries (the default model's 1.0), not an input key; remove the key, or "
+                    "write the complete numeric s6/s8/a1/a2 set for the default model"));
         }
 
         if (dispersion["alp"].node() != nullptr)
         {
             return std::unexpected(Err(qcx::ErrorCode::kInvalidArgument,
-                                       "dispersion.alp is not taken: the shipped D4 energy is the "
-                                       "Becke-Johnson two-body term (s6, s8, a1, a2), which has no "
-                                       "element-dependent exponent; remove the key"));
+                                       "dispersion.alp is not taken: it is the three-body "
+                                       "zero-damping exponent the preset carries (16.0), not an "
+                                       "input key; remove the key"));
         }
 
         qcx::dispersion::DispersionOptions options;
