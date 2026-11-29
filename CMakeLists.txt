@@ -198,9 +198,29 @@ endif()
 
 # The program's instruction-set tier and its contraction pin are stated
 # together, once, at the first-party boundary near the end of this file - see
-# "THE PROGRAM'S INSTRUCTION-SET TIER". They cannot sit here: everything
-# between this point and that block is a vendored tree, which must not inherit
-# either.
+# "THE PROGRAM'S INSTRUCTION-SET TIER". The tier flag set itself must not
+# reach the vendored tree between this point and that block.
+#
+# The TIER ITSELF is declared here, and the portable modes state the plain
+# x86-64 baseline here, because one fact must beat the vendored boundary: a
+# compiler configured for an x86-64-v3 default (Ubuntu 26.04's amd64v3 GCC
+# 15.2 on the CI runners) predefines __AVX2__ and emits AVX2 code with no
+# flags at all, and a dispatch or baseline image must run on a host without
+# AVX2 (the qemu Nehalem leg). Vendored targets are added before the tier
+# block, so a statement made there cannot reach them; made here it does, and
+# it never forces the AVX2 tier on anything - the avx2 mode takes its flags
+# at the later block, first-party units only, as before. integrals/isa_baseline
+# states the same fact for the one unit that resets its directory options.
+set(QCX_ISA "avx2" CACHE STRING
+    "Instruction-set tier of every first-party translation unit: avx2 (the shipped AVX2 + FMA build), baseline (the x86-64 baseline), or dispatch (both tiers in one image, selected at run time)")
+set_property(CACHE QCX_ISA PROPERTY STRINGS avx2 baseline dispatch)
+if (NOT QCX_ISA MATCHES "^(avx2|baseline|dispatch)$")
+    message(FATAL_ERROR "QCX_ISA must be 'avx2', 'baseline' or 'dispatch', got '${QCX_ISA}'")
+endif()
+
+if (QCX_ARCH_X86_64 AND NOT MSVC AND NOT QCX_ISA STREQUAL "avx2")
+    add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-march=x86-64> $<$<COMPILE_LANGUAGE:CXX>:-mtune=generic>)
+endif()
 
 # MSVC's ASan runtime is a DLL that must sit next to test executables when
 # running outside a Developer prompt (plain ctest). Applies only when ASan
@@ -773,13 +793,8 @@ endif()
 # The CUDA host pass needs the same tier: nvcc hands -Xcompiler flags to the
 # host compiler, and a CUDA unit left at the scalar tier is the same mixed
 # program the tier guard refuses. A dispatch build refuses CUDA below, rather
-# than carry a device lane at a tier of its own.
-set(QCX_ISA "avx2" CACHE STRING
-    "Instruction-set tier of every first-party translation unit: avx2 (the shipped AVX2 + FMA build), baseline (the x86-64 baseline), or dispatch (both tiers in one image, selected at run time)")
-set_property(CACHE QCX_ISA PROPERTY STRINGS avx2 baseline dispatch)
-if (NOT QCX_ISA MATCHES "^(avx2|baseline|dispatch)$")
-    message(FATAL_ERROR "QCX_ISA must be 'avx2', 'baseline' or 'dispatch', got '${QCX_ISA}'")
-endif()
+# than carry a device lane at a tier of its own. (QCX_ISA itself is declared
+# near the top, before the vendored tree, for the reason stated there.)
 
 # The dispatch axis is the host's, not the device's: the CUDA lane is compiled
 # by nvcc, which does not take the host's flag set, so in a dispatch image it
@@ -823,18 +838,10 @@ elseif (QCX_ARCH_X86_64)
     # tier flags at all. GCC and Clang still need the contraction pin, because
     # the source arithmetic is the two-rounding one at either tier; MSVC's
     # /fp:precise default already gives it, and nothing is added. nvcc's host
-    # pass gets the same pin.
-    #
-    # The baseline target is STATED, not left to the compiler's default: a
-    # compiler built for an x86-64-v3 baseline predefines __AVX2__/__FMA__ and
-    # emits AVX2 code with no -mavx2 at all, which would silently leave both
-    # the portable tier and the Boys tier namespace (measured on the CI
-    # runner's GCC 15, 2026-11-29). -march=x86-64 is the plain baseline and is
-    # not a tier-implying spelling; the AVX2 tier units restate their own flag
-    # set in their directories, so this never reaches them.
+    # pass gets the same pin and the stated baseline target (the C++ side of
+    # both is stated near the top, before the vendored tree, with the reason).
     if (NOT MSVC)
         add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-ffp-contract=off>)
-        add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-march=x86-64> $<$<COMPILE_LANGUAGE:CXX>:-mtune=generic>)
         add_compile_options(
             $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-ffp-contract=off,-march=x86-64,-mtune=generic>)
     endif()
