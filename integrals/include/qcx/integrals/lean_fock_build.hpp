@@ -12,7 +12,7 @@
 /// surviving shell quartets through the existing class-batch machinery
 /// (md_batch.hpp) into bounded per-thread tiles, and contracts every
 /// quartet with the existing kernels' verbatim symmetry arithmetic
-/// (fock_contract_kernel.hpp). No nested parallelism: the parallel
+/// (fock_contract_body.hpp). No nested parallelism: the parallel
 /// dimension is the row windows (round-robin rows, one window per chunk);
 /// every flush runs single-threaded. Symmetry: the row walk enumerates
 /// each unordered pair-pair exactly ONCE as its canonical cell, so every

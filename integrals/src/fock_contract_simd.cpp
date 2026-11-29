@@ -1,5 +1,5 @@
-// The Fock-contraction dispatch: the runtime gate the callers read, and the
-// baseline image's definition of the vector entry it can never reach.
+// The Fock-contraction dispatch: the runtime gate, the Eigen/pair-list view
+// construction, and the one dispatch the builders call.
 //
 // The vector body is integrals/isa_avx2/fock_contract_avx2.cpp, compiled at
 // the AVX2 tier in a directory of its own; the baseline body is
@@ -11,21 +11,24 @@
 // QCX_ISA=baseline, where the vector unit is not linked.
 //
 // At QCX_ISA=baseline the vector entry has no unit to come from, so this file
-// defines it as the baseline body. The gate above answers false there, so the
-// definition is never entered; it keeps the two dispatchers (fock_build.cpp,
-// lean_fock_build.cpp) linking without a conditional at their call sites.
+// defines it as the baseline body. The gate answers false there, so the
+// definition is never entered; it keeps the dispatchers linking without a
+// conditional at their call sites.
+//
+// This unit is baseline code (Eigen, ShellPairList) and belongs to no tier
+// object. The view it builds is pointers and extents only; the tier body
+// includes nothing from here.
 
-#include "internal/fock_contract_kernel.hpp"
+#include "internal/fock_contract_eigen.hpp"
+#include "internal/fock_contract_index.hpp"
+#include "qcx/integrals/eri_block_layout.hpp"
 
 #include <cstddef>
 #include <qcx/backend/cpu_features.hpp>
 
 // The build states whether the image carries the vector arm: 1 at
 // QCX_ISA=avx2 and in a dispatch build, 0 at QCX_ISA=baseline. It is a build
-// statement rather than a derivation from this unit's flags, because a
-// dispatch build compiles every first-party unit at the baseline while the
-// image still carries both tiers. A build that does not state it is refused
-// here rather than compiled silently as the baseline.
+// statement rather than a derivation from this unit's flags.
 #if !defined(QcxIsaCarriesAvx2)
 #error "QcxIsaCarriesAvx2 is undefined: the build must state the tier this image carries"
 #endif
@@ -33,30 +36,132 @@
 namespace qcx::integrals::internal {
 
 bool FockAvx2Available() noexcept {
-    // The detection lives in qcx/backend/cpu_features.hpp, one predicate per
-    // requirement. This TU gates on the AVX2 contract and NOT on FMA, which is
-    // what the vector copy needs: MSVC at its default /fp:precise does not
-    // contract, so that copy differs from the scalar copy in vector width
-    // alone (the fock_build_test dispatch A/B band is bit-exact on MSVC
-    // Release for that reason). On GNU the -mfma flag the vector unit is built
-    // with does let -ffp-contract=fast fuse, which is why that band is a few
-    // ulps there and not zero - read cpu_features.hpp before changing this to
-    // the FMA predicate.
+    // The detection lives in qcx/backend/cpu_features.hpp. This TU gates on the
+    // AVX2 contract, not on FMA: the vector copy and the scalar copy differ in
+    // vector width, and the contraction pin keeps the arithmetic two-rounding
+    // on every tier.
     static const bool available = QcxIsaCarriesAvx2 != 0 && qcx::backend::CpuHasAvx2();
     return available;
 }
 
+FockContractView MakeFockContractView(const ShellQuartet& quartet,
+                                      std::size_t pairBra,
+                                      std::size_t pairKet,
+                                      const FockContractContext& context) noexcept {
+    FockContractView view;
+    view.density = context.density.data();
+    view.densityStride = context.density.outerStride();
+    view.fock = context.fock.data();
+    view.fockStride = context.fock.outerStride();
+    view.basisDimension = static_cast<std::size_t>(context.fock.rows());
+    view.shellCount = context.pairList.shells.size();
+
+    view.a = quartet.i;
+    view.b = quartet.j;
+    view.c = quartet.k;
+    view.d = quartet.l;
+    view.pairBra = pairBra;
+    view.pairKet = pairKet;
+
+    view.offsetA = context.pairList.shells[view.a].functionOffset;
+    view.offsetB = context.pairList.shells[view.b].functionOffset;
+    view.offsetC = context.pairList.shells[view.c].functionOffset;
+    view.offsetD = context.pairList.shells[view.d].functionOffset;
+    view.countA = ShellFunctionCount(context.pairList.shells[view.a]);
+    view.countB = ShellFunctionCount(context.pairList.shells[view.b]);
+    view.countC = ShellFunctionCount(context.pairList.shells[view.c]);
+    view.countD = ShellFunctionCount(context.pairList.shells[view.d]);
+
+    view.pairMaxDensity =
+        context.pairMaxDensity != nullptr ? context.pairMaxDensity->data() : nullptr;
+    view.pairCount = context.pairMaxDensity != nullptr ? context.pairMaxDensity->size() : 0;
+    view.densityThreshold = context.densityThreshold;
+    view.elementDrops = context.elementDrops;
+    view.buildExchangeOnly = context.buildExchangeOnly;
+    view.buildCoulombOnly = context.buildCoulombOnly;
+    view.blockWeight = context.blockWeight;
+    return view;
+}
+
+void ContractBlock(const double* block,
+                   const ShellQuartet& quartet,
+                   std::size_t pairBra,
+                   std::size_t pairKet,
+                   const FockContractContext& context,
+                   bool forceScalarContract) noexcept {
+    const FockContractView view = MakeFockContractView(quartet, pairBra, pairKet, context);
+
+    if (FockAvx2Available() && !forceScalarContract)
+    {
+        AccumulateBlockAvx2(block, view);
+    } else
+    {
+        AccumulateBlockScalar(block, view);
+    }
+}
+
 #if !QcxIsaCarriesAvx2
-void AccumulateBlockAvx2(const double* block,
-                         const ShellQuartet& quartet,
-                         std::size_t pairBra,
-                         std::size_t pairKet,
-                         const FockContractContext& context) {
+void AccumulateBlockAvx2(const double* block, const FockContractView& view) noexcept {
     // No vector unit in this image: the entry the dispatchers name is the
-    // baseline body, which is the same template instantiation. The gate above
-    // keeps it out of every call.
-    AccumulateBlockScalar(block, quartet, pairBra, pairKet, context);
+    // baseline body. The gate above keeps it out of every call.
+    AccumulateBlockScalar(block, view);
 }
 #endif
+
+namespace {
+
+// The tier-local index copies must agree with the public layout at every
+// shell size the parser can produce and every in-range function index. A
+// compile-time sweep makes a drift a build failure at zero run-time cost.
+consteval bool BodyLayoutAgreesWithThePublicLayout() {
+    // The shell sizes a contraction of l <= 6 produces (Cartesian 1,3,6,10,
+    // 15,21,28 times a contraction count of 1..3 reaches these), with the
+    // corner function indices checked for every tuple. The exhaustive sweep
+    // is the runtime FockContractBodyTest; a consteval product of every index
+    // would exceed the compiler's step budget.
+    constexpr std::size_t kSizes[] = {1, 2, 3, 6, 10, 15, 21, 28};
+
+    for (const std::size_t nI : kSizes)
+    {
+        for (const std::size_t nJ : kSizes)
+        {
+            for (const std::size_t nK : kSizes)
+            {
+                for (const std::size_t nL : kSizes)
+                {
+                    const std::size_t fi[] = {0, nI - 1};
+                    const std::size_t fj[] = {0, nJ - 1};
+                    const std::size_t fk[] = {0, nK - 1};
+                    const std::size_t fl[] = {0, nL - 1};
+
+                    for (const std::size_t a : fi)
+                    {
+                        for (const std::size_t b : fj)
+                        {
+                            for (const std::size_t c : fk)
+                            {
+                                for (const std::size_t d : fl)
+                                {
+                                    if (BodyEriBlockIndex(a, b, c, d, nI, nJ, nK, nL) !=
+                                        qcx::integrals::EriBlockIndex(a, b, c, d, nI, nJ, nK, nL))
+                                    {
+                                        return false;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    return true;
+}
+
+static_assert(BodyLayoutAgreesWithThePublicLayout(),
+              "fock_contract_index.hpp's BodyEriBlockIndex drifted from EriBlockIndex");
+
+} // namespace
 
 } // namespace qcx::integrals::internal

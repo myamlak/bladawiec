@@ -130,8 +130,7 @@ endif()
 # option, it removes the ability to reach it, and it arrives at the linker as an
 # undefined symbol rather than as an error here.
 set(_qcxBoysModeSources
-  ${_qcxBoysExt}/src/boys.cpp
-  ${_qcxBoysExt}/src/boys_c.cpp)
+  ${_qcxBoysExt}/src/boys.cpp)
 if (QCX_ISA STREQUAL "dispatch")
   list(APPEND _qcxBoysModeSources
     ${_qcxBoysExt}/src/boys_dispatch.cpp
@@ -494,6 +493,7 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
         tests/eri_batch_test.cpp
         tests/eri_cache_test.cpp
         tests/fock_build_test.cpp
+        tests/fock_contract_body_test.cpp
         tests/distributed_fock_test.cpp
         tests/lean_direct_fock_builder_test.cpp
         tests/lean_point_group_test.cpp

@@ -26,7 +26,7 @@ namespace qcx::integrals {
 /// \param nI The function count of shell i.
 /// \returns f_j * nI + f_i.
 /// \ingroup qcx-integrals
-inline std::size_t EriBlockRow(std::size_t fi, std::size_t fj, std::size_t nI) noexcept {
+inline constexpr std::size_t EriBlockRow(std::size_t fi, std::size_t fj, std::size_t nI) noexcept {
     return fj * nI + fi;
 }
 
@@ -36,7 +36,7 @@ inline std::size_t EriBlockRow(std::size_t fi, std::size_t fj, std::size_t nI) n
 /// \param nK The function count of shell k.
 /// \returns f_l * nK + f_k.
 /// \ingroup qcx-integrals
-inline std::size_t EriBlockCol(std::size_t fk, std::size_t fl, std::size_t nK) noexcept {
+inline constexpr std::size_t EriBlockCol(std::size_t fk, std::size_t fl, std::size_t nK) noexcept {
     return fl * nK + fk;
 }
 
@@ -54,14 +54,14 @@ inline std::size_t EriBlockCol(std::size_t fk, std::size_t fl, std::size_t nK) n
 /// \param nL The function count of shell l (ket block column stride).
 /// \returns The flat offset in the packed block.
 /// \ingroup qcx-integrals
-inline std::size_t EriBlockIndex(std::size_t fi,
-                                 std::size_t fj,
-                                 std::size_t fk,
-                                 std::size_t fl,
-                                 std::size_t nI,
-                                 [[maybe_unused]] std::size_t nJ,
-                                 std::size_t nK,
-                                 std::size_t nL) noexcept {
+inline constexpr std::size_t EriBlockIndex(std::size_t fi,
+                                           std::size_t fj,
+                                           std::size_t fk,
+                                           std::size_t fl,
+                                           std::size_t nI,
+                                           [[maybe_unused]] std::size_t nJ,
+                                           std::size_t nK,
+                                           std::size_t nL) noexcept {
     return (EriBlockRow(fi, fj, nI) * (nK * nL)) + EriBlockCol(fk, fl, nK);
 }
 

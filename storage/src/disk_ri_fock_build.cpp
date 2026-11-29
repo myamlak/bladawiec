@@ -40,7 +40,7 @@ using CpuTensor2 = qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>;
 // direct-exchange builder asserts in Debug (DirectJkFockBuilder::BuildFock
 // documents it: "Must be SYMMETRIC" - fock_build.hpp). Its K write emits the
 // SAME value to the target (a,c) and to its transpose (c,a)
-// (internal/fock_contract_kernel.hpp, K1: "the pair-swapped and role-swapped
+// (internal/fock_contract_body.hpp, K1: "the pair-swapped and role-swapped
 // twins - density symmetry makes the reads equal"), so the K it returns is
 // symmetric BY CONSTRUCTION; that is the correct K only when the density is
 // symmetric, since K_uv - K_vu = sum_cd (D_cd - D_dc) (uc|vd) vanishes

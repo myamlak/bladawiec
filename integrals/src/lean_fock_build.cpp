@@ -9,7 +9,7 @@
 // surviving shell quartets through the existing class-batch machinery
 // (md_batch.hpp) into bounded per-thread tiles, and contracts every quartet
 // immediately with the existing serial kernels' symmetry arithmetic
-// (fock_contract_kernel.hpp - J on the bra and ket pair blocks with both
+// (fock_contract_body.hpp - J on the bra and ket pair blocks with both
 // density orientations, the four K targets with the density permuted per
 // block) into per-thread Fock accumulators, reduced once per call.
 // Symmetry: the row walk enumerates each unordered pair-pair exactly ONCE
@@ -43,7 +43,7 @@
 
 #include "qcx/integrals/lean_fock_build.hpp"
 
-#include "internal/fock_contract_kernel.hpp"
+#include "internal/fock_contract_eigen.hpp"
 #include "internal/fock_screen.hpp"
 #include "internal/footprint.hpp"
 #include "internal/lean_orbit_action.hpp"
@@ -352,33 +352,6 @@ std::size_t QuartetElementCount(const ShellPairList& pairList,
     const std::size_t nL = ShellFunctionCount(pairList.shells[ket.shellN]);
 
     return nI * nJ * nK * nL;
-}
-
-// Contracts one computed quartet block into the target Fock matrix with
-// the machinery's verbatim dispatch (fock_build.cpp AccumulateBlock): the
-// AVX2 copy after the runtime cpuid check unless the scalar copy is
-// forced (the fallback pin), both copies bit-identical by contract.
-// \param block The quartet's computed fp64 ERI block.
-// \param quartet The quartet's canonical-role shells.
-// \param pairBra The canonical bra pair index (into pairList).
-// \param pairKet The canonical ket pair index.
-// \param context The contract context (density, target Fock, mode flags).
-// \param forceScalarContract Force the scalar kernel (the options pin).
-void ContractBlock(const double* block,
-                   const ShellQuartet& quartet,
-                   std::size_t pairBra,
-                   std::size_t pairKet,
-                   const internal::FockContractContext& context,
-                   bool forceScalarContract) {
-    static const bool kAvx2 = internal::FockAvx2Available();
-
-    if (kAvx2 && !forceScalarContract)
-    {
-        internal::AccumulateBlockAvx2(block, quartet, pairBra, pairKet, context);
-    } else
-    {
-        internal::AccumulateBlockScalar(block, quartet, pairBra, pairKet, context);
-    }
 }
 
 // The strong form's projection: S = (1/|G|) sum_g A(g) S_skel A(g)^T, with
@@ -1817,12 +1790,12 @@ qcx::Result<qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>> LeanDirectFock
                         memberBraPair.i, memberBraPair.j, memberKetPair.i, memberKetPair.j};
 
                     ++workerContractBlockCalls[w];
-                    ContractBlock(memberScratch.data(),
-                                  memberQuartet,
-                                  form.braPair,
-                                  form.ketPair,
-                                  context,
-                                  state.options.forceScalarContract);
+                    internal::ContractBlock(memberScratch.data(),
+                                            memberQuartet,
+                                            form.braPair,
+                                            form.ketPair,
+                                            context,
+                                            state.options.forceScalarContract);
                 }
             };
 
@@ -1860,21 +1833,21 @@ qcx::Result<qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>> LeanDirectFock
                         }
 
                         ++workerContractBlockCalls[w];
-                        ContractBlock(weightedBlock,
-                                      quartet,
-                                      task.braPair,
-                                      task.ketPair,
-                                      context,
-                                      state.options.forceScalarContract);
+                        internal::ContractBlock(weightedBlock,
+                                                quartet,
+                                                task.braPair,
+                                                task.ketPair,
+                                                context,
+                                                state.options.forceScalarContract);
                     } else
                     {
                         ++workerContractBlockCalls[w];
-                        ContractBlock(repBlock,
-                                      quartet,
-                                      task.braPair,
-                                      task.ketPair,
-                                      context,
-                                      state.options.forceScalarContract);
+                        internal::ContractBlock(repBlock,
+                                                quartet,
+                                                task.braPair,
+                                                task.ketPair,
+                                                context,
+                                                state.options.forceScalarContract);
 
                         if (expandOrbits)
                         {

@@ -22,7 +22,7 @@
 //
 // Plus the AccumulateBlock micro-benchmark: FockContractor::AccumulateBlock
 // in isolation at a representative block size. The kernel is ONE template
-// compiled twice (internal/fock_contract_kernel.hpp): the scalar template
+// compiled twice (internal/fock_contract_body.hpp): the scalar template
 // path and the hand-vectorised AVX2 path. The scalar path is NOT a
 // no-/arch build - the whole program is compiled at the AVX2 + FMA tier
 // (the root CMakeLists states it once, on the directory), so the scalar
@@ -40,7 +40,7 @@
 
 #include "alkane_sto3g.hpp"
 #include "h2o_sto3g.hpp"
-#include "internal/fock_contract_kernel.hpp"
+#include "internal/fock_contract_eigen.hpp"
 #include "internal/tensor_eigen_bridge.hpp"
 #include "qcx/integrals/eri_dense.hpp"
 #include "qcx/integrals/fock_build.hpp"
@@ -667,7 +667,7 @@ void PrepareAccumBlockFixture(benchmark::State& state) {
 // kernel calls a real Fock build performs over one chunk's quartets, each
 // with its own ERI block. A sink read of the accumulated Fock matrix keeps
 // the work live.
-template <typename Kernel> void RunAccumBlock(benchmark::State& state, Kernel kernel) {
+void RunAccumBlock(benchmark::State& state, bool forceScalar) {
     PrepareAccumBlockFixture(state);
 
     if (gAccumBlockFixture == nullptr)
@@ -691,7 +691,12 @@ template <typename Kernel> void RunAccumBlock(benchmark::State& state, Kernel ke
     {
         for (std::size_t b = 0; b < batch; ++b)
         {
-            kernel(blocks[b % kAccumBlockPoolSize].data(), quartet, pairIndex, pairIndex, context);
+            qcx::integrals::internal::ContractBlock(blocks[b % kAccumBlockPoolSize].data(),
+                                                    quartet,
+                                                    pairIndex,
+                                                    pairIndex,
+                                                    context,
+                                                    forceScalar);
         }
 
         sink += gAccumBlockFixture->fock(0, 0);
@@ -701,9 +706,7 @@ template <typename Kernel> void RunAccumBlock(benchmark::State& state, Kernel ke
 }
 
 void BenchAccumBlockScalar(benchmark::State& state) {
-    RunAccumBlock(state,
-                  qcx::integrals::internal::AccumulateBlockKernel<
-                      qcx::integrals::internal::AccumulateBlockScalarTag>);
+    RunAccumBlock(state, true);
 }
 
 void BenchAccumBlockAvx2(benchmark::State& state) {
@@ -713,7 +716,7 @@ void BenchAccumBlockAvx2(benchmark::State& state) {
         return;
     }
 
-    RunAccumBlock(state, qcx::integrals::internal::AccumulateBlockAvx2);
+    RunAccumBlock(state, false);
 }
 
 // The per-iteration batch is the fixture size knob: 1 / 8 / 64 kernel

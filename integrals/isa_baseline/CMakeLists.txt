@@ -31,6 +31,10 @@ if (QCX_BUILD_SHARED)
 endif()
 
 target_compile_features(qcx-fock-scalar PRIVATE cxx_std_23)
+# The copy-unit inclusion marker: fock_contract_body.hpp is included only by the
+# two Fock contraction copy units, and this definition is how CMake states that
+# role. It is not a policy macro; the header refuses inclusion without it.
+target_compile_definitions(qcx-fock-scalar PRIVATE QcxFockContractCopyUnit=1)
 target_include_directories(qcx-fock-scalar PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../include
     ${CMAKE_CURRENT_SOURCE_DIR}/../src)

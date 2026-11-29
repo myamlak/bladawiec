@@ -34,6 +34,10 @@ set_property(DIRECTORY PROPERTY COMPILE_OPTIONS "")
 add_library(qcx-isa-avx2 OBJECT
     fock_contract_avx2.cpp
     md_bra_simd_avx2.cpp)
+# The copy-unit inclusion marker: fock_contract_body.hpp is included only by the
+# two Fock contraction copy units, and this definition is how CMake states that
+# role. It is not a policy macro; the header refuses inclusion without it.
+target_compile_definitions(qcx-isa-avx2 PRIVATE QcxFockContractCopyUnit=1)
 
 # The host compute-profile probe's vector lane. It is qcx-backend's unit - the
 # caller and the state it measures live in that module, and the backend test

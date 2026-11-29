@@ -9,7 +9,7 @@
 #include "qcx/integrals/fock_build.hpp"
 
 #include "internal/fixed_order_reduce.hpp"
-#include "internal/fock_contract_kernel.hpp"
+#include "internal/fock_contract_eigen.hpp"
 #include "internal/fock_screen.hpp"
 #include "internal/footprint.hpp"
 #include "internal/light_footprint.hpp"
@@ -884,7 +884,7 @@ struct FockContractor {
     // Contracts one computed quartet block into the Fock matrix (either
     // precision; the fp32 lane casts per element - covered by the
     // certified bound). The kernel body lives in
-    // internal/fock_contract_kernel.hpp - ONE template compiled twice into
+    // internal/fock_contract_body.hpp - ONE template compiled twice into
     // two out-of-line units: the baseline copy in fock_contract_scalar.cpp,
     // a TU compiled without the AVX2 tier, and the /arch:AVX2 copy in
     // fock_contract_simd.cpp. The AVX2 copy is entered only after the
@@ -914,15 +914,8 @@ struct FockContractor {
                                                     _pairMaxDensity,
                                                     _elementDrops,
                                                     blockWeight};
-        static const bool kAvx2 = internal::FockAvx2Available();
-
-        if (kAvx2 && !_options.forceScalarContract)
-        {
-            internal::AccumulateBlockAvx2(block, quartet, pairBra, pairKet, context);
-        } else
-        {
-            internal::AccumulateBlockScalar(block, quartet, pairBra, pairKet, context);
-        }
+        internal::ContractBlock(
+            block, quartet, pairBra, pairKet, context, _options.forceScalarContract);
     }
 
     // Assembles ONE class batch into batch-scoped buffers - the batch

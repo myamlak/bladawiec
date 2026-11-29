@@ -652,7 +652,7 @@ TEST(DiskRiFockBuildTest, TheFusedBuildIsTheSumOfItsTwoHalves) {
     //
     // The EXCHANGE half does not. It is the nested direct builder's
     // exchange-only mode, whose K write emits the SAME value to the target
-    // (a,c) and to its transpose (c,a) (internal/fock_contract_kernel.hpp,
+    // (a,c) and to its transpose (c,a) (internal/fock_contract_body.hpp,
     // K1: "the pair-swapped and role-swapped twins - density symmetry makes
     // the reads equal"), so the K it returns is symmetry-locked BY
     // CONSTRUCTION - the correct K only for a symmetric density, since
