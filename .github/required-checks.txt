@@ -31,15 +31,22 @@
 #     context `docs`) and the gate itself was re-checked on 2026-09-18 against a
 #     code-only copy of the tree: exit 0, zero warnings, index.html produced.
 #
-# NOTHING HAS RUN SINCE 2026-08-28. Every run after that (through 2026-09-17,
-# sha 348e027) failed with zero steps and no runner assigned - the private
-# repo's Actions budget, not a code defect - so NO name below has been observed
-# on the current ci.yml. Before wiring branch protection, push once and read the
-# check list off that run: every name here must appear in it, spelled exactly.
-# A leg deliberately NOT here is not a gate: the weekly legs
-# (ci-windows-release.yml: clang-tidy, the peak-memory tripwire) are
-# alert-only or cadence-bound, and the two QFMM chain pins are run by hand
-# rather than in CI.
+# VERIFIED 2026-11-29 against public CI. All five names below were observed,
+# all green, on run 44393715379 (2026-11-18, sha 1ae1c7e0) - the run that
+# carried 1ae1c7e0 to main. The earlier note that nothing had run since
+# 2026-08-28 was the private repository's Actions budget, not a code defect;
+# the repository is public now and the legs report.
+#
+# Other green legs on that run are deliberately NOT required: `linux-mpi
+# openmpi Release` is extended and required with the C1 driver work (it runs
+# today, but not the distributed Fock test); the arm64 and macOS pairs and the
+# sanitizer leg are platform coverage; clang-tidy and the weekly peak-memory
+# tripwire are cadence-bound or alert-only. The dispatch legs are added by the
+# ISA change and are required only after one of them reports on main.
+#
+# A leg deliberately NOT here is not a gate. Before adding a name, require a
+# completed run that carried it: a name that never reports blocks every pull
+# request, and a name that matches nothing is silently unenforced.
 
 linux-x86 gcc Debug
 linux-x86 clang Debug
