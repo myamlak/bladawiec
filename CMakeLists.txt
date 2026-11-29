@@ -979,8 +979,12 @@ add_subdirectory(driver)
 # The per-class MD engines are OBJECT libraries nested in qcx-integrals
 # through target_sources(), and $<TARGET_OBJECTS:qcx-integrals> does not
 # recurse into them (measured on CMake 4.4). integrals/CMakeLists.txt
-# registers them in QCX_SHARED_NESTED_OBJECT_LIBRARIES; they are added here
-# beside the module objects and take the same no-PCH rule on MSVC.
+# registers them in QCX_SHARED_UNSCANNED_OBJECT_LIBRARIES: they are added here
+# beside the module objects and take the same no-PCH rule on MSVC, but the
+# export scan skips them. The nested libraries whose entries cross the image -
+# the Fock contraction's two bodies and the AVX2 backend lane - register in
+# QCX_SHARED_NESTED_OBJECT_LIBRARIES and are scanned, because a consumer links
+# those entries from the import library.
 #
 # The CUDA lanes are NOT composed: their libraries stay STATIC and link the
 # CPU modules as objects, which is no longer a valid object dependency now
@@ -999,12 +1003,17 @@ if (QCX_BUILD_SHARED)
 
     get_property(_qcxNestedObjectLibraries GLOBAL
         PROPERTY QCX_SHARED_NESTED_OBJECT_LIBRARIES)
+    get_property(_qcxUnscannedObjectLibraries GLOBAL
+        PROPERTY QCX_SHARED_UNSCANNED_OBJECT_LIBRARIES)
 
     add_library(qcx SHARED)
     foreach(_module IN LISTS _qcxComposedModules)
         target_sources(qcx PRIVATE "$<TARGET_OBJECTS:${_module}>")
     endforeach()
     foreach(_objectLibrary IN LISTS _qcxNestedObjectLibraries)
+        target_sources(qcx PRIVATE "$<TARGET_OBJECTS:${_objectLibrary}>")
+    endforeach()
+    foreach(_objectLibrary IN LISTS _qcxUnscannedObjectLibraries)
         target_sources(qcx PRIVATE "$<TARGET_OBJECTS:${_objectLibrary}>")
     endforeach()
 
@@ -1111,11 +1120,15 @@ if (QCX_BUILD_SHARED)
         # it cannot drift from the code.
         set_target_properties(qcx PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS OFF)
 
-        # The scan covers the module objects only. The nested per-class MD
-        # objects are template instantiations of internal helpers; nothing a
-        # consumer links against is defined only there, and scanning them
-        # tripled the scan time (three minutes against one) for 1,183 more
-        # internal names.
+        # The scan covers the module objects and the scanned nested libraries.
+        # The nested per-class MD objects stay out: they are template
+        # instantiations of internal helpers, nothing a consumer links against
+        # is defined only there, and scanning them tripled the scan time
+        # (three minutes against one) for 1,183 more internal names. The
+        # scanned nested libraries are the ones whose entries a consumer links
+        # from the import library - the Fock contraction's two bodies and the
+        # AVX2 backend lane - and the Boys carried tiers, whose tokenized
+        # names the filter below drops.
         set(_qcxObjectList "")
         set(_qcxExportObjectDeps "")
         foreach(_module IN LISTS _qcxComposedModules)
@@ -1124,6 +1137,13 @@ if (QCX_BUILD_SHARED)
 >
 ")
             list(APPEND _qcxExportObjectDeps "$<TARGET_OBJECTS:${_module}>")
+        endforeach()
+        foreach(_objectLibrary IN LISTS _qcxNestedObjectLibraries)
+            string(APPEND _qcxObjectList
+                "$<JOIN:$<TARGET_OBJECTS:${_objectLibrary}>,
+>
+")
+            list(APPEND _qcxExportObjectDeps "$<TARGET_OBJECTS:${_objectLibrary}>")
         endforeach()
 
         # The object paths carry the configuration, so the list, the .def and

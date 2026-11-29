@@ -130,10 +130,12 @@ endif()
 # option, it removes the ability to reach it, and it arrives at the linker as an
 # undefined symbol rather than as an error here.
 set(_qcxBoysModeSources
-  ${_qcxBoysExt}/src/boys.cpp)
+  ${_qcxBoysExt}/src/boys.cpp
+  ${_qcxBoysExt}/src/boys_defaults.cpp)
 if (QCX_ISA STREQUAL "dispatch")
   list(APPEND _qcxBoysModeSources
     ${_qcxBoysExt}/src/boys_dispatch.cpp
+    ${_qcxBoysExt}/src/boys_tier_guard.cpp
     ${_qcxBoysExt}/src/boys_tier_baseline.cpp
     ${_qcxBoysExt}/src/boys_simd.cpp
     ${_qcxBoysExt}/src/boys_orders_simd.cpp)
@@ -146,7 +148,6 @@ endif()
 add_library(qcx-integrals ${QCX_MODULE_LIBRARY_TYPE}
   ${_qcxBoysModeSources}
   src/boys_build_record.cpp
-  src/boys_coefficients_anchor.cpp
   src/one_electron.cpp
   src/one_electron_gradient.cpp
   src/two_electron.cpp
@@ -232,6 +233,10 @@ if (QCX_ISA STREQUAL "dispatch")
         ${_qcxBoysExt}/src/boys_orders_simd.cpp
         PROPERTIES COMPILE_DEFINITIONS "BOYS_ISA_TIER_UNIT=1;BOYS_SIMD_X86=1"
                    SKIP_PRECOMPILE_HEADERS ON)
+    # The guard's out-of-line refusals: a baseline client of the image, no
+    # tier role. BOYS_SIMD_X86=1 is the library's own answer for its units.
+    set_source_files_properties(${_qcxBoysExt}/src/boys_tier_guard.cpp
+        PROPERTIES COMPILE_DEFINITIONS "BOYS_SIMD_X86=1")
 endif()
 
 # The Boys-share probe's instrument, local-only and never in CI: it wraps the
@@ -302,11 +307,6 @@ endif()
 # as after instantiation.
 set_source_files_properties(${_qcxBoysExt}/src/boys.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
 set_source_files_properties(${_qcxBoysExt}/src/boys_orders_simd.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
-
-# The coefficient anchor names a table's defining group header, and that
-# header's marker specialization must precede the fit headers the PCH parses:
-# the same ordering rule as the two units above.
-set_source_files_properties(src/boys_coefficients_anchor.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
 
 # The Fock-contraction kernel's two tier copies live in directories of their
 # own. The kernel body is ONE template (internal/fock_contract_kernel.hpp) and
@@ -400,8 +400,10 @@ function(qcx_add_md_class_shard shard)
         # on the parent object library does not recurse into an object library
         # added through target_sources() (measured on CMake 4.4). The root
         # CMakeLists also reads this property to disable PCH on MSVC, whose
-        # auto-export cannot parse the PCH bookkeeping symbol.
-        set_property(GLOBAL APPEND PROPERTY QCX_SHARED_NESTED_OBJECT_LIBRARIES
+        # auto-export cannot parse the PCH bookkeeping symbol. They are the
+        # unscanned half: the class instantiations are internal helpers no
+        # consumer links against, and scanning them tripled the export scan.
+        set_property(GLOBAL APPEND PROPERTY QCX_SHARED_UNSCANNED_OBJECT_LIBRARIES
             ${_target})
     endif()
     target_include_directories(${_target} PRIVATE
