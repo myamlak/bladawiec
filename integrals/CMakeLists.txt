@@ -399,6 +399,9 @@ if (QCX_ISA STREQUAL "dispatch" AND NOT MSVC AND NOT QCX_BUILD_SHARED)
     COMMAND sh -c "grep '^CMAKE_CXX_FLAGS' ${CMAKE_BINARY_DIR}/CMakeCache.txt || true"
     COMMAND sh -c "python3 -c \"import json;d=json.load(open('${CMAKE_BINARY_DIR}/compile_commands.json'));print([e['command'] for e in d if 'boys_tier_baseline' in e['file']][0])\" 2>&1 | head -2"
     COMMAND sh -c "env | grep -iE '^(CXXFLAGS|CFLAGS|CPPFLAGS)=' || true"
+    COMMAND ${CMAKE_COMMAND} -E echo "diagnostic: the ninja edge's own FLAGS and the compiler's predefined AVX2 macros:"
+    COMMAND sh -c "grep -A8 'boys_tier_baseline.cpp.o:' ${CMAKE_BINARY_DIR}/build.ninja | grep '^  FLAGS' | head -1 || true"
+    COMMAND sh -c "echo | ${CMAKE_CXX_COMPILER} -dM -E -x c++ - | grep -E '__AVX2__|__FMA__|__AVX__' || echo no-avx2-predefines"
     VERBATIM)
 endif()
 
