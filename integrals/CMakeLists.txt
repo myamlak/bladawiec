@@ -303,6 +303,11 @@ endif()
 set_source_files_properties(${_qcxBoysExt}/src/boys.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
 set_source_files_properties(${_qcxBoysExt}/src/boys_orders_simd.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
 
+# The coefficient anchor names a table's defining group header, and that
+# header's marker specialization must precede the fit headers the PCH parses:
+# the same ordering rule as the two units above.
+set_source_files_properties(src/boys_coefficients_anchor.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+
 # The Fock-contraction kernel's two tier copies live in directories of their
 # own. The kernel body is ONE template (internal/fock_contract_kernel.hpp) and
 # each tier is its own out-of-line unit: the baseline body in isa_baseline/

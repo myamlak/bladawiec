@@ -7,17 +7,22 @@
 // `BoysFitGranularities` reads its extent at run time. An optimized build
 // folds that read away; a Debug build carries it and fails at link.
 //
-// One odr-use is enough. `kFlatCoeffs.data()` makes this unit emit the inline
-// definition its header carries, and the archive pulls this member when the
-// library unit's reference is resolved. Baseline code: it belongs to no tier.
+// One odr-use is enough. `kFlatCoeffs.data()` in an emitted function makes
+// this unit carry the inline definition its header holds, and the archive
+// pulls this member when the library unit's reference is resolved. Baseline
+// code: it belongs to no tier.
 //
 // Remove this unit when the boys revision qcx pins defines the table in a
 // unit qcx compiles.
 
 #include "boys/boys_coefficients_d_uniform_cheb.hpp"
 
-namespace {
+namespace qcx::integrals::internal {
 
-[[maybe_unused]] const double* const kFlatCoeffsAnchor = boys::detail::kFlatCoeffs.data();
+// Never called: its body is what makes the table's definition part of this
+// member. External linkage so the compiler cannot drop it with the table.
+const double* BoysFlatCoeffsAnchor() noexcept {
+    return boys::detail::kFlatCoeffs.data();
+}
 
-} // namespace
+} // namespace qcx::integrals::internal
