@@ -58,6 +58,7 @@ add_library(qcx-backend ${QCX_MODULE_LIBRARY_TYPE}
   src/execution_context.cpp
   src/gpu_compute_profile.cpp
   src/host_compute_profile.cpp
+  src/host_compute_profile_lane.cpp
   src/host_compute_profile_simd.cpp
   src/static_dispatcher.cpp
   src/topology_profile.cpp

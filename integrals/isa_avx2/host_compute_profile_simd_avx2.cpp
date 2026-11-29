@@ -17,7 +17,7 @@
 // lane: an auto-vectorized "scalar" lane would let the compiler's vector width
 // into the measurement.
 
-#include "host_compute_profile_detail.hpp"
+#include "host_compute_profile_lane.hpp"
 
 #include <qcx/backend/cpu_features.hpp>
 
@@ -128,7 +128,7 @@ void RunAvx2Fp64(int reps) noexcept {
 } // namespace
 
 FmaLaneReading MeasureFmaLaneAvx2Kernel() noexcept {
-    return EstimateFmaLane(8, 4, RunAvx2Fp32, RunAvx2Fp64);
+    return EstimateFmaLanePointers(8, 4, RunAvx2Fp32, RunAvx2Fp64);
 }
 
 } // namespace qcx::backend::internal

@@ -15,24 +15,13 @@
 // scalar lane against a vectorized one (ratio 4 - a false ON, the one
 // wrong-direction hazard of this instrument).
 
+#include "host_compute_profile_lane.hpp"
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 
 namespace qcx::backend::internal {
-
-/// One host FMA-lane measurement: both precisions' throughput, the ratio
-/// between them, and the noise of that ratio. `ok = false` means no usable
-/// reading (the caller falls back to the documented unknown profile); every
-/// other member is then meaningless.
-struct FmaLaneReading {
-    double fp32Gflops = 0.0; ///< fp32 FMA throughput (scalar FLOP/s, 1e9).
-    double fp64Gflops = 0.0; ///< fp64 FMA throughput (scalar FLOP/s, 1e9).
-    double ratio = 1.0; ///< fp32Gflops / fp64Gflops.
-    double ratioSpread = 0.0; ///< The per-pair ratios' spread (max - min).
-    int pairs = 0; ///< The timed pairs the estimate came from.
-    bool ok = false; ///< False when no usable reading was produced.
-};
 
 /// The estimator's shape, shared by both lanes so that the two differ in
 /// nothing but their instruction set. Eight independent accumulator chains:
