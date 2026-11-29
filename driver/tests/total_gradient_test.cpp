@@ -138,20 +138,22 @@ std::string HydrogenTomlAt(const std::array<std::array<double, 3>, 2>& positions
 [molecule]
 charge = 0
 multiplicity = 1
-atoms = [)") + atoms.str() + R"(]
+atoms = [)") +
+           atoms.str() + R"(]
 
 [basis]
 orbital = "sto-3g"
 
 [method]
-)") + std::string(methodBody) + R"(accuracy = "kNormal"
+)" + std::string(methodBody) +
+           R"(accuracy = "kNormal"
 )" + std::string(trailing);
 }
 
 // Water/STO-3G in Angstrom, for the row that needs a reference the exact Fock
-// rebuild puts outside the stationarity gate (see that row's comment).std::string
-// WaterToml(std::string_view methodBody, std::string_view trailing = {}) {
-return std::string(R"(
+// rebuild puts outside the stationarity gate (see that row's comment).
+std::string WaterToml(std::string_view methodBody, std::string_view trailing = {}) {
+    return std::string(R"(
 [molecule]
 charge = 0
 multiplicity = 1
@@ -162,7 +164,7 @@ orbital = "sto-3g"
 
 [method]
 )") + std::string(methodBody) +
-       R"(accuracy = "kNormal"
+           R"(accuracy = "kNormal"
 )" + std::string(trailing);
 }
 
