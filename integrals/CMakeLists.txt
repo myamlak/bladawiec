@@ -389,6 +389,12 @@ if (QCX_ISA STREQUAL "dispatch" AND NOT MSVC AND NOT QCX_BUILD_SHARED)
     COMMAND sh -c "nm -C --defined-only $<TARGET_FILE:qcx-integrals> | grep -c 'boys::isa_baseline::kernel' || true"
     COMMAND sh -c "nm -C --defined-only ${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/qcx-integrals.dir/__/external/boys/src/boys_tier_baseline.cpp.o | grep -c 'boys::isa_baseline::kernel' || true"
     COMMAND sh -c "ar t $<TARGET_FILE:qcx-integrals> | grep -c boys_tier_baseline || true"
+    COMMAND ${CMAKE_COMMAND} -E echo "diagnostic: the tier object's own view - total defined, kernel-named, first BoysSingle names, cmake and compiler versions:"
+    COMMAND sh -c "nm -C --defined-only ${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/qcx-integrals.dir/__/external/boys/src/boys_tier_baseline.cpp.o | wc -l"
+    COMMAND sh -c "nm -C --defined-only ${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/qcx-integrals.dir/__/external/boys/src/boys_tier_baseline.cpp.o | grep -c 'kernel' || true"
+    COMMAND sh -c "nm -C --defined-only ${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/qcx-integrals.dir/__/external/boys/src/boys_tier_baseline.cpp.o | grep -m2 'BoysSingle' || true"
+    COMMAND ${CMAKE_COMMAND} --version
+    COMMAND sh -c "${CMAKE_CXX_COMPILER} --version | head -1"
     VERBATIM)
 endif()
 
