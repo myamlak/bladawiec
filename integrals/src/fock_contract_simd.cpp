@@ -44,6 +44,8 @@ bool FockAvx2Available() noexcept {
     return available;
 }
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): (pairBra, pairKet) is the documented pair
+// order.
 FockContractView MakeFockContractView(const ShellQuartet& quartet,
                                       std::size_t pairBra,
                                       std::size_t pairKet,
