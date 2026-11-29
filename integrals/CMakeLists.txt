@@ -575,6 +575,20 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
         gtest_discover_tests(qcx-integrals-tests DISCOVERY_TIMEOUT ${QCX_TEST_DISCOVERY_TIMEOUT_SECONDS} PROPERTIES TIMEOUT ${QCX_TEST_TIMEOUT_SECONDS})
     endif()
 
+    # The cross-revision Fock-contract digest (Q-604 T6): the seeded corpus
+    # through every compiled copy of the kernel, one JSON record per build.
+    # Run it at the pre-refactor commit and at head, per toolchain and
+    # configuration; the entry digests are equal for a refactor that moves no
+    # bit. It includes the kernel's internal headers, so it sees src/ PRIVATE
+    # the way qcx-integrals-tests does.
+    add_executable(qcx-fock-contract-digest tools/fock_contract_digest/main.cpp)
+    target_include_directories(qcx-fock-contract-digest PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/tools/fock_contract_digest)
+    target_link_libraries(qcx-fock-contract-digest PRIVATE
+        ${QCX_LINK_integrals} ${QCX_LINK_linalg})
+    target_compile_features(qcx-fock-contract-digest PRIVATE cxx_std_23)
+
     # The distributed Fock build (the E1 increment): the same binary under
     # mpiexec at two and four ranks, where the DistributedFockTest cases
     # actually distribute (a plain ctest run is one process, and those cases
