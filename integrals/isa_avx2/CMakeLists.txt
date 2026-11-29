@@ -45,17 +45,18 @@ add_library(qcx-isa-avx2-backend OBJECT
 
 set(_qcxIsaAvx2Libraries qcx-isa-avx2 qcx-isa-avx2-backend)
 
-# The Boys library's AVX2 carried tier: the tier unit, the two vector support
-# units it owns, and the option probe that measures the vector option space.
-# Only a dispatch build has a carried tier to name - the other two modes carry
-# ONE program-wide tier and compile the support units into qcx-integrals - so
-# the unit's role definitions below are licensed on QCX_ISA=dispatch.
+# The Boys library's AVX2 carried tier: the tier unit and the two vector support
+# units it owns. The option probe is deliberately not here: it is a benchmark
+# instrument, nothing in qcx calls it, and its standard-library bodies would be
+# compiled at the AVX2 tier, which the tier-object check refuses. Only a dispatch
+# build has a carried tier to name - the other two modes carry ONE program-wide
+# tier and compile the support units into qcx-integrals - so the unit's role
+# definitions below are licensed on QCX_ISA=dispatch.
 if (QCX_ISA STREQUAL "dispatch")
     add_library(qcx-boys-tier-avx2 OBJECT
         ${_qcxBoysExt}/src/boys_tier_avx2.cpp
         ${_qcxBoysExt}/src/boys_simd.cpp
-        ${_qcxBoysExt}/src/boys_orders_simd.cpp
-        ${_qcxBoysExt}/src/boys_probe.cpp)
+        ${_qcxBoysExt}/src/boys_orders_simd.cpp)
     list(APPEND _qcxIsaAvx2Libraries qcx-boys-tier-avx2)
 endif()
 
@@ -96,19 +97,10 @@ if (QCX_ISA STREQUAL "dispatch")
         ${_qcxBoysExt}/src/boys_tier_avx2.cpp
         ${_qcxBoysExt}/src/boys_simd.cpp
         ${_qcxBoysExt}/src/boys_orders_simd.cpp
-        ${_qcxBoysExt}/src/boys_probe.cpp
         PROPERTIES COMPILE_DEFINITIONS "BOYS_ISA_TIER_UNIT=1;BOYS_SIMD_X86=1")
     target_include_directories(qcx-boys-tier-avx2 PRIVATE
         ${_qcxBoysExt}/include)
     target_link_libraries(qcx-boys-tier-avx2 PRIVATE qcx-boys-route)
-    # The option probe's one translation unit exceeds MSVC's object-file
-    # section limit. Source properties are scoped to the directory that sets
-    # them, so the parent's request for its own copy does not reach this one;
-    # the library's own CMake states the same request for the same source.
-    if (MSVC)
-        set_source_files_properties(${_qcxBoysExt}/src/boys_probe.cpp
-            PROPERTIES COMPILE_OPTIONS "/bigobj")
-    endif()
 endif()
 
 foreach(_qcxTarget IN LISTS _qcxIsaAvx2Libraries)

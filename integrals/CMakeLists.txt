@@ -118,17 +118,17 @@ endif()
 
 # The Boys translation units, by mode. A non-dispatch build compiles the whole
 # library into this module at the program's tier - the C surface, the packed
-# axis, the vector lanes, and the option probe that measures which option is
-# fastest on the machine it is called on. A dispatch build compiles the
-# tier-INDEPENDENT units here at the baseline (the dispatcher's library body,
-# the C surface, and the dispatcher itself) and moves the vector support units
-# out of this list: boys_simd.cpp and boys_orders_simd.cpp are compiled once
-# per tier (the baseline copy into this module, the AVX2 copy into isa_avx2/),
-# and the option probe is compiled once, inside the AVX2 copy, because what it
-# measures is the vector option space. A consumer can only link what this list
-# compiles; leaving a unit out of a mode does not remove an option, it removes
-# the ability to reach it, and it arrives at the linker as an undefined symbol
-# rather than as an error here.
+# axis and the vector lanes. The option probe (boys_probe.cpp) is not compiled
+# into qcx: it is a benchmark instrument, no qcx code calls boys::RunOptionProbe,
+# and its standard-library bodies at the AVX2 tier are exactly what the
+# tier-object check refuses. A dispatch build compiles the tier-INDEPENDENT
+# units here at the baseline (the dispatcher's library body, the C surface, and
+# the dispatcher itself) and moves the vector support units out of this list:
+# boys_simd.cpp and boys_orders_simd.cpp are compiled once per tier (the baseline
+# copy into this module, the AVX2 copy into isa_avx2/). A consumer can only link
+# what this list compiles; leaving a unit out of a mode does not remove an
+# option, it removes the ability to reach it, and it arrives at the linker as an
+# undefined symbol rather than as an error here.
 set(_qcxBoysModeSources
   ${_qcxBoysExt}/src/boys.cpp
   ${_qcxBoysExt}/src/boys_c.cpp)
@@ -141,7 +141,6 @@ if (QCX_ISA STREQUAL "dispatch")
 else()
   list(APPEND _qcxBoysModeSources
     ${_qcxBoysExt}/src/boys_orders_simd.cpp
-    ${_qcxBoysExt}/src/boys_probe.cpp
     ${_qcxBoysExt}/src/boys_simd.cpp)
 endif()
 
@@ -179,16 +178,10 @@ add_library(qcx-integrals ${QCX_MODULE_LIBRARY_TYPE}
 target_include_directories(qcx-integrals PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
     ${_qcxBoysExt}/include)
-# The option probe's one translation unit exceeds MSVC's object-file section
-# limit. The library's own CMake states /bigobj for the same source (under
-# BOYS_BUILD_PROBE); this tree compiles the source into its own target, so the
-# request has to be repeated here or the TU fails with C1128. It applies to the
-# copy this target compiles (the non-dispatch modes); a dispatch build compiles
-# the probe in isa_avx2/, whose CMakeLists restates the request there - source
-# properties are scoped to the directory that sets them.
-if (MSVC)
-    set_source_files_properties(${_qcxBoysExt}/src/boys_probe.cpp PROPERTIES COMPILE_OPTIONS "/bigobj")
-endif()
+# The boys option probe (src/boys_probe.cpp) is deliberately not compiled into this tree:
+# nothing in qcx calls boys::RunOptionProbe, and it is a benchmark instrument, not a kernel.
+# Compiling it into the tier object libraries put its standard-library bodies into the AVX2
+# image, where the tier-object check catches them.
 target_include_directories(qcx-integrals PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_compile_features(qcx-integrals PUBLIC cxx_std_23)
@@ -308,7 +301,6 @@ endif()
 # PCH's front door settles their markers first, so AppleClang reports the group specializations
 # as after instantiation.
 set_source_files_properties(${_qcxBoysExt}/src/boys.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
-set_source_files_properties(${_qcxBoysExt}/src/boys_probe.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
 set_source_files_properties(${_qcxBoysExt}/src/boys_orders_simd.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
 
 # The Fock-contraction kernel's two tier copies live in directories of their
