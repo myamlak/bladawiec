@@ -44,12 +44,11 @@ bool FockAvx2Available() noexcept {
     return available;
 }
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): (pairBra, pairKet) is the documented pair
-// order.
-FockContractView MakeFockContractView(const ShellQuartet& quartet,
-                                      std::size_t pairBra,
-                                      std::size_t pairKet,
-                                      const FockContractContext& context) noexcept {
+FockContractView MakeFockContractView(
+    const ShellQuartet& quartet,
+    std::size_t pairBra, // NOLINT(bugprone-easily-swappable-parameters): the documented pair order.
+    std::size_t pairKet,
+    const FockContractContext& context) noexcept {
     FockContractView view;
     view.density = context.density.data();
     view.densityStride = context.density.outerStride();
