@@ -857,3 +857,8 @@ if (QCX_ENABLE_CUDA)
     target_precompile_headers(qcx-integrals-cuda-md PRIVATE
         <cuda_runtime.h>)
 endif()
+
+# The Coulomb bit-identity witness of the S6 kernel seam (Q-627 §1.3): one SHA-256 per
+# fixture and lane over the raw ERI batch bytes. Run before and after a kernel-path change.
+add_executable(qcx-eri-digest ${PROJECT_SOURCE_DIR}/tools/eri_digest/main.cpp)
+target_link_libraries(qcx-eri-digest PRIVATE ${QCX_LINK_integrals})
