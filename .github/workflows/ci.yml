@@ -747,6 +747,10 @@ jobs:
       # the release and the debug library together, so the tree is byte-for-byte
       # the same whichever entry populated it, and one of the two finding the
       # key already taken is the correct outcome rather than a lost cache.
+      # The restore-keys prefix is what keeps a workflow-file edit from paying
+      # for a cold Boost build: the exact key follows ci.yml's hash, the
+      # prefix falls back to the tree the default branch last populated, and
+      # vcpkg install then skips the packages already present.
       - name: Restore vcpkg tree (cache)
         uses: actions/cache@v4
         with:
@@ -754,6 +758,7 @@ jobs:
             C:\vcpkg\installed\x64-windows
             C:\vcpkg\packages
           key: vcpkg-classic-x64-windows-v1-${{ hashFiles('.github/workflows/ci.yml', '.github/workflows/ci-windows-release.yml') }}
+          restore-keys: vcpkg-classic-x64-windows-v1-
       # boost-graph only: the molecule module's find_package needs its
       # BoostConfig component file.
       - name: Install Boost.Graph
@@ -867,6 +872,7 @@ jobs:
             C:\vcpkg\installed\x64-windows
             C:\vcpkg\packages
           key: vcpkg-classic-x64-windows-v1-${{ hashFiles('.github/workflows/ci.yml', '.github/workflows/ci-windows-release.yml') }}
+          restore-keys: vcpkg-classic-x64-windows-v1-
       - name: Install Boost.Graph
         run: vcpkg install boost-graph:x64-windows
       # The dispatch configure: the same geometry as the windows-msvc entries -
@@ -937,6 +943,7 @@ jobs:
             C:\vcpkg\installed\x64-windows
             C:\vcpkg\packages
           key: vcpkg-classic-x64-windows-v1-${{ hashFiles('.github/workflows/ci.yml', '.github/workflows/ci-windows-release.yml') }}
+          restore-keys: vcpkg-classic-x64-windows-v1-
       - name: Install Boost.Graph
         run: vcpkg install boost-graph:x64-windows
       - name: Configure (avx2, shared, benchmarks)
@@ -1153,6 +1160,7 @@ jobs:
             C:\vcpkg\installed\arm64-windows
             C:\vcpkg\packages
           key: vcpkg-classic-arm64-windows-v1-${{ hashFiles('.github/workflows/ci.yml', '.github/workflows/ci-windows-release.yml') }}
+          restore-keys: vcpkg-classic-arm64-windows-v1-
       - name: Install Boost.Graph
         run: vcpkg install boost-graph:arm64-windows
       # Same configure as the x64 Windows leg, with the triplet following the
@@ -1497,6 +1505,7 @@ jobs:
             C:\vcpkg\installed\x64-windows
             C:\vcpkg\packages
           key: vcpkg-classic-x64-windows-v1-${{ hashFiles('.github/workflows/ci.yml', '.github/workflows/ci-windows-release.yml') }}
+          restore-keys: vcpkg-classic-x64-windows-v1-
       # boost-graph only (see the per-push Windows job's note).
       - name: Install Boost.Graph
         run: vcpkg install boost-graph:x64-windows
