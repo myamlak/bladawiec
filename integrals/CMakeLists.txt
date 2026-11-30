@@ -136,6 +136,7 @@ add_library(qcx-integrals ${QCX_MODULE_LIBRARY_TYPE}
   src/screening.cpp
   src/shell_pairs.cpp
   src/symmetry_reduction.cpp
+  src/two_electron_kernel.cpp
   src/internal/md_batch.cpp
   src/internal/md_bra_simd.cpp
   src/internal/qfmm_geometry.cpp
@@ -862,3 +863,6 @@ endif()
 # fixture and lane over the raw ERI batch bytes. Run before and after a kernel-path change.
 add_executable(qcx-eri-digest ${PROJECT_SOURCE_DIR}/tools/eri_digest/main.cpp)
 target_link_libraries(qcx-eri-digest PRIVATE ${QCX_LINK_integrals})
+# The S6 kernel kinds through the real engine, held to oracle-free identities (Q-627 §1.1).
+add_executable(qcx-kernel-identities ${PROJECT_SOURCE_DIR}/tools/eri_digest/kernel_identities.cpp)
+target_link_libraries(qcx-kernel-identities PRIVATE ${QCX_LINK_integrals})

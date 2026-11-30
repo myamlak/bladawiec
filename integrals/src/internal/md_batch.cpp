@@ -981,6 +981,17 @@ qcx::Result<void> RunBatches(const std::vector<MdClassBatch>& batches, std::size
         const MdClassFnF32* fn32 = ClassSpecF32(batch.lBra, batch.lKet);
         const bool fp32 = fn32 != nullptr && *fn32 != nullptr;
 
+        if (batch.outF32 != nullptr && batch.kernel != nullptr)
+        {
+            // The certified fp32 lane's bound constants are the Boys ladder's
+            // (md_vrr.hpp); a kernel batch must never reach it (the class kernel
+            // refuses too, but its refusal would land in the parallel body below).
+            return std::unexpected(qcx::Error{
+                qcx::ErrorCode::kUnimplemented,
+                "integrals.kernel-fp32-uncertified: the certified fp32 lane serves the "
+                "Coulomb kernel only"});
+        }
+
         if ((batch.outF64 != nullptr && !fp64) || (batch.outF32 != nullptr && !fp32))
         {
             return std::unexpected(

@@ -18,6 +18,10 @@
 #include <cstddef>
 #include <vector>
 
+namespace qcx::integrals {
+class TwoElectronKernel;
+} // namespace qcx::integrals
+
 namespace qcx::integrals::internal {
 
 /// The pair-data chunk cap of the build-once walks (the Schwarz sweep,
@@ -154,6 +158,10 @@ struct MdClassBatch {
     float* outF32 = nullptr; ///< fp32 output base (the certified lane).
     double* errorBounds = nullptr; ///< Per-quartet certified bounds (fp32 lane only).
     std::size_t boundsBase = 0; ///< Global index of the first task's bound.
+    /// The S6 kernel the batch evaluates; null is the bare Coulomb operator through the
+    /// unchanged Coulomb seed path. Never set to a pure-Coulomb kernel (the entry points
+    /// map that to null, so one kernel has one path).
+    const TwoElectronKernel* kernel = nullptr;
 };
 
 /// The fp64 block element mass of one class batch: the sum over its tasks

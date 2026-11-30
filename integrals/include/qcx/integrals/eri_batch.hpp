@@ -23,6 +23,7 @@
 #include "qcx/integrals/boys.hpp"
 #include "qcx/integrals/eri_block_layout.hpp"
 #include "qcx/integrals/shell_pairs.hpp"
+#include "qcx/integrals/two_electron_kernel.hpp"
 #include "qcx/molecule/molecule.hpp"
 
 #include <cstddef>
@@ -36,6 +37,11 @@ struct EriBatchOptions {
     AccuracyPreset accuracy =
         AccuracyPreset::kNormal; ///< Screening preset (future Fock consumers).
     std::size_t maxBatchBytes = 512 * 1024 * 1024; ///< Per-class batch cap (512 MB).
+    /// The two-electron operator (the S6 term list); null, or a pure-Coulomb kernel, is
+    /// 1/r12 through the unchanged Coulomb path. A non-Coulomb kernel is served by the fp64
+    /// pipeline only; ComputeEriBatchCertified refuses it
+    /// (integrals.kernel-fp32-uncertified). The caller owns the kernel.
+    const TwoElectronKernel* kernel = nullptr;
 };
 
 /// One fp64 batch result: values packed per the layout contract, and the

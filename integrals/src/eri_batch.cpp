@@ -92,6 +92,8 @@ qcx::Result<EriBatch> ComputeEriBatch(const qcx::molecule::Molecule& molecule,
     for (internal::MdClassBatch& batch : *batches)
     {
         batch.outF64 = result.values.data() + base;
+        batch.kernel =
+            options.kernel != nullptr && !options.kernel->IsPureCoulomb() ? options.kernel : nullptr;
 
         for (const internal::MdQuartetTask& task : batch.tasks)
         {
@@ -174,6 +176,8 @@ qcx::Result<CertifiedBatch> ComputeEriBatchCertified(const qcx::molecule::Molecu
     {
         batch.outF32 = result.values.data() + base;
         batch.errorBounds = result.errorBounds.data();
+        batch.kernel =
+            options.kernel != nullptr && !options.kernel->IsPureCoulomb() ? options.kernel : nullptr;
 
         for (const internal::MdQuartetTask& task : batch.tasks)
         {

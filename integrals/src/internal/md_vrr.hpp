@@ -57,6 +57,7 @@
 #include "md_batch.hpp"
 #include "md_boys.hpp"
 #include "md_defs.hpp"
+#include "md_kernel_ladder.hpp"
 #include "md_kernel_span.hpp"
 #include "md_scatter_table.hpp"
 #include "md_transform.hpp"
@@ -99,7 +100,8 @@ void RunVrrQuadruple(const MdPrimPair& braPrim,
                      int kHermBra,
                      int kHermKet,
                      T* pq,
-                     double* bound) {
+                     double* bound,
+                     const TwoElectronKernel* kernel = nullptr) {
     const double alpha = braPrim.p * ketPrim.p / (braPrim.p + ketPrim.p);
     const double dqx = braPrim.px - ketPrim.px;
     const double dqy = braPrim.py - ketPrim.py;
@@ -111,17 +113,41 @@ void RunVrrQuadruple(const MdPrimPair& braPrim,
                              braPrim.prefactor * ketPrim.prefactor;
 
     T seeds[L + 1];
-
-    // The seed. One arithmetic serves both pipelines: the fp64 entry's
-    // published bound, or the fp32 entry's, whichever the caller's value
-    // type selects.
-    MdBoysBatch<T>(L, x, seeds);
-
     double seedSum = 0.0;
+
+    if constexpr (std::is_same_v<T, double>)
+    {
+        if (kernel != nullptr)
+        {
+            // The S6 seed hook (md_kernel_ladder.hpp): a non-Coulomb kernel hands the
+            // recursion below its engine-normalised ladder; nothing after this block
+            // knows which kernel it is. Only the fp64 pipeline gets here - the certified
+            // fp32 lane refuses a kernel before the class runs (its bound constants are
+            // the Coulomb ladder's).
+            KernelLadderSeeds(*kernel,
+                              alpha,
+                              dqx * dqx + dqy * dqy + dqz * dqz,
+                              prefactor,
+                              L,
+                              seeds);
+        }
+    }
+
+    if (kernel == nullptr)
+    {
+        // The seed. One arithmetic serves both pipelines: the fp64 entry's
+        // published bound, or the fp32 entry's, whichever the caller's value
+        // type selects. This is the pure-Coulomb path, unchanged by the seam.
+        MdBoysBatch<T>(L, x, seeds);
+
+        for (int m = 0; m <= L; ++m)
+        {
+            seeds[m] *= static_cast<T>(prefactor);
+        }
+    }
 
     for (int m = 0; m <= L; ++m)
     {
-        seeds[m] *= static_cast<T>(prefactor);
         seedSum += std::abs(static_cast<double>(seeds[m])) + kCertifiedEpsilon;
     }
 
@@ -312,6 +338,21 @@ qcx::Result<void> ComputeEriClassImpl(const MdClassBatch& batch) {
     constexpr int kHermBra = Hermite3DCount(LBra);
     constexpr int kHermKet = Hermite3DCount(LKet);
     constexpr bool kCertified = std::is_same_v<T, float>;
+
+    if constexpr (kCertified)
+    {
+        if (batch.kernel != nullptr)
+        {
+            // integrals.kernel-fp32-uncertified: the certified bound's class constants
+            // are derived from the Boys ladder (kappa_m = sup sqrt(x) F_{m+1}/F_m); a
+            // kernel ladder has no derived constants yet, so its fp32 values would carry
+            // a bound that is not one.
+            return std::unexpected(qcx::Error{
+                qcx::ErrorCode::kUnimplemented,
+                "integrals.kernel-fp32-uncertified: the certified fp32 lane serves the "
+                "Coulomb kernel only"});
+        }
+    }
 
     const std::vector<MdPairData>& pairs = *batch.pairStore;
     const std::size_t nTasks = batch.tasks.size();
@@ -524,7 +565,8 @@ qcx::Result<void> ComputeEriClassImpl(const MdClassBatch& batch) {
                                                               kHermBra,
                                                               kHermKet,
                                                               pq,
-                                                              kCertified ? &boundAcc : nullptr);
+                                                              kCertified ? &boundAcc : nullptr,
+                                                              batch.kernel);
                 }
 
                 if constexpr (kCertified)
