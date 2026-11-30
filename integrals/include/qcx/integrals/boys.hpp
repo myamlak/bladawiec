@@ -202,6 +202,26 @@ using boys::BoysSortedArgs;
 using boys::kBoysFullAccuracyMultiplier;
 using boys::kMaxBoysOrder;
 
+// The build's own tier statement, read back rather than assumed. The report
+// keeps three answers apart that one flag would merge: the tier the program's
+// entries run on, the tiers the image carries, and the processor's AVX2
+// capability. That is the fact a consumer compares with the instruction-set
+// mode its build asked for, and the only place the three are inspectable at
+// run time.
+//
+// The forcing hook belongs to the tier-forcing gate: it exists only in a
+// dispatch build that asked for it (BOYS_ISA_DISPATCH and
+// BOYS_ISA_TIER_FORCING), and the guard below mirrors the library's own
+// declaration.
+using boys::BoysActiveTier;
+using boys::BoysIsaTier;
+using boys::BoysTierReport;
+
+#if BOYS_ISA_DISPATCH && BOYS_ISA_TIER_FORCING
+using boys::BoysClearForcedTier;
+using boys::BoysForceTier;
+#endif
+
 // The library's accuracy vocabulary, for a caller that reads what a fit
 // serves: a region names where in x the fit applies, and a component names
 // the term that limits it. Neither selects a looser arithmetic; every entry

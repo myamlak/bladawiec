@@ -29,14 +29,14 @@ namespace qcx::integrals {
 /// The precision bands of the ladder, ordered by increasing delivered
 /// error bound: the fp16 tensor-core band (GPU only - the certified
 /// lane's front-end) → the certified fp32 lane → fp32 evaluation
-/// with fp64 accumulation (the [LuehrUfimtsevMartinez2011] default,
+/// with fp64 accumulation (the [luehr2011dynamicprecision] default,
 /// cheap on the half-ratio datacenter class) → the fp64 reference lane.
 /// \ingroup qcx-integrals
 enum class PrecisionBand {
     kFp16, ///< fp16 storage/compute, fp32 accumulation (tensor cores).
     kFp32Certified, ///< The certified fp32 lane.
     kFp32EvalFp64Accumulate, ///< fp32 evaluation, fp64 accumulation (the mixed band -
-                             ///< the [LuehrUfimtsevMartinez2011] default,
+                             ///< the [luehr2011dynamicprecision] default,
                              ///< cheap on the half-ratio datacenter class).
     kFp64, ///< The reference lane (also the referee's lane).
 };

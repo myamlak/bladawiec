@@ -11,8 +11,9 @@
 # LNK1189. Those instantiations are not a consumer's API - a consumer compiles
 # its own copy from the headers - so the export list carries the `qcx::` API and
 # the `boys::` kernel symbols its public header exposes, and nothing else. The
-# list is regenerated from the target's own objects on every build, so it cannot
-# drift from the code.
+# Boys carried tiers are excluded by their token (@isa_...): they are the
+# dispatcher's bodies, not its surface. The list is regenerated from the
+# target's own objects on every build, so it cannot drift from the code.
 #
 # The symbol dump is written to a file and filtered natively by file(STRINGS):
 # the per-class MD objects carry tens of thousands of sections each, and a
@@ -61,6 +62,15 @@ foreach(_qcxObject IN LISTS _qcxObjects)
     # form carries the namespace token. The vendored template instantiations
     # and the other external libraries stay out.
     if (NOT _qcxName MATCHES "qcx@|@boys@")
+      continue()
+    endif()
+
+    # The carried tiers' bodies are not API: their names carry the tier token
+    # (@isa_baseline@, @isa_avx2@, ...) and no installed header declares them,
+    # so only the dispatcher's public entries belong in the import library.
+    # Excluding the token here keeps the export list from growing with every
+    # tier a later build carries.
+    if (_qcxName MATCHES "@isa_")
       continue()
     endif()
 

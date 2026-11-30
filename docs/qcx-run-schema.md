@@ -483,7 +483,8 @@ bumped whenever a consumer must notice a change (§7).
 
 | Key | Type | Meaning |
 |---|---|---|
-| `schema_version` | int | The schema version; currently 51 (`RunResult::kSchemaVersion`) |
+| `schema_version` | int | The schema version; currently 52 (`RunResult::kSchemaVersion`) |
+| `build` | object | Schema 52. The image's instruction-set identity: `isa_tiers_carried` — the tiers the binary carries, baseline first (`["baseline"]`, `["avx2"]`, or both in a dispatch image) — and `isa_selected` — the tier this host selected (`"avx2"` or `"baseline"`). **Always present**: every run is produced by an image that can answer both, so a consumer never has to tell an absent block from a baseline one. It is the record's own evidence of which instruction-set lane produced the numbers, which is what the cross-tier claim is checked against (Q-593 §4.1, the E1 definition of done) |
 | `molecule_units` | string | Schema 28. The unit the run's geometry was **read under** — the RESOLVED `[molecule] units` value, `"angstrom"` or `"bohr"`, never a request left for a consumer to apply. **Always present**, and `"angstrom"` is the value an absent key resolves to (the parser's default is a judgement, and the disclosure rule makes a judgement stateable). It exists so a record is self-describing on the one convention that has produced a wasted hunt twice in this project (2026-08-26, pyscf's Ångström default; 2026-09-15, Bohr numbers in an Ångström input file): a reader holding the JSON alone can now tell at what scale the geometry was read without consulting the input file. It describes the INPUT, not the numbers — the internal geometry is Bohr under either value |
 | `converged` | bool | True when a convergence criterion fired |
 | `iterations` | int | Iterations spent; the budget when not converged |
@@ -1585,7 +1586,7 @@ What to notice in this output:
 - No opt-in analysis key (`charges`, `esp`, `eddb`, `fukui`, `nalewajski`,
   `nocv`, `density_at_nuclei`, `qtaim`) appears anywhere — none was
   requested (§3.4).
-- The document was captured at `schema_version: 1` (pre-`density_at_nuclei`); current runs carry version 51.
+- The document was captured at `schema_version: 1` (pre-`density_at_nuclei`); current runs carry version 52.
 
 ### Other pin fixtures
 
@@ -2348,6 +2349,12 @@ an alias by construction cannot.
   `+nu_k` eigenvalue is stated beside its `-nu_k` partner instead of being
   left to inference. Keys added to an optional block, so the number moves
   with them.
+- 51 → 52 (the image states its ISA identity): a top-level `build` block
+  (§3.1) with `isa_tiers_carried` and `isa_selected`. The dispatch image
+  carries a baseline and an AVX2 tier and selects one on the host; a
+  compile-time image carries its own tier. Keys added and always present, so
+  a consumer reads which lane produced the numbers instead of inferring it
+  from the executable's name.
 
 ## 8. The builder-selection axes (schema 35)
 

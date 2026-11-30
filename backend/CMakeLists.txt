@@ -58,7 +58,9 @@ add_library(qcx-backend ${QCX_MODULE_LIBRARY_TYPE}
   src/execution_context.cpp
   src/gpu_compute_profile.cpp
   src/host_compute_profile.cpp
+  src/host_compute_profile_lane.cpp
   src/host_compute_profile_simd.cpp
+  src/isa_tier.cpp
   src/static_dispatcher.cpp
   src/topology_profile.cpp
   ${_qcxCpuTopologySource}
@@ -134,6 +136,7 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
       tests/execution_context_test.cpp
       tests/gpu_compute_profile_test.cpp
       tests/host_compute_profile_test.cpp
+      tests/isa_tier_test.cpp
       tests/memory_topology_test.cpp
       tests/static_dispatcher_test.cpp
       tests/topology_profile_test.cpp)

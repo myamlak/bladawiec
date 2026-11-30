@@ -92,12 +92,16 @@ its line endings are LF.
 ### The JSON document
 
 The same result goes to stdout as one JSON document, indented two spaces, with its keys in
-alphabetical order. It carries `schema_version` (currently **51**), and a reader should key on
+alphabetical order. It carries `schema_version` (currently **52**), and a reader should key on
 that: the document grows as the program grows, and a consumer that ignores unknown keys keeps
 working. The opening entries of one run's document, with the entries between them left out:
 
 ```json
 {
+  "build": {
+    "isa_selected": "avx2",
+    "isa_tiers_carried": ["baseline", "avx2"]
+  },
   "builder_axes": {
     "execution_backend": "cpu",
     "integral_family": "direct",
@@ -107,7 +111,7 @@ working. The opening entries of one run's document, with the entries between the
   "converged": true,
   "method": "rhf",
   "molecule_units": "angstrom",
-  "schema_version": 51,
+  "schema_version": 52,
   ...
 ```
 
@@ -129,7 +133,7 @@ statement, not as a missing value.
 
 | Group | Keys |
 |---|---|
-| identity | `schema_version`, `molecule_units`, `method`, `functional`, `xc_grid`, `dispersion` |
+| identity | `schema_version`, `build`, `molecule_units`, `method`, `functional`, `xc_grid`, `dispersion` |
 | builder | `builder_axes`, `resources_resolved` |
 | SCF | `converged`, `iterations`, `total_energy_hartree`, `electronic_energy_hartree`, `energy_delta_hartree`, `rms_density_delta`, `spin_squared`, `num_removed_overlap_directions` |
 | symmetry | `symmetry`, `symmetry_beta`, `symmetry_blocking` |
@@ -137,9 +141,11 @@ statement, not as a missing value.
 | integrity | `term_counters`, `certified_bound`, `qfmm_model` |
 | timings | `timings_ms` |
 
-`molecule_units` is always present and names the unit the geometry was read in. `method` is always
-present and names the run's own physics — the same four words `[method] type` accepts. `timings_ms`
-has two members, `total` and `scf_loop`, in milliseconds.
+`molecule_units` is always present and names the unit the geometry was read in. `build` is always
+present and names the image's ISA identity: the tiers it carries and the one it selected on the
+host (`isa_selected`), so a record says which instruction-set lane produced its numbers. `method`
+is always present and names the run's own physics — the same four words `[method] type` accepts.
+`timings_ms` has two members, `total` and `scf_loop`, in milliseconds.
 
 `builder_axes` is always present and holds the builder the run resolved as its three axes, plus
 `requested_by` — the vocabulary the file used to ask, which is what tells the `[builder]` axes

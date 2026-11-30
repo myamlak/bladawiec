@@ -15,7 +15,7 @@
 #include "h2_sto3g.hpp"
 #include "h2o_sto3g.hpp"
 #include "hf_sto3g.hpp"
-#include "internal/fock_contract_kernel.hpp"
+#include "internal/fock_contract_view.hpp"
 #include "internal/fock_screen.hpp"
 #include "internal/footprint.hpp"
 #include "qcx/backend/cpu_backend.hpp"
@@ -1648,22 +1648,14 @@ TEST(DirectJkFockBuilderTest, TrivialReductionKeepsPlainPath) {
 // difference beyond the band below is a dispatch bug (the fallback's
 // contract - a bug in the scalar copy would otherwise
 // sit unnoticed on any machine whose CPU takes the AVX2 path).
-// The comparison is bit-exact on MSVC Release (/fp:precise never contracts)
-// and on the Debug legs (nothing vectorizes at -O0). On GNU Release the
-// -mavx2;-mfma copy fuses mul+add into FMA (-ffp-contract=fast is the GNU
-// default) where the SSE2 scalar copy cannot, so the copies diverge at the
-// last ulp elementwise (the gcc Release leg:
-// H2o's memcmp returned 1, SplitModes' exchange-only leg 2). The WSL gcc
-// 15.2 reproduce at OMP_NUM_THREADS=1 measured the H2o max element
-// divergence at 1.11e-16 (one ulp at 1.0); the CI byte evidence bounds the
-// divergence at a few ulps of the largest element (~20 a.u. -> ~9e-15), and
-// the band is that bound times ~3.4 (that geometry; the local actuals
-// are recorded with the gcc Release leg). The comparison stays serial-only
-// (maxParallelChunks 1): the parallel path's critical-section reduction
-// order is not deterministic (observed last-ulp scatter on water), which is
-// orthogonal to the dispatch - the parallel agreement is the separate
+// The comparison is bit-exact. The contraction pin (-ffp-contract=off on GNU
+// and Clang, MSVC's /fp:precise default) is program-wide and restated on the
+// tier unit, so neither copy fuses a multiply-add; a divergence is a dispatch
+// bug, not a band. The comparison stays serial-only (maxParallelChunks 1):
+// the parallel path's critical-section reduction order is not deterministic
+// (observed last-ulp scatter on water), which is orthogonal to the dispatch -
+// the parallel agreement is the separate
 // Avx2DispatchPathsAgreeAtDefaultParallelism test.
-constexpr double kDispatchCopyMaxAbsDiff = 5e-14;
 
 void CheckDispatchPathsBitIdentical(const qcx::molecule::Molecule& molecule,
                                     const qcx::basisset::BasisSet& basisSet,
@@ -1692,9 +1684,13 @@ void CheckDispatchPathsBitIdentical(const qcx::molecule::Molecule& molecule,
 
     const Eigen::MatrixXd defaultMatrix = ToMatrix(*defaultFock);
     const Eigen::MatrixXd scalarMatrix = ToMatrix(*scalarFock);
-    const double maxAbsDiff = (defaultMatrix - scalarMatrix).cwiseAbs().maxCoeff();
-    EXPECT_LE(maxAbsDiff, kDispatchCopyMaxAbsDiff)
-        << "the AVX2 and scalar kernel copies diverge beyond the cross-platform band";
+    ASSERT_EQ(defaultMatrix.rows(), scalarMatrix.rows());
+    ASSERT_EQ(defaultMatrix.cols(), scalarMatrix.cols());
+    EXPECT_EQ(0,
+              std::memcmp(defaultMatrix.data(),
+                          scalarMatrix.data(),
+                          static_cast<std::size_t>(defaultMatrix.size()) * sizeof(double)))
+        << "the AVX2 and scalar kernel copies are not bit-identical";
 }
 
 // The fallback's tier, as a fact of the build rather than of the code path:
@@ -1825,9 +1821,15 @@ TEST(FockBuildTest, StrongFormSplitModesAndWeightedDispatch) {
         auto scalarFock = scalarBuilder->BuildFock(*densityTensor);
         ASSERT_TRUE(scalarFock.has_value()) << scalarFock.error().message;
 
-        EXPECT_LE((ToMatrix(*strongFock) - ToMatrix(*scalarFock)).cwiseAbs().maxCoeff(),
-                  kDispatchCopyMaxAbsDiff)
-            << "the AVX2 and scalar kernel copies diverge beyond the band with the orbit weight";
+        const Eigen::MatrixXd strongMatrix = ToMatrix(*strongFock);
+        const Eigen::MatrixXd scalarMatrix = ToMatrix(*scalarFock);
+        ASSERT_EQ(strongMatrix.rows(), scalarMatrix.rows());
+        ASSERT_EQ(strongMatrix.cols(), scalarMatrix.cols());
+        EXPECT_EQ(0,
+                  std::memcmp(strongMatrix.data(),
+                              scalarMatrix.data(),
+                              static_cast<std::size_t>(strongMatrix.size()) * sizeof(double)))
+            << "the AVX2 and scalar kernel copies are not bit-identical with the orbit weight";
     }
 }
 

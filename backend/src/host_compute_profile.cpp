@@ -118,7 +118,10 @@ HostComputeProfile DetectHostComputeProfile() noexcept {
     // false at the x86-64 baseline) AND the machine may execute it. A runtime
     // check alone would select the scalar fallback inside the SIMD TU on a
     // baseline build and label it a measured vector lane.
-    const bool simd = QcxIsaAvx2Fma != 0 && CpuHasAvx2Fma();
+    // QcxIsaCarriesAvx2, not QcxIsaAvx2Fma: in a dispatch build this unit is
+    // baseline while the image still carries the vector lane, and the unit's
+    // own flags would answer "no AVX2 lane" for an image that has one.
+    const bool simd = QcxIsaCarriesAvx2 != 0 && CpuHasAvx2Fma();
     const internal::FmaLaneReading reading =
         simd ? internal::MeasureFmaLaneAvx2() : internal::MeasureFmaLaneScalar();
 

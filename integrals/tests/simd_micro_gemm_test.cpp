@@ -291,11 +291,14 @@ TEST(SimdMicroGemmTest, GateReadsTheArchitecturalFmaBit) {
         GTEST_SKIP() << "the CPU has the bits but the OS has not enabled the AVX state";
     }
 
-    // The dispatch gate is the tier AND the runtime predicate. The pin is the
-    // runtime half; on a baseline build the dispatch gate must answer false
-    // even though the CPU here does report FMA.
-    EXPECT_EQ(HasAvx2Fma(), QcxIsaAvx2Fma != 0)
-        << "the dispatch gate disagrees with the tier this build was compiled at";
+    // The dispatch gate is the image's carried tier AND the runtime predicate.
+    // The pin is the runtime half; on a build that carries no vector arm
+    // (QCX_ISA=baseline) the gate must answer false even though the CPU here
+    // reports FMA. In a dispatch build the unit is baseline while the image
+    // carries the arm, so QcxIsaCarriesAvx2, not this unit's own flags, is the
+    // compile-time half the gate reads.
+    EXPECT_EQ(HasAvx2Fma(), QcxIsaCarriesAvx2 != 0)
+        << "the dispatch gate disagrees with whether this image carries the vector tier";
     EXPECT_TRUE(CpuHasAvx2Fma())
         << "the CPU reports FMA (01H:ECX.12) but the runtime predicate says no";
 }

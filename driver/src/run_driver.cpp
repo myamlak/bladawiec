@@ -15,6 +15,7 @@
 #include "qcx/backend/cpu_backend.hpp"
 #include "qcx/backend/gpu_compute_profile.hpp"
 #include "qcx/backend/host_compute_profile.hpp"
+#include "qcx/backend/isa_tier.hpp"
 #include "qcx/backend/topology_profile.hpp"
 #include "qcx/basisset/basis_set.hpp"
 #include "qcx/driver/basis_counts.hpp"
@@ -11606,6 +11607,16 @@ qcx::Result<RunOutcome> RunDriverOutcome(const qcx::io::RunInput& input) {
 
     qcx::io::RunResult result;
     result.resourcesResolved = resourcesResolved;
+    // The image's ISA identity: what this binary carries and what the host
+    // selected. Filled here, once per run, from the backend's own answer -
+    // never re-derived in the writer, so the record and the kernels cannot
+    // disagree about which lane ran.
+    result.build.isaSelected = std::string(qcx::backend::SelectedIsaTier());
+
+    for (const std::string_view tier : qcx::backend::CarriedIsaTiers())
+    {
+        result.build.isaTiersCarried.emplace_back(tier);
+    }
     // The unit the geometry was READ under: the parser's resolved
     // [molecule] units value ("angstrom" unless the input asked for bohr), so
     // the record answers the question without the input file. It is the
