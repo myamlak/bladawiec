@@ -949,7 +949,10 @@ jobs:
         run: |
           python tools/check_tier_objects.py --self-test
           python tools/check_tier_objects.py --mode msvc-dump --tool dumpbin --build-dir C:/bld/windows-msvc-avx2-shared
-          $objs = Get-ChildItem -Recurse C:/bld/windows-msvc-avx2-shared -Filter boys_table_anchor.obj | ForEach-Object FullName
+          # Ninja names the object boys_table_anchor.cpp.obj; the Visual Studio
+          # generator drops the .cpp - match the stem, require the extension.
+          $objs = Get-ChildItem -Recurse C:/bld/windows-msvc-avx2-shared -Filter '*boys_table_anchor*' |
+              Where-Object { $_.Extension -eq '.obj' } | ForEach-Object FullName
           if (-not $objs) { throw "no boys_table_anchor.obj found" }
           python tools/check_tier_objects.py --mode msvc-dump --tool dumpbin --allow-data-only --objects $objs
       - name: Check the Boys table link (every consumer reference covered)
