@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.27)
-project(qcx VERSION 0.12.0 LANGUAGES CXX)
+project(qcx VERSION 0.13.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -198,9 +198,29 @@ endif()
 
 # The program's instruction-set tier and its contraction pin are stated
 # together, once, at the first-party boundary near the end of this file - see
-# "THE PROGRAM'S INSTRUCTION-SET TIER". They cannot sit here: everything
-# between this point and that block is a vendored tree, which must not inherit
-# either.
+# "THE PROGRAM'S INSTRUCTION-SET TIER". The tier flag set itself must not
+# reach the vendored tree between this point and that block.
+#
+# The TIER ITSELF is declared here, and the portable modes state the plain
+# x86-64 baseline here, because one fact must beat the vendored boundary: a
+# compiler configured for an x86-64-v3 default (Ubuntu 26.04's amd64v3 GCC
+# 15.2 on the CI runners) predefines __AVX2__ and emits AVX2 code with no
+# flags at all, and a dispatch or baseline image must run on a host without
+# AVX2 (the qemu Nehalem leg). Vendored targets are added before the tier
+# block, so a statement made there cannot reach them; made here it does, and
+# it never forces the AVX2 tier on anything - the avx2 mode takes its flags
+# at the later block, first-party units only, as before. integrals/isa_baseline
+# states the same fact for the one unit that resets its directory options.
+set(QCX_ISA "avx2" CACHE STRING
+    "Instruction-set tier of every first-party translation unit: avx2 (the shipped AVX2 + FMA build), baseline (the x86-64 baseline), or dispatch (both tiers in one image, selected at run time)")
+set_property(CACHE QCX_ISA PROPERTY STRINGS avx2 baseline dispatch)
+if (NOT QCX_ISA MATCHES "^(avx2|baseline|dispatch)$")
+    message(FATAL_ERROR "QCX_ISA must be 'avx2', 'baseline' or 'dispatch', got '${QCX_ISA}'")
+endif()
+
+if (QCX_ARCH_X86_64 AND NOT MSVC AND NOT QCX_ISA STREQUAL "avx2")
+    add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-march=x86-64> $<$<COMPILE_LANGUAGE:CXX>:-mtune=generic>)
+endif()
 
 # MSVC's ASan runtime is a DLL that must sit next to test executables when
 # running outside a Developer prompt (plain ctest). Applies only when ASan
@@ -773,13 +793,8 @@ endif()
 # The CUDA host pass needs the same tier: nvcc hands -Xcompiler flags to the
 # host compiler, and a CUDA unit left at the scalar tier is the same mixed
 # program the tier guard refuses. A dispatch build refuses CUDA below, rather
-# than carry a device lane at a tier of its own.
-set(QCX_ISA "avx2" CACHE STRING
-    "Instruction-set tier of every first-party translation unit: avx2 (the shipped AVX2 + FMA build), baseline (the x86-64 baseline), or dispatch (both tiers in one image, selected at run time)")
-set_property(CACHE QCX_ISA PROPERTY STRINGS avx2 baseline dispatch)
-if (NOT QCX_ISA MATCHES "^(avx2|baseline|dispatch)$")
-    message(FATAL_ERROR "QCX_ISA must be 'avx2', 'baseline' or 'dispatch', got '${QCX_ISA}'")
-endif()
+# than carry a device lane at a tier of its own. (QCX_ISA itself is declared
+# near the top, before the vendored tree, for the reason stated there.)
 
 # The dispatch axis is the host's, not the device's: the CUDA lane is compiled
 # by nvcc, which does not take the host's flag set, so in a dispatch image it
@@ -823,10 +838,12 @@ elseif (QCX_ARCH_X86_64)
     # tier flags at all. GCC and Clang still need the contraction pin, because
     # the source arithmetic is the two-rounding one at either tier; MSVC's
     # /fp:precise default already gives it, and nothing is added. nvcc's host
-    # pass gets the same pin.
+    # pass gets the same pin and the stated baseline target (the C++ side of
+    # both is stated near the top, before the vendored tree, with the reason).
     if (NOT MSVC)
         add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-ffp-contract=off>)
-        add_compile_options($<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-ffp-contract=off>)
+        add_compile_options(
+            $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-ffp-contract=off,-march=x86-64,-mtune=generic>)
     endif()
 else()
     # No AVX2 tier exists here. FMA is baseline on arm64, so the compiler is
@@ -979,8 +996,12 @@ add_subdirectory(driver)
 # The per-class MD engines are OBJECT libraries nested in qcx-integrals
 # through target_sources(), and $<TARGET_OBJECTS:qcx-integrals> does not
 # recurse into them (measured on CMake 4.4). integrals/CMakeLists.txt
-# registers them in QCX_SHARED_NESTED_OBJECT_LIBRARIES; they are added here
-# beside the module objects and take the same no-PCH rule on MSVC.
+# registers them in QCX_SHARED_UNSCANNED_OBJECT_LIBRARIES: they are added here
+# beside the module objects and take the same no-PCH rule on MSVC, but the
+# export scan skips them. The nested libraries whose entries cross the image -
+# the Fock contraction's two bodies and the AVX2 backend lane - register in
+# QCX_SHARED_NESTED_OBJECT_LIBRARIES and are scanned, because a consumer links
+# those entries from the import library.
 #
 # The CUDA lanes are NOT composed: their libraries stay STATIC and link the
 # CPU modules as objects, which is no longer a valid object dependency now
@@ -999,12 +1020,17 @@ if (QCX_BUILD_SHARED)
 
     get_property(_qcxNestedObjectLibraries GLOBAL
         PROPERTY QCX_SHARED_NESTED_OBJECT_LIBRARIES)
+    get_property(_qcxUnscannedObjectLibraries GLOBAL
+        PROPERTY QCX_SHARED_UNSCANNED_OBJECT_LIBRARIES)
 
     add_library(qcx SHARED)
     foreach(_module IN LISTS _qcxComposedModules)
         target_sources(qcx PRIVATE "$<TARGET_OBJECTS:${_module}>")
     endforeach()
     foreach(_objectLibrary IN LISTS _qcxNestedObjectLibraries)
+        target_sources(qcx PRIVATE "$<TARGET_OBJECTS:${_objectLibrary}>")
+    endforeach()
+    foreach(_objectLibrary IN LISTS _qcxUnscannedObjectLibraries)
         target_sources(qcx PRIVATE "$<TARGET_OBJECTS:${_objectLibrary}>")
     endforeach()
 
@@ -1111,11 +1137,15 @@ if (QCX_BUILD_SHARED)
         # it cannot drift from the code.
         set_target_properties(qcx PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS OFF)
 
-        # The scan covers the module objects only. The nested per-class MD
-        # objects are template instantiations of internal helpers; nothing a
-        # consumer links against is defined only there, and scanning them
-        # tripled the scan time (three minutes against one) for 1,183 more
-        # internal names.
+        # The scan covers the module objects and the scanned nested libraries.
+        # The nested per-class MD objects stay out: they are template
+        # instantiations of internal helpers, nothing a consumer links against
+        # is defined only there, and scanning them tripled the scan time
+        # (three minutes against one) for 1,183 more internal names. The
+        # scanned nested libraries are the ones whose entries a consumer links
+        # from the import library - the Fock contraction's two bodies and the
+        # AVX2 backend lane - and the Boys carried tiers, whose tokenized
+        # names the filter below drops.
         set(_qcxObjectList "")
         set(_qcxExportObjectDeps "")
         foreach(_module IN LISTS _qcxComposedModules)
@@ -1124,6 +1154,13 @@ if (QCX_BUILD_SHARED)
 >
 ")
             list(APPEND _qcxExportObjectDeps "$<TARGET_OBJECTS:${_module}>")
+        endforeach()
+        foreach(_objectLibrary IN LISTS _qcxNestedObjectLibraries)
+            string(APPEND _qcxObjectList
+                "$<JOIN:$<TARGET_OBJECTS:${_objectLibrary}>,
+>
+")
+            list(APPEND _qcxExportObjectDeps "$<TARGET_OBJECTS:${_objectLibrary}>")
         endforeach()
 
         # The object paths carry the configuration, so the list, the .def and

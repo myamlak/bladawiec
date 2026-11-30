@@ -2027,6 +2027,19 @@ struct RunGuess {
     std::optional<std::string> restartPath;
 };
 
+/// The image's instruction-set identity (schema 52), emitted as the top-level
+/// `build` block: the tiers the binary carries and the one it selected on this
+/// host. Always present - every run is produced by an image that has both
+/// answers - so a consumer never has to tell an absent block from a baseline
+/// one.
+struct RunBuild {
+    /// The carried tiers, in selection order (baseline first): "baseline",
+    /// "avx2", or both in a dispatch image.
+    std::vector<std::string> isaTiersCarried;
+    /// The tier selected on this host: "avx2" or "baseline".
+    std::string isaSelected;
+};
+
 /// The machine-readable result of one run.
 /// \ingroup qcx-io
 /// The image's instruction-set identity (schema 52), emitted as the top-level

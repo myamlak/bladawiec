@@ -537,7 +537,13 @@ jobs:
   # -------------------------------------------------------------------------
   linux-dispatch-qemu:
     name: linux-dispatch-qemu Nehalem
-    runs-on: ubuntu-latest
+    # Pinned to 24.04 on purpose: ubuntu-latest (26.04) is an amd64v3 image,
+    # and its own libc/libstdc++ carry AVX2 code - /bin/true itself dies under
+    # qemu -cpu Nehalem there, so the emulated Nehalem proof is impossible on
+    # that image whatever qcx compiles. The probe step below asserts the
+    # emulated CPU can run a baseline system binary, so a future image move
+    # fails loudly instead of blaming the tree.
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
       CMAKE_CXX_COMPILER_LAUNCHER: ccache
@@ -567,11 +573,41 @@ jobs:
       # A leg that cannot emulate must fail, not pass with nothing checked.
       - name: Assert the emulator is available
         run: command -v qemu-x86_64
+      # The emulated CPU must be able to run a baseline system binary at all.
+      # On an amd64v3 image even /bin/true dies here (SIGILL) before any qcx
+      # code runs, so this assertion fails loudly rather than blaming the tree.
+      - name: Assert the emulated CPU runs a baseline system binary
+        run: qemu-x86_64 -cpu Nehalem /bin/true
       - name: Boys dispatch under a CPU without AVX2 (SIGILL is the signal)
         run: qemu-x86_64 -cpu Nehalem build/wsl-gcc-dispatch/integrals/qcx-integrals-tests --gtest_filter='BoysTest.*:BoysAccuracyTest.*'
       - name: Small SCF through the same image under the same CPU
         run: |
-          cp benchmarks/data/r19-audit/tomls/h2o_def2svp_rhf__qfmm__rep1.toml /tmp/dispatch-h2o.toml
+          # The input is inlined: the audit TOMLs under benchmarks/data are
+          # outside the tracked tree, so a fixture path would not exist in CI.
+          cat > /tmp/dispatch-h2o.toml <<'EOF'
+          [molecule]
+          charge = 0
+          multiplicity = 1
+          atoms = [["O", 0.0, 0.0, 0.0], ["H", 0.7569503272636612, 0.585882276618295, 0.0], ["H", -0.7569503272636612, 0.585882276618295, 0.0]]
+
+          [basis]
+          orbital = "def2-svp"
+          aux = "def2-universal-jfit"
+
+          [method]
+          type = "rhf"
+          fock_builder = "qfmm"
+          accuracy = "kNormal"
+
+          [scf]
+          max_iterations = 100
+          energy_tolerance = 1e-08
+          density_tolerance = 1e-06
+          use_diis = true
+
+          [guess]
+          type = "core"
+          EOF
           qemu-x86_64 -cpu Nehalem build/wsl-gcc-dispatch/driver/qcx run /tmp/dispatch-h2o.toml
 
   # -------------------------------------------------------------------------

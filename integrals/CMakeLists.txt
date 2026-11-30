@@ -114,6 +114,17 @@ endif()
 if (QCX_ISA STREQUAL "dispatch")
     target_compile_definitions(qcx-boys-route INTERFACE BOYS_ISA_DISPATCH=1)
     message(STATUS "qcx-integrals: Boys runtime dispatch = on (the image carries the baseline and AVX2 tiers)")
+
+    # The carried tiers, stated rather than detected. boys derives its tier
+    # namespace (and the announced tier) from the compiler's AVX2 feature
+    # macros, and a compiler built for an AVX2 baseline predefines them with
+    # no flags at all: on such a host the baseline tier unit names its entries
+    # isa_avx2 and the dispatcher's isa_baseline references do not link. The
+    # stated value wins over detection (boys/isa_tiers.hpp reads an override
+    # first), so every unit announces the tier the build put it in. One
+    # interface per tier, because a target cannot receive both.
+    add_library(qcx-boys-tier-baseline INTERFACE)
+    target_compile_definitions(qcx-boys-tier-baseline INTERFACE BOYS_ISA_AVX2_FMA=0)
 endif()
 
 # The Boys translation units, by mode. A non-dispatch build compiles the whole
@@ -130,10 +141,12 @@ endif()
 # option, it removes the ability to reach it, and it arrives at the linker as an
 # undefined symbol rather than as an error here.
 set(_qcxBoysModeSources
-  ${_qcxBoysExt}/src/boys.cpp)
+  ${_qcxBoysExt}/src/boys.cpp
+  ${_qcxBoysExt}/src/boys_defaults.cpp)
 if (QCX_ISA STREQUAL "dispatch")
   list(APPEND _qcxBoysModeSources
     ${_qcxBoysExt}/src/boys_dispatch.cpp
+    ${_qcxBoysExt}/src/boys_tier_guard.cpp
     ${_qcxBoysExt}/src/boys_tier_baseline.cpp
     ${_qcxBoysExt}/src/boys_simd.cpp
     ${_qcxBoysExt}/src/boys_orders_simd.cpp)
@@ -193,6 +206,12 @@ target_compile_features(qcx-integrals PUBLIC cxx_std_23)
 target_link_libraries(qcx-integrals
   PUBLIC qcx-core qcx-molecule qcx-basisset qcx-memory qcx-boys-route
   PRIVATE eigen qcx-linalg qcx-backend)
+# In a dispatch build every client and the baseline units announce the
+# baseline tier by statement, not by the compiler's feature macros (see the
+# tier interfaces above); PUBLIC carries it to every consumer of this module.
+if (QCX_ISA STREQUAL "dispatch")
+    target_link_libraries(qcx-integrals PUBLIC qcx-boys-tier-baseline)
+endif()
 # The engine caps consumed by the public limits.hpp and the internal
 # dispatch table (QcxIntegralsF32=0 is defined too so #if guards are
 # uniform). QcxIntegralsFp16 stays defined for the retained monorepo files
@@ -231,6 +250,10 @@ if (QCX_ISA STREQUAL "dispatch")
         ${_qcxBoysExt}/src/boys_orders_simd.cpp
         PROPERTIES COMPILE_DEFINITIONS "BOYS_ISA_TIER_UNIT=1;BOYS_SIMD_X86=1"
                    SKIP_PRECOMPILE_HEADERS ON)
+    # The guard's out-of-line refusals: a baseline client of the image, no
+    # tier role. BOYS_SIMD_X86=1 is the library's own answer for its units.
+    set_source_files_properties(${_qcxBoysExt}/src/boys_tier_guard.cpp
+        PROPERTIES COMPILE_DEFINITIONS "BOYS_SIMD_X86=1")
 endif()
 
 # The Boys-share probe's instrument, local-only and never in CI: it wraps the
@@ -394,8 +417,10 @@ function(qcx_add_md_class_shard shard)
         # on the parent object library does not recurse into an object library
         # added through target_sources() (measured on CMake 4.4). The root
         # CMakeLists also reads this property to disable PCH on MSVC, whose
-        # auto-export cannot parse the PCH bookkeeping symbol.
-        set_property(GLOBAL APPEND PROPERTY QCX_SHARED_NESTED_OBJECT_LIBRARIES
+        # auto-export cannot parse the PCH bookkeeping symbol. They are the
+        # unscanned half: the class instantiations are internal helpers no
+        # consumer links against, and scanning them tripled the export scan.
+        set_property(GLOBAL APPEND PROPERTY QCX_SHARED_UNSCANNED_OBJECT_LIBRARIES
             ${_target})
     endif()
     target_include_directories(${_target} PRIVATE
@@ -416,6 +441,9 @@ function(qcx_add_md_class_shard shard)
     # <qcx/integrals/boys.hpp> and would otherwise be refused by its guard.
     target_link_libraries(${_target} PRIVATE
         qcx-core qcx-molecule qcx-basisset qcx-memory qcx-linalg eigen qcx-boys-route)
+    if (QCX_ISA STREQUAL "dispatch")
+        target_link_libraries(${_target} PRIVATE qcx-boys-tier-baseline)
+    endif()
     target_precompile_headers(${_target} PRIVATE
         <internal/md_vrr.hpp>)
     # The toolchain turns /MP on with no ceiling; one project now holds every class TU, so an
