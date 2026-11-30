@@ -246,7 +246,14 @@ TEST(ResultJsonTest, SchemaVersionIsFiftyOne) {
     // correction becomes `"charge_relaxed"` (the analytic derivative of the
     // reported energy), and a `d4` `dispersion.parameters` map gains `s9` and
     // `alp` (the Axilrod-Teller-Muto settings).
-    EXPECT_EQ(qcx::io::RunResult::kSchemaVersion, 53);
+    //
+    // v53 -> v54: the total gradient's orbital term is the energy-weighted
+    // density's `-Tr(W dS/dR)` rather than a solved response, so
+    // `total_gradient.terms.response`, the `response` solve report and the
+    // `right_hand_side_terms` list are removed and
+    // `total_gradient.terms.energy_weighted` is added. Keys removed, so the
+    // number moves.
+    EXPECT_EQ(qcx::io::RunResult::kSchemaVersion, 54);
 }
 
 TEST(ResultJsonTest, TheBuildBlockStatesTheImagesIsaIdentity) {
@@ -857,7 +864,7 @@ TEST(ResultJsonTest, TotalGradientBlockEmittedWithEveryReportedMember) {
     total.terms.nuclearRepulsion = {0.75, -1.25};
     total.terms.coulomb = {1.5, -2.5};
     total.terms.exchange = {-3.5, 4.5};
-    total.terms.response = {5.5, -6.5};
+    total.terms.energyWeighted = {5.5, -6.5};
     total.energies.electronic = -8.125;
     total.energies.reconstructedElectronic = -8.0625;
     total.energies.nuclearRepulsion = 0.875;
@@ -874,12 +881,8 @@ TEST(ResultJsonTest, TotalGradientBlockEmittedWithEveryReportedMember) {
     total.counts.twoElectron.ketPairs = 9;
     total.counts.twoElectron.quartets = 10;
     total.counts.twoElectron.screenedQuartets = 11;
-    total.response.solves = 6;
-    total.response.warmStarted = 0;
-    total.response.iterations = 42;
     total.stationarityResidual = 1e-9;
     total.energyResidualHartree = 2e-10;
-    total.rightHandSideTerms = {"one-electron", "coulomb", "exchange"};
     properties.totalGradient = total;
     result.properties = std::move(properties);
 
@@ -888,9 +891,12 @@ TEST(ResultJsonTest, TotalGradientBlockEmittedWithEveryReportedMember) {
     EXPECT_EQ(CountOccurrences(json, "\"gradient\": ["), 1);
     EXPECT_EQ(CountOccurrences(json, "\"one_electron\""), 2); // the term and the counts
     EXPECT_EQ(CountOccurrences(json, "\"nuclear_repulsion\""), 1);
-    EXPECT_EQ(CountOccurrences(json, "\"coulomb\""), 2); // the term and the RHS name
-    EXPECT_EQ(CountOccurrences(json, "\"exchange\""), 2);
-    EXPECT_EQ(CountOccurrences(json, "\"response\""), 2); // the term and the solve report
+    EXPECT_EQ(CountOccurrences(json, "\"coulomb\""), 1);
+    EXPECT_EQ(CountOccurrences(json, "\"exchange\""), 1);
+    EXPECT_EQ(CountOccurrences(json, "\"energy_weighted\": ["), 1);
+    // Schema 52: no response is solved, so neither the term, the solve report
+    // nor the right-hand-side list is written.
+    EXPECT_EQ(CountOccurrences(json, "\"response\""), 0);
     EXPECT_EQ(CountOccurrences(json, "\"electronic_hartree\": -8.125"), 1);
     EXPECT_EQ(CountOccurrences(json, "\"reconstructed_electronic_hartree\": -8.0625"), 1);
     EXPECT_EQ(CountOccurrences(json, "\"nuclear_repulsion_hartree\": 0.875"), 1);
@@ -907,13 +913,10 @@ TEST(ResultJsonTest, TotalGradientBlockEmittedWithEveryReportedMember) {
     EXPECT_EQ(CountOccurrences(json, "\"ket_pairs\": 9"), 1);
     EXPECT_EQ(CountOccurrences(json, "\"quartets\": 10"), 1);
     EXPECT_EQ(CountOccurrences(json, "\"screened_quartets\": 11"), 1);
-    EXPECT_EQ(CountOccurrences(json, "\"solves\": 6"), 1);
-    EXPECT_EQ(CountOccurrences(json, "\"warm_started\": 0"), 1);
-    EXPECT_EQ(CountOccurrences(json, "\"iterations\": 42"), 1);
     EXPECT_EQ(CountOccurrences(json, "\"stationarity_residual\":"), 1);
     EXPECT_EQ(CountOccurrences(json, "\"energy_residual_hartree\":"), 1);
-    EXPECT_EQ(CountOccurrences(json, "\"right_hand_side_terms\""), 1);
-    EXPECT_NE(json.find("\"one-electron\""), std::string::npos);
+    EXPECT_EQ(CountOccurrences(json, "\"right_hand_side_terms\""), 0);
+    EXPECT_EQ(CountOccurrences(json, "\"solves\""), 0);
 
     // The exchange-correlation term is absent on an RHF-shaped block: the
     // run's reference integrated no functional, so the key is missing rather
@@ -970,12 +973,11 @@ TEST(ResultJsonTest, TotalGradientXcTermIsPresentOnlyOnADensityFunctionalReferen
     total.terms.coulomb = {1.5, -2.5};
     total.terms.exchange = {-3.5, 4.5};
     total.terms.xc = std::vector<double>{-9.5, 10.5};
-    total.terms.response = {5.5, -6.5};
+    total.terms.energyWeighted = {5.5, -6.5};
     total.energies.electronic = -8.125;
     total.energies.reconstructedElectronic = -8.0625;
     total.energies.nuclearRepulsion = 0.875;
     total.energies.total = -7.25;
-    total.rightHandSideTerms = {"one-electron", "coulomb", "exchange"};
     properties.totalGradient = total;
     result.properties = std::move(properties);
 
@@ -1004,14 +1006,13 @@ TEST(ResultJsonTest, TotalGradientDispersionTermIsPresentOnlyWhenRequested) {
     total.terms.nuclearRepulsion = {0.75, -1.25};
     total.terms.coulomb = {1.5, -2.5};
     total.terms.exchange = {-3.5, 4.5};
-    total.terms.response = {5.5, -6.5};
+    total.terms.energyWeighted = {5.5, -6.5};
     total.terms.dispersion = std::vector<double>{-7.5, 8.5};
     total.energies.electronic = -8.125;
     total.energies.reconstructedElectronic = -8.0625;
     total.energies.nuclearRepulsion = 0.875;
     total.energies.dispersion = -0.03125;
     total.energies.total = -7.28125;
-    total.rightHandSideTerms = {"one-electron", "coulomb", "exchange"};
     properties.totalGradient = total;
     result.properties = std::move(properties);
 

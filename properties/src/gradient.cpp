@@ -1,10 +1,11 @@
-// The total analytic nuclear gradient: the response state's build (the band's
-// two-electron representation - a dense AO tensor through four quarter
-// transforms, or the matrix-free derivative's direct engine - the reference
-// Fock, the screening structure), the Kohn-Sham half when a density functional
-// is integrated (the grid engine, the fixed-density potential, the kernel
-// action, the grid walks), the two integral derivative walks, the two refusal
-// gates, and the sum of the terms into the emitted gradient.
+// The total analytic nuclear gradient: the reference Fock at the converged
+// density (the direct builder, no dense tensor), the energy-weighted density
+// W = 1/2 D F D, the Kohn-Sham half when a density functional is integrated
+// (the grid engine, the fixed-density potential, the grid walk), the two
+// integral skeleton walks, the two refusal gates, and the sum of the terms
+// into the emitted gradient. The response state's build stays here as well:
+// it is a public entry of its own, read by the response consumers and by the
+// tests' cross-check of the orbital term, and the gradient no longer calls it.
 
 #include "qcx/properties/gradient.hpp"
 
@@ -14,6 +15,7 @@
 #include "qcx/grid/xc_kernel_action.hpp"
 #include "qcx/grid/xc_kernel_gradient.hpp"
 #include "qcx/integrals/eri_dense.hpp"
+#include "qcx/integrals/fock_build.hpp"
 #include "qcx/integrals/one_electron.hpp"
 #include "qcx/integrals/screening.hpp"
 #include "qcx/integrals/shell_pairs.hpp"
@@ -350,25 +352,36 @@ double LargestMagnitude(std::span<const double> values) {
 
 // One restricted Kohn-Sham gradient's exchange-correlation half: the run's
 // grid engine, that grid's geometric derivative provider, the fixed-density
-// potential at the reference density, the kernel action the response
-// operator adds, and the thresholds every walk screens under.
+// potential at the reference density, and the thresholds every walk screens
+// under. The gradient needs no kernel action: nothing solves a response.
 //
 // The engine, the provider and the thresholds are built from ONE settings
 // object and ONE tolerance - the same pair the energy path was handed. A
 // gradient that re-derived either would differentiate a different energy,
 // and every number in it would still look reasonable; that is the risk this
 // struct exists to make unrepresentable.
-//
-// The engine is shared, not merely owned: the kernel callback installed in
-// the response state captures the engine and the action by shared_ptr, and
-// the state copies the callback without copying what it captures.
 struct KohnShamContext {
     std::shared_ptr<qcx::grid::XcGridEngine> engine;
     std::unique_ptr<excgrid::GridDerivativeProvider> provider;
     Eigen::MatrixXd potential;
-    std::shared_ptr<qcx::grid::XcKernelAction> action;
     qcx::grid::XcIntegrationThresholds thresholds;
 };
+
+// The same half resolved by spin: one potential per spin density.
+struct SpinKohnShamContext {
+    std::shared_ptr<qcx::grid::XcGridEngine> engine;
+    std::unique_ptr<excgrid::GridDerivativeProvider> provider;
+    Eigen::MatrixXd potentialAlpha;
+    Eigen::MatrixXd potentialBeta;
+    qcx::grid::XcIntegrationThresholds thresholds;
+};
+
+qcx::Result<SpinKohnShamContext> BuildSpinKohnShamContext(const qcx::molecule::Molecule& molecule,
+                                                          const qcx::basisset::BasisSet& basisSet,
+                                                          std::size_t numBasis,
+                                                          const Eigen::MatrixXd& densityAlpha,
+                                                          const Eigen::MatrixXd& densityBeta,
+                                                          const TotalGradientXcOptions& xcOptions);
 
 // Builds the exchange-correlation half from the reference and the run's own
 // keys.
@@ -377,16 +390,13 @@ struct KohnShamContext {
 // closed-shell split (D/2, D/2) through EvaluateScreened at the run's
 // screening tolerance and batch, with the restricted potential recovered as
 // V = (V_alpha + V_beta) / 2 - the engine's own chain rule for the split.
-// The kernel action is frozen at that same density and tolerance, so the
-// orbital-Hessian action is the second derivative of the reference-screened
-// energy rather than of another one.
 //
 // \param molecule The reference molecule.
 // \param basisSet The basis the reference was run in.
 // \param reference The validated reference state.
 // \param xcOptions The run's functional, grid, tolerance and batch.
 // \returns The context, or an Error: whatever the engine, the geometry
-// translation, the provider or the kernel action refuse, plus kInvalidArgument
+// translation or the provider refuse, plus kInvalidArgument
 // when the grid's AO count is not the reference's basis-function count - a
 // reference and a basis that describe different dimensions.
 qcx::Result<KohnShamContext> BuildKohnShamContext(const qcx::molecule::Molecule& molecule,
@@ -395,7 +405,6 @@ qcx::Result<KohnShamContext> BuildKohnShamContext(const qcx::molecule::Molecule&
                                                   const TotalGradientXcOptions& xcOptions) {
     const std::size_t numBasis = reference.numBasisFunctions;
     const Eigen::Index basis = static_cast<Eigen::Index>(numBasis);
-    const std::size_t orbitals = reference.numOccupied + reference.numVirtual;
 
     if (reference.density.rows() != basis || reference.density.cols() != basis)
     {
@@ -407,18 +416,32 @@ qcx::Result<KohnShamContext> BuildKohnShamContext(const qcx::molecule::Molecule&
                     std::to_string(reference.density.cols())));
     }
 
-    if (reference.coefficients.rows() != basis ||
-        reference.coefficients.cols() < static_cast<Eigen::Index>(orbitals))
+    // The closed-shell split and the restricted chain rule, exactly as the
+    // energy path evaluates the potential: EvaluateScreened(D/2, D/2, ...)
+    // with the run's own batch and tolerance, and V = (V_alpha + V_beta) / 2.
+    const Eigen::MatrixXd halfDensity = 0.5 * reference.density;
+    auto spin =
+        BuildSpinKohnShamContext(molecule, basisSet, numBasis, halfDensity, halfDensity, xcOptions);
+
+    if (!spin.has_value())
     {
-        return std::unexpected(
-            Invalid("total gradient: the reference MO coefficients must be numBasis x "
-                    "numOrbitals = " +
-                    std::to_string(numBasis) + " x " + std::to_string(orbitals) +
-                    " for the exchange-correlation kernel; the reference carries " +
-                    std::to_string(reference.coefficients.rows()) + " x " +
-                    std::to_string(reference.coefficients.cols())));
+        return std::unexpected(spin.error());
     }
 
+    Eigen::MatrixXd potential = 0.5 * (spin->potentialAlpha + spin->potentialBeta);
+    return KohnShamContext{
+        std::move(spin->engine), std::move(spin->provider), std::move(potential), spin->thresholds};
+}
+
+// The spin-resolved form of the exchange-correlation half: the same engine,
+// provider and thresholds, and the potential of each spin at the reference's
+// spin densities, evaluated as the unrestricted energy path evaluates it.
+qcx::Result<SpinKohnShamContext> BuildSpinKohnShamContext(const qcx::molecule::Molecule& molecule,
+                                                          const qcx::basisset::BasisSet& basisSet,
+                                                          std::size_t numBasis,
+                                                          const Eigen::MatrixXd& densityAlpha,
+                                                          const Eigen::MatrixXd& densityBeta,
+                                                          const TotalGradientXcOptions& xcOptions) {
     // The engine and the provider take the SAME settings object: the
     // provider answers for a block only when it was built from the parameters
     // that produced the block, so a second derivation of them would let the
@@ -431,10 +454,8 @@ qcx::Result<KohnShamContext> BuildKohnShamContext(const qcx::molecule::Molecule&
         return std::unexpected(engine.error());
     }
 
-    // The engine is moved into its shared home before the action is built
-    // from it: the action holds spans into the engine's grid blocks, and the
-    // callback delivered to the response state captures this same shared_ptr,
-    // so one owner outlives both.
+    // The engine is shared because the context is moved into the caller's
+    // optional and the grid walks read it after the potential is formed.
     std::shared_ptr<qcx::grid::XcGridEngine> sharedEngine =
         std::make_shared<qcx::grid::XcGridEngine>(std::move(*engine));
 
@@ -446,19 +467,13 @@ qcx::Result<KohnShamContext> BuildKohnShamContext(const qcx::molecule::Molecule&
             "; the reference belongs to another basis"));
     }
 
-    // The closed-shell split and the restricted chain rule, exactly as the
-    // energy path evaluates the potential: EvaluateScreened(D/2, D/2, ...)
-    // with the run's own batch and tolerance.
-    const Eigen::MatrixXd halfDensity = 0.5 * reference.density;
     auto evaluation = sharedEngine->EvaluateScreened(
-        halfDensity, halfDensity, xcOptions.screeningTolerance, xcOptions.batch);
+        densityAlpha, densityBeta, xcOptions.screeningTolerance, xcOptions.batch);
 
     if (!evaluation.has_value())
     {
         return std::unexpected(evaluation.error());
     }
-
-    Eigen::MatrixXd potential = 0.5 * (evaluation->potentialAlpha + evaluation->potentialBeta);
 
     auto geometry = qcx::grid::ToExcgridGeometry(molecule);
 
@@ -478,27 +493,275 @@ qcx::Result<KohnShamContext> BuildKohnShamContext(const qcx::molecule::Molecule&
             "not be built"));
     }
 
-    const Eigen::MatrixXd moCoefficients =
-        reference.coefficients.leftCols(static_cast<Eigen::Index>(orbitals));
-    auto action = qcx::grid::XcKernelAction::Create(
-        *sharedEngine,
-        moCoefficients,
-        reference.density,
-        reference.numOccupied,
-        reference.numVirtual,
-        qcx::grid::XcKernelSettings{xcOptions.screeningTolerance});
+    return SpinKohnShamContext{std::move(sharedEngine),
+                               std::move(*provider),
+                               std::move(evaluation->potentialAlpha),
+                               std::move(evaluation->potentialBeta),
+                               qcx::grid::XcIntegrationThresholds::FromEnergyPath(
+                                   xcOptions.grid, xcOptions.screeningTolerance)};
+}
 
-    if (!action.has_value())
+// The validation every consumer of a closed-shell reference runs before it
+// reads one: square arrays shaped by the stated basis-function count, an
+// occupied/virtual partition with at least one occupied orbital, and an
+// electron count the molecule and the reference agree on. A reference that
+// fails one of these belongs to another system, and its gradient would still
+// look like a gradient.
+qcx::Result<void> ValidateClosedShellReference(const qcx::molecule::Molecule& molecule,
+                                               const qcx::scf::ScfGradientReference& reference) {
+    const std::size_t numBasis = reference.numBasisFunctions;
+    const Eigen::Index basis = static_cast<Eigen::Index>(numBasis);
+
+    if (reference.coefficients.rows() != basis || reference.coefficients.cols() != basis)
     {
-        return std::unexpected(action.error());
+        return std::unexpected(
+            Invalid("total gradient: the reference MO coefficients must be numBasis x numBasis = " +
+                    std::to_string(numBasis) + " x " + std::to_string(numBasis) +
+                    "; the reference carries " + std::to_string(reference.coefficients.rows()) +
+                    " x " + std::to_string(reference.coefficients.cols())));
     }
 
-    return KohnShamContext{std::move(sharedEngine),
-                           std::move(*provider),
-                           std::move(potential),
-                           std::make_shared<qcx::grid::XcKernelAction>(std::move(*action)),
-                           qcx::grid::XcIntegrationThresholds::FromEnergyPath(
-                               xcOptions.grid, xcOptions.screeningTolerance)};
+    if (reference.density.rows() != basis || reference.density.cols() != basis)
+    {
+        return std::unexpected(
+            Invalid("total gradient: the reference density must be numBasis x numBasis = " +
+                    std::to_string(numBasis) + " x " + std::to_string(numBasis) +
+                    "; the reference carries " + std::to_string(reference.density.rows()) + " x " +
+                    std::to_string(reference.density.cols())));
+    }
+
+    if (reference.orbitalEnergies.size() != basis)
+    {
+        return std::unexpected(
+            Invalid("total gradient: the reference orbital energies must have numBasis = " +
+                    std::to_string(numBasis) + " entries; the reference carries " +
+                    std::to_string(reference.orbitalEnergies.size())));
+    }
+
+    if (reference.numOccupied == 0 || reference.numOccupied + reference.numVirtual != numBasis)
+    {
+        return std::unexpected(Invalid(
+            "total gradient: the occupied and virtual counts must partition the orbital count, "
+            "with at least one occupied orbital; the reference states " +
+            std::to_string(reference.numOccupied) + " occupied and " +
+            std::to_string(reference.numVirtual) + " virtual of " + std::to_string(numBasis)));
+    }
+
+    const std::size_t electrons = static_cast<std::size_t>(molecule.ElectronCount());
+
+    if (electrons % 2 != 0)
+    {
+        return std::unexpected(qcx::Error{
+            qcx::ErrorCode::kUnimplemented,
+            "total gradient: the molecule has " + std::to_string(electrons) +
+                " electrons, so it is not a closed shell; the total gradient is closed-shell "
+                "only (an open-shell response is not implemented)"});
+    }
+
+    if (electrons != 2 * reference.numOccupied)
+    {
+        return std::unexpected(Invalid(
+            "total gradient: the molecule's " + std::to_string(electrons) + " electrons need " +
+            std::to_string(electrons / 2) +
+            " occupied spatial orbitals, but the reference states " +
+            std::to_string(reference.numOccupied) + "; the reference belongs to another system"));
+    }
+
+    return {};
+}
+
+// A rank-2 CPU tensor holding an Eigen matrix: the shape the direct builder
+// and the derivative walks take their operands in.
+qcx::Result<qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>> MatrixTensor(
+    const Eigen::MatrixXd& matrix) {
+    const std::size_t rows = static_cast<std::size_t>(matrix.rows());
+    const std::size_t columns = static_cast<std::size_t>(matrix.cols());
+    auto tensor = qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>::Create({rows, columns});
+
+    if (!tensor.has_value())
+    {
+        return std::unexpected(tensor.error());
+    }
+
+    for (std::size_t row = 0; row < rows; ++row)
+    {
+        for (std::size_t column = 0; column < columns; ++column)
+        {
+            (*tensor)(row, column) =
+                matrix(static_cast<Eigen::Index>(row), static_cast<Eigen::Index>(column));
+        }
+    }
+
+    tensor->MarkHostDirty();
+    return std::move(*tensor);
+}
+
+// One direct build of the closed-shell Fock at the spatial density rho = D/2,
+// with the core Hamiltonian the builder was created with already added.
+qcx::Result<Eigen::MatrixXd> BuildDirectFock(
+    const integrals::DirectJkFockBuilder& builder,
+    const qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>& spatialDensity,
+    std::size_t numBasis) {
+    auto built = builder.BuildFock(spatialDensity);
+
+    if (!built.has_value())
+    {
+        return std::unexpected(built.error());
+    }
+
+    Eigen::MatrixXd fock(static_cast<Eigen::Index>(numBasis), static_cast<Eigen::Index>(numBasis));
+
+    for (std::size_t row = 0; row < numBasis; ++row)
+    {
+        for (std::size_t column = 0; column < numBasis; ++column)
+        {
+            fock(static_cast<Eigen::Index>(row), static_cast<Eigen::Index>(column)) =
+                (*built)(row, column);
+        }
+    }
+
+    return fock;
+}
+
+// The core Hamiltonian H = T + V as the direct builder takes it.
+qcx::Result<qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>> BuildCoreTensor(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basisSet,
+    std::size_t numBasis) {
+    const auto kinetic = integrals::BuildKineticMatrix(molecule, basisSet);
+
+    if (!kinetic.has_value())
+    {
+        return std::unexpected(kinetic.error());
+    }
+
+    const auto nuclearAttraction = integrals::BuildNuclearAttractionMatrix(molecule, basisSet);
+
+    if (!nuclearAttraction.has_value())
+    {
+        return std::unexpected(nuclearAttraction.error());
+    }
+
+    auto core = qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>::Create({numBasis, numBasis});
+
+    if (!core.has_value())
+    {
+        return std::unexpected(core.error());
+    }
+
+    for (std::size_t row = 0; row < numBasis; ++row)
+    {
+        for (std::size_t column = 0; column < numBasis; ++column)
+        {
+            (*core)(row, column) = (*kinetic)(row, column) + (*nuclearAttraction)(row, column);
+        }
+    }
+
+    core->MarkHostDirty();
+    return std::move(*core);
+}
+
+// The direct builder's mapping of the run's one screening decision: the
+// preset's Schwarz threshold, the density and per-element screens on
+// `eri.screen`, the batch cap, and the certified fp32 lane pinned off so the
+// arithmetic does not depend on the density's routing.
+integrals::FockBuildOptions DirectBuildOptions(const integrals::EriDenseOptions& eriOptions) {
+    integrals::FockBuildOptions buildOptions;
+    buildOptions.accuracy = eriOptions.accuracy;
+    buildOptions.useDensityScreening = eriOptions.screen;
+    buildOptions.usePerElementScreening = eriOptions.screen;
+    buildOptions.useCertifiedMixedPrecision = false;
+    buildOptions.maxBatchBytes = eriOptions.maxBatchBytes;
+    return buildOptions;
+}
+
+// The reference's own Fock, evaluated at its density by the direct screened
+// builder - the matrix the SCF converged against, formed without the dense
+// tensor.
+//
+// The Hartree-Fock route is the full build, H + 2 J(rho) - K(rho). A
+// restricted Kohn-Sham reference was converged against
+//     F_KS = (H + J) + V_xc - c_HF ((H + J) - F_RHF),
+// so the Coulomb-only build supplies (H + J), the route's potential V_xc,
+// and the full build the exchange the functional scales; a functional with
+// c_HF = 0 never forms the full build.
+qcx::Result<Eigen::MatrixXd> BuildReferenceFock(const qcx::molecule::Molecule& molecule,
+                                                const qcx::basisset::BasisSet& basisSet,
+                                                const qcx::scf::ScfGradientReference& reference,
+                                                const integrals::EriDenseOptions& eriOptions,
+                                                const Eigen::MatrixXd* potential,
+                                                double exchangeFraction) {
+    const std::size_t numBasis = reference.numBasisFunctions;
+    auto core = BuildCoreTensor(molecule, basisSet, numBasis);
+
+    if (!core.has_value())
+    {
+        return std::unexpected(core.error());
+    }
+
+    // The builder's density argument is the spatial closed-shell density
+    // rho = D / 2, so the reference's spin-summed D is halved here once.
+    auto spatialDensity = MatrixTensor(0.5 * reference.density);
+
+    if (!spatialDensity.has_value())
+    {
+        return std::unexpected(spatialDensity.error());
+    }
+
+    const integrals::FockBuildOptions buildOptions = DirectBuildOptions(eriOptions);
+
+    const bool kohnSham = potential != nullptr;
+    std::optional<Eigen::MatrixXd> fullFock;
+
+    if (!kohnSham || exchangeFraction != 0.0)
+    {
+        auto full = integrals::DirectJkFockBuilder::Create(molecule, basisSet, *core, buildOptions);
+
+        if (!full.has_value())
+        {
+            return std::unexpected(full.error());
+        }
+
+        auto built = BuildDirectFock(*full, *spatialDensity, numBasis);
+
+        if (!built.has_value())
+        {
+            return std::unexpected(built.error());
+        }
+
+        fullFock = std::move(*built);
+    }
+
+    if (!kohnSham)
+    {
+        return std::move(*fullFock);
+    }
+
+    auto coulombOptions = buildOptions;
+    coulombOptions.buildCoulombOnly = true;
+    auto coulomb =
+        integrals::DirectJkFockBuilder::Create(molecule, basisSet, *core, coulombOptions);
+
+    if (!coulomb.has_value())
+    {
+        return std::unexpected(coulomb.error());
+    }
+
+    auto coulombOnly = BuildDirectFock(*coulomb, *spatialDensity, numBasis);
+
+    if (!coulombOnly.has_value())
+    {
+        return std::unexpected(coulombOnly.error());
+    }
+
+    Eigen::MatrixXd fock = *coulombOnly + *potential;
+
+    if (exchangeFraction != 0.0)
+    {
+        fock -= exchangeFraction * (*coulombOnly - *fullFock);
+    }
+
+    return fock;
 }
 
 } // namespace
@@ -539,22 +802,11 @@ qcx::Result<response::ResponseState> BuildResponseState(
     const std::size_t numBasis = reference.numBasisFunctions;
     const Eigen::Index basis = static_cast<Eigen::Index>(numBasis);
 
-    if (reference.coefficients.rows() != basis || reference.coefficients.cols() != basis)
-    {
-        return std::unexpected(
-            Invalid("total gradient: the reference MO coefficients must be numBasis x numBasis = " +
-                    std::to_string(numBasis) + " x " + std::to_string(numBasis) +
-                    "; the reference carries " + std::to_string(reference.coefficients.rows()) +
-                    " x " + std::to_string(reference.coefficients.cols())));
-    }
+    auto validated = ValidateClosedShellReference(molecule, reference);
 
-    if (reference.density.rows() != basis || reference.density.cols() != basis)
+    if (!validated.has_value())
     {
-        return std::unexpected(
-            Invalid("total gradient: the reference density must be numBasis x numBasis = " +
-                    std::to_string(numBasis) + " x " + std::to_string(numBasis) +
-                    "; the reference carries " + std::to_string(reference.density.rows()) + " x " +
-                    std::to_string(reference.density.cols())));
+        return std::unexpected(validated.error());
     }
 
     if (kohnSham.has_value() &&
@@ -565,43 +817,6 @@ qcx::Result<response::ResponseState> BuildResponseState(
                     std::to_string(numBasis) + " x " + std::to_string(numBasis) +
                     "; the route carries " + std::to_string(kohnSham->potential.rows()) + " x " +
                     std::to_string(kohnSham->potential.cols())));
-    }
-
-    if (reference.orbitalEnergies.size() != basis)
-    {
-        return std::unexpected(
-            Invalid("total gradient: the reference orbital energies must have numBasis = " +
-                    std::to_string(numBasis) + " entries; the reference carries " +
-                    std::to_string(reference.orbitalEnergies.size())));
-    }
-
-    if (reference.numOccupied == 0 || reference.numOccupied + reference.numVirtual != numBasis)
-    {
-        return std::unexpected(Invalid(
-            "total gradient: the occupied and virtual counts must partition the orbital count, "
-            "with at least one occupied orbital; the reference states " +
-            std::to_string(reference.numOccupied) + " occupied and " +
-            std::to_string(reference.numVirtual) + " virtual of " + std::to_string(numBasis)));
-    }
-
-    const std::size_t electrons = static_cast<std::size_t>(molecule.ElectronCount());
-
-    if (electrons % 2 != 0)
-    {
-        return std::unexpected(qcx::Error{
-            qcx::ErrorCode::kUnimplemented,
-            "total gradient: the molecule has " + std::to_string(electrons) +
-                " electrons, so it is not a closed shell; the total gradient is closed-shell "
-                "only (an open-shell response is not implemented)"});
-    }
-
-    if (electrons != 2 * reference.numOccupied)
-    {
-        return std::unexpected(Invalid(
-            "total gradient: the molecule's " + std::to_string(electrons) + " electrons need " +
-            std::to_string(electrons / 2) +
-            " occupied spatial orbitals, but the reference states " +
-            std::to_string(reference.numOccupied) + "; the reference belongs to another system"));
     }
 
     const auto kinetic = integrals::BuildKineticMatrix(molecule, basisSet);
@@ -905,6 +1120,13 @@ qcx::Result<TotalGradient> ComputeTotalGradient(const qcx::molecule::Molecule& m
                     std::to_string(options.energyTolerance) + " (energy)"));
     }
 
+    auto validated = ValidateClosedShellReference(molecule, reference);
+
+    if (!validated.has_value())
+    {
+        return std::unexpected(validated.error());
+    }
+
     // The dispersion correction first: it is cheap, and a D4 request the
     // module cannot take (a charged molecule, an uncovered element) refuses
     // here by name before any heavy build runs. A D4 request otherwise takes
@@ -923,15 +1145,12 @@ qcx::Result<TotalGradient> ComputeTotalGradient(const qcx::molecule::Molecule& m
         dispersion = *evaluated;
     }
 
-    // The Kohn-Sham half comes before the state, because the state's Fock
-    // reconstruction and its operator both read it. It is declared here, in
-    // the enclosing scope, so the kernel callback's captures - the engine and
-    // the action - outlive every use of the state.
+    // The Kohn-Sham half comes before the Fock, because the reference Fock
+    // of a Kohn-Sham reference carries its potential.
     std::optional<KohnShamContext> kohnSham;
-    std::optional<TotalGradientKohnShamRoute> route;
-    // The exact-exchange fraction the exchange skeleton and the exchange
-    // right-hand side are scaled by: 1.0 is the Hartree-Fock route's
-    // unscaled exchange, and multiplying by it is exact.
+    // The exact-exchange fraction the exchange skeleton is scaled by: 1.0 is
+    // the Hartree-Fock route's unscaled exchange, and multiplying by it is
+    // exact.
     double exchangeFraction = 1.0;
 
     if (options.xc.has_value())
@@ -945,44 +1164,55 @@ qcx::Result<TotalGradient> ComputeTotalGradient(const qcx::molecule::Molecule& m
 
         kohnSham = std::move(*context);
         exchangeFraction = kohnSham->engine->ExchangeFraction();
-
-        route.emplace();
-        route->exchangeFraction = exchangeFraction;
-        route->potential = std::move(kohnSham->potential);
-        route->kernel = response::KohnShamKernelTerm{
-            options.xc->functional,
-            [action = kohnSham->action](std::span<const double> trial, std::span<double> result) {
-                return action->Apply(trial, result);
-            }};
     }
 
-    auto state = BuildResponseState(molecule,
-                                    basisSet,
-                                    reference,
-                                    options.eri,
-                                    options.solver,
-                                    std::move(route),
-                                    options.operatorBand);
-
-    if (!state.has_value())
-    {
-        return std::unexpected(state.error());
-    }
-
-    const std::size_t numBasis = state->NumBasisFunctions();
-    const std::size_t atoms = state->NumAtoms();
+    const std::size_t numBasis = reference.numBasisFunctions;
+    const std::size_t atoms = molecule.AtomCount();
     const std::size_t displacements = 3 * atoms;
-    const response::ResponseLayout layout = state->Layout();
-    const std::size_t numOccupied = layout.numOccupied;
-    const std::size_t numVirtual = layout.numVirtual;
-    const std::size_t orbitals = numOccupied + numVirtual;
+    const std::size_t numOccupied = reference.numOccupied;
+    const std::size_t numVirtual = reference.numVirtual;
+
+    // The basis set's own statement of its size: a reference shaped by
+    // another basis is refused before any matrix of the wrong order is
+    // contracted with this basis' integrals.
+    auto shellPairs = integrals::BuildShellPairs(molecule, basisSet);
+
+    if (!shellPairs.has_value())
+    {
+        return std::unexpected(shellPairs.error());
+    }
+
+    if (shellPairs->functionCount != numBasis)
+    {
+        return std::unexpected(Invalid("total gradient: the reference states " +
+                                       std::to_string(numBasis) +
+                                       " basis functions but the basis set spans " +
+                                       std::to_string(shellPairs->functionCount) +
+                                       "; the reference belongs to another basis"));
+    }
+
+    auto fock = BuildReferenceFock(molecule,
+                                   basisSet,
+                                   reference,
+                                   options.eri,
+                                   kohnSham.has_value() ? &kohnSham->potential : nullptr,
+                                   exchangeFraction);
+
+    if (!fock.has_value())
+    {
+        return std::unexpected(fock.error());
+    }
 
     // The stationarity gate: a reference whose occupied-virtual Fock block is
-    // not zero is not the stationary point this gradient belongs to, and its
-    // gradient would look plausible while differentiating a different energy.
-    const Eigen::MatrixXd moCoefficients = FromRowMajor(state->MoCoefficients(), numBasis);
-    const Eigen::MatrixXd aoFock = FromRowMajor(state->Fock(), numBasis);
-    const Eigen::MatrixXd moFock = moCoefficients.transpose() * aoFock * moCoefficients;
+    // not zero is not the stationary point this gradient belongs to. It is
+    // the precondition of the orbital term below in a sharper sense than it
+    // was for a solved response: -Tr(W dS/dR) IS the orbital term only where
+    // the energy is stationary in every occupied-virtual rotation, and the
+    // error of the substitution is first order in the residual this gate
+    // reads.
+    const response::ResponseLayout layout{numOccupied, numVirtual};
+    const Eigen::MatrixXd moFock =
+        reference.coefficients.transpose() * (*fock) * reference.coefficients;
     std::vector<double> orbitalGradient(layout.Dimension(), 0.0);
     auto extracted = response::OrbitalGradient(RowMajor(moFock), layout, orbitalGradient);
 
@@ -1003,61 +1233,64 @@ qcx::Result<TotalGradient> ComputeTotalGradient(const qcx::molecule::Molecule& m
             "of; converge the reference tighter, or pass the tolerance the run needs"));
     }
 
-    auto densityTensor = DensityTensor(state->Density(), numBasis);
+    // The energy-weighted density. At a stationary closed-shell reference the
+    // orbitals' coordinate response enters the gradient only through the
+    // orthonormality constraint, as -Tr(W dS/dR) with W = 1/2 D F D
+    // [Pople1979]: 2 sum_i eps_i C_ui C_vi for canonical orbitals, and the
+    // same matrix for any rotation of the occupied space, because D F D sees
+    // the occupied block of F only. No response is solved and no orbital
+    // Hessian is applied.
+    const Eigen::MatrixXd energyWeighted = 0.5 * (reference.density * (*fock) * reference.density);
+
+    auto densityTensor = MatrixTensor(reference.density);
 
     if (!densityTensor.has_value())
     {
         return std::unexpected(densityTensor.error());
     }
 
-    auto oneElectron = integrals::ComputeOneElectronGradient(molecule, basisSet, *densityTensor);
+    auto energyWeightedTensor = MatrixTensor(energyWeighted);
+
+    if (!energyWeightedTensor.has_value())
+    {
+        return std::unexpected(energyWeightedTensor.error());
+    }
+
+    // One walk: the kinetic and attraction blocks at D, the overlap blocks at
+    // W. Its overlap gradient is d Tr(W S)/dR at fixed W, the orbital term's
+    // negative.
+    auto oneElectron = integrals::ComputeOneElectronGradient(
+        molecule, basisSet, *densityTensor, *energyWeightedTensor);
 
     if (!oneElectron.has_value())
     {
         return std::unexpected(oneElectron.error());
     }
 
-    // The MO-basis one-electron derivatives: the core-Hamiltonian
-    // occupied-virtual block (the response right-hand side's own core term)
-    // and C^T S' C, the overlap derivative whose symmetric part fixes the
-    // response's redundant rotations.
-    integrals::OneElectronFockDerivativeOptions fockDerivativeOptions;
-    auto oneElectronFock = integrals::ComputeOneElectronFockDerivative(molecule,
-                                                                       basisSet,
-                                                                       state->MoCoefficients(),
-                                                                       numOccupied,
-                                                                       numVirtual,
-                                                                       fockDerivativeOptions);
-
-    if (!oneElectronFock.has_value())
-    {
-        return std::unexpected(oneElectronFock.error());
-    }
-
+    // The two-electron skeletons. The MO coefficients reach the walk's screen
+    // only - the largest coefficient per basis function bounds the exchange
+    // derivative's weights - and they are the full set the Fock-block walk
+    // was given, so the retained quartets and the skeletons are that walk's.
     integrals::TwoElectronFockDerivativeOptions twoElectronOptions;
     twoElectronOptions.accuracy = options.eri.accuracy;
     twoElectronOptions.useDensityScreening = options.useDensityScreening;
-    auto twoElectron = integrals::ComputeTwoElectronFockDerivative(molecule,
-                                                                   basisSet,
-                                                                   *densityTensor,
-                                                                   state->MoCoefficients(),
-                                                                   numOccupied,
-                                                                   numVirtual,
-                                                                   twoElectronOptions);
+    auto twoElectron =
+        integrals::ComputeTwoElectronSkeletonGradient(molecule,
+                                                      basisSet,
+                                                      *densityTensor,
+                                                      RowMajor(reference.coefficients),
+                                                      numBasis,
+                                                      twoElectronOptions);
 
     if (!twoElectron.has_value())
     {
         return std::unexpected(twoElectron.error());
     }
 
-    // The exchange-correlation terms, at the same reference density the
-    // derivative walks above read: the grid's own gradient walk (the skeleton
-    // term) and the fixed-density derivative of the potential in the
-    // occupied-virtual block (the response right-hand side's exchange-
-    // correlation term). Both take the engine's grid and its thresholds, so
-    // they differentiate - and screen - the energy the reference converged.
+    // The exchange-correlation skeleton, at the same reference density the
+    // walks above read, on the engine's grid and under its thresholds, so it
+    // differentiates - and screens - the energy the reference converged.
     std::optional<qcx::grid::XcGradientEvaluation> xcGradient;
-    std::optional<qcx::grid::XcKernelDerivativeBlock> xcBlock;
 
     if (kohnSham.has_value())
     {
@@ -1075,32 +1308,11 @@ qcx::Result<TotalGradient> ComputeTotalGradient(const qcx::molecule::Molecule& m
         }
 
         xcGradient = std::move(*walk);
-
-        const Eigen::MatrixXd xcMoCoefficients =
-            reference.coefficients.leftCols(static_cast<Eigen::Index>(orbitals));
-        auto block = qcx::grid::EvaluateXcKernelDerivativeBlock(
-            *kohnSham->engine,
-            *kohnSham->provider,
-            xcMoCoefficients,
-            reference.density,
-            numOccupied,
-            numVirtual,
-            qcx::grid::XcKernelSettings{options.xc->screeningTolerance});
-
-        if (!block.has_value())
-        {
-            return std::unexpected(block.error());
-        }
-
-        xcBlock = std::move(*block);
     }
 
     // The energy-reconstruction gate: the derivative walks' own energies must
     // reproduce the reference's electronic energy. One density, one set of
     // terms - a mismatch is a reference (or a term) that belongs elsewhere.
-    // The exchange is scaled by the functional's exact-exchange fraction
-    // (exact at 1.0, the Hartree-Fock route), and the exchange-correlation
-    // energy is the grid walk's own integral, not a second evaluation of it.
     double reconstructedElectronic = oneElectron->kineticContraction +
                                      oneElectron->nuclearContraction + twoElectron->coulombEnergy -
                                      0.5 * exchangeFraction * twoElectron->exchangeEnergy;
@@ -1123,130 +1335,6 @@ qcx::Result<TotalGradient> ComputeTotalGradient(const qcx::molecule::Molecule& m
                     "); the reference and the molecule or basis do not describe one state"));
     }
 
-    auto rightHandSide = response::NuclearDisplacementRightHandSide::Create(layout, numBasis);
-
-    if (!rightHandSide.has_value())
-    {
-        return std::unexpected(rightHandSide.error());
-    }
-
-    const Eigen::MatrixXd& oneElectronBlock = oneElectronFock->occupiedVirtual;
-    const Eigen::MatrixXd& coulombBlock = twoElectron->coulombOccupiedVirtual;
-    const Eigen::MatrixXd& exchangeBlock = twoElectron->exchangeOccupiedVirtual;
-
-    auto added = rightHandSide->Add(
-        "one-electron",
-        [&oneElectronBlock, numOccupied, numVirtual](const response::FockDerivativeRequest& request,
-                                                     std::span<double> block) -> qcx::Result<void> {
-            const std::size_t row =
-                (3 * request.displacement.atom + request.displacement.direction) * numVirtual;
-
-            for (std::size_t occupied = 0; occupied < numOccupied; ++occupied)
-            {
-                for (std::size_t virtualOrbital = 0; virtualOrbital < numVirtual; ++virtualOrbital)
-                {
-                    block[occupied * numVirtual + virtualOrbital] +=
-                        oneElectronBlock(static_cast<Eigen::Index>(row + virtualOrbital),
-                                         static_cast<Eigen::Index>(occupied));
-                }
-            }
-
-            return {};
-        });
-
-    if (!added.has_value())
-    {
-        return std::unexpected(added.error());
-    }
-
-    added = rightHandSide->Add(
-        "coulomb",
-        [&coulombBlock, numOccupied, numVirtual](const response::FockDerivativeRequest& request,
-                                                 std::span<double> block) -> qcx::Result<void> {
-            const std::size_t row =
-                (3 * request.displacement.atom + request.displacement.direction) * numVirtual;
-
-            for (std::size_t occupied = 0; occupied < numOccupied; ++occupied)
-            {
-                for (std::size_t virtualOrbital = 0; virtualOrbital < numVirtual; ++virtualOrbital)
-                {
-                    block[occupied * numVirtual + virtualOrbital] +=
-                        coulombBlock(static_cast<Eigen::Index>(row + virtualOrbital),
-                                     static_cast<Eigen::Index>(occupied));
-                }
-            }
-
-            return {};
-        });
-
-    if (!added.has_value())
-    {
-        return std::unexpected(added.error());
-    }
-
-    // The exchange block carries the exchange Fock matrix itself; the
-    // closed-shell energy subtracts half of it, scaled by the functional's
-    // exact-exchange fraction. Multiplying by 1.0 is exact, so the
-    // Hartree-Fock route's contribution is bit-for-bit what it always was.
-    added = rightHandSide->Add(
-        "exchange",
-        [&exchangeBlock, exchangeFraction, numOccupied, numVirtual](
-            const response::FockDerivativeRequest& request,
-            std::span<double> block) -> qcx::Result<void> {
-            const std::size_t row =
-                (3 * request.displacement.atom + request.displacement.direction) * numVirtual;
-
-            for (std::size_t occupied = 0; occupied < numOccupied; ++occupied)
-            {
-                for (std::size_t virtualOrbital = 0; virtualOrbital < numVirtual; ++virtualOrbital)
-                {
-                    block[occupied * numVirtual + virtualOrbital] +=
-                        -0.5 * exchangeFraction *
-                        exchangeBlock(static_cast<Eigen::Index>(row + virtualOrbital),
-                                      static_cast<Eigen::Index>(occupied));
-                }
-            }
-
-            return {};
-        });
-
-    if (!added.has_value())
-    {
-        return std::unexpected(added.error());
-    }
-
-    // The Kohn-Sham potential's own coordinate derivative in the
-    // occupied-virtual block: the potential ADD to the Fock, so its
-    // contribution carries a plus - there is no half and no fraction here,
-    // the block is already the restricted V = (V_alpha + V_beta) / 2.
-    if (xcBlock.has_value())
-    {
-        added = rightHandSide->Add(
-            "xc",
-            [&xcBlock, numOccupied, numVirtual](const response::FockDerivativeRequest& request,
-                                                std::span<double> block) -> qcx::Result<void> {
-                const std::size_t coordinate =
-                    3 * request.displacement.atom + request.displacement.direction;
-
-                for (std::size_t occupied = 0; occupied < numOccupied; ++occupied)
-                {
-                    for (std::size_t virtualOrbital = 0; virtualOrbital < numVirtual;
-                         ++virtualOrbital)
-                    {
-                        block[occupied * numVirtual + virtualOrbital] +=
-                            xcBlock->At(coordinate, occupied, virtualOrbital);
-                    }
-                }
-
-                return {};
-            });
-
-        if (!added.has_value())
-        {
-            return std::unexpected(added.error());
-        }
-    }
-
     TotalGradient result;
     result.terms.oneElectron = oneElectron->kineticGradient + oneElectron->nuclearGradient;
     result.terms.nuclearRepulsion = NuclearRepulsionGradient(molecule);
@@ -1261,46 +1349,7 @@ qcx::Result<TotalGradient> ComputeTotalGradient(const qcx::molecule::Molecule& m
         result.terms.xc = std::move(xcGradient->gradient);
     }
 
-    result.terms.response = Eigen::VectorXd::Zero(static_cast<Eigen::Index>(displacements));
-
-    const std::size_t overlapBlock = orbitals * orbitals;
-
-    if (oneElectronFock->moOverlapDerivative.size() != displacements * overlapBlock)
-    {
-        return std::unexpected(
-            qcx::Error{qcx::ErrorCode::kInternalError,
-                       "total gradient: the overlap-derivative walk returned " +
-                           std::to_string(oneElectronFock->moOverlapDerivative.size()) +
-                           " values for " + std::to_string(displacements) + " displacements of " +
-                           std::to_string(orbitals) + " orbitals"});
-    }
-
-    for (std::size_t atom = 0; atom < atoms; ++atom)
-    {
-        for (std::size_t direction = 0; direction < 3; ++direction)
-        {
-            const std::size_t ordinal = 3 * atom + direction;
-            const std::span<const double> overlapDerivative(oneElectronFock->moOverlapDerivative);
-            auto solution = state->SolveDisplacement(
-                response::NuclearDisplacement{atom, direction},
-                *rightHandSide,
-                overlapDerivative.subspan(ordinal * overlapBlock, overlapBlock));
-
-            if (!solution.has_value())
-            {
-                return std::unexpected(solution.error());
-            }
-
-            auto energyWeighted = response::EnergyWeightedTerm(state->Fock(), solution->response);
-
-            if (!energyWeighted.has_value())
-            {
-                return std::unexpected(energyWeighted.error());
-            }
-
-            result.terms.response(static_cast<Eigen::Index>(ordinal)) = *energyWeighted;
-        }
-    }
+    result.terms.energyWeighted = -oneElectron->overlapGradient;
 
     // The total is the terms summed in the documented order - never an
     // independently assembled number, so the decomposition and the total
@@ -1316,7 +1365,7 @@ qcx::Result<TotalGradient> ComputeTotalGradient(const qcx::molecule::Molecule& m
         total += result.terms.xc;
     }
 
-    total += result.terms.response;
+    total += result.terms.energyWeighted;
 
     if (dispersion.has_value())
     {
@@ -1336,10 +1385,8 @@ qcx::Result<TotalGradient> ComputeTotalGradient(const qcx::molecule::Molecule& m
     result.numBasisFunctions = numBasis;
     result.numOccupied = numOccupied;
     result.numVirtual = numVirtual;
-    result.response = state->Report();
     result.stationarityResidual = stationarityResidual;
     result.energyResidual = energyResidual;
-    result.rightHandSideTerms = rightHandSide->Names();
     result.gradient = std::move(total);
     return result;
 }

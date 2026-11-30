@@ -447,6 +447,64 @@ TEST(OneElectronGradientTest, AOnePairChunkWalkIsBitIdentical) {
     EXPECT_EQ(chunked->counts.nuclearTuples, whole->counts.nuclearTuples);
 }
 
+/// The overlap-weight entry reads its second matrix in the overlap blocks and
+/// nowhere else: with the density in both slots it is the plain entry to the
+/// bit, and with another symmetric matrix W its overlap gradient and
+/// contraction are the plain entry's at W while the kinetic and attraction
+/// halves stay the plain entry's at D. A walk that contracted the wrong
+/// operator with W differs here before any gradient reads it.
+TEST(OneElectronGradientTest, TheOverlapWeightReachesTheOverlapBlocksOnly) {
+    auto molecule = MakeLowSymmetryWater();
+    ASSERT_TRUE(molecule.has_value()) << molecule.error().message;
+    auto basis = qcx::testing::MakeH2oSto3gBasis();
+    ASSERT_TRUE(basis.has_value()) << basis.error().message;
+    auto density = CoreDensity(*molecule, *basis);
+    ASSERT_TRUE(density.has_value()) << density.error().message;
+    auto densityTensor = qcx::testing::ToTensor(*density);
+    ASSERT_TRUE(densityTensor.has_value()) << densityTensor.error().message;
+
+    // A symmetric weight unlike the density: its product with itself, plus a
+    // diagonal shift, so no entry of the weight is a rescaled density entry.
+    const Eigen::MatrixXd weight =
+        (*density) * (*density) +
+        0.25 * Eigen::MatrixXd::Identity(density->rows(), density->cols());
+    auto weightTensor = qcx::testing::ToTensor(weight);
+    ASSERT_TRUE(weightTensor.has_value()) << weightTensor.error().message;
+
+    auto plain = qcx::integrals::ComputeOneElectronGradient(*molecule, *basis, *densityTensor);
+    auto same = qcx::integrals::ComputeOneElectronGradient(
+        *molecule, *basis, *densityTensor, *densityTensor);
+    auto atWeight = qcx::integrals::ComputeOneElectronGradient(*molecule, *basis, *weightTensor);
+    auto split = qcx::integrals::ComputeOneElectronGradient(
+        *molecule, *basis, *densityTensor, *weightTensor);
+    ASSERT_TRUE(plain.has_value()) << plain.error().message;
+    ASSERT_TRUE(same.has_value()) << same.error().message;
+    ASSERT_TRUE(atWeight.has_value()) << atWeight.error().message;
+    ASSERT_TRUE(split.has_value()) << split.error().message;
+
+    for (Eigen::Index entry = 0; entry < plain->overlapGradient.size(); ++entry)
+    {
+        EXPECT_EQ(same->overlapGradient(entry), plain->overlapGradient(entry));
+        EXPECT_EQ(same->kineticGradient(entry), plain->kineticGradient(entry));
+        EXPECT_EQ(same->nuclearGradient(entry), plain->nuclearGradient(entry));
+        EXPECT_EQ(split->overlapGradient(entry), atWeight->overlapGradient(entry));
+        EXPECT_EQ(split->kineticGradient(entry), plain->kineticGradient(entry));
+        EXPECT_EQ(split->nuclearGradient(entry), plain->nuclearGradient(entry));
+    }
+
+    EXPECT_EQ(split->overlapContraction, atWeight->overlapContraction);
+    EXPECT_EQ(split->kineticContraction, plain->kineticContraction);
+    EXPECT_EQ(split->nuclearContraction, plain->nuclearContraction);
+    EXPECT_NE(split->overlapContraction, plain->overlapContraction);
+
+    auto wrongShape = qcx::testing::ToTensor(Eigen::MatrixXd::Zero(2, 2));
+    ASSERT_TRUE(wrongShape.has_value()) << wrongShape.error().message;
+    auto refused =
+        qcx::integrals::ComputeOneElectronGradient(*molecule, *basis, *densityTensor, *wrongShape);
+    ASSERT_FALSE(refused.has_value());
+    EXPECT_EQ(refused.error().code, qcx::ErrorCode::kInvalidArgument);
+}
+
 /// The refusal paths: a density that is not nBasis x nBasis, and an atom with
 /// no basis entry (the shell-pair build's own error).
 TEST(OneElectronGradientTest, RejectsInvalidInputs) {

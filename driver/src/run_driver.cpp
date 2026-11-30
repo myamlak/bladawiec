@@ -6994,10 +6994,8 @@ qcx::Result<std::optional<qcx::io::RunTotalGradient>> BuildTotalGradientBlock(
     qcx::properties::TotalGradientOptions options;
 
     // The run's one accuracy preset, carried into the assembly. The gradient
-    // belongs to the energy the run computed, so its two-electron
-    // representation - the automatic policy's dense tensor where the a-priori
-    // estimate fits the admission cap, the matrix-free derivative where it
-    // does not - and its two-electron derivative walk screen at the same
+    // belongs to the energy the run computed, so its reference Fock (the
+    // direct builder) and its two-electron skeleton walk screen at the same
     // preset the SCF did; the default (kNormal) would silently compute a
     // kLoose run's gradient at a tighter preset than the reference it
     // differentiates, and the mismatch shows up as a spurious stationarity
@@ -7081,7 +7079,7 @@ qcx::Result<std::optional<qcx::io::RunTotalGradient>> BuildTotalGradientBlock(
         block.terms.xc = ToStdVector(total->terms.xc);
     }
 
-    block.terms.response = ToStdVector(total->terms.response);
+    block.terms.energyWeighted = ToStdVector(total->terms.energyWeighted);
 
     // The dispersion term is present exactly when the input wrote a
     // [dispersion] block: the presence rule is the REQUEST's, not the
@@ -7119,12 +7117,8 @@ qcx::Result<std::optional<qcx::io::RunTotalGradient>> BuildTotalGradientBlock(
     block.counts.twoElectron.ketPairs = total->counts.twoElectron.ketPairs;
     block.counts.twoElectron.quartets = total->counts.twoElectron.quartets;
     block.counts.twoElectron.screenedQuartets = total->counts.twoElectron.screenedQuartets;
-    block.response.solves = total->response.solves;
-    block.response.warmStarted = total->response.warmStarted;
-    block.response.iterations = total->response.iterations;
     block.stationarityResidual = total->stationarityResidual;
     block.energyResidualHartree = total->energyResidual;
-    block.rightHandSideTerms = std::move(total->rightHandSideTerms);
     return block;
 }
 

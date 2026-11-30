@@ -1,6 +1,7 @@
-// The total analytic gradient's acceptance: the response state it solves
-// against (including the refusals that make a stale or malformed reference
-// unable to reach a solve), the term decomposition, the finite-difference gate
+// The total analytic gradient's acceptance: the response state builder (and
+// the refusals that make a stale or malformed reference unable to reach a
+// solve), the energy-weighted orthonormality term against the solved
+// response it replaces, the term decomposition, the finite-difference gate
 // against displaced-geometry energies, the invariants a gradient must satisfy,
 // the restricted Kohn-Sham route (the Fock reconstruction, the grid skeleton
 // term and the exchange scaling, each against an independent assembly), and
@@ -44,6 +45,7 @@
 #include "qcx/scf/density_energy.hpp"
 #include "qcx/scf/gradient_reference.hpp"
 #include "qcx/scf/rhf.hpp"
+#include "response_route.hpp"
 #include "tensor_conversions.hpp"
 
 #include <Eigen/Core>
@@ -167,9 +169,13 @@ qcx::Result<Molecule> MakeMolecule(const Geometry& geometry, int charge = 0, int
 /// same reason.
 /// \param molecule The molecule.
 /// \param basis The basis set.
+/// \param energyTolerance The SCF's energy gate.
+/// \param densityTolerance The SCF's density gate.
 /// \returns The validated reference, or an Error.
 qcx::Result<ScfGradientReference> MakeReference(const Molecule& molecule,
-                                                const qcx::basisset::BasisSet& basis) {
+                                                const qcx::basisset::BasisSet& basis,
+                                                double energyTolerance = 1e-10,
+                                                double densityTolerance = 1e-8) {
     const auto overlap = qcx::integrals::BuildOverlapMatrix(molecule, basis);
     const auto kinetic = qcx::integrals::BuildKineticMatrix(molecule, basis);
     const auto nuclear = qcx::integrals::BuildNuclearAttractionMatrix(molecule, basis);
@@ -183,8 +189,8 @@ qcx::Result<ScfGradientReference> MakeReference(const Molecule& molecule,
 
     qcx::scf::RhfOptions options;
     options.maxIterations = 300;
-    options.energyTolerance = 1e-10;
-    options.densityTolerance = 1e-8;
+    options.energyTolerance = energyTolerance;
+    options.densityTolerance = densityTolerance;
 
     const auto result = qcx::scf::RunRhfScf(
         molecule, ToMatrix(*overlap), ToMatrix(*kinetic) + ToMatrix(*nuclear), *eri, options);
@@ -530,14 +536,12 @@ TEST(TotalGradientTest, TheStateMoTensorMatchesTheDirectTransform) {
     EXPECT_EQ(state->Screening().geometry, identity->geometry);
 }
 
-// The default band now follows the automatic policy: the dense estimate is
-// compared against the active cap, dense chosen where it fits, matrix-free
-// where it does not. A one-byte cap forces the fallback, and the route still
-// assembles the gradient; the dense band, asked by name against the same cap,
-// refuses in the build's own words. That is the mechanism the size-scale runs
-// rely on: a gradient at an n whose dense tensor would not be admitted is a
-// gradient the automatic policy runs on the matrix-free band.
-TEST(TotalGradientTest, TheDefaultBandIsNotGatedByTheDenseTensorCap) {
+// The gradient builds no dense two-electron tensor: with the admission cap at
+// one byte - any dense build would be refused in its own words - the gradient
+// is assembled, and it is the default-cap gradient to the bit, because no
+// path the gradient takes reads the cap. The response state, which still has
+// both bands, resolves the same one-byte cap to the matrix-free band.
+TEST(TotalGradientTest, TheGradientBuildsNoDenseTensor) {
     const auto basis = MakeH2oSto3gBasis();
     ASSERT_TRUE(basis.has_value()) << basis.error().message;
     const auto molecule = MakeMolecule(Geometry{});
@@ -545,34 +549,34 @@ TEST(TotalGradientTest, TheDefaultBandIsNotGatedByTheDenseTensorCap) {
     const auto reference = MakeReference(*molecule, *basis);
     ASSERT_TRUE(reference.has_value()) << reference.error().message;
 
+    const auto atDefault = ComputeTotalGradient(*molecule, *basis, *reference, MakeOptions());
+    ASSERT_TRUE(atDefault.has_value()) << atDefault.error().message;
+
     TotalGradientOptions options = MakeOptions();
     options.eri.maxTensorBytes = 1;
-
-    ASSERT_EQ(options.operatorBand, qcx::response::ResponseOperatorBand::kAuto);
-
     const auto gradient = ComputeTotalGradient(*molecule, *basis, *reference, options);
     ASSERT_TRUE(gradient.has_value()) << gradient.error().message;
-    EXPECT_EQ(gradient->gradient.size(), static_cast<Eigen::Index>(3 * kNumAtoms));
 
-    // The resolved band is observable on the state: the fixture's own estimate
-    // fits the default cap, so the same default resolves to dense; the
-    // one-byte cap resolves to matrix-free.
+    for (Eigen::Index entry = 0; entry < gradient->gradient.size(); ++entry)
+    {
+        EXPECT_EQ(gradient->gradient(entry), atDefault->gradient(entry)) << "entry " << entry;
+    }
+
+    // The dense builder itself refuses the same cap, so the success above is
+    // the absence of a dense build and not a cap the builder ignores.
+    qcx::integrals::EriDenseOptions oneByte;
+    oneByte.maxTensorBytes = 1;
+    const auto dense = qcx::integrals::BuildEriTensorGeneral(*molecule, *basis, oneByte);
+    ASSERT_FALSE(dense.has_value());
+    EXPECT_NE(dense.error().message.find("maxTensorBytes"), std::string::npos)
+        << dense.error().message;
+
     const auto automatic = BuildResponseState(*molecule, *basis, *reference);
     ASSERT_TRUE(automatic.has_value()) << automatic.error().message;
     EXPECT_EQ(automatic->Band(), qcx::response::ResponseOperatorBand::kDenseTensor);
-
-    qcx::integrals::EriDenseOptions oneByte;
-    oneByte.maxTensorBytes = 1;
     const auto fallback = BuildResponseState(*molecule, *basis, *reference, oneByte);
     ASSERT_TRUE(fallback.has_value()) << fallback.error().message;
     EXPECT_EQ(fallback->Band(), qcx::response::ResponseOperatorBand::kMatrixFree);
-
-    options.operatorBand = qcx::response::ResponseOperatorBand::kDenseTensor;
-    const auto refused = ComputeTotalGradient(*molecule, *basis, *reference, options);
-    ASSERT_FALSE(refused.has_value());
-    EXPECT_EQ(refused.error().code, qcx::ErrorCode::kInvalidArgument);
-    EXPECT_NE(refused.error().message.find("maxTensorBytes"), std::string::npos)
-        << refused.error().message;
 }
 
 // The automatic policy at the size scale it was built for: the dense band is
@@ -617,47 +621,53 @@ TEST(TotalGradientTest, TheAutomaticBandFollowsTheDenseEstimate) {
     }
 }
 
-// The two bands, with both screens off and the tightest preset, are one
-// operator: the whole gradient agrees entry by entry, not only the response
-// term. The solve's own tolerance is taken below the agreement claim; at its
-// default 1e-8 two answers agree to about 1e-8 whatever the operators do.
-TEST(TotalGradientTest, TheTwoBandsAssembleTheSameGradient) {
+// The orbital term against the solved response it replaces: at a stationary
+// reference Tr(F D(1)) = -Tr(W dS/dR), coordinate by coordinate. The solved
+// route runs on both operator bands, with both screens off, the tightest
+// preset and a solve tolerance below the claim, so what is compared is the
+// identity and not the solver's or the screen's residue. The identity is
+// exact only at stationarity - the two sides differ by 4 sum F_ai U_ai - so
+// the reference is converged two orders past the fixture's default: at the
+// default gates (max|2 F_ai| ~ 1e-9) the measured gap is 1.7e-10 on both
+// bands, which is that first-order residue and not a disagreement. The route shares no
+// code with the term beyond the derivative integrals: the orbital Hessian,
+// the solver and the MO-basis derivative blocks are read only here.
+TEST(TotalGradientTest, TheOrbitalTermIsTheSolvedResponseOnBothBands) {
     const auto basis = MakeH2oSto3gBasis();
     ASSERT_TRUE(basis.has_value()) << basis.error().message;
     const auto molecule = MakeMolecule(Geometry{});
     ASSERT_TRUE(molecule.has_value()) << molecule.error().message;
-    const auto reference = MakeReference(*molecule, *basis);
+    const auto reference = MakeReference(*molecule, *basis, 1e-13, 1e-11);
     ASSERT_TRUE(reference.has_value()) << reference.error().message;
 
     TotalGradientOptions options = MakeOptions();
     options.eri.accuracy = qcx::integrals::AccuracyPreset::kTight;
     options.eri.screen = false;
-    options.solver.tolerance = 1e-13;
+    options.useDensityScreening = false;
+    const auto gradient = ComputeTotalGradient(*molecule, *basis, *reference, options);
+    ASSERT_TRUE(gradient.has_value()) << gradient.error().message;
 
-    options.operatorBand = qcx::response::ResponseOperatorBand::kDenseTensor;
-    const auto dense = ComputeTotalGradient(*molecule, *basis, *reference, options);
-    ASSERT_TRUE(dense.has_value()) << dense.error().message;
+    qcx::response::ResponseSolveOptions solver;
+    solver.tolerance = 1e-13;
 
-    options.operatorBand = qcx::response::ResponseOperatorBand::kMatrixFree;
-    const auto matrixFree = ComputeTotalGradient(*molecule, *basis, *reference, options);
-    ASSERT_TRUE(matrixFree.has_value()) << matrixFree.error().message;
-
-    double worstGradient = 0.0;
-    double worstResponse = 0.0;
-
-    for (Eigen::Index entry = 0; entry < dense->gradient.size(); ++entry)
+    for (const auto band : {qcx::response::ResponseOperatorBand::kDenseTensor,
+                            qcx::response::ResponseOperatorBand::kMatrixFree})
     {
-        worstGradient =
-            std::max(worstGradient, std::abs(matrixFree->gradient(entry) - dense->gradient(entry)));
-        worstResponse =
-            std::max(worstResponse,
-                     std::abs(matrixFree->terms.response(entry) - dense->terms.response(entry)));
-    }
+        const auto solved = qcx::testing::SolveResponseRoute(
+            *molecule, *basis, *reference, options.eri, solver, band);
+        ASSERT_TRUE(solved.has_value()) << solved.error().message;
+        EXPECT_EQ(solved->report.solves, 3 * kNumAtoms);
+        EXPECT_EQ(solved->rightHandSideTerms,
+                  std::vector<std::string>({"one-electron", "coulomb", "exchange"}));
 
-    std::cout << "[bands] worst |gradient difference| " << worstGradient
-              << " and |response term difference| " << worstResponse << "\n";
-    EXPECT_LT(worstGradient, kTransformTolerance);
-    EXPECT_LT(worstResponse, kTransformTolerance);
+        const double worst =
+            (solved->orbitalTerm - gradient->terms.energyWeighted).cwiseAbs().maxCoeff();
+        std::cout << "[route identity] band " << static_cast<int>(band)
+                  << " max|Tr(F D(1)) + Tr(W dS/dR)| = " << worst
+                  << " at max|2 F_ai| = " << gradient->stationarityResidual << "\n";
+        EXPECT_LT(worst, 1e-10);
+        EXPECT_GT(gradient->terms.energyWeighted.cwiseAbs().maxCoeff(), 1e-2);
+    }
 }
 
 // The state's own refusals, each one field away from the input above: a
@@ -765,10 +775,12 @@ TEST(TotalGradientTest, AnOpenShellMoleculeIsRefusedByName) {
 
 // --- the assembly ------------------------------------------------------------
 
-// One cold solve per coordinate, the three named right-hand-side
-// contributions, and the terms' agreement with the landed derivative
-// surfaces they are copied from.
-TEST(TotalGradientTest, TheAssemblySolvesEveryCoordinateOnceAndTheTermsMatchTheSurface) {
+// The terms are the derivative surfaces' own outputs: the skeletons are the
+// Fock-block walk's to the bit (the skeleton walk is that walk without the
+// blocks), and the orthonormality term is the one-electron walk's overlap
+// gradient at W = 1/2 D F D, with F the dense evaluator's exact Roothaan
+// Fock - an assembly of W that shares no code with the direct builder's.
+TEST(TotalGradientTest, TheTermsAreTheDerivativeSurfacesOwn) {
     const auto basis = MakeH2oSto3gBasis();
     ASSERT_TRUE(basis.has_value()) << basis.error().message;
     const auto molecule = MakeMolecule(Geometry{});
@@ -784,11 +796,6 @@ TEST(TotalGradientTest, TheAssemblySolvesEveryCoordinateOnceAndTheTermsMatchTheS
     EXPECT_EQ(gradient->numOccupied, kNumOccupied);
     EXPECT_EQ(gradient->numVirtual, kNumBasis - kNumOccupied);
     EXPECT_EQ(gradient->gradient.size(), static_cast<Eigen::Index>(3 * kNumAtoms));
-    EXPECT_EQ(gradient->response.solves, 3 * kNumAtoms);
-    EXPECT_EQ(gradient->response.warmStarted, 0u);
-    EXPECT_GT(gradient->response.iterations, 0u);
-    EXPECT_EQ(gradient->rightHandSideTerms,
-              std::vector<std::string>({"one-electron", "coulomb", "exchange"}));
     EXPECT_LE(gradient->stationarityResidual, 1e-6);
     EXPECT_LE(gradient->energyResidual, 1e-8);
     EXPECT_GT(gradient->counts.oneElectron.orbitalPairs, 0u);
@@ -818,12 +825,30 @@ TEST(TotalGradientTest, TheAssemblySolvesEveryCoordinateOnceAndTheTermsMatchTheS
         oneElectron->kineticGradient + oneElectron->nuclearGradient;
     const Eigen::VectorXd exchangeExpected = -0.5 * twoElectron->exchangeSkeleton;
 
+    // The exact Roothaan Fock at the reference density, through the dense
+    // evaluator, and W from it.
+    const auto kinetic = qcx::integrals::BuildKineticMatrix(*molecule, *basis);
+    const auto nuclear = qcx::integrals::BuildNuclearAttractionMatrix(*molecule, *basis);
+    const auto eri = qcx::integrals::BuildEriTensorGeneral(*molecule, *basis);
+    ASSERT_TRUE(kinetic.has_value() && nuclear.has_value() && eri.has_value());
+    const auto evaluated = qcx::scf::EvaluateRhfDensityEnergy(
+        *molecule, ToMatrix(*kinetic) + ToMatrix(*nuclear), *eri, reference->density);
+    ASSERT_TRUE(evaluated.has_value()) << evaluated.error().message;
+    const Eigen::MatrixXd weight = 0.5 * reference->density * evaluated->fock * reference->density;
+    const auto weightTensor = DensityTensor(RowMajor(weight));
+    ASSERT_TRUE(weightTensor.has_value()) << weightTensor.error().message;
+    const auto overlapTerm =
+        qcx::integrals::ComputeOneElectronGradient(*molecule, *basis, *density, *weightTensor);
+    ASSERT_TRUE(overlapTerm.has_value()) << overlapTerm.error().message;
+
     for (Eigen::Index entry = 0; entry < gradient->gradient.size(); ++entry)
     {
-        EXPECT_NEAR(gradient->terms.oneElectron(entry), oneElectronExpected(entry), kTermTolerance);
-        EXPECT_NEAR(
-            gradient->terms.coulomb(entry), twoElectron->coulombSkeleton(entry), kTermTolerance);
-        EXPECT_NEAR(gradient->terms.exchange(entry), exchangeExpected(entry), kTermTolerance);
+        EXPECT_EQ(gradient->terms.oneElectron(entry), oneElectronExpected(entry));
+        EXPECT_EQ(gradient->terms.coulomb(entry), twoElectron->coulombSkeleton(entry));
+        EXPECT_EQ(gradient->terms.exchange(entry), exchangeExpected(entry));
+        EXPECT_NEAR(gradient->terms.energyWeighted(entry),
+                    -overlapTerm->overlapGradient(entry),
+                    kTransformTolerance);
     }
 }
 
@@ -849,7 +874,7 @@ TEST(TotalGradientTest, TheTermsSumToTheEmittedTotalExactly) {
     sum += gradient->terms.nuclearRepulsion;
     sum += gradient->terms.coulomb;
     sum += gradient->terms.exchange;
-    sum += gradient->terms.response;
+    sum += gradient->terms.energyWeighted;
 
     for (Eigen::Index entry = 0; entry < gradient->gradient.size(); ++entry)
     {
@@ -1578,8 +1603,6 @@ TEST(TotalGradientTest, TheKohnShamXcTermIsTheGridWalksOwnGradientAndEnergy) {
 
     EXPECT_EQ(gradient->terms.xc.size(), static_cast<Eigen::Index>(3 * kNumAtoms));
     EXPECT_EQ(gradient->terms.dispersion.size(), 0);
-    EXPECT_EQ(gradient->rightHandSideTerms,
-              std::vector<std::string>({"one-electron", "coulomb", "exchange", "xc"}));
     EXPECT_LE(gradient->stationarityResidual, 1e-6);
     EXPECT_LE(gradient->energyResidual, 1e-8);
     EXPECT_NEAR(gradient->energies.reconstructedElectronic, reference->electronicEnergy, 1e-8);
@@ -1595,7 +1618,7 @@ TEST(TotalGradientTest, TheKohnShamXcTermIsTheGridWalksOwnGradientAndEnergy) {
     sum += gradient->terms.coulomb;
     sum += gradient->terms.exchange;
     sum += gradient->terms.xc;
-    sum += gradient->terms.response;
+    sum += gradient->terms.energyWeighted;
 
     for (Eigen::Index entry = 0; entry < gradient->gradient.size(); ++entry)
     {
@@ -1655,6 +1678,151 @@ TEST(TotalGradientTest, TheKohnShamXcTermIsTheGridWalksOwnGradientAndEnergy) {
                     -0.5 * kKohnShamExchangeFraction * twoElectron->exchangeSkeleton(entry),
                     kTermTolerance)
             << "entry " << entry;
+    }
+}
+
+// The Kohn-Sham orbital term against the solved Kohn-Sham response: the same
+// identity on the hybrid route, where F is the Kohn-Sham Fock and the solved
+// route's operator carries the exchange fraction and the functional's kernel.
+// The bar is looser than the Hartree-Fock one by the grid's own consistency:
+// the kernel action and the potential's derivative block are separate grid
+// walks, screened at the run's tolerance, and the identity holds to their
+// mutual consistency rather than to rounding.
+TEST(TotalGradientTest, TheKohnShamOrbitalTermIsTheSolvedResponse) {
+    if (qcx::testing::IsFastOnlyMode())
+    {
+        GTEST_SKIP() << "a Kohn-Sham response per coordinate: Release-only";
+    }
+
+    const auto basis = MakeH2oSto3gBasis();
+    ASSERT_TRUE(basis.has_value()) << basis.error().message;
+    const auto molecule = MakeMolecule(Geometry{});
+    ASSERT_TRUE(molecule.has_value()) << molecule.error().message;
+    const auto operands = MakeKohnShamOperands(*molecule, *basis);
+    ASSERT_TRUE(operands.has_value()) << operands.error().message;
+    auto engine =
+        qcx::grid::XcGridEngine::Create(*molecule, *basis, kKohnShamFunctional, kKohnShamGrid);
+    ASSERT_TRUE(engine.has_value()) << engine.error().message;
+    const auto reference = MakeKohnShamReference(*molecule, *basis, *engine, *operands);
+    ASSERT_TRUE(reference.has_value()) << reference.error().message;
+
+    TotalGradientOptions options = MakeOptions();
+    options.eri.accuracy = qcx::integrals::AccuracyPreset::kTight;
+    options.eri.screen = false;
+    options.useDensityScreening = false;
+    options.xc = TotalGradientXcOptions{
+        std::string(kKohnShamFunctional), kKohnShamGrid, kKohnShamScreen, {}};
+    const auto gradient = ComputeTotalGradient(*molecule, *basis, *reference, options);
+    ASSERT_TRUE(gradient.has_value()) << gradient.error().message;
+
+    qcx::response::ResponseSolveOptions solver;
+    solver.tolerance = 1e-13;
+    const auto solved =
+        qcx::testing::SolveResponseRoute(*molecule,
+                                         *basis,
+                                         *reference,
+                                         options.eri,
+                                         solver,
+                                         qcx::response::ResponseOperatorBand::kDenseTensor,
+                                         options.xc);
+    ASSERT_TRUE(solved.has_value()) << solved.error().message;
+    EXPECT_EQ(solved->rightHandSideTerms,
+              std::vector<std::string>({"one-electron", "coulomb", "exchange", "xc"}));
+
+    const double worst =
+        (solved->orbitalTerm - gradient->terms.energyWeighted).cwiseAbs().maxCoeff();
+    std::cout << "[route identity, pbe0] max|Tr(F D(1)) + Tr(W dS/dR)| = " << worst << "\n";
+    EXPECT_LT(worst, 1e-8);
+}
+
+/// The central-difference gradient of the fixture's SCF total energy, every
+/// coordinate, at one step.
+/// \param basis The basis set.
+/// \param step The displacement, in Bohr.
+/// \returns The 3N finite-difference gradient, or an Error.
+qcx::Result<Eigen::VectorXd> FiniteDifferenceGradient(const qcx::basisset::BasisSet& basis,
+                                                      double step) {
+    Eigen::VectorXd gradient = Eigen::VectorXd::Zero(static_cast<Eigen::Index>(3 * kNumAtoms));
+
+    for (std::size_t atom = 0; atom < kNumAtoms; ++atom)
+    {
+        for (std::size_t direction = 0; direction < 3; ++direction)
+        {
+            const auto plus = TotalEnergyAt(Geometry{}, basis, atom, direction, step);
+            const auto minus = TotalEnergyAt(Geometry{}, basis, atom, direction, -step);
+
+            if (!plus.has_value())
+            {
+                return std::unexpected(plus.error());
+            }
+
+            if (!minus.has_value())
+            {
+                return std::unexpected(minus.error());
+            }
+
+            gradient(static_cast<Eigen::Index>(3 * atom + direction)) =
+                (*plus - *minus) / (2.0 * step);
+        }
+    }
+
+    return gradient;
+}
+
+// The finite-difference gate is a gate on W, not only on the total: two
+// plausible wrong energy-weighted densities - one summed over every orbital
+// instead of the occupied ones, one missing the factor that makes 1/2 D F D
+// the closed-shell 2 C_occ eps C_occ^T - each fail it by orders of magnitude,
+// while the shipped W passes at the fine step's 1e-7. The broken gradients
+// are the shipped skeletons plus -Tr(W' dS/dR) at the broken W', so the only
+// difference from the shipped gradient is the matrix under test.
+TEST(TotalGradientTest, ABrokenEnergyWeightedDensityFailsTheFiniteDifference) {
+    const auto basis = MakeH2oSto3gBasis();
+    ASSERT_TRUE(basis.has_value()) << basis.error().message;
+    const auto molecule = MakeMolecule(Geometry{});
+    ASSERT_TRUE(molecule.has_value()) << molecule.error().message;
+    const auto reference = MakeReference(*molecule, *basis);
+    ASSERT_TRUE(reference.has_value()) << reference.error().message;
+
+    const auto gradient = ComputeTotalGradient(*molecule, *basis, *reference, MakeOptions());
+    ASSERT_TRUE(gradient.has_value()) << gradient.error().message;
+    const auto finite = FiniteDifferenceGradient(*basis, 3e-4);
+    ASSERT_TRUE(finite.has_value()) << finite.error().message;
+
+    const double shipped = (gradient->gradient - *finite).cwiseAbs().maxCoeff();
+    std::cout << "[broken W] shipped W: max|analytic - finite| = " << shipped << "\n";
+    EXPECT_LT(shipped, 1e-7);
+
+    const Eigen::VectorXd skeletons = gradient->gradient - gradient->terms.energyWeighted;
+    const auto density = DensityTensor(RowMajor(reference->density));
+    ASSERT_TRUE(density.has_value()) << density.error().message;
+
+    // Every orbital, occupied and virtual, weighted by its energy.
+    const Eigen::MatrixXd allOrbitals = 2.0 * reference->coefficients *
+                                        reference->orbitalEnergies.asDiagonal() *
+                                        reference->coefficients.transpose();
+    // The occupied orbitals with the factor 2 dropped.
+    const Eigen::MatrixXd occupied =
+        reference->coefficients.leftCols(static_cast<Eigen::Index>(kNumOccupied));
+    const Eigen::MatrixXd halfFactor =
+        occupied *
+        reference->orbitalEnergies.head(static_cast<Eigen::Index>(kNumOccupied)).asDiagonal() *
+        occupied.transpose();
+
+    for (const auto& [name, weight] :
+         {std::pair<std::string, Eigen::MatrixXd>{"virtual orbitals included", allOrbitals},
+          std::pair<std::string, Eigen::MatrixXd>{"factor 2 dropped", halfFactor}})
+    {
+        const auto weightTensor = DensityTensor(RowMajor(weight));
+        ASSERT_TRUE(weightTensor.has_value()) << weightTensor.error().message;
+        const auto walk =
+            qcx::integrals::ComputeOneElectronGradient(*molecule, *basis, *density, *weightTensor);
+        ASSERT_TRUE(walk.has_value()) << walk.error().message;
+
+        const Eigen::VectorXd broken = skeletons - walk->overlapGradient;
+        const double deviation = (broken - *finite).cwiseAbs().maxCoeff();
+        std::cout << "[broken W] " << name << ": max|analytic - finite| = " << deviation << "\n";
+        EXPECT_GT(deviation, 1e-3) << name;
     }
 }
 

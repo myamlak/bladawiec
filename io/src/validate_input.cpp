@@ -462,11 +462,10 @@ ValidationReport ValidateInput(const RunInput& input) {
     // key, so it follows its own rule rather than the XcKeyPolicy above: the
     // assembly differentiates a CONVERGED closed-shell reference's energy, and
     // both closed-shell lanes run one - `rhf` directly, `rks` through the
-    // density functional's kernel term the response machinery carries (the
-    // exchange fraction and the KohnShamOrbitalHessian seam). The unrestricted
-    // lanes are closed out in the other direction: the assembly is
-    // closed-shell by construction, so an RHF- or RKS-shaped number under a
-    // UHF or UKS label would be a different energy's derivative. Refused,
+    // density functional's exchange-correlation term the assembly adds. The
+    // unrestricted lanes are closed out in the other direction: the assembly
+    // is closed-shell by construction, so an RHF- or RKS-shaped number under
+    // a UHF or UKS label would be a different energy's derivative. Refused,
     // never ignored: an absent `total_gradient` block in the record would read
     // as "no gradient was computed", which is true, while the file's own
     // request vanished without a word.

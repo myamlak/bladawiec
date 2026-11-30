@@ -17,8 +17,8 @@
 // assembly: the two-electron derivative walk's screening counts in the block
 // move with the preset, so a kLoose run's block carries the kLoose-derived
 // figure rather than the kNormal default. Sixth, a restricted Kohn-Sham run
-// records the exchange-correlation term beside the Hartree-Fock ones, its
-// response names the xc contribution, and its analytic gradient agrees with a
+// records the exchange-correlation term beside the Hartree-Fock ones, and its
+// analytic gradient agrees with a
 // central difference of the run's own total energy - the gradient
 // differentiates the energy the run reports.
 
@@ -179,11 +179,14 @@ using WaterAngstromPositions = std::array<std::array<double, 3>, 3>;
 
 std::string CanonicalWaterToml(const WaterAngstromPositions& positions,
                                std::string_view methodBody,
-                               std::string_view trailing = {}) {
+                               std::string_view trailing = {},
+                               int charge = 0,
+                               int multiplicity = 1) {
     static constexpr std::array<std::string_view, 3> kSymbols{"H", "H", "O"};
 
     std::ostringstream text;
-    text << "[molecule]\ncharge = 0\nmultiplicity = 1\natoms = [";
+    text << "[molecule]\ncharge = " << charge << "\nmultiplicity = " << multiplicity
+         << "\natoms = [";
 
     for (std::size_t atom = 0; atom < kSymbols.size(); ++atom)
     {
@@ -241,6 +244,22 @@ functional = "pbe"
 fock_builder = "direct"
 )";
 
+// The unrestricted lane's method: the direct builder for the same reason as
+// the Kohn-Sham row - the spin assembly differentiates the exact operator.
+constexpr std::string_view kUnrestrictedBody = R"(type = "uhf"
+fock_builder = "direct"
+)";
+
+// The restricted open-shell Kohn-Sham lane's method, and the symmetry key
+// the validator requires on it: the labeling stage symmetrizes the occupied
+// space without preserving the closed/open split the method is built from.
+constexpr std::string_view kRestrictedOpenShellKsBody = R"(type = "roks"
+functional = "pbe"
+fock_builder = "direct"
+)";
+
+constexpr std::string_view kNoFullGroup = "[symmetry]\nfull_group = false\n";
+
 // The SCF the finite-difference row needs: the difference divides an SCF
 // energy error by 2h, so the operating 1e-8 energy gate would put a ~2.6e-6
 // floor under the comparison (h = 1e-3 Angstrom on the first side). At 1e-10
@@ -249,10 +268,51 @@ fock_builder = "direct"
 constexpr std::string_view kTightScf =
     "[scf]\nenergy_tolerance = 1e-10\ndensity_tolerance = 1e-8\n";
 
+// The open-shell rows' SCF: the kTight rung with DIIS off. The unrestricted
+// lane's returned orbitals with DIIS on sit about 1e-5 off stationary in the
+// spin assembly's measure (the extrapolated-Fock carve-out UhfResult
+// documents), which the stationarity gate refuses; the plain fixed point is
+// stationary. 400 iterations is the cap the module fixture converges the same
+// cation within.
+constexpr std::string_view kOpenShellScf =
+    "[scf]\nenergy_tolerance = 1e-10\ndensity_tolerance = 1e-8\nmax_iterations = 400\n"
+    "use_diis = false\n";
+
 // The Kohn-Sham row's reference geometry: WaterToml's water, written in the
 // canonical atom order (H at y = -0.757, H at y = +0.757, then O).
 constexpr WaterAngstromPositions kCanonicalWaterAngstrom{
     {{0.0, -0.757, -0.469}, {0.0, 0.757, -0.469}, {0.0, 0.0, 0.117}}};
+
+// The OH radical in CANONICAL molecule order (H at the origin, O above it;
+// Molecule::Create orders H before O by Z). Nine electrons, alpha 5, beta 4:
+// a real closed/open split, and a system the roks loop converges from the
+// default guess at the tightened tolerances.
+using OhAngstromPositions = std::array<std::array<double, 3>, 2>;
+
+std::string CanonicalOhToml(const OhAngstromPositions& positions,
+                            std::string_view methodBody,
+                            std::string_view trailing = {}) {
+    static constexpr std::array<std::string_view, 2> kSymbols{"H", "O"};
+
+    std::ostringstream text;
+    text << "[molecule]\ncharge = 0\nmultiplicity = 2\natoms = [";
+
+    for (std::size_t atom = 0; atom < kSymbols.size(); ++atom)
+    {
+        text << (atom == 0 ? "[\"" : ", [\"") << kSymbols[atom] << "\", " << std::setprecision(17)
+             << positions[atom][0] << ", " << positions[atom][1] << ", " << positions[atom][2]
+             << "]";
+    }
+
+    text << "]\n\n[basis]\norbital = \"sto-3g\"\n\n[method]\n"
+         << methodBody << "accuracy = \"kNormal\"\n"
+         << trailing;
+
+    return text.str();
+}
+
+// OH's reference geometry: H at the origin, O 0.97 Angstrom above it.
+constexpr OhAngstromPositions kCanonicalOhAngstrom{{{0.0, 0.0, 0.0}, {0.0, 0.0, 0.97}}};
 
 } // namespace
 
@@ -279,7 +339,7 @@ TEST(TotalGradientTest, InputFileRunRecordsEveryTermAndTheTotal) {
                                             &total.terms.nuclearRepulsion,
                                             &total.terms.coulomb,
                                             &total.terms.exchange,
-                                            &total.terms.response})
+                                            &total.terms.energyWeighted})
     {
         EXPECT_EQ(term->size(), expected);
     }
@@ -295,7 +355,7 @@ TEST(TotalGradientTest, InputFileRunRecordsEveryTermAndTheTotal) {
         EXPECT_DOUBLE_EQ(total.gradient[i],
                          total.terms.oneElectron[i] + total.terms.nuclearRepulsion[i] +
                              total.terms.coulomb[i] + total.terms.exchange[i] +
-                             total.terms.response[i]);
+                             total.terms.energyWeighted[i]);
     }
 
     // The block's energies are the record's own: the reference SCF energy and
@@ -307,17 +367,12 @@ TEST(TotalGradientTest, InputFileRunRecordsEveryTermAndTheTotal) {
     EXPECT_LE(total.stationarityResidual, 1e-6);
     EXPECT_LE(total.energyResidualHartree, 1e-8);
 
-    // The dimensions the assembly reports, and the response it solved.
+    // The dimensions the assembly reports. No response is solved, so the
+    // record carries no solve report (schema 52).
     EXPECT_EQ(total.sizes.atomCount, 2u);
     EXPECT_EQ(total.sizes.numBasisFunctions, 2u);
     EXPECT_EQ(total.sizes.numOccupied, 1u);
     EXPECT_EQ(total.sizes.numVirtual, 1u);
-    EXPECT_EQ(total.response.solves, expected);
-    EXPECT_GT(total.response.iterations, 0u);
-
-    // The honesty key: the response's wired contributions, in order.
-    EXPECT_EQ(total.rightHandSideTerms,
-              (std::vector<std::string>{"one-electron", "coulomb", "exchange"}));
 
     // Every walk that must visit something did. `quartets` counts the
     // quartets differentiated and `screened_quartets` the ones discarded, so
@@ -352,15 +407,16 @@ TEST(TotalGradientTest, InputFileRunRecordsEveryTermAndTheTotal) {
     EXPECT_EQ(block.at("sizes").at("num_basis_functions").get<std::size_t>(), 2u);
     EXPECT_EQ(block.at("sizes").at("num_occupied").get<std::size_t>(), 1u);
     EXPECT_EQ(block.at("sizes").at("num_virtual").get<std::size_t>(), 1u);
-    EXPECT_EQ(block.at("response").at("solves").get<std::size_t>(), expected);
-    EXPECT_EQ(block.at("right_hand_side_terms").get<std::vector<std::string>>(),
-              total.rightHandSideTerms);
+    EXPECT_FALSE(block.contains("response"));
+    EXPECT_FALSE(block.contains("right_hand_side_terms"));
+    EXPECT_FALSE(block.at("terms").contains("response"));
     EXPECT_DOUBLE_EQ(block.at("gradient").at(0).get<double>(), total.gradient[0]);
     EXPECT_DOUBLE_EQ(block.at("stationarity_residual").get<double>(), total.stationarityResidual);
     EXPECT_DOUBLE_EQ(block.at("energy_residual_hartree").get<double>(),
                      total.energyResidualHartree);
 
-    for (const char* key : {"one_electron", "nuclear_repulsion", "coulomb", "exchange", "response"})
+    for (const char* key :
+         {"one_electron", "nuclear_repulsion", "coulomb", "exchange", "energy_weighted"})
     {
         EXPECT_TRUE(block.at("terms").contains(key)) << key;
         EXPECT_EQ(block.at("terms").at(key).size(), expected) << key;
@@ -472,7 +528,7 @@ TEST(TotalGradientTest, AD3RequestAddsTheTermAndTheEnergyTheRecordReports) {
     EXPECT_DOUBLE_EQ(total.gradient[0],
                      total.terms.oneElectron[0] + total.terms.nuclearRepulsion[0] +
                          total.terms.coulomb[0] + total.terms.exchange[0] +
-                         total.terms.response[0] + (*total.terms.dispersion)[0]);
+                         total.terms.energyWeighted[0] + (*total.terms.dispersion)[0]);
 
     // The JSON carries both members in this shape.
     const nlohmann::json document = nlohmann::json::parse(outcome->json);
@@ -638,35 +694,6 @@ TEST(TotalGradientTest, AD4GradientIsAssembledWhileTheEnergyAloneStillRuns) {
     EXPECT_FALSE(energy->result.properties->totalGradient.has_value());
 }
 
-TEST(TotalGradientTest, TheKeyIsRefusedOnTheUnrestrictedMethods) {
-    // The validator's rule, through the input file the way a user writes it:
-    // the closed-shell assembly's key is legal on the two closed-shell lanes
-    // (rhf, and rks through the density functional's kernel term) and refused
-    // by name on the unrestricted ones, whose references the assembly does
-    // not describe. The rks arm that runs is the Kohn-Sham row below.
-    const auto uhfPath = TempInputPath("uhf");
-    auto uhf = RunFile(uhfPath,
-                       HydrogenToml(R"(type = "uhf"
-fock_builder = "direct"
-)",
-                                    kRequest));
-    ASSERT_FALSE(uhf.has_value());
-    EXPECT_EQ(uhf.error().code, qcx::ErrorCode::kInvalidArgument);
-    EXPECT_NE(uhf.error().message.find("properties.total_gradient: uhf"), std::string::npos)
-        << uhf.error().message;
-
-    const auto uksPath = TempInputPath("uks");
-    auto uks = RunFile(uksPath,
-                       HydrogenToml(R"(type = "uks"
-functional = "pbe"
-)",
-                                    kRequest));
-    ASSERT_FALSE(uks.has_value());
-    EXPECT_EQ(uks.error().code, qcx::ErrorCode::kInvalidArgument);
-    EXPECT_NE(uks.error().message.find("properties.total_gradient: uks"), std::string::npos)
-        << uks.error().message;
-}
-
 TEST(TotalGradientTest, TheKohnShamGradientMatchesTheEnergyItDifferentiates) {
     // The restricted Kohn-Sham lane through a file: the record carries the
     // exchange-correlation term beside the Hartree-Fock ones, the response's
@@ -704,7 +731,7 @@ TEST(TotalGradientTest, TheKohnShamGradientMatchesTheEnergyItDifferentiates) {
                                             &total.terms.coulomb,
                                             &total.terms.exchange,
                                             &*total.terms.xc,
-                                            &total.terms.response})
+                                            &total.terms.energyWeighted})
     {
         EXPECT_EQ(term->size(), expected);
     }
@@ -713,13 +740,13 @@ TEST(TotalGradientTest, TheKohnShamGradientMatchesTheEnergyItDifferentiates) {
     EXPECT_FALSE(total.energies.dispersion.has_value());
 
     // The total is the terms summed in the documented order, the xc term
-    // between exchange and response.
+    // between exchange and the energy-weighted term.
     for (std::size_t i = 0; i < expected; ++i)
     {
         EXPECT_DOUBLE_EQ(total.gradient[i],
                          total.terms.oneElectron[i] + total.terms.nuclearRepulsion[i] +
                              total.terms.coulomb[i] + total.terms.exchange[i] +
-                             (*total.terms.xc)[i] + total.terms.response[i]);
+                             (*total.terms.xc)[i] + total.terms.energyWeighted[i]);
     }
 
     // The xc skeleton is a real contribution, not a zero-filled vector. PBE
@@ -754,12 +781,6 @@ TEST(TotalGradientTest, TheKohnShamGradientMatchesTheEnergyItDifferentiates) {
     EXPECT_EQ(total.sizes.numBasisFunctions, 7u);
     EXPECT_EQ(total.sizes.numOccupied, 5u);
     EXPECT_EQ(total.sizes.numVirtual, 2u);
-    EXPECT_EQ(total.response.solves, expected);
-    EXPECT_GT(total.response.iterations, 0u);
-
-    // The honesty key: the response read the xc contribution as well.
-    EXPECT_EQ(total.rightHandSideTerms,
-              (std::vector<std::string>{"one-electron", "coulomb", "exchange", "xc"}));
 
     EXPECT_GT(total.counts.oneElectron.overlapTuples, 0u);
     EXPECT_GT(total.counts.twoElectron.quartets, 0u);
@@ -771,8 +792,7 @@ TEST(TotalGradientTest, TheKohnShamGradientMatchesTheEnergyItDifferentiates) {
     EXPECT_TRUE(block.at("terms").contains("xc"));
     EXPECT_EQ(block.at("terms").at("xc").size(), expected);
     EXPECT_FALSE(block.at("terms").contains("dispersion"));
-    EXPECT_EQ(block.at("right_hand_side_terms").get<std::vector<std::string>>(),
-              total.rightHandSideTerms);
+    EXPECT_FALSE(block.contains("right_hand_side_terms"));
     EXPECT_DOUBLE_EQ(block.at("energies").at("total_hartree").get<double>(), total.energies.total);
     EXPECT_DOUBLE_EQ(block.at("stationarity_residual").get<double>(), total.stationarityResidual);
 

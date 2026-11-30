@@ -387,7 +387,9 @@ double ExchangeEnergyBlock(std::span<const double> block,
 /// \param density The density matrix.
 /// \param offsets The four shells' first functions.
 /// \param kMultiplicity The quartet's fixing-involution product.
-/// \param target In-out: the coordinate's AO K' matrix.
+/// \param target In-out: the coordinate's AO K' matrix, or null on the
+/// skeleton-only walk. The skeleton value is the same arithmetic either way;
+/// only the matrix writes are skipped.
 /// \returns The skeleton entry the block contributes.
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): shape, offsets.
 double AccumulateExchangeDerivative(std::span<const double> block,
@@ -395,7 +397,7 @@ double AccumulateExchangeDerivative(std::span<const double> block,
                                     const Eigen::MatrixXd& density,
                                     const std::array<std::size_t, 4>& offsets,
                                     double kMultiplicity,
-                                    Eigen::MatrixXd& target) {
+                                    Eigen::MatrixXd* target) {
     const std::size_t nA = shape[0];
     const std::size_t nB = shape[1];
     const std::size_t nC = shape[2];
@@ -426,10 +428,15 @@ double AccumulateExchangeDerivative(std::span<const double> block,
             }
 
             const double kScaled = k / kMultiplicity;
-            target(static_cast<Eigen::Index>(oA + fa), static_cast<Eigen::Index>(oC + fc)) +=
-                kScaled;
-            target(static_cast<Eigen::Index>(oC + fc), static_cast<Eigen::Index>(oA + fa)) +=
-                kScaled;
+
+            if (target != nullptr)
+            {
+                (*target)(static_cast<Eigen::Index>(oA + fa), static_cast<Eigen::Index>(oC + fc)) +=
+                    kScaled;
+                (*target)(static_cast<Eigen::Index>(oC + fc), static_cast<Eigen::Index>(oA + fa)) +=
+                    kScaled;
+            }
+
             skeleton +=
                 density(static_cast<Eigen::Index>(oA + fa), static_cast<Eigen::Index>(oC + fc)) *
                 kScaled;
@@ -454,10 +461,15 @@ double AccumulateExchangeDerivative(std::span<const double> block,
             }
 
             const double kScaled = k / kMultiplicity;
-            target(static_cast<Eigen::Index>(oA + fa), static_cast<Eigen::Index>(oD + fd)) +=
-                kScaled;
-            target(static_cast<Eigen::Index>(oD + fd), static_cast<Eigen::Index>(oA + fa)) +=
-                kScaled;
+
+            if (target != nullptr)
+            {
+                (*target)(static_cast<Eigen::Index>(oA + fa), static_cast<Eigen::Index>(oD + fd)) +=
+                    kScaled;
+                (*target)(static_cast<Eigen::Index>(oD + fd), static_cast<Eigen::Index>(oA + fa)) +=
+                    kScaled;
+            }
+
             skeleton +=
                 density(static_cast<Eigen::Index>(oA + fa), static_cast<Eigen::Index>(oD + fd)) *
                 kScaled;
@@ -482,10 +494,15 @@ double AccumulateExchangeDerivative(std::span<const double> block,
             }
 
             const double kScaled = k / kMultiplicity;
-            target(static_cast<Eigen::Index>(oB + fb), static_cast<Eigen::Index>(oC + fc)) +=
-                kScaled;
-            target(static_cast<Eigen::Index>(oC + fc), static_cast<Eigen::Index>(oB + fb)) +=
-                kScaled;
+
+            if (target != nullptr)
+            {
+                (*target)(static_cast<Eigen::Index>(oB + fb), static_cast<Eigen::Index>(oC + fc)) +=
+                    kScaled;
+                (*target)(static_cast<Eigen::Index>(oC + fc), static_cast<Eigen::Index>(oB + fb)) +=
+                    kScaled;
+            }
+
             skeleton +=
                 density(static_cast<Eigen::Index>(oB + fb), static_cast<Eigen::Index>(oC + fc)) *
                 kScaled;
@@ -510,10 +527,15 @@ double AccumulateExchangeDerivative(std::span<const double> block,
             }
 
             const double kScaled = k / kMultiplicity;
-            target(static_cast<Eigen::Index>(oB + fb), static_cast<Eigen::Index>(oD + fd)) +=
-                kScaled;
-            target(static_cast<Eigen::Index>(oD + fd), static_cast<Eigen::Index>(oB + fb)) +=
-                kScaled;
+
+            if (target != nullptr)
+            {
+                (*target)(static_cast<Eigen::Index>(oB + fb), static_cast<Eigen::Index>(oD + fd)) +=
+                    kScaled;
+                (*target)(static_cast<Eigen::Index>(oD + fd), static_cast<Eigen::Index>(oB + fb)) +=
+                    kScaled;
+            }
+
             skeleton +=
                 density(static_cast<Eigen::Index>(oB + fb), static_cast<Eigen::Index>(oD + fd)) *
                 kScaled;
@@ -1499,14 +1521,43 @@ qcx::Result<OneElectronFockDerivative> ComputeOneElectronFockDerivative(
     return result;
 }
 
-qcx::Result<TwoElectronFockDerivative> ComputeTwoElectronFockDerivative(
+namespace {
+
+// What one derivative walk accumulates beyond the two skeletons. The Fock
+// blocks are the coupled-perturbed right-hand side's operands: 2 x 3N AO
+// matrices of nBasis^2 and their MO transforms. A gradient that never solves
+// a response reads the skeletons alone, so the skeleton-only walk allocates
+// none of that and visits only the quartets a skeleton keeps.
+//
+// A spin-resolved skeleton passes the two spin densities as well: the
+// Coulomb skeleton still reads the spin-summed density the walk is given,
+// and the exchange skeleton and energy become the sum over the spins of the
+// same contraction at each spin density. Spin densities need the
+// skeleton-only walk; the Fock blocks are a closed-shell response's operands.
+struct DerivativeWalkTargets {
+    bool fockBlocks = true;
+    const Eigen::MatrixXd* exchangeAlpha = nullptr;
+    const Eigen::MatrixXd* exchangeBeta = nullptr;
+    // Further orbital columns, row-major nBasis x screenColumns, whose
+    // largest coefficient per function joins the screen's.
+    std::span<const double> screenCoefficients;
+    std::size_t screenColumns = 0;
+};
+
+// The canonical shell-pair-pair walk both public entries run. The screen
+// predicates, the quartet order and the skeleton arithmetic are one code path
+// whatever the targets: the Coulomb skeleton reads the quartets keepCoulomb
+// admits and the exchange skeleton those keepExchange admits, in the same
+// order, so dropping the Fock blocks moves no skeleton bit.
+qcx::Result<TwoElectronFockDerivative> WalkTwoElectronDerivative(
     const qcx::molecule::Molecule& molecule,
     const qcx::basisset::BasisSet& basisSet,
     const CpuTensor2& density,
     std::span<const double> moCoefficients,
     std::size_t numOccupied,
     std::size_t numVirtual,
-    const TwoElectronFockDerivativeOptions& options) {
+    const TwoElectronFockDerivativeOptions& options,
+    DerivativeWalkTargets targets) {
     auto pairList = BuildShellPairs(molecule, basisSet);
 
     if (!pairList.has_value())
@@ -1534,6 +1585,23 @@ qcx::Result<TwoElectronFockDerivative> ComputeTwoElectronFockDerivative(
     }
 
     const std::size_t nMo = numOccupied + numVirtual;
+    const bool spinResolved = targets.exchangeAlpha != nullptr;
+
+    if (spinResolved && targets.fockBlocks)
+    {
+        return std::unexpected(qcx::Error{
+            qcx::ErrorCode::kInvalidArgument,
+            "the derivative Fock blocks are built from one closed-shell density, not per spin"});
+    }
+
+    if (targets.screenCoefficients.size() != n * targets.screenColumns || targets.screenColumns > n)
+    {
+        return std::unexpected(qcx::Error{
+            qcx::ErrorCode::kInvalidArgument,
+            "the second MO coefficient span holds " +
+                std::to_string(targets.screenCoefficients.size()) + " values, not the " +
+                std::to_string(n * targets.screenColumns) + " of nBasis x its orbital count"});
+    }
 
     if (nMo > n)
     {
@@ -1592,6 +1660,10 @@ qcx::Result<TwoElectronFockDerivative> ComputeTwoElectronFockDerivative(
     std::vector<TwoElectronPairBound> bounds;
     std::vector<double> pairDensity;
     std::vector<double> pairCMax(pairList->pairs.size(), 0.0);
+    // The exchange screen's density: the spin-summed one on a closed shell;
+    // with spin densities, the larger of it and twice either spin's, which
+    // is the spin-summed one to the bit when the spins are equal halves.
+    std::vector<double> exchangePairDensity;
     double threshold = SchwarzThreshold(options.accuracy) / (1.0 + internal::kNeighborListSlack);
 
     if (options.useDensityScreening)
@@ -1624,6 +1696,23 @@ qcx::Result<TwoElectronFockDerivative> ComputeTwoElectronFockDerivative(
         }
 
         pairDensity = internal::BuildShellPairMaxDensity(densityMatrix, *pairList);
+        exchangePairDensity = pairDensity;
+
+        if (spinResolved)
+        {
+            for (const Eigen::MatrixXd* spin : {targets.exchangeAlpha, targets.exchangeBeta})
+            {
+                const std::vector<double> spinPairDensity =
+                    internal::BuildShellPairMaxDensity(*spin, *pairList);
+
+                for (std::size_t pairIndex = 0; pairIndex < spinPairDensity.size(); ++pairIndex)
+                {
+                    exchangePairDensity[pairIndex] =
+                        std::max(exchangePairDensity[pairIndex], 2.0 * spinPairDensity[pairIndex]);
+                }
+            }
+        }
+
         std::vector<double> functionCMax(n, 0.0);
 
         for (std::size_t p = 0; p < n; ++p)
@@ -1634,6 +1723,13 @@ qcx::Result<TwoElectronFockDerivative> ComputeTwoElectronFockDerivative(
                     std::max(functionCMax[p],
                              std::abs(coefficients(static_cast<Eigen::Index>(p),
                                                    static_cast<Eigen::Index>(column))));
+            }
+
+            for (std::size_t column = 0; column < targets.screenColumns; ++column)
+            {
+                functionCMax[p] = std::max(
+                    functionCMax[p],
+                    std::abs(targets.screenCoefficients[p * targets.screenColumns + column]));
             }
         }
 
@@ -1659,15 +1755,19 @@ qcx::Result<TwoElectronFockDerivative> ComputeTwoElectronFockDerivative(
 
     std::vector<Eigen::MatrixXd> coulombAO;
     std::vector<Eigen::MatrixXd> exchangeAO;
-    coulombAO.reserve(coordinateCount);
-    exchangeAO.reserve(coordinateCount);
 
-    for (std::size_t coordinate = 0; coordinate < coordinateCount; ++coordinate)
+    if (targets.fockBlocks)
     {
-        coulombAO.push_back(
-            Eigen::MatrixXd::Zero(static_cast<Eigen::Index>(n), static_cast<Eigen::Index>(n)));
-        exchangeAO.push_back(
-            Eigen::MatrixXd::Zero(static_cast<Eigen::Index>(n), static_cast<Eigen::Index>(n)));
+        coulombAO.reserve(coordinateCount);
+        exchangeAO.reserve(coordinateCount);
+
+        for (std::size_t coordinate = 0; coordinate < coordinateCount; ++coordinate)
+        {
+            coulombAO.push_back(
+                Eigen::MatrixXd::Zero(static_cast<Eigen::Index>(n), static_cast<Eigen::Index>(n)));
+            exchangeAO.push_back(
+                Eigen::MatrixXd::Zero(static_cast<Eigen::Index>(n), static_cast<Eigen::Index>(n)));
+        }
     }
 
     MdEriDerivativeScratch scratch;
@@ -1715,14 +1815,25 @@ qcx::Result<TwoElectronFockDerivative> ComputeTwoElectronFockDerivative(
                     4.0 * (pairCMax[braIndex] * pairCMax[braIndex] * pairDensity[ketIndex] +
                            pairCMax[ketIndex] * pairCMax[ketIndex] * pairDensity[braIndex]);
                 keepCoulombBlock = coulombDerivativeScale * largest >= threshold;
-                const double crossDensity = std::max(
-                    {pairDensity[internal::CanonicalPairIndexOf(braPair.i, ketPair.i, *pairList)],
-                     pairDensity[internal::CanonicalPairIndexOf(braPair.i, ketPair.j, *pairList)],
-                     pairDensity[internal::CanonicalPairIndexOf(braPair.j, ketPair.i, *pairList)],
-                     pairDensity[internal::CanonicalPairIndexOf(braPair.j, ketPair.j, *pairList)]});
+                const double crossDensity =
+                    std::max({exchangePairDensity[internal::CanonicalPairIndexOf(
+                                  braPair.i, ketPair.i, *pairList)],
+                              exchangePairDensity[internal::CanonicalPairIndexOf(
+                                  braPair.i, ketPair.j, *pairList)],
+                              exchangePairDensity[internal::CanonicalPairIndexOf(
+                                  braPair.j, ketPair.i, *pairList)],
+                              exchangePairDensity[internal::CanonicalPairIndexOf(
+                                  braPair.j, ketPair.j, *pairList)]});
                 const double exchangeScale =
                     8.0 * pairCMax[braIndex] * pairCMax[ketIndex] * crossDensity;
                 keepExchange = exchangeScale * largest >= threshold;
+            }
+
+            // The skeleton-only walk builds no Fock block, so a quartet only
+            // that block would have kept is not differentiated at all.
+            if (!targets.fockBlocks)
+            {
+                keepCoulombBlock = false;
             }
 
             if (!keepCoulomb && !keepCoulombBlock && !keepExchange)
@@ -1803,7 +1914,28 @@ qcx::Result<TwoElectronFockDerivative> ComputeTwoElectronFockDerivative(
                 }
             }
 
-            if (keepExchange)
+            if (keepExchange && spinResolved)
+            {
+                // Each block's two spin contributions are summed before they
+                // join the running sum, so equal spin halves reproduce the
+                // closed-shell sequence scaled by a power of two.
+                result.exchangeEnergy +=
+                    ExchangeEnergyBlock(
+                        value, shape, *targets.exchangeAlpha, offsets, kMultiplicity) +
+                    ExchangeEnergyBlock(
+                        value, shape, *targets.exchangeBeta, offsets, kMultiplicity);
+
+                for (std::size_t coordinate = 0; coordinate < coordinates.size(); ++coordinate)
+                {
+                    const std::span<const double> block(derivatives.data() + coordinate * elements,
+                                                        elements);
+                    result.exchangeSkeleton(static_cast<Eigen::Index>(coordinates[coordinate])) +=
+                        AccumulateExchangeDerivative(
+                            block, shape, *targets.exchangeAlpha, offsets, kMultiplicity, nullptr) +
+                        AccumulateExchangeDerivative(
+                            block, shape, *targets.exchangeBeta, offsets, kMultiplicity, nullptr);
+                }
+            } else if (keepExchange)
             {
                 result.exchangeEnergy +=
                     ExchangeEnergyBlock(value, shape, densityMatrix, offsets, kMultiplicity);
@@ -1813,12 +1945,13 @@ qcx::Result<TwoElectronFockDerivative> ComputeTwoElectronFockDerivative(
                     const std::span<const double> block(derivatives.data() + coordinate * elements,
                                                         elements);
                     result.exchangeSkeleton(static_cast<Eigen::Index>(coordinates[coordinate])) +=
-                        AccumulateExchangeDerivative(block,
-                                                     shape,
-                                                     densityMatrix,
-                                                     offsets,
-                                                     kMultiplicity,
-                                                     exchangeAO[coordinates[coordinate]]);
+                        AccumulateExchangeDerivative(
+                            block,
+                            shape,
+                            densityMatrix,
+                            offsets,
+                            kMultiplicity,
+                            targets.fockBlocks ? &exchangeAO[coordinates[coordinate]] : nullptr);
                 }
             }
 
@@ -1844,6 +1977,11 @@ qcx::Result<TwoElectronFockDerivative> ComputeTwoElectronFockDerivative(
         }
     }
 
+    if (!targets.fockBlocks)
+    {
+        return result;
+    }
+
     for (std::size_t coordinate = 0; coordinate < coordinateCount; ++coordinate)
     {
         const Eigen::MatrixXd coulombBlock =
@@ -1866,6 +2004,140 @@ qcx::Result<TwoElectronFockDerivative> ComputeTwoElectronFockDerivative(
     }
 
     return result;
+}
+
+// The skeleton-only walk's public view: its two skeletons, two energies and
+// counts.
+TwoElectronSkeletonGradient SkeletonOf(TwoElectronFockDerivative&& walked) {
+    TwoElectronSkeletonGradient skeleton;
+    skeleton.coulombSkeleton = std::move(walked.coulombSkeleton);
+    skeleton.exchangeSkeleton = std::move(walked.exchangeSkeleton);
+    skeleton.coulombEnergy = walked.coulombEnergy;
+    skeleton.exchangeEnergy = walked.exchangeEnergy;
+    skeleton.counts = walked.counts;
+    return skeleton;
+}
+
+// A CPU tensor's values as a dense matrix.
+Eigen::MatrixXd MatrixOf(const CpuTensor2& tensor) {
+    const std::size_t rows = tensor.Shape()[0];
+    const std::size_t columns = tensor.Shape()[1];
+    Eigen::MatrixXd matrix(static_cast<Eigen::Index>(rows), static_cast<Eigen::Index>(columns));
+
+    for (std::size_t u = 0; u < rows; ++u)
+    {
+        for (std::size_t v = 0; v < columns; ++v)
+        {
+            matrix(static_cast<Eigen::Index>(u), static_cast<Eigen::Index>(v)) = tensor(u, v);
+        }
+    }
+
+    return matrix;
+}
+
+} // namespace
+
+qcx::Result<TwoElectronFockDerivative> ComputeTwoElectronFockDerivative(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basisSet,
+    const CpuTensor2& density,
+    std::span<const double> moCoefficients,
+    std::size_t numOccupied,
+    std::size_t numVirtual,
+    const TwoElectronFockDerivativeOptions& options) {
+    return WalkTwoElectronDerivative(molecule,
+                                     basisSet,
+                                     density,
+                                     moCoefficients,
+                                     numOccupied,
+                                     numVirtual,
+                                     options,
+                                     DerivativeWalkTargets{true});
+}
+
+qcx::Result<TwoElectronSkeletonGradient> ComputeTwoElectronSkeletonGradient(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basisSet,
+    const CpuTensor2& density,
+    std::span<const double> moCoefficients,
+    std::size_t numOrbitals,
+    const TwoElectronFockDerivativeOptions& options) {
+    // The orbitals enter the screen only, through their largest coefficient
+    // per function; an empty virtual block keeps every column in that
+    // maximum, so the predicates are the Fock-block walk's for the same
+    // columns.
+    auto walked = WalkTwoElectronDerivative(molecule,
+                                            basisSet,
+                                            density,
+                                            moCoefficients,
+                                            numOrbitals,
+                                            0,
+                                            options,
+                                            DerivativeWalkTargets{false});
+
+    if (!walked.has_value())
+    {
+        return std::unexpected(walked.error());
+    }
+
+    return SkeletonOf(std::move(*walked));
+}
+
+qcx::Result<TwoElectronSkeletonGradient> ComputeTwoElectronSpinSkeletonGradient(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basisSet,
+    const CpuTensor2& densityAlpha,
+    const CpuTensor2& densityBeta,
+    std::span<const double> coefficientsAlpha,
+    std::span<const double> coefficientsBeta,
+    std::size_t numOrbitals,
+    const TwoElectronFockDerivativeOptions& options) {
+    const std::size_t n = densityAlpha.Shape()[0];
+
+    if (densityAlpha.Shape()[1] != n || densityBeta.Shape()[0] != n || densityBeta.Shape()[1] != n)
+    {
+        return std::unexpected(
+            qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                       "the alpha and beta densities are not one square nBasis x nBasis shape"});
+    }
+
+    const Eigen::MatrixXd alpha = MatrixOf(densityAlpha);
+    const Eigen::MatrixXd beta = MatrixOf(densityBeta);
+    auto total = qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>::Create({n, n});
+
+    if (!total.has_value())
+    {
+        return std::unexpected(total.error());
+    }
+
+    for (std::size_t u = 0; u < n; ++u)
+    {
+        for (std::size_t v = 0; v < n; ++v)
+        {
+            (*total)(u, v) = densityAlpha(u, v) + densityBeta(u, v);
+        }
+    }
+
+    total->MarkHostDirty();
+
+    // Both channels' orbitals reach the screen: the alpha columns as the
+    // walk's own, the beta ones as its further screen columns.
+    auto walked = WalkTwoElectronDerivative(
+        molecule,
+        basisSet,
+        *total,
+        coefficientsAlpha,
+        numOrbitals,
+        0,
+        options,
+        DerivativeWalkTargets{false, &alpha, &beta, coefficientsBeta, numOrbitals});
+
+    if (!walked.has_value())
+    {
+        return std::unexpected(walked.error());
+    }
+
+    return SkeletonOf(std::move(*walked));
 }
 
 } // namespace qcx::integrals

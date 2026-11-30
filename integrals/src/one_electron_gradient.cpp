@@ -143,7 +143,11 @@ void AccumulateGradient(const internal::MdPairData& pair,
 // \param pairList The shell pair list (function offsets and atoms).
 // \param pair The pair's contracted data.
 // \param pairIndex The pair's canonical index (into pairList.pairs).
-// \param density The fixed density matrix.
+// \param density The fixed density matrix the kinetic and attraction blocks
+// are contracted with.
+// \param overlapWeight The matrix the overlap blocks are contracted with: the
+// density itself on the plain entry, the energy-weighted density W on the
+// gradient's overlap term.
 // \param charges Nuclear charges Z, one per atom.
 // \param centers Atom centers (Bohr).
 // \param allCoordinates Every flat nuclear coordinate (3 * atom + axis).
@@ -158,6 +162,7 @@ qcx::Result<void> AccumulatePair(const ShellPairList& pairList,
                                  const internal::MdPairData& pair,
                                  std::size_t pairIndex,
                                  const CpuTensor2& density,
+                                 const CpuTensor2& overlapWeight,
                                  const std::vector<double>& charges,
                                  const std::vector<Eigen::Vector3d>& centers,
                                  std::span<const std::size_t> allCoordinates,
@@ -176,7 +181,8 @@ qcx::Result<void> AccumulatePair(const ShellPairList& pairList,
     // runs, on this pair's own contracted data.
     values.assign(pair.nFuncs, 0.0);
     internal::BuildOverlapPair(pair, values.data());
-    result.overlapContraction += ContractBlock(density, pair, offsetA, offsetB, values.data());
+    result.overlapContraction +=
+        ContractBlock(overlapWeight, pair, offsetA, offsetB, values.data());
     internal::BuildKineticPair(pair, values.data());
     result.kineticContraction += ContractBlock(density, pair, offsetA, offsetB, values.data());
     internal::BuildNuclearPair(pair, charges, centers, values.data());
@@ -210,7 +216,7 @@ qcx::Result<void> AccumulatePair(const ShellPairList& pairList,
     }
 
     AccumulateGradient(
-        pair, density, offsetA, offsetB, ownCoordinates, blocks, result.overlapGradient);
+        pair, overlapWeight, offsetA, offsetB, ownCoordinates, blocks, result.overlapGradient);
 
     blocks.assign(ownCoordinates.size() * pair.nFuncs, 0.0);
     auto kinetic = internal::BuildKineticPairDerivative(
@@ -253,6 +259,17 @@ qcx::Result<OneElectronGradient> ComputeOneElectronGradient(
     const qcx::basisset::BasisSet& basisSet,
     const qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>& density,
     const OneElectronGradientOptions& options) {
+    // The overlap blocks read the density itself: the walk below with one
+    // matrix in both slots is the arithmetic this entry has always run.
+    return ComputeOneElectronGradient(molecule, basisSet, density, density, options);
+}
+
+qcx::Result<OneElectronGradient> ComputeOneElectronGradient(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basisSet,
+    const qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>& density,
+    const qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>& overlapWeight,
+    const OneElectronGradientOptions& options) {
     auto pairList = BuildShellPairs(molecule, basisSet);
 
     if (!pairList.has_value())
@@ -267,6 +284,13 @@ qcx::Result<OneElectronGradient> ComputeOneElectronGradient(
         return std::unexpected(
             qcx::Error{qcx::ErrorCode::kInvalidArgument,
                        "the density matrix is not nBasis x nBasis for this basis set"});
+    }
+
+    if (overlapWeight.Shape()[0] != n || overlapWeight.Shape()[1] != n)
+    {
+        return std::unexpected(
+            qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                       "the overlap weight matrix is not nBasis x nBasis for this basis set"});
     }
 
     auto shells = internal::FlattenShells(molecule, basisSet, *pairList);
@@ -319,6 +343,7 @@ qcx::Result<OneElectronGradient> ComputeOneElectronGradient(
                                               store[pairIndex],
                                               pairIndex,
                                               density,
+                                              overlapWeight,
                                               charges,
                                               centers,
                                               std::span<const std::size_t>(allCoordinates),
