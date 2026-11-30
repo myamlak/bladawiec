@@ -567,6 +567,14 @@ jobs:
       # A leg that cannot emulate must fail, not pass with nothing checked.
       - name: Assert the emulator is available
         run: command -v qemu-x86_64
+      # TEMPORARY diagnostic, removed once the Nehalem SIGILL is understood:
+      # does the image itself run under a CPU without AVX2? If /bin/true dies
+      # here, the runner image's own libraries are amd64v3 and the leg is
+      # testing an impossible environment rather than qcx's code.
+      - name: qemu baseline sanity (diagnostic)
+        run: |
+          qemu-x86_64 -cpu Nehalem /bin/true || echo "trivial-exit=$?"
+          ls -d /usr/lib/x86_64-linux-gnu/glibc-hwcaps/* 2>/dev/null || true
       - name: Boys dispatch under a CPU without AVX2 (SIGILL is the signal)
         run: qemu-x86_64 -d in_asm -D /tmp/qemu-nehalem-trace.log -cpu Nehalem build/wsl-gcc-dispatch/integrals/qcx-integrals-tests --gtest_filter='BoysTest.*:BoysAccuracyTest.*'
       # TEMPORARY diagnostic, removed once the Nehalem SIGILL is understood:
