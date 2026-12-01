@@ -218,9 +218,9 @@ struct TotalGradientOptions {
 ///     `F_KS = (H + J) + V_xc - c_HF ((H + J) - F_RHF)`,
 /// whose parenthesised difference is `K/2`, the exchange the functional
 /// scales. `BuildResponseState` forms it from the evaluator's Coulomb-only
-/// Fock, the potential below and the evaluator's full Fock, so the response
-/// operator and the energy-weighted term read the matrix the reference was
-/// converged against. A functional with `c_HF = 0` needs no exchange at all,
+/// Fock, the potential below and the evaluator's full Fock, so the state's
+/// operator reads the matrix the reference was converged against. A functional
+/// with `c_HF = 0` needs no exchange at all,
 /// and the entry then never builds the full Fock.
 ///
 /// The exchange fraction and the kernel are the two values
@@ -263,7 +263,10 @@ qcx::Result<response::ResponseOperatorBand> ResolveOperatorBand(
     const qcx::basisset::BasisSet& basisSet,
     const integrals::EriDenseOptions& eriOptions = {});
 
-/// Builds the response state a total-gradient calculation solves against.
+/// Builds a solved-response state. The total-gradient entry no longer solves a
+/// response - its orbital term is the energy-weighted `-Tr(W dS/dR)` - so this
+/// factory has no library caller: the response matvec benchmark's arms and the
+/// gradient tests' independent oracle read it.
 ///
 /// The state owns copies of everything its operator reads, so the heavy work
 /// happens here once. The band is kAuto by default: the entry resolves it
@@ -287,7 +290,7 @@ qcx::Result<response::ResponseOperatorBand> ResolveOperatorBand(
 /// entry rebuilds it from the Coulomb-only Fock, the evaluated potential and,
 /// when the functional carries exact exchange, the full Fock, in the algebra
 /// TotalGradientKohnShamRoute documents. The rebuilt matrix is what the state
-/// owns and what the response operator and the energy-weighted term read.
+/// owns and what its operator reads.
 ///
 /// The screening structure is at AO-pair granularity, one entry per pair
 /// `mu <= nu`, because that is the shape the response state declares. Each

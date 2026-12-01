@@ -873,8 +873,8 @@ qcx::Result<response::ResponseState> BuildResponseState(
 
     // The automatic policy: the dense tensor where the engine's own estimate
     // admits it, the matrix-free band where it does not. Resolving here means
-    // every caller - the total-gradient entry and the driver's default - gets
-    // the faster per-application representation whenever the tensor fits.
+    // every caller - the benchmark's two arms and the gradient tests' oracle -
+    // gets the faster per-application representation whenever the tensor fits.
     if (band == response::ResponseOperatorBand::kAuto)
     {
         auto resolved = ResolveOperatorBand(molecule, basisSet, eriOptions);
