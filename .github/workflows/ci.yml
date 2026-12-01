@@ -747,6 +747,10 @@ jobs:
       # the release and the debug library together, so the tree is byte-for-byte
       # the same whichever entry populated it, and one of the two finding the
       # key already taken is the correct outcome rather than a lost cache.
+      # The restore-keys prefix is what keeps a workflow-file edit from paying
+      # for a cold Boost build: the exact key follows ci.yml's hash, the
+      # prefix falls back to the tree the default branch last populated, and
+      # vcpkg install then skips the packages already present.
       - name: Restore vcpkg tree (cache)
         uses: actions/cache@v4
         with:
@@ -754,6 +758,7 @@ jobs:
             C:\vcpkg\installed\x64-windows
             C:\vcpkg\packages
           key: vcpkg-classic-x64-windows-v1-${{ hashFiles('.github/workflows/ci.yml', '.github/workflows/ci-windows-release.yml') }}
+          restore-keys: vcpkg-classic-x64-windows-v1-
       # boost-graph only: the molecule module's find_package needs its
       # BoostConfig component file.
       - name: Install Boost.Graph
@@ -867,6 +872,7 @@ jobs:
             C:\vcpkg\installed\x64-windows
             C:\vcpkg\packages
           key: vcpkg-classic-x64-windows-v1-${{ hashFiles('.github/workflows/ci.yml', '.github/workflows/ci-windows-release.yml') }}
+          restore-keys: vcpkg-classic-x64-windows-v1-
       - name: Install Boost.Graph
         run: vcpkg install boost-graph:x64-windows
       # The dispatch configure: the same geometry as the windows-msvc entries -
@@ -894,6 +900,80 @@ jobs:
           python tools/check_tier_objects.py --mode msvc-dump --tool link.exe --build-dir C:/bld/windows-msvc-dispatch-${{ matrix.link_mode }}
       - name: Test (routine selection, large excluded)
         run: ctest --test-dir C:/bld/windows-msvc-dispatch-${{ matrix.link_mode }} -LE large -j $env:NUMBER_OF_PROCESSORS --output-on-failure
+
+  # -------------------------------------------------------------------------
+  # windows-msvc-avx2-shared: the shared, non-dispatch AVX2 consumer link.
+  #
+  # This is the arm the dispatch-shared leg cannot cover: a non-dispatch build
+  # compiles the Boys front door's inline bodies into consumer PCHs, whose
+  # direct data references to the coefficient tables an import library cannot
+  # serve. The consumer-side `qcx-boys-table-definitions` archive supplies
+  # them; this leg links and RUNS the two consumers that exercised the defect
+  # (the Fock benchmark's PCH and the integrals tests), audits the unresolved
+  # references against the archive, and keeps the tier-object rule on the
+  # anchors (data-only members are accepted explicitly, nothing else is).
+  # -------------------------------------------------------------------------
+  windows-msvc-avx2-shared:
+    name: windows-msvc-avx2-shared Release
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          submodules: true
+
+      - name: Free runner disk space
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $before = (Get-PSDrive $env:SystemDrive.TrimEnd(':')).Free
+          @('C:\Program Files\Android', 'C:\Program Files\dotnet',
+            'C:\Program Files\Microsoft SDKs\Azure',
+            'C:\hostedtoolcache\windows\CodeQL', 'C:\hostedtoolcache\windows\Java_*',
+            'C:\hostedtoolcache\windows\Ruby', 'C:\hostedtoolcache\windows\go',
+            'C:\hostedtoolcache\windows\node', 'C:\ProgramData\Package Cache') |
+            ForEach-Object { Get-Item $_ -ErrorAction SilentlyContinue } |
+            ForEach-Object { Remove-Item $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
+
+      - uses: ilammy/msvc-dev-cmd@v1.13.0
+      - name: Restore vcpkg tree (cache)
+        uses: actions/cache@v4
+        with:
+          path: |
+            C:\vcpkg\installed\x64-windows
+            C:\vcpkg\packages
+          key: vcpkg-classic-x64-windows-v1-${{ hashFiles('.github/workflows/ci.yml', '.github/workflows/ci-windows-release.yml') }}
+          restore-keys: vcpkg-classic-x64-windows-v1-
+      - name: Install Boost.Graph
+        run: vcpkg install boost-graph:x64-windows
+      - name: Configure (avx2, shared, benchmarks)
+        run: cmake -S . -B C:/bld/windows-msvc-avx2-shared -G Ninja -DCMAKE_BUILD_TYPE=Release -DQCX_ENABLE_IO=OFF -DQCX_ISA=avx2 -DQCX_BUILD_SHARED=ON -DQCX_BUILD_BENCHMARKS=ON -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake
+      - name: Build the two consumers and what they need
+        run: cmake --build C:/bld/windows-msvc-avx2-shared --target qcx-bench-fock-hot qcx-integrals-tests -j $env:NUMBER_OF_PROCESSORS
+      - name: Check ISA flags (avx2)
+        run: python tools/check_isa_flags.py --isa avx2 --compile-commands C:/bld/windows-msvc-avx2-shared/compile_commands.json
+      - name: Check tier objects (tier units, and the data-only anchors)
+        run: |
+          python tools/check_tier_objects.py --self-test
+          python tools/check_tier_objects.py --mode msvc-dump --tool dumpbin --build-dir C:/bld/windows-msvc-avx2-shared
+          # Ninja names the object boys_table_anchor.cpp.obj; the Visual Studio
+          # generator drops the .cpp - match the stem, require the extension.
+          $objs = Get-ChildItem -Recurse C:/bld/windows-msvc-avx2-shared -Filter '*boys_table_anchor*' |
+              Where-Object { $_.Extension -eq '.obj' } | ForEach-Object FullName
+          if (-not $objs) { throw "no boys_table_anchor.obj found" }
+          python tools/check_tier_objects.py --mode msvc-dump --tool dumpbin --allow-data-only --objects $objs
+      - name: Check the Boys table link (every consumer reference covered)
+        run: python tools/check_boys_table_link.py --build-dir C:/bld/windows-msvc-avx2-shared --target qcx-bench-fock-hot --target qcx-integrals-tests --tool dumpbin
+      - name: Run the integrals tests against the shared image
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem -Recurse C:/bld/windows-msvc-avx2-shared -Filter qcx-integrals-tests.exe | Select-Object -First 1
+          if (-not $exe) { throw "qcx-integrals-tests.exe not found" }
+          Push-Location $exe.Directory
+          & $exe.FullName --gtest_filter="BoysTest.*:BoysAccuracyTest.*"
+          $code = $LASTEXITCODE
+          Pop-Location
+          exit $code
 
   # -------------------------------------------------------------------------
   # THE FIVE LEGS THIS FILE GAINED (2026-09-19): the sanitizer lane, the two
@@ -1080,6 +1160,7 @@ jobs:
             C:\vcpkg\installed\arm64-windows
             C:\vcpkg\packages
           key: vcpkg-classic-arm64-windows-v1-${{ hashFiles('.github/workflows/ci.yml', '.github/workflows/ci-windows-release.yml') }}
+          restore-keys: vcpkg-classic-arm64-windows-v1-
       - name: Install Boost.Graph
         run: vcpkg install boost-graph:arm64-windows
       # Same configure as the x64 Windows leg, with the triplet following the
@@ -1424,6 +1505,7 @@ jobs:
             C:\vcpkg\installed\x64-windows
             C:\vcpkg\packages
           key: vcpkg-classic-x64-windows-v1-${{ hashFiles('.github/workflows/ci.yml', '.github/workflows/ci-windows-release.yml') }}
+          restore-keys: vcpkg-classic-x64-windows-v1-
       # boost-graph only (see the per-push Windows job's note).
       - name: Install Boost.Graph
         run: vcpkg install boost-graph:x64-windows

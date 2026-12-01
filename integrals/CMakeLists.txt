@@ -256,6 +256,66 @@ if (QCX_ISA STREQUAL "dispatch")
         PROPERTIES COMPILE_DEFINITIONS "BOYS_SIMD_X86=1")
 endif()
 
+# MSVC's import library cannot satisfy the direct data references that
+# non-dispatch inline Boys entries emit in consumer PCHs (a data import needs a
+# dllimport declaration, which the library's table declarations do not carry).
+# Keep a consumer-side static archive of the generated table definitions: one
+# object per coefficient group, so the linker extracts only the groups a
+# consumer actually references. The objects belong to consumers, not to
+# qcx.dll - they are deliberately NOT added to qcx-integrals nor to
+# QCX_SHARED_NESTED_OBJECT_LIBRARIES, and the export scan never sees them.
+if (QCX_BUILD_SHARED AND MSVC AND QCX_ARCH_X86_64 AND QCX_ISA STREQUAL "avx2")
+    set(_qcxBoysTableGroups
+        "0|coarse-cheb"
+        "1|coarse-mono"
+        "2|coarse-rat"
+        "3|far"
+        "4|narrow-cheb"
+        "5|narrow-mono"
+        "6|narrow-rat"
+        "7|uniform-cheb"
+        "8|uniform-cheb-transposed"
+        "9|uniform-mono"
+        "10|uniform-mono-transposed"
+        "11|uniform-rat"
+        "12|f32-coarse-cheb"
+        "13|f32-coarse-mono"
+        "14|f32-coarse-rat"
+        "15|f32-narrow-cheb"
+        "16|f32-narrow-mono"
+        "17|f32-narrow-rat"
+        "18|f32-uniform-cheb"
+        "19|f32-uniform-mono"
+        "20|f32-uniform-rat")
+
+    set(_qcxBoysTableObjects "")
+    foreach(_group IN LISTS _qcxBoysTableGroups)
+        string(REPLACE "|" ";" _parts "${_group}")
+        list(GET _parts 0 _groupId)
+        list(GET _parts 1 _groupName)
+
+        set(_target "qcx-boys-table-${_groupName}")
+        add_library(${_target} OBJECT src/boys_table_anchor.cpp)
+        target_include_directories(${_target} PRIVATE ${_qcxBoysExt}/include)
+        target_compile_features(${_target} PRIVATE cxx_std_23)
+        target_compile_definitions(${_target} PRIVATE
+            QCX_BOYS_TABLE_GROUP=${_groupId})
+        # The anchor includes isa_tiers.hpp: carry the exact Boys build seam
+        # (route, fp16, pin) so the emitted definitions match the DLL's.
+        target_link_libraries(${_target} PRIVATE qcx-boys-route)
+
+        list(APPEND _qcxBoysTableObjects "$<TARGET_OBJECTS:${_target}>")
+    endforeach()
+
+    # One member per OBJECT target above; MSVC extracts a member only when one
+    # of its table definitions satisfies a consumer's unresolved data symbol.
+    add_library(qcx-boys-table-definitions STATIC ${_qcxBoysTableObjects})
+    set_target_properties(qcx-boys-table-definitions PROPERTIES
+        LINKER_LANGUAGE CXX)
+    message(STATUS
+        "qcx-integrals: consumer-side Boys table archive enabled for shared avx2/MSVC")
+endif()
+
 # The Boys-share probe's instrument, local-only and never in CI: it wraps the
 # engine's Boys seed call in the stamp counter and adds an elision switch, and
 # is compiled into this module and the one benchmark that reads it and nothing
