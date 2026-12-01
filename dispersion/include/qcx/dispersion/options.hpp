@@ -7,8 +7,9 @@ namespace qcx::dispersion {
 
 /// \defgroup qcx-dispersion Dispersion corrections
 ///
-/// The geometry-only London dispersion corrections: Grimme's D3
-/// zero-damping scheme and the two-body part of the D4 default model. The
+/// The geometry-only London dispersion corrections: Grimme's D3 zero-damping
+/// scheme (the Becke-Johnson form is the N4b item) and the D4 default model
+/// (the two-body term plus the Axilrod-Teller-Muto three-body term). The
 /// module owns the request vocabulary, the parameter resolution and the
 /// evaluation seam onto excgrid. It depends on neither `io/` nor `scf/`: an
 /// input parser fills the request type below, and the run driver resolves
@@ -18,7 +19,7 @@ namespace qcx::dispersion {
 /// The dispersion correction a run selected.
 enum class DispersionForm {
     kD3, ///< The D3 zero-damping scheme.
-    kD4, ///< The D4 default model, its two-body energy (Becke-Johnson damping).
+    kD4, ///< The D4 default model: two-body plus the Axilrod-Teller-Muto term.
 };
 
 /// Where a resolved parameter set came from.
@@ -59,9 +60,10 @@ struct D3ParameterRequest {
 
 /// The D4 numeric parameters as an input wrote them.
 ///
-/// One optional per published key; `s9` and `alp` are deliberately absent:
-/// the shipped D4 energy is the two-body term and consumes neither, so the
-/// request type cannot represent them.
+/// One optional per published per-functional key; `s9` and `alp` are
+/// deliberately absent: the input does not state the Axilrod-Teller-Muto
+/// settings, which come from the preset (the default model's 1.0/16.0 for an
+/// explicit numeric set).
 /// \ingroup qcx-dispersion
 struct D4ParameterRequest {
     std::optional<double> s6; ///< The dipole-dipole scale.

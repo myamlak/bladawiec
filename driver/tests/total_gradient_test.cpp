@@ -12,7 +12,7 @@
 // key inside the block. Fourth, every refusal the properties entry states is
 // refused by name through the driver: a non-converged SCF and a non-stationary
 // reference, while a D4 run that asks for the gradient carries the module's
-// frozen-charge term and one that asks for the energy alone carries none.
+// charge-relaxed term and one that asks for the energy alone carries none.
 // Fifth, the run's [method] accuracy reaches the
 // assembly: the two-electron derivative walk's screening counts in the block
 // move with the preset, so a kLoose run's block carries the kLoose-derived
@@ -116,6 +116,36 @@ orbital = "sto-3g"
 
 [method]
 )") + std::string(methodBody) +
+           R"(accuracy = "kNormal"
+)" + std::string(trailing);
+}
+
+// H2 with explicit positions in Angstrom, for the finite-difference rows that
+// move one atom at a time.
+std::string HydrogenTomlAt(const std::array<std::array<double, 3>, 2>& positions,
+                           std::string_view methodBody,
+                           std::string_view trailing = {}) {
+    std::ostringstream atoms;
+    atoms << std::setprecision(17);
+
+    for (std::size_t atom = 0; atom < positions.size(); ++atom)
+    {
+        atoms << (atom == 0 ? "" : ", ") << "[\"H\", " << positions[atom][0] << ", "
+              << positions[atom][1] << ", " << positions[atom][2] << "]";
+    }
+
+    return std::string(R"(
+[molecule]
+charge = 0
+multiplicity = 1
+atoms = [)") +
+           atoms.str() + R"(]
+
+[basis]
+orbital = "sto-3g"
+
+[method]
+)" + std::string(methodBody) +
            R"(accuracy = "kNormal"
 )" + std::string(trailing);
 }
@@ -455,6 +485,56 @@ TEST(TotalGradientTest, AD3RequestAddsTheTermAndTheEnergyTheRecordReports) {
                      *total.energies.dispersion);
 }
 
+TEST(TotalGradientTest, TheD4TermIsTheEnergysDerivative) {
+    // The plan's item-4 acceptance: the total gradient with a `d4` correction
+    // is the derivative of the total energy the record reports, at 1e-7. The
+    // module's own gradient FD is the 1e-6 seam check; this row differentiates
+    // the whole surface (SCF plus the charge-relaxed D4 term).
+    const std::array<std::array<double, 3>, 2> geometry{std::array<double, 3>{0.0, 0.0, 0.0},
+                                                        std::array<double, 3>{0.0, 0.0, 0.74}};
+    constexpr std::string_view kTail =
+        "[dispersion]\nform = \"d4\"\n[properties]\ntotal_gradient = true\n";
+
+    auto base = RunFile(TempInputPath("d4-fd-base"), HydrogenTomlAt(geometry, kRhfBody, kTail));
+    ASSERT_TRUE(base.has_value()) << base.error().message;
+    ASSERT_TRUE(base->result.properties.has_value());
+    ASSERT_TRUE(base->result.properties->totalGradient.has_value());
+    const qcx::io::RunTotalGradient& total = *base->result.properties->totalGradient;
+    ASSERT_TRUE(total.terms.dispersion.has_value());
+
+    constexpr double kStepAngstrom = 3e-4;
+    double worst = 0.0;
+
+    for (std::size_t atom = 0; atom < geometry.size(); ++atom)
+    {
+        for (std::size_t direction = 0; direction < 3; ++direction)
+        {
+            double energies[2] = {};
+
+            for (std::size_t side = 0; side < 2; ++side)
+            {
+                auto displaced = geometry;
+                displaced[atom][direction] += side == 0 ? kStepAngstrom : -kStepAngstrom;
+
+                auto run = RunFile(TempInputPath("d4-fd-displaced"),
+                                   HydrogenTomlAt(displaced, kRhfBody, kTail));
+                ASSERT_TRUE(run.has_value()) << run.error().message;
+                energies[side] = run->result.totalEnergyHartree;
+            }
+
+            const double difference = (energies[0] - energies[1]) /
+                                      (2.0 * kStepAngstrom * qcx::molecule::kAngstromToBohr);
+            const auto entry = static_cast<std::size_t>(3 * atom + direction);
+            worst = std::max(worst, std::abs(total.gradient[entry] - difference));
+
+            EXPECT_NEAR(total.gradient[entry], difference, 1e-7) << "entry " << entry;
+        }
+    }
+
+    std::cout << "[d4 gradient] h = " << kStepAngstrom
+              << " Angstrom worst |analytic - finite| = " << worst << " Hartree/Bohr\n";
+}
+
 TEST(TotalGradientTest, ANonConvergedScfIsRefusedByName) {
     // A last iterate is not the energy's stationary point, so its gradient
     // would differentiate an energy the density is not the minimum of. The
@@ -505,10 +585,10 @@ fock_builder = "ri_j_link"
 }
 
 TEST(TotalGradientTest, AD4GradientIsAssembledWhileTheEnergyAloneStillRuns) {
-    // The dispersion module's D4 arm is the frozen-charge gradient, so a D4
-    // request with total_gradient is a supported run: the term is present
-    // exactly when the block was written, and it carries the module's own
-    // number rather than a zero-filled vector. A D4 run that asks for the
+    // The dispersion module's D4 arm is the charge-relaxed analytic gradient,
+    // so a D4 request with total_gradient is a supported run: the term is
+    // present exactly when the block was written, and it carries the module's
+    // own number rather than a zero-filled vector. A D4 run that asks for the
     // energy alone is schema 41's supported request and carries no gradient.
     const auto gradientPath = TempInputPath("d4-gradient");
     auto gradient = RunFile(gradientPath,
@@ -544,11 +624,11 @@ TEST(TotalGradientTest, AD4GradientIsAssembledWhileTheEnergyAloneStillRuns) {
     EXPECT_GT(magnitude, 0.0);
 
     // The record names the derivative the term was taken at: a `d4` gradient
-    // is the frozen-charge tier, whose C6 and C8 are held at the energy's
-    // geometry's values (a charge-relaxed request is refused by name).
+    // is the charge-relaxed analytic tier, whose C6 and C8 are differentiated
+    // through the coordination numbers and the EEQ charges.
     const nlohmann::json document = nlohmann::json::parse(gradient->json);
     EXPECT_EQ(document.at("total_gradient").at("dispersion_tier").get<std::string>(),
-              "frozen_charge");
+              "charge_relaxed");
 
     const auto energyPath = TempInputPath("d4-energy");
     auto energy = RunFile(energyPath, HydrogenToml(kRhfBody, "[dispersion]\nform = \"d4\"\n"));

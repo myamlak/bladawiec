@@ -4,7 +4,7 @@
 // against displaced-geometry energies, the invariants a gradient must satisfy,
 // the restricted Kohn-Sham route (the Fock reconstruction, the grid skeleton
 // term and the exchange scaling, each against an independent assembly), and
-// the dispersion term with its D4 frozen-charge tier.
+// the dispersion term with its D4 charge-relaxed tier.
 //
 // The fixture is water/STO-3G at a DISTORTED, C1 geometry - every atom moved
 // off the symmetric reference, so no component of any term vanishes by
@@ -1139,11 +1139,11 @@ TEST(TotalGradientTest, TheD3DispersionTermIsAddedAndAgreesWithFiniteDifferences
     }
 }
 
-// The D4 arm's frozen-charge gradient is assembled into the total: the term is
-// the module's own vector, the energy is the module's own number, and the
-// term sums to zero over the atoms because every pair contributes equal and
-// opposite vectors.
-TEST(TotalGradientTest, TheD4FrozenChargeGradientIsAssembled) {
+// The D4 arm's charge-relaxed gradient is assembled into the total: the term
+// is the module's own vector, the energy is the module's own number, and the
+// term sums to zero over the atoms because the correction is
+// translation-invariant.
+TEST(TotalGradientTest, TheD4GradientIsAssembled) {
     const auto basis = MakeH2oSto3gBasis();
     ASSERT_TRUE(basis.has_value()) << basis.error().message;
     const auto molecule = MakeMolecule(Geometry{});

@@ -241,7 +241,12 @@ TEST(ResultJsonTest, SchemaVersionIsFiftyOne) {
     // so the keys are always present, and a consumer reads which
     // instruction-set lane produced the numbers instead of inferring it from
     // the executable (Q-593 §4.1, the E1 definition of done).
-    EXPECT_EQ(qcx::io::RunResult::kSchemaVersion, 52);
+    //
+    // v52 -> v53: the `total_gradient.dispersion_tier` value for a `d4`
+    // correction becomes `"charge_relaxed"` (the analytic derivative of the
+    // reported energy), and a `d4` `dispersion.parameters` map gains `s9` and
+    // `alp` (the Axilrod-Teller-Muto settings).
+    EXPECT_EQ(qcx::io::RunResult::kSchemaVersion, 53);
 }
 
 TEST(ResultJsonTest, TheBuildBlockStatesTheImagesIsaIdentity) {
@@ -370,12 +375,12 @@ TEST(ResultJsonTest, DispersionBlockIsEmittedWhenRequested) {
     // An explicit set names no preset: the member is absent, never a null
     // standing in for a name that does not exist.
     qcx::io::RunResult explicitRun;
-    explicitRun.dispersion =
-        qcx::io::RunDispersion{"d4",
-                               "explicit",
-                               std::nullopt,
-                               {{"s6", 1.0}, {"s8", 0.0}, {"a1", 0.4}, {"a2", 4.0}},
-                               -0.001};
+    explicitRun.dispersion = qcx::io::RunDispersion{
+        "d4",
+        "explicit",
+        std::nullopt,
+        {{"s6", 1.0}, {"s8", 0.0}, {"a1", 0.4}, {"a2", 4.0}, {"s9", 1.0}, {"alp", 16.0}},
+        -0.001};
 
     const std::string explicitJson = qcx::io::SerializeRunResultJson(explicitRun);
     EXPECT_EQ(explicitJson.find("\"parameter_set\""), std::string::npos);
@@ -921,22 +926,23 @@ TEST(ResultJsonTest, TotalGradientBlockEmittedWithEveryReportedMember) {
 }
 
 TEST(ResultJsonTest, TotalGradientDispersionTierIsWrittenOnlyWhenTheTermNamesOne) {
-    // Schema 48: a `d4` dispersion term's record names the derivative tier it
-    // was taken at (`"frozen_charge"`), and an unset tier is ABSENT rather
-    // than an empty string - the null-honesty rule one level down.
+    // Schema 48, vocabulary schema 53: a `d4` dispersion term's record names
+    // the derivative tier it was taken at (`"charge_relaxed"`), and an unset
+    // tier is ABSENT rather than an empty string - the null-honesty rule one
+    // level down.
     qcx::io::RunResult result;
     qcx::io::RunProperties properties;
 
     qcx::io::RunTotalGradient total;
     total.gradient = {0.125, -0.375};
     total.terms.dispersion = std::vector<double>{0.5, -0.5};
-    total.dispersionTier = "frozen_charge";
+    total.dispersionTier = "charge_relaxed";
     total.energies.dispersion = -0.25;
     properties.totalGradient = total;
     result.properties = std::move(properties);
 
     const std::string json = qcx::io::SerializeRunResultJson(result);
-    EXPECT_EQ(CountOccurrences(json, "\"dispersion_tier\": \"frozen_charge\""), 1);
+    EXPECT_EQ(CountOccurrences(json, "\"dispersion_tier\": \"charge_relaxed\""), 1);
 
     qcx::io::RunResult withoutTier;
     qcx::io::RunProperties withoutTierProperties;

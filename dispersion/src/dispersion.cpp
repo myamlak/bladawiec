@@ -115,27 +115,16 @@ D3ParameterValues ToValues(const D3ParameterRequest& request) {
 }
 
 D4ParameterValues ToValues(const D4ParameterRequest& request) {
-    return D4ParameterValues{*request.s6, *request.s8, *request.a1, *request.a2};
+    // The numeric keys are the fitted per-functional parameters; s9 and alp
+    // are the default model's three-body settings, which the input does not
+    // state and the preset path copies from the table.
+    return D4ParameterValues{*request.s6, *request.s8, *request.a1, *request.a2, 1.0, 16.0};
 }
 
-// The D4 arm's molecule contract, shared by the energy and gradient entries so
-// the two can never admit different requests.
-//
-// The shipped D4 energy evaluates its EEQ charges at total charge 0, so a
-// charged molecule's number would be computed at the wrong charge. The
-// charge-aware energy is the debt, not a boundary: until it exists the request
-// is refused by name rather than answered with the wrong number. The published
-// parameterization ends at radon.
-std::optional<qcx::Error> D4MoleculeRefusal(const molecule::Molecule& molecule) {
-    if (molecule.Charge() != 0)
-    {
-        return qcx::Error{
-            qcx::ErrorCode::kUnimplemented,
-            "dispersion: form \"d4\" evaluates its electronegativity-equilibration charges at "
-            "total charge 0, so a charged molecule cannot use it (use form \"d3\", which is "
-            "charge-independent; a charge-aware D4 energy is not implemented)"};
-    }
-
+// The D4 arm's molecule contract: the published parameterization ends at
+// radon. The charge is no longer a refusal - the kernel evaluates the EEQ
+// model at the molecule's own total charge.
+std::optional<qcx::Error> D4ElementRefusal(const molecule::Molecule& molecule) {
     for (const auto& atom : molecule.Atoms())
     {
         if (!excgrid::D4CoversElement(atom.atomicNumber))
@@ -295,8 +284,12 @@ qcx::Result<ResolvedDispersion> ResolveDispersion(const DispersionOptions& optio
 
         resolved.source = DispersionParameterSource::kPreset;
         resolved.parameterSet = *options.preset;
-        resolved.parameters =
-            D4ParameterValues{parameters->s6, parameters->s8, parameters->a1, parameters->a2};
+        resolved.parameters = D4ParameterValues{parameters->s6,
+                                                parameters->s8,
+                                                parameters->a1,
+                                                parameters->a2,
+                                                parameters->s9,
+                                                parameters->alp};
         return resolved;
     }
 
@@ -346,8 +339,12 @@ qcx::Result<ResolvedDispersion> ResolveDispersion(const DispersionOptions& optio
 
     resolved.source = DispersionParameterSource::kMethod;
     resolved.parameterSet = std::string(methodFamily);
-    resolved.parameters =
-        D4ParameterValues{parameters->s6, parameters->s8, parameters->a1, parameters->a2};
+    resolved.parameters = D4ParameterValues{parameters->s6,
+                                            parameters->s8,
+                                            parameters->a1,
+                                            parameters->a2,
+                                            parameters->s9,
+                                            parameters->alp};
     return resolved;
 }
 
@@ -391,40 +388,27 @@ qcx::Result<double> EvaluateDispersion(const molecule::Molecule& molecule,
             MakeError("dispersion: the resolved values do not match form \"d4\""));
     }
 
-    if (auto refusal = D4MoleculeRefusal(molecule); refusal.has_value())
+    if (auto refusal = D4ElementRefusal(molecule); refusal.has_value())
     {
         return std::unexpected(std::move(*refusal));
     }
 
-    const excgrid::D4Parameters parameters{values->s6, values->s8, values->a1, values->a2};
-    auto energy = excgrid::D4TwoBodyEnergy(*geometry, parameters);
+    const excgrid::D4Parameters parameters{
+        values->s6, values->s8, values->a1, values->a2, values->s9, values->alp};
+    const excgrid::D4Request request{0, true, static_cast<double>(molecule.Charge())};
+    auto evaluated = excgrid::D4Evaluate(*geometry, parameters, request);
 
-    if (!energy.has_value())
+    if (!evaluated.has_value())
     {
         return std::unexpected(
-            qcx::grid::TranslateExcgridError(energy.error(), "dispersion: the d4 kernel"));
+            qcx::grid::TranslateExcgridError(evaluated.error(), "dispersion: the d4 kernel"));
     }
 
-    return *energy;
+    return evaluated->energy;
 }
 
 qcx::Result<DispersionGradient> EvaluateDispersionGradient(const molecule::Molecule& molecule,
-                                                           const ResolvedDispersion& resolved,
-                                                           DispersionDerivativeTier tier) {
-    // The frozen-charge tier is the derivative the module computes; the
-    // charge-relaxed one is a different derivative of the same energy and is
-    // named rather than answered with the frozen-charge number.
-    if (resolved.form == DispersionForm::kD4 && tier == DispersionDerivativeTier::kChargeRelaxed)
-    {
-        return std::unexpected(qcx::Error{
-            qcx::ErrorCode::kUnimplemented,
-            "dispersion: form \"d4\" has no charge-relaxed coordinate gradient: its C6 and C8 "
-            "coefficients depend on the geometry through the coordination numbers and the EEQ "
-            "partial charges, and that derivative is not implemented (the frozen-charge tier "
-            "holds those coefficients at the geometry's values and differentiates through the "
-            "interatomic distances)"});
-    }
-
+                                                           const ResolvedDispersion& resolved) {
     auto geometry = qcx::grid::ToExcgridGeometry(molecule);
 
     if (!geometry.has_value())
@@ -434,7 +418,7 @@ qcx::Result<DispersionGradient> EvaluateDispersionGradient(const molecule::Molec
 
     if (resolved.form == DispersionForm::kD4)
     {
-        if (auto refusal = D4MoleculeRefusal(molecule); refusal.has_value())
+        if (auto refusal = D4ElementRefusal(molecule); refusal.has_value())
         {
             return std::unexpected(std::move(*refusal));
         }
@@ -447,72 +431,27 @@ qcx::Result<DispersionGradient> EvaluateDispersionGradient(const molecule::Molec
                 MakeError("dispersion: the resolved values do not match form \"d4\""));
         }
 
-        const excgrid::D4Parameters parameters{values->s6, values->s8, values->a1, values->a2};
-        auto energy = excgrid::D4TwoBodyEnergy(*geometry, parameters);
+        const excgrid::D4Parameters parameters{
+            values->s6, values->s8, values->a1, values->a2, values->s9, values->alp};
+        const excgrid::D4Request request{1, true, static_cast<double>(molecule.Charge())};
+        auto evaluated = excgrid::D4Evaluate(*geometry, parameters, request);
 
-        if (!energy.has_value())
+        if (!evaluated.has_value())
         {
             return std::unexpected(
-                qcx::grid::TranslateExcgridError(energy.error(), "dispersion: the d4 kernel"));
+                qcx::grid::TranslateExcgridError(evaluated.error(), "dispersion: the d4 kernel"));
         }
-
-        // The pairs are the energy's own, in its own order: the same kernel
-        // fills the pair list it sums, so the gradient differentiates exactly
-        // the expression EvaluateDispersion returns.
-        auto pairs = excgrid::D4TwoBodyPairs(*geometry, parameters);
-
-        if (!pairs.has_value())
-        {
-            return std::unexpected(
-                qcx::grid::TranslateExcgridError(pairs.error(), "dispersion: the d4 kernel"));
-        }
-
-        // The frozen-charge derivative of one pair's term in the energy
-        // -[s6 C6/(r^6 + b^6) + s8 C8/(r^8 + b^8)], with C6, C8 and the
-        // damping radius b held fixed, is
-        //   g_a = sum_b [6 s6 C6 r^4/(r^6 + b^6)^2
-        //                + 8 s8 C8 r^6/(r^8 + b^8)^2] (R_a - R_b),
-        // and g_b is its negative. That is the translational sum rule by
-        // construction: every pair contributes equal and opposite vectors.
-        const auto displacements = static_cast<Eigen::Index>(3 * molecule.AtomCount());
 
         DispersionGradient output;
-        output.energy = *energy;
-        output.gradient = Eigen::VectorXd::Zero(displacements);
+        output.energy = evaluated->energy;
+        output.gradient.resize(static_cast<Eigen::Index>(evaluated->gradient.size() * 3));
 
-        for (const excgrid::D4TwoBodyPair& pair : *pairs)
+        for (std::size_t atom = 0; atom < evaluated->gradient.size(); ++atom)
         {
-            const std::array<double, 3>& first = geometry->atoms[pair.first].position;
-            const std::array<double, 3>& second = geometry->atoms[pair.second].position;
-            const double dx = first[0] - second[0];
-            const double dy = first[1] - second[1];
-            const double dz = first[2] - second[2];
-            const double r = std::sqrt(dx * dx + dy * dy + dz * dz);
-
-            // A coincident pair is not in the kernel's list; the guard keeps a
-            // malformed list from dividing by zero rather than changing the sum.
-            if (!(r > 0.0))
-            {
-                continue;
-            }
-
-            const double r6 = std::pow(r, 6.0);
-            const double r8 = r6 * r * r;
-            const double radius6 = std::pow(pair.radius, 6.0);
-            const double radius8 = radius6 * pair.radius * pair.radius;
-            const double denominator6 = r6 + radius6;
-            const double denominator8 = r8 + radius8;
-            const double radial =
-                6.0 * values->s6 * pair.c6 * (r6 / (r * r)) / (denominator6 * denominator6) +
-                8.0 * values->s8 * pair.c8 * r6 / (denominator8 * denominator8);
-
-            const std::array<double, 3> displacement{dx, dy, dz};
-
             for (std::size_t direction = 0; direction < 3; ++direction)
             {
-                const double term = radial * displacement[direction];
-                output.gradient(static_cast<Eigen::Index>(3 * pair.first + direction)) += term;
-                output.gradient(static_cast<Eigen::Index>(3 * pair.second + direction)) -= term;
+                output.gradient(static_cast<Eigen::Index>(3 * atom + direction)) =
+                    evaluated->gradient[atom][direction];
             }
         }
 
@@ -554,33 +493,7 @@ qcx::Result<DispersionGradient> EvaluateDispersionGradient(const molecule::Molec
 }
 
 qcx::Result<DispersionHessian> EvaluateDispersionHessian(const molecule::Molecule& molecule,
-                                                         const ResolvedDispersion& resolved,
-                                                         DispersionDerivativeTier tier) {
-    // The D3 kernel provides the zero-damping energy and its first derivative;
-    // a second derivative is a new kernel, not a seam this module can take.
-    if (resolved.form == DispersionForm::kD3)
-    {
-        return std::unexpected(qcx::Error{
-            qcx::ErrorCode::kUnimplemented,
-            "dispersion: form \"d3\" has no coordinate Hessian: its kernel provides the "
-            "zero-damping energy and its first derivative, and the second derivative is a "
-            "kernel-side capability this module does not have (the d4 arm's frozen-charge "
-            "Hessian is implemented)"});
-    }
-
-    // The charge-relaxed derivative is a different second derivative of the
-    // same energy, named rather than answered with the frozen-charge matrix.
-    if (tier == DispersionDerivativeTier::kChargeRelaxed)
-    {
-        return std::unexpected(qcx::Error{
-            qcx::ErrorCode::kUnimplemented,
-            "dispersion: form \"d4\" has no charge-relaxed coordinate Hessian: its C6 and C8 "
-            "coefficients depend on the geometry through the coordination numbers and the EEQ "
-            "partial charges, and that second derivative is not implemented (the frozen-charge "
-            "tier holds those coefficients at the geometry's values and differentiates twice "
-            "through the interatomic distances)"});
-    }
-
+                                                         const ResolvedDispersion& resolved) {
     auto geometry = qcx::grid::ToExcgridGeometry(molecule);
 
     if (!geometry.has_value())
@@ -588,7 +501,46 @@ qcx::Result<DispersionHessian> EvaluateDispersionHessian(const molecule::Molecul
         return std::unexpected(geometry.error());
     }
 
-    if (auto refusal = D4MoleculeRefusal(molecule); refusal.has_value())
+    const auto dimension = static_cast<Eigen::Index>(3 * molecule.AtomCount());
+
+    if (resolved.form == DispersionForm::kD3)
+    {
+        const auto* values = std::get_if<D3ParameterValues>(&resolved.parameters);
+
+        if (values == nullptr)
+        {
+            return std::unexpected(
+                MakeError("dispersion: the resolved values do not match form \"d3\""));
+        }
+
+        const excgrid::D3Parameters parameters{
+            values->s6, values->s8, values->rs6, values->alpha6, values->rs8, values->alpha8};
+        auto evaluated = excgrid::D3Evaluate(
+            *geometry, parameters, excgrid::D3Damping::kZero, excgrid::D3Request{2});
+
+        if (!evaluated.has_value())
+        {
+            return std::unexpected(
+                qcx::grid::TranslateExcgridError(evaluated.error(), "dispersion: the d3 kernel"));
+        }
+
+        DispersionHessian output;
+        output.energy = evaluated->energy;
+        output.hessian = Eigen::MatrixXd::Zero(dimension, dimension);
+
+        for (Eigen::Index row = 0; row < dimension; ++row)
+        {
+            for (Eigen::Index column = 0; column < dimension; ++column)
+            {
+                output.hessian(row, column) =
+                    evaluated->hessian[static_cast<std::size_t>(row * dimension + column)];
+            }
+        }
+
+        return output;
+    }
+
+    if (auto refusal = D4ElementRefusal(molecule); refusal.has_value())
     {
         return std::unexpected(std::move(*refusal));
     }
@@ -601,90 +553,28 @@ qcx::Result<DispersionHessian> EvaluateDispersionHessian(const molecule::Molecul
             MakeError("dispersion: the resolved values do not match form \"d4\""));
     }
 
-    const excgrid::D4Parameters parameters{values->s6, values->s8, values->a1, values->a2};
-    auto energy = excgrid::D4TwoBodyEnergy(*geometry, parameters);
+    const excgrid::D4Parameters parameters{
+        values->s6, values->s8, values->a1, values->a2, values->s9, values->alp};
+    const excgrid::D4Request request{2, true, static_cast<double>(molecule.Charge())};
+    auto evaluated = excgrid::D4Evaluate(*geometry, parameters, request);
 
-    if (!energy.has_value())
+    if (!evaluated.has_value())
     {
         return std::unexpected(
-            qcx::grid::TranslateExcgridError(energy.error(), "dispersion: the d4 kernel"));
+            qcx::grid::TranslateExcgridError(evaluated.error(), "dispersion: the d4 kernel"));
     }
-
-    // The pairs are the energy's own, in its own order, exactly as the
-    // gradient entry takes them: the Hessian is the second derivative of the
-    // expression EvaluateDispersion returns, with the pair coefficients held.
-    auto pairs = excgrid::D4TwoBodyPairs(*geometry, parameters);
-
-    if (!pairs.has_value())
-    {
-        return std::unexpected(
-            qcx::grid::TranslateExcgridError(pairs.error(), "dispersion: the d4 kernel"));
-    }
-
-    // One pair's term in the energy is -[s6 C6/(r^6 + b^6) + s8 C8/(r^8 +
-    // b^8)] with its coefficients held. With R = R_a - R_b and radial(r) the
-    // first derivative the gradient entry uses,
-    //   g_a = radial R,  g_b = -radial R,
-    // the pair's Hessian blocks are
-    //   H_aa =  radial I + (radial'/r) R (x) R,
-    //   H_ab = H_ba = -H_aa,  H_bb = H_aa.
-    const auto dimension = static_cast<Eigen::Index>(3 * molecule.AtomCount());
 
     DispersionHessian output;
-    output.energy = *energy;
+    output.energy = evaluated->energy;
     output.hessian = Eigen::MatrixXd::Zero(dimension, dimension);
 
-    for (const excgrid::D4TwoBodyPair& pair : *pairs)
+    for (Eigen::Index row = 0; row < dimension; ++row)
     {
-        const std::array<double, 3>& first = geometry->atoms[pair.first].position;
-        const std::array<double, 3>& second = geometry->atoms[pair.second].position;
-        const std::array<double, 3> displacement{
-            first[0] - second[0], first[1] - second[1], first[2] - second[2]};
-        const double r =
-            std::sqrt(displacement[0] * displacement[0] + displacement[1] * displacement[1] +
-                      displacement[2] * displacement[2]);
-
-        // A coincident pair is not in the kernel's list; the guard keeps a
-        // malformed list from dividing by zero rather than changing the sum.
-        if (!(r > 0.0))
+        for (Eigen::Index column = 0; column < dimension; ++column)
         {
-            continue;
+            output.hessian(row, column) =
+                evaluated->hessian[static_cast<std::size_t>(row * dimension + column)];
         }
-
-        const double r2 = r * r;
-        const double r3 = r2 * r;
-        const double r5 = r3 * r2;
-        const double r6 = r3 * r3;
-        const double r9 = r6 * r3;
-        const double r13 = r6 * r6 * r;
-        const double radius6 = std::pow(pair.radius, 6.0);
-        const double radius8 = radius6 * pair.radius * pair.radius;
-        const double denominator6 = r6 + radius6;
-        const double denominator8 = r6 * r2 + radius8;
-        const double denominator6Squared = denominator6 * denominator6;
-        const double denominator8Squared = denominator8 * denominator8;
-
-        // The first derivative the gradient entry forms, and its own
-        // derivative with respect to r.
-        const double radial = 6.0 * values->s6 * pair.c6 * (r6 / r2) / denominator6Squared +
-                              8.0 * values->s8 * pair.c8 * r6 / denominator8Squared;
-        const double radialPrime = 6.0 * values->s6 * pair.c6 *
-                                       (4.0 * r3 / denominator6Squared -
-                                        12.0 * r9 / (denominator6Squared * denominator6)) +
-                                   8.0 * values->s8 * pair.c8 *
-                                       (6.0 * r5 / denominator8Squared -
-                                        16.0 * r13 / (denominator8Squared * denominator8));
-
-        const Eigen::Vector3d separation(displacement[0], displacement[1], displacement[2]);
-        const Eigen::Matrix3d block = radial * Eigen::Matrix3d::Identity() +
-                                      (radialPrime / r) * separation * separation.transpose();
-
-        const auto firstIndex = static_cast<Eigen::Index>(3 * pair.first);
-        const auto secondIndex = static_cast<Eigen::Index>(3 * pair.second);
-        output.hessian.block<3, 3>(firstIndex, firstIndex) += block;
-        output.hessian.block<3, 3>(firstIndex, secondIndex) -= block;
-        output.hessian.block<3, 3>(secondIndex, firstIndex) -= block;
-        output.hessian.block<3, 3>(secondIndex, secondIndex) += block;
     }
 
     return output;
@@ -705,7 +595,8 @@ std::map<std::string, double> ParameterMap(const ResolvedDispersion& resolved) {
     }
 
     const auto& d4 = std::get<D4ParameterValues>(resolved.parameters);
-    values = {{"s6", d4.s6}, {"s8", d4.s8}, {"a1", d4.a1}, {"a2", d4.a2}};
+    values = {
+        {"s6", d4.s6}, {"s8", d4.s8}, {"a1", d4.a1}, {"a2", d4.a2}, {"s9", d4.s9}, {"alp", d4.alp}};
     return values;
 }
 
