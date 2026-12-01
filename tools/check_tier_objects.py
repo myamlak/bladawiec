@@ -213,6 +213,11 @@ def main() -> int:
                         help="keep one multi-config build type's objects (Debug, Release)")
     parser.add_argument("--objects", nargs="*", type=Path, default=[])
     parser.add_argument("--report", action="store_true")
+    parser.add_argument(
+        "--allow-data-only",
+        action="store_true",
+        help="accept an object that defines no external function symbols (data-only archive members)",
+    )
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
 
@@ -240,6 +245,15 @@ def main() -> int:
             print(f"FAIL: {error}")
             return 1
         if not functions:
+            # A data-only object (the consumer-side Boys table anchors) cannot
+            # violate the tier-token rule: it defines no function bodies. The
+            # default audit still refuses an empty object because a tier unit
+            # that defines nothing is a wrong-file signal; the explicit
+            # --allow-data-only flag is for archives whose objects are data.
+            if args.allow_data_only:
+                if args.report:
+                    print(f"{obj.name}: data-only (no external function symbols)")
+                continue
             print(f"FAIL: {obj} holds no external function symbols")
             return 1
         for symbol in functions:

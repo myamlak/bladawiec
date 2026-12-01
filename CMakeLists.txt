@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.27)
-project(qcx VERSION 0.13.0 LANGUAGES CXX)
+project(qcx VERSION 0.14.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -129,6 +129,19 @@ endif()
 # Backend options. CUDA is a local-only feature: CI never
 # enables it, so its builds stay CPU-only and need no GPU toolchain.
 option(QCX_ENABLE_CUDA "Build the CUDA backend (requires the CUDA toolkit)" OFF)
+
+# The shared image does not contain the CUDA device objects (they are compiled
+# into module libraries that the composed qcx target does not take in), and
+# the consumer-side Boys table archive is a host COFF image that cannot serve
+# a device reference. Refuse the combination by name rather than let a later,
+# unrelated object-link failure explain it.
+if (QCX_BUILD_SHARED AND QCX_ENABLE_CUDA)
+    message(FATAL_ERROR
+        "QCX_SHARED_CUDA_UNSUPPORTED (Phase 8): the composed qcx shared image "
+        "does not contain the CUDA device objects, and the consumer-side Boys "
+        "table archive is host-only. Use QCX_BUILD_SHARED=OFF, or complete the "
+        "Phase 8 CUDA/shared-image composition before enabling both options.")
+endif()
 
 if (QCX_ENABLE_CUDA)
     enable_language(CUDA)
@@ -1033,6 +1046,14 @@ if (QCX_BUILD_SHARED)
     foreach(_objectLibrary IN LISTS _qcxUnscannedObjectLibraries)
         target_sources(qcx PRIVATE "$<TARGET_OBJECTS:${_objectLibrary}>")
     endforeach()
+
+    # The DLL's own object set defines its Boys tables. The consumer-side
+    # archive exists only for executables whose inline Boys bodies refer to
+    # those data symbols without dllimport; INTERFACE keeps it off qcx.dll's
+    # own link line, and it is absent from the export scan by construction.
+    if (TARGET qcx-boys-table-definitions)
+        target_link_libraries(qcx INTERFACE qcx-boys-table-definitions)
+    endif()
 
     # Consumers compile the public headers with the imported state
     # declarations: a header-inline variable is one copy per image under
