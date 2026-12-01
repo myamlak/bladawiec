@@ -140,8 +140,9 @@ struct DispersionHessian {
 /// Evaluates the resolved correction and its analytic coordinate Hessian.
 ///
 /// Both arms are analytic derivatives of the energy EvaluateDispersion
-/// returns. D3 evaluates the selected damping's Hessian
-/// (`excgrid::D3Evaluate`, order 2). D4 evaluates the charge-relaxed Hessian
+/// returns. D3 evaluates the zero-damping Hessian
+/// (`excgrid::D3Evaluate`, order 2, the zero-damping scheme the `d3` form
+/// ships). D4 evaluates the charge-relaxed Hessian
 /// (`excgrid::D4Evaluate`, order 2): the fixed-coefficient pair and triple
 /// second derivatives, the mixed and internal-variable blocks through the
 /// coordination numbers and the charges, and the charge response as one
