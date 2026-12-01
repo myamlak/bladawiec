@@ -138,6 +138,7 @@ statement, not as a missing value.
 | SCF | `converged`, `iterations`, `total_energy_hartree`, `electronic_energy_hartree`, `energy_delta_hartree`, `rms_density_delta`, `spin_squared`, `num_removed_overlap_directions` |
 | symmetry | `symmetry`, `symmetry_beta`, `symmetry_blocking` |
 | properties | `populations`, `moments`, `charges`, `esp`, `eddb`, `fukui`, `nalewajski`, `nocv`, `density_at_nuclei`, `qtaim`, `molden`, `xc_gradient` |
+| gradient | `total_gradient` |
 | integrity | `term_counters`, `certified_bound`, `qfmm_model` |
 | timings | `timings_ms` |
 
@@ -169,5 +170,20 @@ counts the overlap directions dropped as linearly dependent. Zero is the well-co
 nonzero value is not a smaller calculation, since the run happened in the reduced orthonormal space
 and was mapped back.
 
+`total_gradient` is present exactly when the input asked for the total analytic gradient
+(`[properties] total_gradient`) on a closed-shell run (`rhf` or `rks`); the request is refused by
+name on the open-shell methods, and a run that did not ask carries no block rather than a
+zero-filled one. Its `terms` are the contributions the assembly summed — one-electron, nuclear
+repulsion, Coulomb, exchange, the exchange-correlation term on a Kohn-Sham run, the dispersion
+term when a `[dispersion]` block was written, and the orbital term — and `gradient` is their sum
+in the documented order. On schema 54 the orbital term is `terms.energy_weighted`, the
+energy-weighted density `-Tr(W dS/dR)` with `W = 1/2 D F D` at the reference's own Fock: it is
+the orbital response at a stationary point and replaces the solved `terms.response` the earlier
+schemas carried. A `d4` dispersion term names its derivative tier as
+`dispersion_tier = "charge_relaxed"`; a `d3` term has one derivative and names none. The block is
+refused by name when the SCF did not converge, when the reference is not stationary
+(`stationarity_residual`, the `max|2 F_ai|` the assembly read), or when the derivative walks'
+energies do not reproduce the reference's electronic energy (`energy_residual_hartree`). The full
+key table, with the term names and units, is `docs/qcx-run-schema.md` §3.4.
 
 This page is linked from the project README.
