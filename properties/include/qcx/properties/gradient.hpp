@@ -37,7 +37,6 @@
 #include "qcx/response/response_solver.hpp"
 #include "qcx/response/response_state.hpp"
 #include "qcx/scf/gradient_reference.hpp"
-#include "qcx/scf/spin_gradient_reference.hpp"
 
 #include <Eigen/Core>
 #include <cstddef>
