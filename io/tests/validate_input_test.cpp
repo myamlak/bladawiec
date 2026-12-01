@@ -1212,10 +1212,9 @@ a1 = 0.4
               "is written whole, or replaced by dispersion.preset, or omitted for the method "
               "default)");
 
-    // The shipped D4 energy evaluates its EEQ charges at total charge 0, so a
-    // charged molecule is refused before any run starts - naming the charge
-    // and the remedy. (He+ with one electron, multiplicity 2, is a valid
-    // unrestricted start; the dispersion rule is the only issue reported.)
+    // A charged molecule is ADMITTED: the D4 charge model is evaluated at the
+    // molecule's own total charge, so the former charge-0-only refusal is gone.
+    // (He+ with one electron, multiplicity 2, is a valid unrestricted start.)
     const auto charged = Validate(R"(
 [molecule]
 charge = 1
@@ -1229,12 +1228,8 @@ accuracy = "kNormal"
 [dispersion]
 form = "d4"
 )");
-    ASSERT_EQ(charged.issues.size(), 1u);
-    EXPECT_EQ(charged.issues[0],
-              "[dispersion]: form = \"d4\" with molecule.charge = 1; the shipped D4 two-body "
-              "energy evaluates its EEQ charges at total charge 0, so a charged molecule is "
-              "refused rather than given a number computed at the wrong charge (remove the "
-              "charge, or select form = \"d3\")");
+    EXPECT_TRUE(charged.issues.empty())
+        << (charged.issues.empty() ? std::string() : charged.issues.front());
 }
 
 } // namespace

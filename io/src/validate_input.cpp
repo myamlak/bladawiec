@@ -553,20 +553,6 @@ ValidationReport ValidateInput(const RunInput& input) {
                     " (a numeric set is written whole, or replaced by dispersion.preset, or "
                     "omitted for the method default)");
             }
-
-            // The shipped D4 energy evaluates its EEQ charges at total charge
-            // 0, so a charged molecule would receive a number computed at the
-            // wrong charge. Refused here, before any run starts, and refused
-            // again by the module - validation is not the only entrance.
-            if (form == qcx::dispersion::DispersionForm::kD4 && input.molecule.charge != 0)
-            {
-                report.issues.push_back(
-                    "[dispersion]: form = \"d4\" with molecule.charge = " +
-                    std::to_string(input.molecule.charge) +
-                    "; the shipped D4 two-body energy evaluates its EEQ charges at total "
-                    "charge 0, so a charged molecule is refused rather than given a number "
-                    "computed at the wrong charge (remove the charge, or select form = \"d3\")");
-            }
         }
     }
 

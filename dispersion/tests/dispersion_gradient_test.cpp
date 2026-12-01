@@ -1,18 +1,14 @@
 // The dispersion module's coordinate-gradient acceptance: the D3 arm's
 // analytic gradient against central finite differences of the energy entry,
-// the translation sum, and the D4 arm's frozen-charge gradient against central
-// finite differences of the same energy expression with its pair coefficients
-// held fixed.
+// the translation sum, and the D4 arm's charge-relaxed gradient against
+// central finite differences of the same energy entry - the derivative of the
+// reported energy, through the coordination numbers and the EEQ charges.
 //
-// The D3 finite-difference reference is EvaluateDispersion itself, not an
+// The finite-difference reference is EvaluateDispersion itself, not an
 // external number: the energy and gradient entries must be the same model at
 // the same parameters, so a divergence between them is exactly what this gate
-// catches. The D4 reference is the pair list the module differentiates, summed
-// with the reference geometry's coefficients - the tier's own definition. A
-// difference of the full D4 energy would measure the charge-relaxed derivative
-// instead, which is a different derivative and is refused by name. The
-// kernel's own suite carries the gradient-versus-displacement and
-// external-reference claims; this one carries the consumer's seam.
+// catches. The kernel's own suite carries the gradient-versus-displacement
+// and external-reference claims; this one carries the consumer's seam.
 
 #include "dispersion_fixture.hpp"
 #include "qcx/dispersion/dispersion.hpp"

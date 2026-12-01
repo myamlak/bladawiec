@@ -437,7 +437,7 @@ it, because both forms ship an `hf` parameter set. A run that writes no block
 
 | Key | Type | Meaning |
 |---|---|---|
-| `form` | string | `"d3"` (zero damping) or `"d4"` (the two-body Becke-Johnson energy); required when the block is written |
+| `form` | string | `"d3"` (zero damping) or `"d4"` (the Becke-Johnson two-body energy plus, from the preset's `s9`/`alp`, the Axilrod-Teller-Muto three-body term); required when the block is written |
 | `preset` | string | a published parameter set of the selected form |
 | `s6`, `s8` | number | scale factors, shared by both forms |
 | `rs6`, `alpha6`, `rs8`, `alpha8` | number | D3 damping parameters |
@@ -462,13 +462,15 @@ Refused by name, before any run starts:
 - a preset and numeric keys together — two parameter sources for one form;
 - a key of the other form (`a1`/`a2` with `form = "d3"`, or `rs6`/`alpha6`/
   `rs8`/`alpha8` with `form = "d4"`);
-- `s9` and `alp`, which are not parameters of the shipped D4 energy (the
-  two-body term consumes `s6, s8, a1, a2` only) and are refused rather than
-  silently ignored;
-- a non-finite parameter;
-- `form = "d4"` on a charged molecule: the shipped energy evaluates its EEQ
-  charges at total charge 0, so the request is refused rather than answered
-  at the wrong charge (`form = "d3"` is charge-independent).
+- `s9` and `alp`, which are preset-carried three-body settings rather than
+  input keys (an explicit numeric `d4` set uses the default model's 1.0 and
+  16.0, and the record states them) and are refused rather than silently
+  ignored;
+- a non-finite parameter.
+
+A `d4` energy is evaluated at the molecule's own total charge: the D4 charge
+model is solved at that charge, so a charged molecule is evaluated there
+rather than refused (`form = "d3"` is charge-independent).
 
 The resolved set the run consumed is recorded in §3.4's `dispersion` block,
 and its energy is added to `total_energy_hartree`.
@@ -1340,14 +1342,9 @@ The errors below are what a user actually sees when a limit is tripped.
 
 **Dispersion limits:**
 
-- **D4 on a charged molecule is refused.** The shipped two-body energy
-  evaluates its electronegativity-equilibration charges at total charge 0, so
-  a charged run's number would be computed at the wrong charge; the input is
-  refused at validation by name, and the module refuses again defensively:
-  `dispersion: form "d4" evaluates its electronegativity-equilibration charges
-  at total charge 0, so a charged molecule cannot use it ...`. `form = "d3"`
-  is charge-independent and remains available. A charge-aware D4 energy is
-  recorded debt, not a boundary.
+- **D4 evaluates at the molecule's own total charge.** The D4 charge model
+  is solved at the request's total charge, so a charged molecule is evaluated
+  at its own charge rather than refused; `form = "d3"` is charge-independent.
 
 **Method limits (v1, rejected before any computation):**
 

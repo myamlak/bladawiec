@@ -12,7 +12,7 @@
 // key inside the block. Fourth, every refusal the properties entry states is
 // refused by name through the driver: a non-converged SCF and a non-stationary
 // reference, while a D4 run that asks for the gradient carries the module's
-// frozen-charge term and one that asks for the energy alone carries none.
+// charge-relaxed term and one that asks for the energy alone carries none.
 // Fifth, the run's [method] accuracy reaches the
 // assembly: the two-electron derivative walk's screening counts in the block
 // move with the preset, so a kLoose run's block carries the kLoose-derived

@@ -363,10 +363,11 @@ struct RunTotalGradient {
     /// The decomposition.
     RunTotalGradientTerms terms;
     /// The derivative tier the dispersion term was taken at, serialized as
-    /// "dispersion_tier": `"frozen_charge"` when the correction's form is
+    /// "dispersion_tier": `"charge_relaxed"` when the correction's form is
     /// `d4`, whose C6 and C8 coefficients depend on the geometry, so its
-    /// coordinate derivative has two readings and the assembly holds the
-    /// coefficients at the energy's geometry's values. Present exactly when
+    /// coordinate derivative has two readings and the assembly differentiates
+    /// them through the coordination numbers and the EEQ charges - the
+    /// derivative of the reported energy. Present exactly when
     /// `terms.dispersion` is present and the form names a tier; absent for
     /// `d3`, whose single zero-damping derivative has no variants, and absent
     /// when no correction was requested - the null-honesty rule.
@@ -1976,7 +1977,7 @@ struct RunDispersion {
     std::optional<std::string> parameterSet;
     /// The values the correction consumed, under the form's published key
     /// names: d3 gives s6, s8, rs6, alpha6, rs8 and alpha8; d4 gives s6, s8,
-    /// a1 and a2.
+    /// a1, a2 and the preset-carried three-body settings s9 and alp.
     std::map<std::string, double> parameters;
     /// The correction's own contribution to `total_energy_hartree`, in
     /// Hartree; negative for attraction.
@@ -2189,8 +2190,8 @@ struct RunResult {
     /// carrying a total nuclear gradient against one that could carry none.
     /// The block is absent unless the run asked and is written on the `rhf`
     /// lane only; a request the assembly refuses - a non-converged SCF, a
-    /// non-stationary reference, a charged D4 molecule or one with an element
-    /// its table does not cover - fails the run by name rather than being
+    /// non-stationary reference or one with an element its table does not
+    /// cover - fails the run by name rather than being
     /// recorded as an absent block, and a term nobody requested (the
     /// dispersion correction without a `[dispersion]` block) is absent inside
     /// the block, never a zero-filled vector.

@@ -199,8 +199,8 @@ struct TotalGradientOptions {
     std::optional<TotalGradientXcOptions> xc;
     /// The dispersion correction to add. Empty adds no term and leaves
     /// `TotalGradientTerms::dispersion` empty. A D4 request takes the
-    /// dispersion module's frozen-charge tier; that entry's refusals (a
-    /// charged molecule, an uncovered element) are propagated.
+    /// dispersion module's charge-relaxed analytic tier; that entry's
+    /// refusals (an uncovered element, a kernel-level refusal) are propagated.
     std::optional<dispersion::ResolvedDispersion> dispersion;
     /// The gate on `max|2 F_ai|`: a reference above it is not a stationary
     /// point of the energy the gradient differentiates, so its gradient is

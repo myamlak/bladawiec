@@ -430,12 +430,13 @@ nocv_fragments = [[0], [1, 2]]
     const auto& nocv = *ran->result.properties->nocv;
 
     // The two fragment SCFs run the file's functional, in the caller's
-    // fragment order (the file writes [O], [H, H]). Measured 2026-11-07 with
-    // `qcx.exe run .claude/lane-status/q-h1/h2o-rks-pbe-nocv.toml`, the deck
-    // this fixture's input matches word for word.
+    // fragment order (the file writes [O], [H, H]). Re-recorded 2026-12-01 on
+    // excgrid v0.14.0, the functional-semantics fix; this deck's own total,
+    // -75.22537436363217, agrees with pyscf's PBE/sto-3g value
+    // (-75.225376605670) to 2.2e-6, where the pre-fix build was ~0.33 Ha high.
     ASSERT_EQ(nocv.fragmentEnergies.size(), 2U);
-    EXPECT_NEAR(nocv.fragmentEnergies[0], -73.72762331017131, 1e-7); // O
-    EXPECT_NEAR(nocv.fragmentEnergies[1], -0.9646908069918889, 1e-7); // H2
+    EXPECT_NEAR(nocv.fragmentEnergies[0], -73.980139486365076, 1e-7); // O
+    EXPECT_NEAR(nocv.fragmentEnergies[1], -1.0028058708330143, 1e-7); // H2
 
     // The closed-shell functional resolution is present and resolves the
     // orbital term into its sign-paired channels.
@@ -452,19 +453,20 @@ nocv_fragments = [[0], [1, 2]]
     // The three-term identity the block is built on.
     EXPECT_NEAR(nocv.bindingEnergy, nocv.electrostatic + nocv.pauli + nocv.orbital, 1e-9);
 
-    // The measured terms on the quoted deck: E_elstat -0.6432783482670601,
-    // E_Pauli 1.3875928868600909, E_orb -0.934046029400274, binding
-    // -0.18973149080724327. The kNormal gate carries the 1e-6 density
+    // The measured terms on the quoted deck (re-recorded 2026-12-01 on
+    // excgrid v0.14.0): E_elstat -0.65532443358964088, E_Pauli
+    // 1.3658052746911267, E_orb -0.95291526107628555, binding
+    // -0.24243441997479975. The kNormal gate carries the 1e-6 density
     // acceptance, so the density-dependent terms are pinned at 1e-6 and
     // E_orb (the three-point value) at 1e-4.
-    EXPECT_NEAR(nocv.electrostatic, -0.6432783482670601, 1e-6);
-    EXPECT_NEAR(nocv.pauli, 1.3875928868600909, 1e-6);
-    EXPECT_NEAR(nocv.orbital, -0.934046029400274, 1e-4);
-    EXPECT_NEAR(nocv.bindingEnergy, -0.18973149080724327, 1e-4);
+    EXPECT_NEAR(nocv.electrostatic, -0.65532443358964088, 1e-6);
+    EXPECT_NEAR(nocv.pauli, 1.3658052746911267, 1e-6);
+    EXPECT_NEAR(nocv.orbital, -0.95291526107628555, 1e-4);
+    EXPECT_NEAR(nocv.bindingEnergy, -0.24243441997479975, 1e-4);
 
     // The documented meaning of that number: E_mol - sum E_frag, on the
     // Kohn-Sham lane now, up to the three-point rule's residual. Measured
-    // residual on this deck 6.66e-6, so the 1e-4 band is an order-of-
+    // residual on this deck 5.41e-6, so the 1e-4 band is an order-of-
     // magnitude bound, not a precision claim.
     EXPECT_NEAR(nocv.bindingEnergy,
                 ran->result.totalEnergyHartree -
