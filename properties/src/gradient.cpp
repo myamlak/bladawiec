@@ -906,9 +906,9 @@ qcx::Result<TotalGradient> ComputeTotalGradient(const qcx::molecule::Molecule& m
     }
 
     // The dispersion correction first: it is cheap, and a D4 request the
-    // module cannot take (a charged molecule, an uncovered element) refuses
-    // here by name before any heavy build runs. A D4 request otherwise takes
-    // the frozen-charge gradient tier.
+    // module cannot take (an uncovered element, a kernel-level refusal)
+    // refuses here by name before any heavy build runs. A D4 request otherwise
+    // takes the charge-relaxed gradient tier.
     std::optional<dispersion::DispersionGradient> dispersion;
 
     if (options.dispersion.has_value())

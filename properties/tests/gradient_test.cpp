@@ -4,7 +4,7 @@
 // against displaced-geometry energies, the invariants a gradient must satisfy,
 // the restricted Kohn-Sham route (the Fock reconstruction, the grid skeleton
 // term and the exchange scaling, each against an independent assembly), and
-// the dispersion term with its D4 frozen-charge tier.
+// the dispersion term with its D4 charge-relaxed tier.
 //
 // The fixture is water/STO-3G at a DISTORTED, C1 geometry - every atom moved
 // off the symmetric reference, so no component of any term vanishes by

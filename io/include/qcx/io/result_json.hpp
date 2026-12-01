@@ -368,10 +368,11 @@ struct RunTotalGradient {
     /// The decomposition.
     RunTotalGradientTerms terms;
     /// The derivative tier the dispersion term was taken at, serialized as
-    /// "dispersion_tier": `"frozen_charge"` when the correction's form is
+    /// "dispersion_tier": `"charge_relaxed"` when the correction's form is
     /// `d4`, whose C6 and C8 coefficients depend on the geometry, so its
-    /// coordinate derivative has two readings and the assembly holds the
-    /// coefficients at the energy's geometry's values. Present exactly when
+    /// coordinate derivative has two readings and the assembly differentiates
+    /// them through the coordination numbers and the EEQ charges - the
+    /// derivative of the reported energy. Present exactly when
     /// `terms.dispersion` is present and the form names a tier; absent for
     /// `d3`, whose single zero-damping derivative has no variants, and absent
     /// when no correction was requested - the null-honesty rule.
