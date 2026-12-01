@@ -4584,7 +4584,8 @@ TEST(DriverErrorTest, RksRiJkRunsTheComposedFullRiCompositionAndDisclosesIt) {
     // while every Fock that comes out of either mistake still looks plausible.
     // The pinned value also states WHICH method ran: an ri_jk request that fell
     // through to the shared Hartree-Fock tail would report a Hartree-Fock
-    // energy under this record's label, and that number is ~0.01 Ha away.
+    // energy under this record's label, and that number is ~0.031 Ha away
+    // (HF/def2-SVP on this deck is -1.1288936193514783).
     if (!qcx::integrals::SupportsL(3))
     {
         GTEST_SKIP() << "the JK-fit aux f shells exceed this build's kMaxEngineL (a reduced-size "
@@ -4623,10 +4624,14 @@ accuracy = "kNormal"
     EXPECT_NE(rks->find("\"exchange_error\""), std::string::npos);
     EXPECT_NE(rks->find("\"ri_jk_mode\""), std::string::npos);
 
-    // The accounting, pinned at the measured value (this build, 2026-09-16).
+    // The accounting, re-pinned 2026-12-01 on excgrid v0.14.0. The former
+    // pin, -1.115097045817143, was recorded against a build whose
+    // family-name resolution dropped most of the functional; the corrected
+    // run agrees with pyscf's direct PBE/def2-SVP total (-1.160021283706) to
+    // 4.1e-5, which is the ri_jk exchange fit's own error.
     const auto total = JsonNumber(*rks, "\"total_energy_hartree\"");
     ASSERT_TRUE(total.has_value());
-    EXPECT_NEAR(*total, -1.115097045817143, 1e-9);
+    EXPECT_NEAR(*total, -1.1600621375338167, 1e-9);
 }
 
 TEST(DriverErrorTest, UnclassifiedMethodIsRefusedByTheDispatchsSingleCheck) {

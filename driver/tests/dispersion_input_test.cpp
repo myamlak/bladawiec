@@ -217,8 +217,9 @@ TEST(DispersionInputTest, D3InputFileRunMatchesTheLibraryCall) {
 }
 
 TEST(DispersionInputTest, D4InputFileRunMatchesTheLibraryCall) {
-    // The D4 arm through the input-file leg: a named preset, the two-body
-    // kernel's values, and the record naming the preset it consumed.
+    // The D4 arm through the input-file leg: a named preset, the full
+    // default model's energy (two-body plus the Axilrod-Teller-Muto
+    // three-body term), and the record naming the preset it consumed.
     const auto path = TempInputPath("d4-preset");
     auto outcome = RunFile(path,
                            WaterToml(R"(type = "rhf"
@@ -235,19 +236,24 @@ TEST(DispersionInputTest, D4InputFileRunMatchesTheLibraryCall) {
 
     const auto preset = excgrid::D4Preset("b3lyp");
     ASSERT_TRUE(preset.has_value());
-    EXPECT_EQ(result.dispersion->parameters.size(), 4u);
+    // The preset carries the model's full set: the two-body four plus the
+    // three-body scale and its zero-damping exponent.
+    EXPECT_EQ(result.dispersion->parameters.size(), 6u);
     EXPECT_DOUBLE_EQ(result.dispersion->parameters.at("s6"), preset->s6);
     EXPECT_DOUBLE_EQ(result.dispersion->parameters.at("s8"), preset->s8);
     EXPECT_DOUBLE_EQ(result.dispersion->parameters.at("a1"), preset->a1);
     EXPECT_DOUBLE_EQ(result.dispersion->parameters.at("a2"), preset->a2);
+    EXPECT_DOUBLE_EQ(result.dispersion->parameters.at("s9"), preset->s9);
+    EXPECT_DOUBLE_EQ(result.dispersion->parameters.at("alp"), preset->alp);
 
     auto molecule = MakeMolecule(kWater);
     ASSERT_TRUE(molecule.has_value()) << molecule.error().message;
     auto geometry = qcx::grid::ToExcgridGeometry(*molecule);
     ASSERT_TRUE(geometry.has_value()) << geometry.error().message;
-    auto direct = excgrid::D4TwoBodyEnergy(*geometry, *preset);
+    const excgrid::D4Request request{0, true, 0.0};
+    auto direct = excgrid::D4Evaluate(*geometry, *preset, request);
     ASSERT_TRUE(direct.has_value());
-    EXPECT_NEAR(result.dispersion->energyHartree, *direct, 1e-12);
+    EXPECT_NEAR(result.dispersion->energyHartree, direct->energy, 1e-12);
 }
 
 TEST(DispersionInputTest, TheKohnShamFamilyIsTheFunctionalName) {
