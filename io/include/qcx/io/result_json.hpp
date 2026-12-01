@@ -1990,7 +1990,7 @@ struct RunDispersion {
     std::optional<std::string> parameterSet;
     /// The values the correction consumed, under the form's published key
     /// names: d3 gives s6, s8, rs6, alpha6, rs8 and alpha8; d4 gives s6, s8,
-    /// a1 and a2.
+    /// a1, a2 and the preset-carried three-body settings s9 and alp.
     std::map<std::string, double> parameters;
     /// The correction's own contribution to `total_energy_hartree`, in
     /// Hartree; negative for attraction.
