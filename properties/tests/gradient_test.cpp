@@ -172,10 +172,12 @@ qcx::Result<Molecule> MakeMolecule(const Geometry& geometry, int charge = 0, int
 /// \param energyTolerance The SCF's energy gate.
 /// \param densityTolerance The SCF's density gate.
 /// \returns The validated reference, or an Error.
-qcx::Result<ScfGradientReference> MakeReference(const Molecule& molecule,
-                                                const qcx::basisset::BasisSet& basis,
-                                                double energyTolerance = 1e-10,
-                                                double densityTolerance = 1e-8) {
+qcx::Result<ScfGradientReference> MakeReference(
+    const Molecule& molecule,
+    const qcx::basisset::BasisSet& basis,
+    // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
+    double energyTolerance = 1e-10,
+    double densityTolerance = 1e-8) {
     const auto overlap = qcx::integrals::BuildOverlapMatrix(molecule, basis);
     const auto kinetic = qcx::integrals::BuildKineticMatrix(molecule, basis);
     const auto nuclear = qcx::integrals::BuildNuclearAttractionMatrix(molecule, basis);
