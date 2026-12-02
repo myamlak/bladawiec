@@ -440,7 +440,7 @@ std::string SerializeRunResultJson(const RunResult& result) {
                                  {"nuclear_repulsion", total.terms.nuclearRepulsion},
                                  {"coulomb", total.terms.coulomb},
                                  {"exchange", total.terms.exchange},
-                                 {"response", total.terms.response}};
+                                 {"energy_weighted", total.terms.energyWeighted}};
 
             if (total.terms.xc.has_value())
             {
@@ -486,13 +486,8 @@ std::string SerializeRunResultJson(const RunResult& result) {
                 {"counts",
                  nlohmann::json{{"one_electron", oneElectronCounts},
                                 {"two_electron", twoElectronCounts}}},
-                {"response",
-                 nlohmann::json{{"solves", total.response.solves},
-                                {"warm_started", total.response.warmStarted},
-                                {"iterations", total.response.iterations}}},
                 {"stationarity_residual", total.stationarityResidual},
-                {"energy_residual_hartree", total.energyResidualHartree},
-                {"right_hand_side_terms", total.rightHandSideTerms}};
+                {"energy_residual_hartree", total.energyResidualHartree}};
 
             // The derivative tier the dispersion term was taken at (schema
             // 48). Present exactly when a `d4` correction's term was

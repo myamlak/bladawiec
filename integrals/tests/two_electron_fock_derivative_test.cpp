@@ -731,6 +731,59 @@ TEST(TwoElectronFockDerivativeTest, TheCoulombHalfIsTheEriGradient) {
     EXPECT_LT(energyGap, kReferenceTolerance);
 }
 
+/// The skeleton-only walk is the Fock-block walk without the blocks: for the
+/// same density and orbitals the two skeletons and the two energies are that
+/// entry's to the bit, with both screens on and off, and the walk
+/// differentiates no quartet the full walk did not.
+TEST(TwoElectronFockDerivativeTest, TheSkeletonWalkIsTheFockBlockWalksSkeleton) {
+    auto fixture = MakeFixture();
+
+    if (!fixture.has_value())
+    {
+        ADD_FAILURE() << fixture.error().message;
+        return;
+    }
+
+    for (const bool screened : {true, false})
+    {
+        qcx::integrals::TwoElectronFockDerivativeOptions options;
+        options.useDensityScreening = screened;
+        auto full = qcx::integrals::ComputeTwoElectronFockDerivative(fixture->molecule,
+                                                                     fixture->basisSet,
+                                                                     fixture->densityTensor,
+                                                                     fixture->rowMajor,
+                                                                     fixture->numOccupied,
+                                                                     fixture->numVirtual,
+                                                                     options);
+        auto skeleton = qcx::integrals::ComputeTwoElectronSkeletonGradient(fixture->molecule,
+                                                                           fixture->basisSet,
+                                                                           fixture->densityTensor,
+                                                                           fixture->rowMajor,
+                                                                           fixture->numOccupied +
+                                                                               fixture->numVirtual,
+                                                                           options);
+
+        ASSERT_TRUE(full.has_value()) << full.error().message;
+        ASSERT_TRUE(skeleton.has_value()) << skeleton.error().message;
+        ASSERT_EQ(skeleton->coulombSkeleton.size(), full->coulombSkeleton.size());
+
+        for (Eigen::Index entry = 0; entry < full->coulombSkeleton.size(); ++entry)
+        {
+            EXPECT_EQ(skeleton->coulombSkeleton(entry), full->coulombSkeleton(entry))
+                << "entry " << entry << " screened " << screened;
+            EXPECT_EQ(skeleton->exchangeSkeleton(entry), full->exchangeSkeleton(entry))
+                << "entry " << entry << " screened " << screened;
+        }
+
+        EXPECT_EQ(skeleton->coulombEnergy, full->coulombEnergy);
+        EXPECT_EQ(skeleton->exchangeEnergy, full->exchangeEnergy);
+        EXPECT_LE(skeleton->counts.quartets, full->counts.quartets);
+        EXPECT_EQ(skeleton->counts.braPairs, full->counts.braPairs);
+        RecordProperty("quartets_full", std::to_string(full->counts.quartets));
+        RecordProperty("quartets_skeleton", std::to_string(skeleton->counts.quartets));
+    }
+}
+
 /// J' and K' against the central finite difference of the ordered walk's AO
 /// matrices at the fixed coefficients: the entry's derivative is the
 /// derivative of the block it reports, at every coordinate.

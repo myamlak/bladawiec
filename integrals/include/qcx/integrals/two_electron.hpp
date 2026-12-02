@@ -254,4 +254,97 @@ qcx::Result<TwoElectronFockDerivative> ComputeTwoElectronFockDerivative(
     std::size_t numVirtual,
     const TwoElectronFockDerivativeOptions& options = {});
 
+/// The two-electron skeleton gradient at fixed density: the Coulomb and
+/// exchange energies' nuclear derivatives and nothing else.
+/// Public aggregate: the fields are the API (aggregate-struct exemption).
+/// \ingroup qcx-integrals
+struct TwoElectronSkeletonGradient {
+    /// dE_J/dR for E_J = 1/2 sum D D (uv|ls), 3N atom-major entries
+    /// (Hartree/Bohr).
+    Eigen::VectorXd coulombSkeleton;
+    /// dE_K/dR for E_K = 1/2 sum D D (ul|vs), 3N atom-major entries.
+    Eigen::VectorXd exchangeSkeleton;
+    /// The Coulomb energy the skeleton differentiates, Hartree.
+    double coulombEnergy = 0.0;
+    /// The exchange energy, Hartree, as the positive half-trace 1/2 sum D K.
+    double exchangeEnergy = 0.0;
+    /// The counted cost of this assembly.
+    TwoElectronFockDerivativeCounts counts;
+};
+
+/// Assembles the two-electron skeleton gradient without the derivative Fock
+/// blocks.
+///
+/// The same canonical walk ComputeTwoElectronFockDerivative runs, with the
+/// same screen predicates, the same quartet order and the same skeleton
+/// arithmetic, so for the same density and orbitals the two skeletons and the
+/// two energies are that entry's to the bit. What it does not do is the part
+/// only a coupled-perturbed right-hand side reads: it allocates no 3N AO
+/// derivative Fock matrices, transforms nothing to the MO basis, and does
+/// not differentiate a quartet only the Coulomb block's screen would have
+/// kept. A gradient whose orbital term is the energy-weighted density's
+/// overlap contraction needs exactly this [Pople1979].
+/// \param molecule Molecule providing the atom coordinates (Bohr).
+/// \param basisSet Basis set; every shell must satisfy l <= kMaxEngineL
+/// (kUnimplemented otherwise).
+/// \param density The density matrix, nBasis x nBasis, symmetric, in the
+/// basis set's function order.
+/// \param moCoefficients The MO coefficients, row-major, nBasis x
+/// numOrbitals. They are read by the screen alone (the largest coefficient
+/// per basis function); pass the columns the Fock-block walk would have been
+/// given to keep its retained quartet set.
+/// \param numOrbitals The orbital columns in \p moCoefficients.
+/// \param options The walk's settings, read exactly as the Fock-block walk
+/// reads them.
+/// \returns The skeletons, the energies and the counted cost, or the
+/// Fock-block walk's errors.
+/// \ingroup qcx-integrals
+qcx::Result<TwoElectronSkeletonGradient> ComputeTwoElectronSkeletonGradient(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basisSet,
+    const qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>& density,
+    std::span<const double> moCoefficients,
+    std::size_t numOrbitals,
+    const TwoElectronFockDerivativeOptions& options = {});
+
+/// Assembles the two-electron skeleton gradient of a spin-resolved density.
+///
+/// The Coulomb skeleton and energy are ComputeTwoElectronSkeletonGradient's
+/// at the spin-summed density `D_alpha + D_beta`. The exchange ones are the
+/// sum over the spins of that entry's exchange contraction at each spin
+/// density: \c exchangeSkeleton is d/dR of `sum_s 1/2 sum D_s D_s (ul|vs)`
+/// and \c exchangeEnergy that sum's value, so an open-shell exchange energy
+/// `-c_HF sum_s 1/2 Tr(D_s K[D_s])` is `-c_HF` times them. Both spins'
+/// contractions run on the same differentiated quartet, so one derivative
+/// pass serves the two spins. The screen reads the spin-summed density, twice
+/// each spin density for the exchange predicate, and both channels'
+/// orbitals; with equal spin halves of a closed-shell density and one
+/// coefficient set in both channels, every predicate, every Coulomb bit and
+/// the exchange skeleton and energy at one half of the closed-shell entry's
+/// are reproduced, because every rescaling is a power of two.
+/// \param molecule Molecule providing the atom coordinates (Bohr).
+/// \param basisSet Basis set; every shell must satisfy l <= kMaxEngineL
+/// (kUnimplemented otherwise).
+/// \param densityAlpha The alpha density, nBasis x nBasis, symmetric.
+/// \param densityBeta The beta density, nBasis x nBasis, symmetric.
+/// \param coefficientsAlpha The alpha MO coefficients, row-major, nBasis x
+/// numOrbitals; read by the screen alone.
+/// \param coefficientsBeta The beta MO coefficients, the same shape; read
+/// by the screen alone.
+/// \param numOrbitals The orbital columns in each coefficient span.
+/// \param options The walk's settings, read as the closed-shell entry reads
+/// them.
+/// \returns The skeletons, the energies and the counted cost, or
+/// kInvalidArgument for mismatched shapes, or the walk's errors.
+/// \ingroup qcx-integrals
+qcx::Result<TwoElectronSkeletonGradient> ComputeTwoElectronSpinSkeletonGradient(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basisSet,
+    const qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>& densityAlpha,
+    const qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>& densityBeta,
+    std::span<const double> coefficientsAlpha,
+    std::span<const double> coefficientsBeta,
+    std::size_t numOrbitals,
+    const TwoElectronFockDerivativeOptions& options = {});
+
 } // namespace qcx::integrals

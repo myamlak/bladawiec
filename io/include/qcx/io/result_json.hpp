@@ -265,8 +265,11 @@ struct RunTotalGradientTerms {
     /// subtracts it, scaled by the functional's exact-exchange fraction
     /// (`c_HF = 1` on `rhf`, zero on a pure functional).
     std::vector<double> exchange;
-    /// `Tr(F D(1))`, the orbital response's energy-weighted term.
-    std::vector<double> response;
+    /// `-Tr(W dS/dR)`, `W = 1/2 D F D` the energy-weighted density at the
+    /// reference's own Fock: the orthonormality term that carries the
+    /// orbitals' coordinate response at a stationary reference (schema 52;
+    /// it replaces the solved `response` term, whose value it equals there).
+    std::vector<double> energyWeighted;
     /// `dE_xc/dR` at the fixed reference density, the exchange-correlation
     /// skeleton term. PRESENT exactly when the reference integrates a density
     /// functional (`rks`) and ABSENT on `rhf`, where no such term exists: a
@@ -315,7 +318,7 @@ struct RunTotalGradientOneElectronCounts {
     std::size_t nuclearTuples = 0; ///< Nuclear-attraction tuples differentiated.
 };
 
-/// The two-electron derivative Fock-block walk's counted cost.
+/// The two-electron skeleton walk's counted cost.
 /// \ingroup qcx-io
 struct RunTotalGradientTwoElectronCounts {
     std::size_t braPairs = 0; ///< Canonical bra pairs walked.
@@ -331,16 +334,6 @@ struct RunTotalGradientCounts {
     RunTotalGradientTwoElectronCounts twoElectron; ///< The two-electron walk.
 };
 
-/// What the response solves cost. The state's own report carries these three
-/// members and no others; the schema must not invent a matvec count or a
-/// worst residual the state does not keep.
-/// \ingroup qcx-io
-struct RunTotalGradientResponse {
-    std::size_t solves = 0; ///< Right-hand sides solved (one per coordinate).
-    std::size_t warmStarted = 0; ///< Solves that began from a stored answer.
-    std::size_t iterations = 0; ///< Conjugate-gradient iterations in total.
-};
-
 /// The total analytic nuclear gradient at a converged closed-shell reference
 /// (schema 46), serialized as `total_gradient`.
 ///
@@ -348,8 +341,10 @@ struct RunTotalGradientResponse {
 /// energy, with each contribution kept apart under `terms` in the order the
 /// total accumulates them: the one-electron skeleton, the nuclear repulsion,
 /// the Coulomb and exchange skeletons, the exchange-correlation skeleton when
-/// the reference integrates a functional, the orbital response, and the
-/// dispersion correction when one was requested. The total is the terms
+/// the reference integrates a functional, the energy-weighted density's
+/// orthonormality term, and the dispersion correction when one was
+/// requested. No response is solved (schema 52), so the block carries no
+/// solve report and no right-hand-side list. The total is the terms
 /// summed, not an independently assembled number, so the decomposition and
 /// the total cannot disagree.
 ///
@@ -383,8 +378,6 @@ struct RunTotalGradient {
     RunTotalGradientSizes sizes;
     /// The walks' counted cost.
     RunTotalGradientCounts counts;
-    /// What the response solves cost.
-    RunTotalGradientResponse response;
     /// `max|2 F_ai|` at the emitted reference, Hartree - the stationarity
     /// gate's own measure. The run is refused when it exceeds the assembly's
     /// tolerance, so a present block is a stationary-reference block and this
@@ -393,12 +386,6 @@ struct RunTotalGradient {
     /// `|reconstructed_electronic - electronic|`, Hartree - the second gate's
     /// measure, at or below its tolerance on every emitted block.
     double energyResidualHartree = 0.0;
-    /// The right-hand-side contributions the response solved against, in the
-    /// order they were wired. A contribution silently dropped from the wiring
-    /// is invisible in the total; this list is what makes its absence visible.
-    /// The shipped assembly wires `["one-electron", "coulomb", "exchange"]`
-    /// on `rhf` and `["one-electron", "coulomb", "exchange", "xc"]` on `rks`.
-    std::vector<std::string> rightHandSideTerms;
 };
 
 /// The properties of one run, plain data so io stays free of Eigen (the
@@ -2301,7 +2288,17 @@ struct RunResult {
     /// and `alp`, the Axilrod-Teller-Muto settings the evaluation sums. The
     /// vocabulary and the key set move together, so a consumer reading the
     /// tier must notice.
-    static constexpr int kSchemaVersion = 53;
+    ///
+    /// Schema 54 replaces the total gradient's solved orbital response with
+    /// the energy-weighted density's orthonormality term: `total_gradient.
+    /// terms.response` is REMOVED and `total_gradient.terms.energy_weighted`
+    /// ADDED in its place (`-Tr(W dS/dR)`, `W = 1/2 D F D`, equal to the
+    /// solved term at a stationary reference), and the `response` object and
+    /// the `right_hand_side_terms` list are REMOVED, because no response is
+    /// solved and there is no right-hand side to list. Keys removed, so the
+    /// number moved; no other block changes, and the gradient itself agrees
+    /// with schema 53's to the stationarity gate's order.
+    static constexpr int kSchemaVersion = 54;
 
     bool converged = false; ///< True when a convergence criterion fired.
     int iterations = 0; ///< Iterations spent; the budget when not converged.

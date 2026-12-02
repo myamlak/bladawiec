@@ -5,17 +5,25 @@
 /// the electronic terms, the nuclear repulsion and the dispersion correction,
 /// kept apart in the result so a consumer can read each one.
 ///
-/// The electronic gradient is the density's skeleton terms plus the orbital
-/// response's own contribution, `dE_elec/dR = dTr(D h)/dR + dE_J/dR -
-/// (1/2) dE_K/dR + Tr(F D(1))` for a Hartree-Fock reference, with the
+/// The electronic gradient is the density's skeleton terms plus the
+/// orthonormality term of the energy-weighted density, `dE_elec/dR =
+/// dTr(D h)/dR + dE_J/dR - (1/2) dE_K/dR - Tr(W dS/dR)` with
+/// `W = 1/2 D F D` for a Hartree-Fock reference [Pople1979], with the
 /// exchange scaled by the functional's exact-exchange fraction and the
 /// exchange-correlation skeleton `dE_xc/dR` added for a restricted Kohn-Sham
-/// one. Every derivative integral comes from the integrals module's
-/// derivative tier, the grid terms from the grid module's own gradient walks,
-/// and the response is solved by the response module's state, so this module
-/// adds the term algebra and nothing else. The one thing it forms itself is
-/// the nuclear-repulsion derivative: `molecule` exposes the repulsion ENERGY
-/// and no derivative of it, and the pair sum differentiates in closed form.
+/// one (whose `F` is the Kohn-Sham Fock). At a stationary reference the
+/// orbitals' response to a displacement enters only through `W`, so no
+/// coupled-perturbed equation is solved and no dense two-electron tensor is
+/// built. Every derivative integral comes from the integrals module's
+/// derivative tier and the reference Fock from its direct builder, the grid
+/// term from the grid module's own gradient walk, so this module adds the
+/// term algebra and nothing else. The one thing it forms itself is the
+/// nuclear-repulsion derivative: `molecule` exposes the repulsion ENERGY and
+/// no derivative of it, and the pair sum differentiates in closed form.
+///
+/// The response state's builder below is a separate public entry: the
+/// response module's consumers build their state through it, and the
+/// gradient no longer reads one.
 
 #include "qcx/basisset/basis_set.hpp"
 #include "qcx/dispersion/dispersion.hpp"
@@ -63,9 +71,11 @@ struct TotalGradientTerms {
     /// integrated; a reference that integrates one always has it, so an empty
     /// vector means "not a Kohn-Sham calculation", never a computed zero.
     Eigen::VectorXd xc;
-    /// The energy-weighted response term `Tr(F D(1))`, one entry per
-    /// displacement.
-    Eigen::VectorXd response;
+    /// The orthonormality term `-Tr(W dS/dR)`, `W = 1/2 D F D` the
+    /// energy-weighted density at the reference's own Fock (the Kohn-Sham
+    /// Fock on that route). At a stationary reference it equals the solved
+    /// orbital response's `Tr(F D(1))`, which it replaces.
+    Eigen::VectorXd energyWeighted;
     /// `dE_disp/dR`; empty when no dispersion correction was requested (an
     /// absent term stays absent rather than being a zero that a consumer
     /// could read as a computed one).
@@ -99,7 +109,7 @@ struct TotalGradientEnergies {
 struct TotalGradientCounts {
     /// The one-electron derivative walk's counts.
     integrals::OneElectronGradientCounts oneElectron;
-    /// The two-electron derivative Fock-block walk's counts.
+    /// The two-electron skeleton walk's counts.
     integrals::TwoElectronFockDerivativeCounts twoElectron;
 };
 
@@ -109,7 +119,7 @@ struct TotalGradientCounts {
 struct TotalGradient {
     /// The total gradient: the terms summed in the order oneElectron,
     /// nuclearRepulsion, coulomb, exchange, xc (when a density functional is
-    /// integrated), response, dispersion. It is that sum and not an
+    /// integrated), energyWeighted, dispersion. It is that sum and not an
     /// independently assembled number, so the decomposition and the total can
     /// never disagree.
     Eigen::VectorXd gradient;
@@ -127,19 +137,14 @@ struct TotalGradient {
     std::size_t numOccupied = 0;
     /// Virtual spatial orbitals.
     std::size_t numVirtual = 0;
-    /// What the response solves cost; one cold solve per coordinate.
-    response::ResponseStateReport response;
-    /// The reference's stationarity measure, `max|2 F_ai|` in the MO basis.
-    /// The entry refuses when it exceeds TotalGradientOptions'
-    /// stationarityTolerance.
+    /// The reference's stationarity measure, `max|2 F_ai|` in the MO basis on
+    /// a closed shell, and SpinStationarityResidual's per-spin-orbital
+    /// rotation gradient on a spin-resolved reference. The entry refuses when
+    /// it exceeds TotalGradientOptions' stationarityTolerance.
     double stationarityResidual = 0.0;
     /// `|reconstructedElectronic - electronic|`. The entry refuses when it
     /// exceeds TotalGradientOptions' energyTolerance.
     double energyResidual = 0.0;
-    /// The names of the right-hand-side contributions the response solves
-    /// read, in the order they were wired in. A missing contribution is
-    /// invisible in the total; this list is what makes it visible.
-    std::vector<std::string> rightHandSideTerms;
 };
 
 /// The exchange-correlation inputs a restricted Kohn-Sham total gradient
@@ -174,47 +179,23 @@ struct TotalGradientXcOptions {
 /// Public aggregate: the fields are the API (aggregate-struct exemption, G3).
 /// \ingroup qcx-properties
 struct TotalGradientOptions {
-    /// The dense ERI tensor's build settings. `accuracy` is the ONE screening
-    /// preset of the calculation - it is read by the tensor build and by the
-    /// two-electron derivative walk (the one-electron walk forms no pair
-    /// screen) - and `maxTensorBytes` is the admission cap of the reference
-    /// path (a dense tensor is `O(n^4)` by construction).
-    ///
-    /// On the matrix-free band the same settings feed the derivative's direct
-    /// Fock builder: `accuracy` sets its Schwarz threshold, `screen` its
-    /// density and per-element screening, and `maxBatchBytes` its batch cap.
-    /// The builder itself reads no `maxTensorBytes`, because nothing dense is
-    /// built; the automatic band policy does read it, comparing the cap with
-    /// the dense estimate to choose the band at all.
+    /// The two-electron settings. `accuracy` is the ONE screening preset of
+    /// the calculation: the reference Fock's direct builder takes its Schwarz
+    /// threshold and the two-electron skeleton walk screens at it. `screen`
+    /// turns the builder's density and per-element screening on (off is the
+    /// exact contraction), and `maxBatchBytes` caps its batches.
+    /// `maxTensorBytes` is not read: the gradient builds no dense tensor.
     integrals::EriDenseOptions eri;
-    /// Whether the two-electron derivative walk screens its quartets. Off is
+    /// Whether the two-electron skeleton walk screens its quartets. Off is
     /// the exact contraction and costs accordingly.
     bool useDensityScreening = true;
-    /// Which representation the response operator reads its two-electron term
-    /// from.
-    ///
-    /// kAuto (the default) resolves at state build through
-    /// ResolveOperatorBand: the dense tensor when its a-priori estimate fits
-    /// `eri.maxTensorBytes`, the matrix-free band when it does not. The dense
-    /// band is the faster per-application representation wherever the tensor
-    /// fits - its operator is a precomputed contraction - and the matrix-free
-    /// band is the one that runs past the cap, at one direct Fock build per
-    /// application. Both bands remain explicitly selectable: kDenseTensor is
-    /// the agreement test's reference, kMatrixFree the fallback. The
-    /// matrix-free application's factor-of-three per-application target is
-    /// unmet by construction (matrix_free_eri_derivative.hpp records why and
-    /// where the timed comparison is made); production does not need it where
-    /// the tensor fits.
-    response::ResponseOperatorBand operatorBand = response::ResponseOperatorBand::kAuto;
-    /// The per-coordinate response solvers' settings. One solver is kept per
-    /// displacement inside the response state.
-    response::ResponseSolveOptions solver;
     /// The exchange-correlation correction. Empty is the Hartree-Fock route:
     /// no functional is integrated and `TotalGradientTerms::xc` stays empty.
     /// Present, the reference is a restricted Kohn-Sham one and the entry
     /// evaluates the potential and the exchange-correlation energy on this
-    /// grid, reconstructs the Kohn-Sham Fock the response reads, and adds the
-    /// exchange-correlation skeleton term.
+    /// grid, reconstructs the Kohn-Sham Fock the energy-weighted density and
+    /// the stationarity gate read, and adds the exchange-correlation skeleton
+    /// term.
     std::optional<TotalGradientXcOptions> xc;
     /// The dispersion correction to add. Empty adds no term and leaves
     /// `TotalGradientTerms::dispersion` empty. A D4 request takes the
@@ -237,9 +218,9 @@ struct TotalGradientOptions {
 ///     `F_KS = (H + J) + V_xc - c_HF ((H + J) - F_RHF)`,
 /// whose parenthesised difference is `K/2`, the exchange the functional
 /// scales. `BuildResponseState` forms it from the evaluator's Coulomb-only
-/// Fock, the potential below and the evaluator's full Fock, so the response
-/// operator and the energy-weighted term read the matrix the reference was
-/// converged against. A functional with `c_HF = 0` needs no exchange at all,
+/// Fock, the potential below and the evaluator's full Fock, so the state's
+/// operator reads the matrix the reference was converged against. A functional
+/// with `c_HF = 0` needs no exchange at all,
 /// and the entry then never builds the full Fock.
 ///
 /// The exchange fraction and the kernel are the two values
@@ -282,7 +263,10 @@ qcx::Result<response::ResponseOperatorBand> ResolveOperatorBand(
     const qcx::basisset::BasisSet& basisSet,
     const integrals::EriDenseOptions& eriOptions = {});
 
-/// Builds the response state a total-gradient calculation solves against.
+/// Builds a solved-response state. The total-gradient entry no longer solves a
+/// response - its orbital term is the energy-weighted `-Tr(W dS/dR)` - so this
+/// factory has no library caller: the response matvec benchmark's arms and the
+/// gradient tests' independent oracle read it.
 ///
 /// The state owns copies of everything its operator reads, so the heavy work
 /// happens here once. The band is kAuto by default: the entry resolves it
@@ -306,7 +290,7 @@ qcx::Result<response::ResponseOperatorBand> ResolveOperatorBand(
 /// entry rebuilds it from the Coulomb-only Fock, the evaluated potential and,
 /// when the functional carries exact exchange, the full Fock, in the algebra
 /// TotalGradientKohnShamRoute documents. The rebuilt matrix is what the state
-/// owns and what the response operator and the energy-weighted term read.
+/// owns and what its operator reads.
 ///
 /// The screening structure is at AO-pair granularity, one entry per pair
 /// `mu <= nu`, because that is the shape the response state declares. Each
@@ -359,41 +343,44 @@ qcx::Result<response::ResponseState> BuildResponseState(
 ///
 /// 1. `dTr(D h)/dR` from the one-electron derivative walk;
 /// 2. `dE_nuc/dR`, the analytic pair sum;
-/// 3. `dE_J/dR` and `-(1/2) c_HF dE_K/dR` from the two-electron derivative
-///    Fock walk (one call covers every displacement; its skeletons are the
-///    same contractions its blocks differentiate), `c_HF = 1` on the
-///    Hartree-Fock route and the functional's exact-exchange fraction on the
-///    Kohn-Sham one;
+/// 3. `dE_J/dR` and `-(1/2) c_HF dE_K/dR` from the two-electron skeleton walk
+///    (one call covers every displacement), `c_HF = 1` on the Hartree-Fock
+///    route and the functional's exact-exchange fraction on the Kohn-Sham
+///    one;
 /// 4. `dE_xc/dR` when a density functional is integrated, from the grid
 ///    module's exchange-correlation gradient walk at the fixed reference
 ///    density;
-/// 5. `Tr(F D(1))` per displacement, the orbital response solved by the
-///    response state against the right-hand side
-///    `H'_ov + J'_ov - (1/2) c_HF K'_ov + V'_xc,ov` and the overlap
-///    derivative `C^T S' C`;
+/// 5. `-Tr(W dS/dR)`, `W = 1/2 D F D` [Pople1979], from the same one-electron
+///    walk, whose overlap blocks are contracted with `W`;
 /// 6. `dE_disp/dR` when a dispersion correction was requested.
+///
+/// `F` is the reference's own Fock at its density, rebuilt by the direct
+/// screened builder (the Kohn-Sham Fock on that route); no dense ERI tensor
+/// is built and no response is solved, so the cost is the reference Fock and
+/// the two skeleton walks, and the memory is a few n x n matrices.
 ///
 /// Two gates run before anything is emitted, because both failures produce a
 /// plausible-looking gradient from a reference the gradient does not belong
 /// to: the reference must be stationary (`max|2 F_ai|` within the option,
-/// against the Kohn-Sham Fock when a functional is integrated - the matrix
-/// the SCF that reported the reference actually converged) and the derivative
-/// walks' own energies must reproduce the reference's electronic energy
-/// (within the option; the reconstruction adds `E_xc` and subtracts
-/// `(1/2) c_HF E_K` on the Kohn-Sham route). A refused call returns no
-/// partial result - the result carries no gradient until both gates have
-/// passed.
+/// against the Kohn-Sham Fock when a functional is integrated) and the
+/// derivative walks' own energies must reproduce the reference's electronic
+/// energy (within the option; the reconstruction adds `E_xc` and subtracts
+/// `(1/2) c_HF E_K` on the Kohn-Sham route). The first gate is the
+/// orbital term's own precondition: `-Tr(W dS/dR)` stands for the orbital
+/// response only at a stationary point, with an error first order in the
+/// residual it reads. A refused call returns no partial result.
 /// \param molecule The reference molecule (its coordinates are the geometry
 /// the gradient is taken at).
 /// \param basisSet The basis set the reference was run in.
 /// \param reference The converged SCF state to differentiate.
-/// \param options The build, screening, solver, exchange-correlation,
-/// dispersion and gate settings.
-/// \returns The gradient with its decomposition, energies, counts and solve
-/// report, or an Error: the response state's refusals, the exchange-
-/// correlation engine's or walks' own errors, the derivative walks' own
-/// errors, the stationarity or energy-reconstruction refusal
-/// (kInvalidArgument, naming the residual and the tolerance), or the
+/// \param options The screening, exchange-correlation, dispersion and gate
+/// settings.
+/// \returns The gradient with its decomposition, energies and counts, or an
+/// Error: kInvalidArgument for a reference whose shapes, counts or basis do
+/// not match the molecule and basis, kUnimplemented for an open-shell
+/// molecule, the direct builder's, the exchange-correlation engine's or the
+/// derivative walks' own errors, the stationarity or energy-reconstruction
+/// refusal (kInvalidArgument, naming the residual and the tolerance), or the
 /// dispersion entry's refusal (kUnimplemented for a charged D4 molecule or an
 /// element its table does not cover).
 /// \ingroup qcx-properties

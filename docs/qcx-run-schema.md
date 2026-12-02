@@ -265,16 +265,19 @@ type is a parse error). The population/moment block has no switch
 | `[properties] qtaim` | bool; the Bader QTAIM bond critical points: the (3,-1) critical points of rho with their bond paths, ellipticity and laplacian; failed searches are reported in the output, never a run failure |
 | `[properties] molden` | string; the path of the Molden-format F-file written from the SCF result: the [Molden Format] [Atoms] (AU) [5D] [7F] [GTO] [MO] sections, RHF one spin block, UHF alpha then beta; an empty string counts as absent, and a file that cannot be written fails the run |
 | `[properties] xc_gradient` | bool; the fixed-density exchange-correlation contribution to the nuclear gradient, differentiated at the converged density on the grid the run integrated. A Kohn-Sham key: refused on `rhf`/`uhf`/`rohf` with the `functional` key and the `[grid]` block (see §2.3); on `roks` it consumes the converged per-spin density pair, the same call `uks` makes |
-| `[properties] total_gradient` | bool; schema 45. The total analytic nuclear gradient at the converged closed-shell reference: the electronic terms (one-electron, Coulomb, exchange, exchange-correlation on the density-functional lanes, orbital response), the nuclear repulsion and any `[dispersion]` correction, kept apart in the `total_gradient` record block (§3.4). Admitted on the two closed-shell lanes, `rhf` and `rks`; refused by name on the unrestricted lanes `uhf` and `uks` and on the restricted open-shell pair `rohf` and `roks` (their reference has an open shell, and the open-shell response is not implemented); refused when the SCF did not converge, when the reference is not stationary, and when a `[dispersion]` block of form `d4` names an element its table does not cover. A `d4` gradient takes the dispersion module's charge-relaxed analytic tier: the C6 and C8 coefficients are differentiated through the coordination numbers and the EEQ charges, and the record names that tier as `total_gradient.dispersion_tier = "charge_relaxed"` (§3.4) |
+| `[properties] total_gradient` | bool; schema 45. The total analytic nuclear gradient at the converged closed-shell reference: the electronic terms (one-electron, Coulomb, exchange, exchange-correlation on the density-functional lanes, the energy-weighted density's orthonormality term `-Tr(W dS/dR)`, schema 54), the nuclear repulsion and any `[dispersion]` correction, kept apart in the `total_gradient` record block (§3.4). Admitted on the two closed-shell lanes, `rhf` and `rks`; refused by name on the unrestricted lanes `uhf` and `uks` and on the restricted open-shell pair `rohf` and `roks` (their reference has an open shell, and the open-shell response is not implemented); refused when the SCF did not converge, when the reference is not stationary, and when a `[dispersion]` block of form `d4` names an element its table does not cover. A `d4` gradient takes the dispersion module's charge-relaxed analytic tier: the C6 and C8 coefficients are differentiated through the coordination numbers and the EEQ charges, and the record names that tier as `total_gradient.dispersion_tier = "charge_relaxed"` (§3.4) |
 | `[properties] nocv_fragments` | array of non-empty arrays of non-negative atom indices (0-based, file row order); ETS-NOCV on `rhf`, `uhf`, `rks` and `uks` (a Kohn-Sham run decomposes with the run's own functional); refused on the restricted open-shell pair `rohf`/`roks` (see §5) |
 
 `total_gradient` is the one key in this block that differentiates the run's
 **total** energy: it hands the converged closed-shell reference to
 `qcx::properties::ComputeTotalGradient` and records every term separately, so
-the decomposition and the total cannot disagree. On `rks` the response solves
-against the density functional's orbital Hessian - the exchange fraction the
-functional carries and its exchange-correlation kernel - and the record gains
-the exchange-correlation skeleton term (§3.4); on `rhf` that term is absent. Its refusals name the key
+the decomposition and the total cannot disagree. The orbitals' response to a
+displaced nucleus enters through the energy-weighted density
+`W = 1/2 D F D` at the reference's own Fock, as `-Tr(W dS/dR)` (schema 54):
+no response is solved and no dense two-electron tensor is built. On `rks`
+`F` is the Kohn-Sham Fock - the functional's potential and its exchange
+fraction - and the record gains the exchange-correlation skeleton term
+(§3.4); on `rhf` that term is absent. Its refusals name the key
 rather than dropping the request: a non-converged SCF (a last iterate is not
 the energy's stationary point), a reference whose `max|2 F_ai|` exceeds the
 assembly's stationarity gate (`1e-6`), a reference whose derivative walks do
@@ -289,8 +292,11 @@ consumer reads the derivative from the document rather than inferring it from
 the form alone. A
 `d4` run may still request the energy
 alone (§2.4). The stationarity gate compares the
-reference against the exact Roothaan Fock the assembly rebuilds: an SCF
-converged against that same exact Fock lands far inside the gate, while a
+reference against the Fock the assembly rebuilds with the direct builder at
+the run's accuracy preset, and it is the orbital term's own precondition:
+`-Tr(W dS/dR)` stands for the orbital response only at a stationary point,
+with an error first order in `max|2 F_ai|`. An SCF converged against the
+same Fock lands far inside the gate, while a
 reference converged against an approximate one - the RI-J family fits the
 Coulomb term - is refused by name, because the orbitals diagonalize a matrix
 the gradient does not differentiate. Tightening the `[scf]` tolerances does
@@ -486,7 +492,7 @@ bumped whenever a consumer must notice a change (§7).
 
 | Key | Type | Meaning |
 |---|---|---|
-| `schema_version` | int | The schema version; currently 53 (`RunResult::kSchemaVersion`) |
+| `schema_version` | int | The schema version; currently 54 (`RunResult::kSchemaVersion`) |
 | `build` | object | Schema 52. The image's instruction-set identity: `isa_tiers_carried` — the tiers the binary carries, baseline first (`["baseline"]`, `["avx2"]`, or both in a dispatch image) — and `isa_selected` — the tier this host selected (`"avx2"` or `"baseline"`). **Always present**: every run is produced by an image that can answer both, so a consumer never has to tell an absent block from a baseline one. It is the record's own evidence of which instruction-set lane produced the numbers, which is what the cross-tier claim is checked against (Q-593 §4.1, the E1 definition of done) |
 | `molecule_units` | string | Schema 28. The unit the run's geometry was **read under** — the RESOLVED `[molecule] units` value, `"angstrom"` or `"bohr"`, never a request left for a consumer to apply. **Always present**, and `"angstrom"` is the value an absent key resolves to (the parser's default is a judgement, and the disclosure rule makes a judgement stateable). It exists so a record is self-describing on the one convention that has produced a wasted hunt twice in this project (2026-08-26, pyscf's Ångström default; 2026-09-15, Bohr numbers in an Ångström input file): a reader holding the JSON alone can now tell at what scale the geometry was read without consulting the input file. It describes the INPUT, not the numbers — the internal geometry is Bohr under either value |
 | `converged` | bool | True when a convergence criterion fired |
@@ -572,9 +578,8 @@ which are always present and use null.
 | `qtaim` | `bond_critical_points` (each: `atom_a`, `atom_b`, `position_bohr`, `density`, `laplacian`, `ellipticity`, `eigenvalues` ascending, `bond_path` — the two gradient rays BCP -> nucleus), `other_critical_points` (`position_bohr`, `rank`, `signature_sum`), `unconverged_seeds` (3 each) | electrons/bohr³; electrons/bohr⁵ |
 | `molden` | `file` — the path of the written Molden-format F-file | path |
 | `xc_gradient` | `gradient` — dE_xc/dR at the converged density, 3 per atom in the molecule's canonical atom order; `energy_hartree` — the exchange-correlation energy the walk integrated. **Fixed density**: this is the exchange-correlation contribution to the nuclear gradient and never a total gradient | hartree/bohr; hartree |
-| `total_gradient` | Schema 45 (schema 46 adds `terms.xc`; schema 48 adds `dispersion_tier`). The total analytic nuclear gradient at a converged closed-shell reference (`rhf` and `rks`): `gradient` (the terms summed, in the documented order), `terms`, `energies`, `sizes`, `counts`, `response`, `stationarity_residual`, `energy_residual_hartree`, `right_hand_side_terms` — the key table below | hartree/bohr for every gradient vector; hartree for the energies and residuals |
+| `total_gradient` | Schema 45 (schema 46 adds `terms.xc`; schema 48 adds `dispersion_tier`; schema 54 replaces `terms.response` with `terms.energy_weighted` and removes `response` and `right_hand_side_terms`). The total analytic nuclear gradient at a converged closed-shell reference (`rhf` and `rks`): `gradient` (the terms summed, in the documented order), `terms`, `energies`, `sizes`, `counts`, `stationarity_residual`, `energy_residual_hartree` — the key table below | hartree/bohr for every gradient vector; hartree for the energies and residuals |
 | `dispersion` | `form` (`"d3"` \| `"d4"`), `parameter_source` (`"method"` \| `"preset"` \| `"explicit"`), `parameter_set` (the preset name for `"preset"`, the method family for `"method"`; **absent** for `"explicit"`), `parameters` (the form's own key names: `s6, s8, rs6, alpha6, rs8, alpha8` for d3; `s6, s8, a1, a2, s9, alp` for d4 — the last two state the Axilrod-Teller-Muto term the evaluation sums), `energy_hartree` (the correction's own contribution to `total_energy_hartree`) | hartree; parameters are the form's published values |
-
 `dispersion` is present exactly when the input wrote a `[dispersion]` block,
 and absent otherwise — never a zero-filled block standing in for a correction
 that was never evaluated. It carries the **resolved** values rather than the
@@ -598,7 +603,7 @@ block.
 | `terms.nuclear_repulsion` | array of 3N | `dE_nuc/dR`, the analytic pair sum |
 | `terms.coulomb` | array of 3N | `dE_J/dR` |
 | `terms.exchange` | array of 3N | `-(1/2) dE_K/dR`, the exchange as the closed-shell energy subtracts it |
-| `terms.response` | array of 3N | `Tr(F D(1))` per displacement, the orbital response |
+| `terms.energy_weighted` | array of 3N | Schema 54. `-Tr(W dS/dR)`, `W = 1/2 D F D` the energy-weighted density at the reference's own Fock (the Kohn-Sham Fock on `rks`): the orbitals' coordinate response at a stationary reference. It replaces schema 51's solved `terms.response`, whose value it equals to first order in `stationarity_residual` |
 | `terms.xc` | array of 3N | Schema 46. `dE_xc/dR` at the fixed reference density, the exchange-correlation skeleton term. **Present** exactly when the reference integrates a density functional (`rks`); **absent** on `rhf`, where no such term exists — a term nobody computed is absent, never a zero vector |
 | `terms.dispersion` | array of 3N | `dE_disp/dR`. **Present** exactly when the input wrote `[dispersion]`; **absent** otherwise — a term nobody requested is absent, never a zero vector |
 | `dispersion_tier` | string | Schema 48; the vocabulary is schema 53's. The derivative tier the dispersion term was taken at: `"charge_relaxed"` for a `d4` correction (its C6 and C8 coefficients are differentiated through the coordination numbers and the EEQ charges). **Present** exactly when `terms.dispersion` is present and the form is `d4`; **absent** for `d3`, whose single zero-damping derivative has no variants, and when no correction was requested |
@@ -609,18 +614,13 @@ block.
 | `energies.total_hartree` | number | `electronic + nuclear_repulsion + dispersion` |
 | `sizes` | object | `atom_count`, `num_basis_functions`, `num_occupied`, `num_virtual` |
 | `counts.one_electron` | object | `orbital_pairs`, `overlap_tuples`, `kinetic_tuples`, `nuclear_tuples` — the one-electron derivative walk's counted cost |
-| `counts.two_electron` | object | `bra_pairs`, `ket_pairs`, `quartets`, `screened_quartets` — the two-electron derivative Fock-block walk's counted cost |
-| `response` | object | `solves` (one cold solve per coordinate), `warm_started`, `iterations` — what the response solves cost |
+| `counts.two_electron` | object | `bra_pairs`, `ket_pairs`, `quartets`, `screened_quartets` — the two-electron skeleton walk's counted cost |
 | `stationarity_residual` | number | `max\|2 F_ai\|` at the emitted reference, hartree; at or below the assembly's `1e-6` gate on every emitted block |
 | `energy_residual_hartree` | number | `\|E_reconstructed - E_electronic\|`, hartree; at or below `1e-8` on every emitted block |
-| `right_hand_side_terms` | array of strings | The right-hand-side contributions the response solved against, in wiring order: `["one-electron", "coulomb", "exchange"]` |
-
-The `response` object deliberately carries those three members and no others:
-the response state's report has no matvec count and no worst-residual member,
-and the schema does not invent what the state does not keep.
-`right_hand_side_terms` is the honesty key for the response assembly — a
-contribution silently dropped from the wiring is invisible in the total, and
-this list is what makes its absence visible.
+Schema 54 removed the `response` solve report, the `right_hand_side_terms`
+list and `terms.response`: the assembly solves no response, so there is no
+solve to report and no right-hand side to list, and a record that kept them
+as zeros would state a computation that never ran.
 
 ### 3.5 Null vs absent — stated precisely
 
@@ -2362,7 +2362,15 @@ an alias by construction cannot.
   Axilrod-Teller-Muto settings the evaluation sums. A vocabulary and a key set
   a consumer must notice, so the number moves with them; a `d3` document and
   a document without dispersion are unchanged.
-
+- 53 → 54 (the total gradient's orbital term without a response solve):
+  `total_gradient.terms.response` was REMOVED and
+  `total_gradient.terms.energy_weighted` ADDED in its place - `-Tr(W dS/dR)`
+  with `W = 1/2 D F D`, equal to the solved `Tr(F D(1))` at a stationary
+  reference - and the `response` solve report and the
+  `right_hand_side_terms` list were REMOVED, because no response is solved.
+  `counts.two_electron` now counts the skeleton walk rather than the
+  derivative Fock-block walk. The gradient agrees with schema 53's to first
+  order in `stationarity_residual`. Keys removed, so the number moves.
 ## 8. The builder-selection axes (schema 35)
 
 ### 8.1 What was wrong, and what the ruling is

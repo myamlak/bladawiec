@@ -342,6 +342,36 @@ qcx::Result<OneElectronGradient> ComputeOneElectronGradient(
     const qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>& density,
     const OneElectronGradientOptions& options = {});
 
+/// Assembles the same three derivative surfaces with the overlap blocks
+/// contracted with their own matrix.
+///
+/// The kinetic and nuclear-attraction gradients and contractions are the
+/// four-argument entry's, at \p density; the overlap gradient and contraction
+/// read \p overlapWeight instead, E_S = sum_uv W_uv S_uv. A total gradient
+/// needs exactly that pairing: the core-Hamiltonian skeleton at the density
+/// and the orthonormality term -Tr(W dS/dR) at the energy-weighted density
+/// [Pople1979], and one walk builds each pair's data once for both. Passing
+/// the density in both slots is the four-argument entry, arithmetic for
+/// arithmetic.
+/// \param molecule Molecule providing the atom coordinates (Bohr).
+/// \param basisSet Basis set; every shell must satisfy l <= 6 (the parser cap).
+/// \param density The density the kinetic and attraction blocks contract,
+/// nBasis x nBasis in the basis set's function order.
+/// \param overlapWeight The matrix the overlap blocks contract, nBasis x
+/// nBasis, symmetric, in the same order.
+/// \param options The walk's settings; maxPairChunkBytes bounds the pair data
+/// materialized at once.
+/// \returns The three gradients, the three contractions and the counted cost,
+/// or an Error: kInvalidArgument for a density or weight whose shape does not
+/// match the basis set, and the four-argument entry's errors otherwise.
+/// \ingroup qcx-integrals
+qcx::Result<OneElectronGradient> ComputeOneElectronGradient(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basisSet,
+    const qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>& density,
+    const qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>& overlapWeight,
+    const OneElectronGradientOptions& options = {});
+
 /// What one derivative Fock-block assembly counted.
 /// Public aggregate: the fields are the API (aggregate-struct exemption).
 /// \ingroup qcx-integrals
