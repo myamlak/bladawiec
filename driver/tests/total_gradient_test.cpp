@@ -662,6 +662,39 @@ fock_builder = "qfmm"
         << outcome.error().message;
 }
 
+TEST(TotalGradientTest, ASpinRunOnAFittedBuilderIsRefusedByName) {
+    // The closed-shell fitted routes do not exist for the spin assembly yet:
+    // a UHF run converged on a fitted builder must be refused by name rather
+    // than handed the gradient of the four-index energy it did not converge.
+    const auto path = TempInputPath("spin-ri-j-link");
+    auto outcome = RunFile(path,
+                           HydrogenToml(R"(type = "uhf"
+fock_builder = "ri_j_link"
+)",
+                                        kRequest));
+    ASSERT_FALSE(outcome.has_value()) << "a fitted open-shell reference was differentiated";
+    EXPECT_EQ(outcome.error().code, qcx::ErrorCode::kUnimplemented);
+    EXPECT_NE(outcome.error().message.find("properties.spin-gradient-fitted-route"),
+              std::string::npos)
+        << outcome.error().message;
+}
+
+TEST(TotalGradientTest, ASpinMultipoleRunIsRefusedByName) {
+    // The same admission on the multipole family: no open-shell gradient
+    // route exists, and the four-index energy is not the run's.
+    const auto path = TempInputPath("spin-qfmm");
+    auto outcome = RunFile(path,
+                           HydrogenToml(R"(type = "uhf"
+fock_builder = "qfmm"
+)",
+                                        kRequest));
+    ASSERT_FALSE(outcome.has_value()) << "a qfmm open-shell reference was differentiated";
+    EXPECT_EQ(outcome.error().code, qcx::ErrorCode::kUnimplemented);
+    EXPECT_NE(outcome.error().message.find("properties.gradient-builder-unserved"),
+              std::string::npos)
+        << outcome.error().message;
+}
+
 TEST(TotalGradientTest, AD4GradientIsAssembledWhileTheEnergyAloneStillRuns) {
     // The dispersion module's D4 arm is the charge-relaxed analytic gradient,
     // so a D4 request with total_gradient is a supported run: the term is

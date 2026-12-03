@@ -7238,6 +7238,7 @@ qcx::Result<std::optional<qcx::io::RunTotalGradient>> BuildSpinTotalGradientBloc
     qcx::scf::SpinReferenceKind kind,
     std::size_t numAlpha,
     std::size_t numBeta,
+    qcx::io::BuilderKind builderKind,
     const qcx::io::RunInput& input) {
     if (!input.properties.totalGradient)
     {
@@ -7255,6 +7256,44 @@ qcx::Result<std::optional<qcx::io::RunTotalGradient>> BuildSpinTotalGradientBloc
                     " has no spin-gradient assembly (the uhf, uks, rohf and roks lanes do)"));
     }
 
+    // The spin lanes' builder-consistent admission, the closed-shell entry's
+    // twin: the spin assembly differentiates the four-index two-electron
+    // energy, which is the run's own on the direct family. The fitted
+    // builders have no open-shell gradient route yet - the properties entry
+    // refuses a fitted route by name - and a multipole or device run is
+    // refused here, before any derivative, rather than silently handed the
+    // gradient of another energy.
+    qcx::properties::TwoElectronGradientRoute route =
+        qcx::properties::TwoElectronGradientRoute::kExact;
+
+    switch (builderKind)
+    {
+    case qcx::io::BuilderKind::kDirect:
+        break;
+    case qcx::io::BuilderKind::kRiJLink:
+        route = qcx::properties::TwoElectronGradientRoute::kRiJLink;
+        break;
+    case qcx::io::BuilderKind::kRiJk:
+        route = qcx::properties::TwoElectronGradientRoute::kRiJk;
+        break;
+    case qcx::io::BuilderKind::kQfmm:
+        return std::unexpected(
+            Err(qcx::ErrorCode::kUnimplemented,
+                "properties.total_gradient [properties.gradient-builder-unserved]: the SCF ran "
+                "fock_builder = \"qfmm\", whose multipole Coulomb energy has no open-shell "
+                "gradient route yet (owning phase 2, the QFMM gradient item); run the gradient "
+                "with fock_builder = \"direct\""));
+    case qcx::io::BuilderKind::kGpu:
+    case qcx::io::BuilderKind::kGpuSplit:
+        return std::unexpected(
+            Err(qcx::ErrorCode::kUnimplemented,
+                "properties.total_gradient [properties.gradient-builder-unserved]: the SCF ran "
+                "fock_builder = \"" +
+                    std::string(qcx::io::ToString(builderKind)) +
+                    "\", a device builder with no open-shell gradient route yet (owning phase 5, "
+                    "beside the device lane); run the gradient with fock_builder = \"direct\""));
+    }
+
     auto reference = qcx::scf::ExtractSpinGradientReference(scf, kind, numAlpha, numBeta);
 
     if (!reference.has_value())
@@ -7270,6 +7309,7 @@ qcx::Result<std::optional<qcx::io::RunTotalGradient>> BuildSpinTotalGradientBloc
     // same, because the two entries must differentiate one surface.
     qcx::properties::TotalGradientOptions options;
     options.eri.accuracy = input.method.accuracy;
+    options.route = route;
 
     if (method == qcx::io::MethodType::kUks || method == qcx::io::MethodType::kRoks)
     {
@@ -10886,6 +10926,9 @@ qcx::Result<void> FillUhfRunOutcome(
     std::size_t workspaceReserveBytes,
     const qcx::backend::GpuComputeProfile& deviceComputeProfile,
     std::optional<bool> certifiedLaneRequest,
+    // The run's resolved builder kind, forwarded to the spin gradient's
+    // builder-consistent admission (the closed-shell entry's twin).
+    qcx::io::BuilderKind builderKind,
     // The run's resolved member choice, forwarded to the properties block
     // (the Fukui charged species run through the direct-UHF runner).
     bool leanMember) {
@@ -10957,6 +11000,7 @@ qcx::Result<void> FillUhfRunOutcome(
                                                     kind,
                                                     static_cast<std::size_t>(spinAlpha),
                                                     static_cast<std::size_t>(spinBeta),
+                                                    builderKind,
                                                     input);
 
         if (!gradient.has_value())
@@ -12351,6 +12395,7 @@ qcx::Result<RunOutcome> RunDriverOutcome(const qcx::io::RunInput& input) {
                                              workspaceReserveBytes,
                                              computeProfile,
                                              certifiedLaneRequest,
+                                             selection->kind,
                                              selection->leanMember);
 
             if (!outcome.has_value())
@@ -12449,6 +12494,7 @@ qcx::Result<RunOutcome> RunDriverOutcome(const qcx::io::RunInput& input) {
                                              workspaceReserveBytes,
                                              computeProfile,
                                              certifiedLaneRequest,
+                                             selection->kind,
                                              selection->leanMember);
 
             if (!outcome.has_value())
@@ -12526,6 +12572,7 @@ qcx::Result<RunOutcome> RunDriverOutcome(const qcx::io::RunInput& input) {
                                              workspaceReserveBytes,
                                              computeProfile,
                                              certifiedLaneRequest,
+                                             selection->kind,
                                              selection->leanMember);
 
             if (!outcome.has_value())
@@ -12609,6 +12656,7 @@ qcx::Result<RunOutcome> RunDriverOutcome(const qcx::io::RunInput& input) {
                                              workspaceReserveBytes,
                                              computeProfile,
                                              certifiedLaneRequest,
+                                             selection->kind,
                                              selection->leanMember);
 
             if (!outcome.has_value())
