@@ -70,6 +70,15 @@ double DiisExtrapolator::ExpandedInnerProduct(const ErrorEntry& lhs, const Error
 }
 
 double DiisExtrapolator::ProjectedInnerProduct(const ErrorEntry& lhs, const ErrorEntry& rhs) {
+    return FactoredInnerProduct(lhs.b, lhs.r, lhs.s, rhs.b, rhs.r, rhs.s);
+}
+
+double DiisExtrapolator::FactoredInnerProduct(const Eigen::MatrixXd& bLhs,
+                                              const Eigen::MatrixXd& rLhs,
+                                              const Eigen::MatrixXd& sLhs,
+                                              const Eigen::MatrixXd& bRhs,
+                                              const Eigen::MatrixXd& rRhs,
+                                              const Eigen::MatrixXd& sRhs) {
     // e = P W P^T with P = [B R] (n x 2 n_occ) and W = [[s, -I], [I, 0]], so
     //
     //     <e_i, e_j> = tr(W_i G W_j^T G^T),   G = P_i^T P_j,
@@ -78,23 +87,23 @@ double DiisExtrapolator::ProjectedInnerProduct(const ErrorEntry& lhs, const Erro
     // of the factors against each other, then small dense matrix products. No
     // n x n matrix is formed and no difference of O(1) quantities is taken
     // (DiisErrorFactors' note).
-    const Eigen::Index m = lhs.b.cols();
+    const Eigen::Index m = bLhs.cols();
     const Eigen::Index width = 2 * m;
     const Eigen::MatrixXd identity = Eigen::MatrixXd::Identity(m, m);
 
     Eigen::MatrixXd g(width, width);
-    g.topLeftCorner(m, m) = lhs.b.transpose() * rhs.b;
-    g.topRightCorner(m, m) = lhs.b.transpose() * rhs.r;
-    g.bottomLeftCorner(m, m) = lhs.r.transpose() * rhs.b;
-    g.bottomRightCorner(m, m) = lhs.r.transpose() * rhs.r;
+    g.topLeftCorner(m, m) = bLhs.transpose() * bRhs;
+    g.topRightCorner(m, m) = bLhs.transpose() * rRhs;
+    g.bottomLeftCorner(m, m) = rLhs.transpose() * bRhs;
+    g.bottomRightCorner(m, m) = rLhs.transpose() * rRhs;
 
     Eigen::MatrixXd lhsW = Eigen::MatrixXd::Zero(width, width);
-    lhsW.topLeftCorner(m, m) = lhs.s;
+    lhsW.topLeftCorner(m, m) = sLhs;
     lhsW.topRightCorner(m, m) = -identity;
     lhsW.bottomLeftCorner(m, m) = identity;
 
     Eigen::MatrixXd rhsWT = Eigen::MatrixXd::Zero(width, width);
-    rhsWT.topLeftCorner(m, m) = -rhs.s;
+    rhsWT.topLeftCorner(m, m) = -sRhs;
     rhsWT.topRightCorner(m, m) = identity;
     rhsWT.bottomLeftCorner(m, m) = -identity;
 

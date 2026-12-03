@@ -8,6 +8,7 @@
 #include "qcx/scf/diis.hpp"
 
 #include <Eigen/Dense>
+#include <optional>
 
 namespace qcx::scf {
 
@@ -31,6 +32,13 @@ struct ScfRestartState {
                                       ///< together, so a resumed run's first energy leg
                                       ///< compares like with like.
     double previousElectronicEnergy = 0.0; ///< Gate state.
+    std::optional<JointDiisState>
+        diisJoint; ///< Schema 54: the seam loop's factored joint DIIS history
+                   ///< (Q-661). Absent on runs that did not use the joint
+                   ///< form; present, it is the state the joint extrapolator
+                   ///< resumes from, factors preserved. An old checkpoint
+                   ///< carrying only per-spin histories starts the joint
+                   ///< history empty rather than pairing them untrusted.
 };
 
 } // namespace qcx::scf

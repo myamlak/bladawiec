@@ -694,6 +694,258 @@ TEST(TotalGradientTest, AD4GradientIsAssembledWhileTheEnergyAloneStillRuns) {
     EXPECT_FALSE(energy->result.properties->totalGradient.has_value());
 }
 
+TEST(TotalGradientTest, AUhfGradientNamesItsSpinReferenceAndMatchesTheEnergy) {
+    // The unrestricted lane through a file: the record carries the spin
+    // assembly's block, names the reference it differentiated, reports the
+    // beta occupation beside the alpha one, and its gradient agrees with a
+    // central difference of the run's own total energy. The spin reference
+    // fields are what tells a reader which occupied space the numbers came
+    // from; a closed-shell reader must not have to infer it from the method.
+    const auto gradientPath = TempInputPath("uhf-gradient");
+    auto gradientRun =
+        RunFile(gradientPath,
+                CanonicalWaterToml(kCanonicalWaterAngstrom,
+                                   kUnrestrictedBody,
+                                   std::string(kRequest) + std::string(kOpenShellScf),
+                                   1,
+                                   2));
+    ASSERT_TRUE(gradientRun.has_value()) << gradientRun.error().message;
+
+    const qcx::io::RunResult& result = gradientRun->result;
+    ASSERT_TRUE(result.properties.has_value());
+    ASSERT_TRUE(result.properties->totalGradient.has_value());
+    const qcx::io::RunTotalGradient& total = *result.properties->totalGradient;
+    const std::size_t expected = std::size_t{3} * 3;
+
+    ASSERT_EQ(total.gradient.size(), expected);
+    ASSERT_TRUE(total.referenceKind.has_value());
+    EXPECT_EQ(*total.referenceKind, "unrestricted");
+    ASSERT_TRUE(total.numOccupiedBeta.has_value());
+    EXPECT_EQ(*total.numOccupiedBeta, 4u);
+    ASSERT_TRUE(total.spinSquared.has_value());
+
+    // One unpaired electron: a spin-pure doublet has <S^2> = S(S+1) = 3/4.
+    // The run's own value is printed, because the deviation is the spin
+    // contamination this reference carries (measured 0.7552 here) and the
+    // block must report it rather than the nominal 3/4.
+    std::cout << "[uhf gradient] <S^2> = " << *total.spinSquared << '\n';
+    EXPECT_NEAR(*total.spinSquared, 0.75, 1e-2);
+
+    for (const std::vector<double>* term : {&total.terms.oneElectron,
+                                            &total.terms.nuclearRepulsion,
+                                            &total.terms.coulomb,
+                                            &total.terms.exchange,
+                                            &total.terms.energyWeighted})
+    {
+        EXPECT_EQ(term->size(), expected);
+    }
+
+    EXPECT_FALSE(total.terms.xc.has_value());
+    EXPECT_FALSE(total.terms.dispersion.has_value());
+
+    for (std::size_t i = 0; i < expected; ++i)
+    {
+        EXPECT_DOUBLE_EQ(total.gradient[i],
+                         total.terms.oneElectron[i] + total.terms.nuclearRepulsion[i] +
+                             total.terms.coulomb[i] + total.terms.exchange[i] +
+                             total.terms.energyWeighted[i]);
+    }
+
+    EXPECT_NEAR(total.energies.electronic, result.electronicEnergyHartree, 1e-12);
+    EXPECT_NEAR(total.energies.total, result.totalEnergyHartree, 1e-12);
+    EXPECT_LE(total.stationarityResidual, 1e-6);
+    EXPECT_LE(total.energyResidualHartree, 1e-8);
+
+    // Nine electrons, alpha 5, beta 4: the alpha count is the sizes block's
+    // `num_occupied` and the virtual space is counted against alpha too.
+    EXPECT_EQ(total.sizes.atomCount, 3u);
+    EXPECT_EQ(total.sizes.numBasisFunctions, 7u);
+    EXPECT_EQ(total.sizes.numOccupied, 5u);
+    EXPECT_EQ(total.sizes.numVirtual, 2u);
+
+    EXPECT_GT(total.counts.oneElectron.overlapTuples, 0u);
+    EXPECT_GT(total.counts.twoElectron.quartets, 0u);
+
+    // The JSON carries the same block, the spin reference fields included.
+    const nlohmann::json document = nlohmann::json::parse(gradientRun->json);
+    const nlohmann::json& block = document.at("total_gradient");
+
+    EXPECT_EQ(block.at("reference_kind").get<std::string>(), "unrestricted");
+    EXPECT_EQ(block.at("num_occupied_beta").get<std::size_t>(), 4u);
+    EXPECT_DOUBLE_EQ(block.at("spin_squared").get<double>(), *total.spinSquared);
+
+    // The finite difference, as in the Kohn-Sham row: first the base
+    // geometry's energy alone, which must be the gradient's own.
+    const auto basePath = TempInputPath("uhf-energy-base");
+    auto base = RunFile(
+        basePath,
+        CanonicalWaterToml(kCanonicalWaterAngstrom, kUnrestrictedBody, kOpenShellScf, 1, 2));
+    ASSERT_TRUE(base.has_value()) << base.error().message;
+    EXPECT_NEAR(base->result.totalEnergyHartree, total.energies.total, 1e-12);
+
+    constexpr double kStep = 1e-3;
+    constexpr double kAgreement = 2e-6;
+    double worst = 0.0;
+
+    for (std::size_t atom = 0; atom < kCanonicalWaterAngstrom.size(); ++atom)
+    {
+        for (std::size_t direction = 0; direction < 3; ++direction)
+        {
+            double energies[2] = {};
+
+            for (std::size_t side = 0; side < 2; ++side)
+            {
+                WaterAngstromPositions displaced = kCanonicalWaterAngstrom;
+                displaced[atom][direction] += side == 0 ? kStep : -kStep;
+
+                const auto path = TempInputPath("uhf-energy-displaced");
+                auto energy = RunFile(
+                    path, CanonicalWaterToml(displaced, kUnrestrictedBody, kOpenShellScf, 1, 2));
+                ASSERT_TRUE(energy.has_value()) << energy.error().message;
+                energies[side] = energy->result.totalEnergyHartree;
+            }
+
+            const double difference =
+                (energies[0] - energies[1]) / (2.0 * kStep * qcx::molecule::kAngstromToBohr);
+            const std::size_t entry = 3 * atom + direction;
+            worst = std::max(worst, std::abs(total.gradient[entry] - difference));
+
+            EXPECT_NEAR(total.gradient[entry], difference, kAgreement)
+                << "atom " << atom << ", direction " << direction;
+        }
+    }
+
+    std::cout << "[uhf gradient] h = " << kStep << " Angstrom worst |analytic - finite| = " << worst
+              << " Hartree/Bohr\n";
+}
+
+TEST(TotalGradientTest, ARoksGradientNamesItsSpinReferenceAndMatchesTheEnergy) {
+    // The restricted open-shell Kohn-Sham lane through a file: the same spin
+    // block with the xc term, a reference kind of its own, and the same
+    // finite-difference claim - the closed/open split ROKS is built from
+    // must differentiate the energy the run reports, not an approximation
+    // of it. `full_group = false` is the validator's requirement on this
+    // lane (the labeling stage does not preserve the split). The radiator is
+    // OH rather than the water cation: the cation's open shell oscillates
+    // unshifted (the level shift that converges it is an SCF setting the
+    // input schema does not expose), and OH converges from the default guess.
+    const auto gradientPath = TempInputPath("roks-gradient");
+    auto gradientRun = RunFile(gradientPath,
+                               CanonicalOhToml(kCanonicalOhAngstrom,
+                                               kRestrictedOpenShellKsBody,
+                                               std::string(kRequest) + std::string(kTightScf) +
+                                                   std::string(kNoFullGroup)));
+    ASSERT_TRUE(gradientRun.has_value()) << gradientRun.error().message;
+
+    const qcx::io::RunResult& result = gradientRun->result;
+    ASSERT_TRUE(result.properties.has_value());
+    ASSERT_TRUE(result.properties->totalGradient.has_value());
+    const qcx::io::RunTotalGradient& total = *result.properties->totalGradient;
+    const std::size_t expected = std::size_t{3} * 2;
+
+    ASSERT_EQ(total.gradient.size(), expected);
+    ASSERT_TRUE(total.referenceKind.has_value());
+    EXPECT_EQ(*total.referenceKind, "restricted_open_shell");
+    ASSERT_TRUE(total.numOccupiedBeta.has_value());
+    EXPECT_EQ(*total.numOccupiedBeta, 4u);
+    ASSERT_TRUE(total.spinSquared.has_value());
+    EXPECT_NEAR(*total.spinSquared, 0.75, 1e-9);
+
+    ASSERT_TRUE(total.terms.xc.has_value()) << "the roks record carries no xc term";
+    EXPECT_EQ(total.terms.xc->size(), expected);
+
+    for (const std::vector<double>* term : {&total.terms.oneElectron,
+                                            &total.terms.nuclearRepulsion,
+                                            &total.terms.coulomb,
+                                            &total.terms.exchange,
+                                            &*total.terms.xc,
+                                            &total.terms.energyWeighted})
+    {
+        EXPECT_EQ(term->size(), expected);
+    }
+
+    // PBE carries no exact exchange: the term is present and zero.
+    for (const double value : total.terms.exchange)
+    {
+        EXPECT_DOUBLE_EQ(value, 0.0);
+    }
+
+    for (std::size_t i = 0; i < expected; ++i)
+    {
+        EXPECT_DOUBLE_EQ(total.gradient[i],
+                         total.terms.oneElectron[i] + total.terms.nuclearRepulsion[i] +
+                             total.terms.coulomb[i] + total.terms.exchange[i] +
+                             (*total.terms.xc)[i] + total.terms.energyWeighted[i]);
+    }
+
+    EXPECT_NEAR(total.energies.electronic, result.electronicEnergyHartree, 1e-12);
+    EXPECT_NEAR(total.energies.total, result.totalEnergyHartree, 1e-12);
+    EXPECT_LE(total.stationarityResidual, 1e-6);
+    EXPECT_LE(total.energyResidualHartree, 1e-8);
+
+    EXPECT_EQ(total.sizes.atomCount, 2u);
+    EXPECT_EQ(total.sizes.numBasisFunctions, 6u);
+    EXPECT_EQ(total.sizes.numOccupied, 5u);
+    EXPECT_EQ(total.sizes.numVirtual, 1u);
+
+    const nlohmann::json document = nlohmann::json::parse(gradientRun->json);
+    const nlohmann::json& block = document.at("total_gradient");
+
+    EXPECT_EQ(block.at("reference_kind").get<std::string>(), "restricted_open_shell");
+    EXPECT_EQ(block.at("num_occupied_beta").get<std::size_t>(), 4u);
+    EXPECT_TRUE(block.at("terms").contains("xc"));
+
+    const auto basePath = TempInputPath("roks-energy-base");
+    auto base = RunFile(basePath,
+                        CanonicalOhToml(kCanonicalOhAngstrom,
+                                        kRestrictedOpenShellKsBody,
+                                        std::string(kTightScf) + std::string(kNoFullGroup)));
+    ASSERT_TRUE(base.has_value()) << base.error().message;
+    EXPECT_NEAR(base->result.totalEnergyHartree, total.energies.total, 1e-12);
+
+    // The bar four times the measured truncation error: max |analytic -
+    // central difference| is 1.2e-6 Hartree/Bohr at 1e-3 Angstrom (this row)
+    // and 5.4e-7 on the unrestricted row, against an SCF noise floor of
+    // ~2.6e-8 at the tightened tolerances.
+    constexpr double kStep = 1e-3;
+    constexpr double kAgreement = 5e-6;
+    double worst = 0.0;
+
+    for (std::size_t atom = 0; atom < kCanonicalOhAngstrom.size(); ++atom)
+    {
+        for (std::size_t direction = 0; direction < 3; ++direction)
+        {
+            double energies[2] = {};
+
+            for (std::size_t side = 0; side < 2; ++side)
+            {
+                OhAngstromPositions displaced = kCanonicalOhAngstrom;
+                displaced[atom][direction] += side == 0 ? kStep : -kStep;
+
+                const auto path = TempInputPath("roks-energy-displaced");
+                auto energy =
+                    RunFile(path,
+                            CanonicalOhToml(displaced,
+                                            kRestrictedOpenShellKsBody,
+                                            std::string(kTightScf) + std::string(kNoFullGroup)));
+                ASSERT_TRUE(energy.has_value()) << energy.error().message;
+                energies[side] = energy->result.totalEnergyHartree;
+            }
+
+            const double difference =
+                (energies[0] - energies[1]) / (2.0 * kStep * qcx::molecule::kAngstromToBohr);
+            const std::size_t entry = 3 * atom + direction;
+            worst = std::max(worst, std::abs(total.gradient[entry] - difference));
+
+            EXPECT_NEAR(total.gradient[entry], difference, kAgreement)
+                << "atom " << atom << ", direction " << direction;
+        }
+    }
+
+    std::cout << "[roks gradient] h = " << kStep
+              << " Angstrom worst |analytic - finite| = " << worst << " Hartree/Bohr\n";
+}
+
 TEST(TotalGradientTest, TheKohnShamGradientMatchesTheEnergyItDifferentiates) {
     // The restricted Kohn-Sham lane through a file: the record carries the
     // exchange-correlation term beside the Hartree-Fock ones, the response's

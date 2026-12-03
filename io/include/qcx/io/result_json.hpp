@@ -386,6 +386,19 @@ struct RunTotalGradient {
     /// `|reconstructed_electronic - electronic|`, Hartree - the second gate's
     /// measure, at or below its tolerance on every emitted block.
     double energyResidualHartree = 0.0;
+    /// Schema 55: the spin reference's kind - `"unrestricted"` for UHF/UKS,
+    /// `"restricted_open_shell"` for ROHF/ROKS. PRESENT exactly when the
+    /// gradient was assembled from a spin reference; ABSENT on the
+    /// closed-shell assembly, whose `num_occupied` is the only count that
+    /// exists.
+    std::optional<std::string> referenceKind;
+    /// The spin reference's `<S^2>`; PRESENT under the same rule as
+    /// `reference_kind` and ABSENT on a closed shell, where the record has no
+    /// spin contamination to state.
+    std::optional<double> spinSquared;
+    /// The beta occupied count on a spin reference; PRESENT under the same
+    /// rule as `reference_kind`.
+    std::optional<std::size_t> numOccupiedBeta;
 };
 
 /// The properties of one run, plain data so io stays free of Eigen (the
@@ -2298,7 +2311,12 @@ struct RunResult {
     /// solved and there is no right-hand side to list. Keys removed, so the
     /// number moved; no other block changes, and the gradient itself agrees
     /// with schema 53's to the stationarity gate's order.
-    static constexpr int kSchemaVersion = 54;
+    ///
+    /// Schema 55 (B1) adds `total_gradient.reference_kind`, `spin_squared`
+    /// and `num_occupied_beta`: present exactly when the gradient was
+    /// assembled from a spin reference (UHF/UKS/ROHF/ROKS), absent on the
+    /// closed-shell assembly.
+    static constexpr int kSchemaVersion = 55;
 
     bool converged = false; ///< True when a convergence criterion fired.
     int iterations = 0; ///< Iterations spent; the budget when not converged.

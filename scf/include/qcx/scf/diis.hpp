@@ -104,6 +104,22 @@ struct DiisErrorFactors {
     Eigen::MatrixXd Expand() const;
 };
 
+/// A serializable snapshot of the seam loop's JOINT DIIS history (Q-661 §4):
+/// the two spins' Fock histories in lockstep, the FACTORED error entries
+/// (DiisErrorFactors preserved bit-for-bit - a pair of DiisState values would
+/// expand them), and the phase/window state. It is the typed state the
+/// checkpoint's joint group carries; the extrapolator that produces it is
+/// internal to the scf module.
+/// \ingroup qcx-scf
+struct JointDiisState {
+    std::vector<Eigen::MatrixXd> fockAlpha; ///< The alpha Fock history.
+    std::vector<Eigen::MatrixXd> fockBeta; ///< The beta Fock history.
+    std::vector<DiisErrorFactors> errorAlpha; ///< The alpha factored errors.
+    std::vector<DiisErrorFactors> errorBeta; ///< The beta factored errors.
+    std::size_t limit = 2; ///< The window the history was taken under.
+    bool inPhaseOne = true; ///< Whether the handoff has happened.
+};
+
 /// Pulay DIIS extrapolation of Fock matrices.
 ///
 /// Callers append (fock, error) pairs - the error vector is the
@@ -180,6 +196,25 @@ public:
     /// the trailing Lagrange-multiplier slot is not included), or an Error
     /// (kInvalidArgument with fewer than two stored pairs).
     qcx::Result<std::pair<Eigen::MatrixXd, Eigen::VectorXd>> ExtrapolateWithCoefficients() const;
+
+    /// The projected inner product of two factored error entries, from the
+    /// stored triples alone: the kernel this class uses for factored pairs,
+    /// exposed so a companion extrapolator over more than one channel can
+    /// share it without expanding the factors. The arithmetic is the same
+    /// expression the factored history has always used.
+    /// \param bLhs The lhs X^T S C_s factor (n x n_occ).
+    /// \param rLhs The lhs A - B M residual (n x n_occ).
+    /// \param sLhs The lhs M - M^T block (n_occ x n_occ).
+    /// \param bRhs The rhs X^T S C_s factor.
+    /// \param rRhs The rhs A - B M residual.
+    /// \param sRhs The rhs M - M^T block.
+    /// \returns <e_lhs, e_rhs> without materialising either square.
+    static double FactoredInnerProduct(const Eigen::MatrixXd& bLhs,
+                                       const Eigen::MatrixXd& rLhs,
+                                       const Eigen::MatrixXd& sLhs,
+                                       const Eigen::MatrixXd& bRhs,
+                                       const Eigen::MatrixXd& rRhs,
+                                       const Eigen::MatrixXd& sRhs);
 
     /// Drops the whole history.
     void Reset();

@@ -37,6 +37,7 @@
 #include "qcx/response/response_solver.hpp"
 #include "qcx/response/response_state.hpp"
 #include "qcx/scf/gradient_reference.hpp"
+#include "qcx/scf/spin_gradient_reference.hpp"
 
 #include <Eigen/Core>
 #include <cstddef>
@@ -135,8 +136,16 @@ struct TotalGradient {
     std::size_t numBasisFunctions = 0;
     /// Occupied spatial orbitals.
     std::size_t numOccupied = 0;
-    /// Virtual spatial orbitals.
+    /// Virtual spatial orbitals; on a spin-resolved reference, the alpha
+    /// channel's.
     std::size_t numVirtual = 0;
+    /// Occupied beta orbitals of a spin-resolved reference; on the
+    /// closed-shell entry, equal to \c numOccupied.
+    std::size_t numOccupiedBeta = 0;
+    /// The constraint the reference's orbitals satisfy.
+    qcx::scf::SpinReferenceKind referenceKind = qcx::scf::SpinReferenceKind::kRestrictedClosedShell;
+    /// `<S^2>` of an open-shell reference; empty on a closed shell.
+    std::optional<double> spinSquared;
     /// The reference's stationarity measure, `max|2 F_ai|` in the MO basis on
     /// a closed shell, and SpinStationarityResidual's per-spin-orbital
     /// rotation gradient on a spin-resolved reference. The entry refuses when
@@ -387,6 +396,47 @@ qcx::Result<response::ResponseState> BuildResponseState(
 qcx::Result<TotalGradient> ComputeTotalGradient(const qcx::molecule::Molecule& molecule,
                                                 const qcx::basisset::BasisSet& basisSet,
                                                 const qcx::scf::ScfGradientReference& reference,
+                                                const TotalGradientOptions& options = {});
+
+/// The total analytic nuclear gradient at a converged spin-resolved
+/// reference: UHF, ROHF, and their Kohn-Sham forms, and a closed shell
+/// viewed by spin.
+///
+/// The same terms as the closed-shell entry, in the same order, with every
+/// density resolved by spin:
+/// 1. `dTr(D_t h)/dR`, `D_t = D_alpha + D_beta`;
+/// 2. `dE_nuc/dR`;
+/// 3. `dE_J[D_t]/dR` and `-c_HF d/dR sum_s 1/2 Tr(D_s K[D_s])` from one
+///    two-electron skeleton walk, both spins' exchange contracted on each
+///    differentiated quartet;
+/// 4. `dE_xc[D_alpha, D_beta]/dR` when a density functional is integrated;
+/// 5. `-Tr(W dS/dR)`, `W = sum_s D_s F_s D_s` (AssembleLagrangian) - the
+///    Lagrangian of all three kinds at a stationary reference, so no
+///    response is solved and no coupling operator is formed;
+/// 6. `dE_disp/dR` when requested.
+///
+/// The spin Focks are the reference's own at its spin densities, by the
+/// direct builder's Coulomb-only and exchange-only modes. The stationarity
+/// gate reads SpinStationarityResidual over the rotations the reference's
+/// kind allows, and the energy gate rebuilds the electronic energy with the
+/// exchange at `-c_HF sum_s 1/2 Tr(D_s K[D_s])`; either refusal returns no
+/// partial result. A closed shell passed through this entry gives the
+/// closed-shell entry's gradient to rounding: the spin halves are exact, but
+/// the Fock is assembled from split builds rather than the fused one.
+/// \param molecule The reference molecule; its electron count and
+/// multiplicity must match the reference's alpha and beta counts.
+/// \param basisSet The basis set the reference was run in.
+/// \param reference The converged spin-resolved state
+/// (ExtractSpinGradientReference).
+/// \param options The screening, exchange-correlation, dispersion and gate
+/// settings, read as the closed-shell entry reads them.
+/// \returns The gradient with its decomposition, energies and counts, or the
+/// closed-shell entry's errors, with kInvalidArgument for a reference whose
+/// shapes, counts or spin do not match the molecule and basis.
+/// \ingroup qcx-properties
+qcx::Result<TotalGradient> ComputeTotalGradient(const qcx::molecule::Molecule& molecule,
+                                                const qcx::basisset::BasisSet& basisSet,
+                                                const qcx::scf::SpinGradientReference& reference,
                                                 const TotalGradientOptions& options = {});
 
 } // namespace qcx::properties

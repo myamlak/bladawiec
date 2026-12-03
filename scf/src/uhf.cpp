@@ -510,6 +510,53 @@ qcx::Result<std::pair<Eigen::MatrixXd, Eigen::MatrixXd>> MaybeExtrapolateFockPai
     return std::make_pair(std::move(*extrapolatedAlpha), std::move(*extrapolatedBeta));
 }
 
+// The seam loop's factored spin error (Q-661 §5): C_s = C diag(sqrt(occ))
+// with the occupied columns GATHERED by the loop's own mask (MOM-safe - the
+// occupied set need not be the leading block), A = X^T F C_s and
+// B = X^T S C_s, projected by ProjectDiisErrorFactors with the column
+// weights sqrt(occ) so that B^T B = diag(occ). UHF's spin-density convention
+// carries no closed-shell sqrt(2); the factors therefore describe the same
+// D_sigma the loop builds.
+// (fock, coefficients) is the Fock-then-orbitals order, then the mask.
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
+qcx::Result<DiisErrorFactors> UhfErrorFactorsOf(const Eigen::MatrixXd& fock,
+                                                const Eigen::MatrixXd& coefficients,
+                                                const Eigen::VectorXd& occupationMask,
+                                                const Eigen::MatrixXd& overlap,
+                                                const Eigen::MatrixXd& x) {
+    std::vector<Eigen::Index> selected;
+    selected.reserve(static_cast<std::size_t>(occupationMask.size()));
+
+    for (Eigen::Index i = 0; i < occupationMask.size(); ++i)
+    {
+        if (occupationMask(i) > 0.0)
+        {
+            selected.push_back(i);
+        }
+    }
+
+    if (selected.empty())
+    {
+        return std::unexpected(
+            qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                       "the joint DIIS factors need at least one occupied orbital"});
+    }
+
+    Eigen::MatrixXd cs(coefficients.rows(), static_cast<Eigen::Index>(selected.size()));
+    Eigen::VectorXd weights(static_cast<Eigen::Index>(selected.size()));
+
+    for (Eigen::Index k = 0; k < cs.cols(); ++k)
+    {
+        const double occ = occupationMask(selected[static_cast<std::size_t>(k)]);
+        cs.col(k) = std::sqrt(occ) * coefficients.col(selected[static_cast<std::size_t>(k)]);
+        weights(k) = std::sqrt(occ);
+    }
+
+    const Eigen::MatrixXd a = x.transpose() * (fock * cs);
+    const Eigen::MatrixXd b = x.transpose() * (overlap * cs);
+    return internal::ProjectDiisErrorFactors(a, b, weights);
+}
+
 // The maximum-overlap occupation mask, Besley, Gilbert & Gill, J. Chem.
 // Phys. 130, 124308 (2009) [Besley2009]: with C0 the reference (guess)
 // occupied block and C the current MOs, the projected overlap
@@ -638,7 +685,8 @@ qcx::Result<UhfLoopResult> RunUhfLoop(const qcx::molecule::Molecule& molecule,
                                       const UhfEnergyContributionFn* energyContribution,
                                       const Eigen::VectorXd& fullOccupationsAlpha,
                                       const Eigen::VectorXd& fullOccupationsBeta,
-                                      const qcx::basisset::BasisSet* basisSet) {
+                                      const qcx::basisset::BasisSet* basisSet,
+                                      bool seamJointDiis = false) {
     if (options.maxIterations <= 0 || options.energyTolerance <= 0.0 ||
         options.densityTolerance <= 0.0)
     {
@@ -1062,10 +1110,9 @@ qcx::Result<UhfLoopResult> RunUhfLoop(const qcx::molecule::Molecule& molecule,
     // them from those coefficients), so the result is one state rather than a
     // density beside another state's orbitals, and the two residuals it
     // reports say which legs hold exactly and which sit at the polish residual.
-    // The two-callback (seam/KS) path is EXCLUDED - it already evaluates at the
-    // returned density, and its remaining gap (its returned C and eps are the
-    // DIIS-extrapolated Focks' eigenpairs) needs the iterate-until-consistent
-    // form the nonlinear Vxc leg requires; scoped out.
+    // The two-callback (seam/KS) path takes the same polish; only its energy
+    // re-formation differs (the seam expression below), because no trace of
+    // the Fock can recover the caller's contribution.
     //
     // The restart state is refreshed with the same pair: ScfRestartState
     // documents those fields as the GATE's state (scf_state.hpp), the next run
@@ -1122,11 +1169,14 @@ qcx::Result<UhfLoopResult> RunUhfLoop(const qcx::molecule::Molecule& molecule,
                                                          occupationsBeta,
                                                          numOccupiedBeta));
 
-        if (coulomb != nullptr)
-        {
-            return {};
-        }
-
+        // The two-callback (seam/KS) path takes the same polish: it evaluates
+        // its Focks at the returned density, but its returned C and eps were
+        // the DIIS-extrapolated Focks' eigenpairs, about 1.3e-6 off stationary
+        // on the H2O+ fixture - at the gradient's default gate. The polish
+        // below rebuilds the Focks from the returned densities,
+        // re-diagonalizes, and re-forms the energy through the SAME seam
+        // expression the loop used (the Coulomb trace plus the caller's
+        // contribution), so the returned state is one state on every path.
         const auto returnedFocks = buildFock(result.densityAlpha, result.densityBeta);
 
         if (!returnedFocks.has_value())
@@ -1220,11 +1270,40 @@ qcx::Result<UhfLoopResult> RunUhfLoop(const qcx::molecule::Molecule& molecule,
         result.orbitalEnergiesBeta =
             (result.coefficientsBeta.transpose() * returnedFocks->second * result.coefficientsBeta)
                 .diagonal();
-        result.electronicEnergy = ComputeUhfElectronicEnergy(coreHamiltonian,
-                                                             finalFocks->first,
-                                                             finalFocks->second,
-                                                             result.densityAlpha,
-                                                             result.densityBeta);
+
+        if (coulomb == nullptr)
+        {
+            result.electronicEnergy = ComputeUhfElectronicEnergy(coreHamiltonian,
+                                                                 finalFocks->first,
+                                                                 finalFocks->second,
+                                                                 result.densityAlpha,
+                                                                 result.densityBeta);
+        } else
+        {
+            // The seam path re-forms the energy through the loop's own
+            // expression: the total density is formed once, the Coulomb
+            // provider sees it, and the caller's contribution sees the two
+            // spin densities - the same operands the converged iteration used.
+            const Eigen::MatrixXd totalDensity = result.densityAlpha + result.densityBeta;
+            auto coulombMatrix = (*coulomb)(totalDensity);
+
+            if (!coulombMatrix.has_value())
+            {
+                return std::unexpected(coulombMatrix.error());
+            }
+
+            auto contributed = (*energyContribution)(result.densityAlpha, result.densityBeta);
+
+            if (!contributed.has_value())
+            {
+                return std::unexpected(contributed.error());
+            }
+
+            result.electronicEnergy =
+                ComputeUhfCoulombTraceEnergy(coreHamiltonian, *coulombMatrix, totalDensity) +
+                *contributed;
+        }
+
         result.totalEnergy =
             result.electronicEnergy + qcx::molecule::NuclearRepulsionEnergy(molecule);
 
@@ -1233,8 +1312,7 @@ qcx::Result<UhfLoopResult> RunUhfLoop(const qcx::molecule::Molecule& molecule,
         // place would describe a different set than the one this result
         // returns. Re-derived against the returned densities' Focks - the
         // matrices the returned coefficients are eigenvectors of, with the
-        // returned densities beside them. On the seam/KS path the finalizer
-        // returns before this point and the in-loop pass stands.
+        // returned densities beside them.
         if (const auto labeled = applyLabeling(result,
                                                returnedFocks->first,
                                                returnedFocks->second,
@@ -1302,7 +1380,7 @@ qcx::Result<UhfLoopResult> RunUhfLoop(const qcx::molecule::Molecule& molecule,
     // joint is off).
     std::optional<internal::JointSystemDiis> jointDiis;
 
-    if (options.useJointDiis)
+    if (options.useJointDiis && !seamJointDiis)
     {
         jointDiis.emplace(kDiisHistoryLimit);
 
@@ -1314,10 +1392,49 @@ qcx::Result<UhfLoopResult> RunUhfLoop(const qcx::molecule::Molecule& molecule,
         }
     }
 
+    // The seam path's factored joint extrapolator (Q-661): ONE coefficient
+    // vector over the per-spin factored error entries, the joint two-phase
+    // window and the joint-norm floor. It engages only on the two-callback
+    // seam overload; the trace overloads keep the per-spin route (or the
+    // experimental full-square joint class when a caller sets useJointDiis).
+    // The restart handoff starts this history empty: an old per-spin
+    // checkpoint's histories cannot be proven index-aligned (Q-661 §4), and
+    // the typed joint state's serialisation is a later step in the landing.
+    std::optional<internal::JointDiisExtrapolator> jointFactored;
+
+    if (seamJointDiis && options.useDiis)
+    {
+        jointFactored.emplace();
+
+        if (options.initialScfState.diisJoint.has_value())
+        {
+            // A checkpoint carrying the typed joint state resumes from it,
+            // factors and window verbatim (Q-661 §4).
+            if (auto restored = jointFactored->Restore(*options.initialScfState.diisJoint);
+                !restored.has_value())
+            {
+                return std::unexpected(restored.error());
+            }
+        }
+    }
+
+    // The last diagonalization's occupation masks: the next iteration's
+    // factored errors are built from the coefficients these masks describe,
+    // so the factor and the density are one state (MOM-safe column gather).
+    Eigen::VectorXd lastMaskAlpha;
+    Eigen::VectorXd lastMaskBeta;
+
     // The restart state's DIIS fields: the per-spin histories, or the joint
     // histories (alpha pair in diisAlpha, beta pair in diisBeta - the same
-    // two-field shape) when the joint extrapolator is active.
+    // two-field shape) when the joint extrapolator is active. The factored
+    // seam path serialises nothing yet (its typed state is the later
+    // checkpoint step), so its restart handoff is the empty history.
     const auto restartDiisStates = [&]() -> std::pair<DiisState, DiisState> {
+        if (jointFactored.has_value())
+        {
+            return {DiisState{}, DiisState{}};
+        }
+
         if (jointDiis.has_value())
         {
             return jointDiis->Snapshot();
@@ -1377,28 +1494,82 @@ qcx::Result<UhfLoopResult> RunUhfLoop(const qcx::molecule::Molecule& molecule,
 
         const double diisErrorNormBeta = errorBeta->norm();
 
-        // The per-spin CDIIS path (default; each channel's error against
-        // its own density goes into its own extrapolator) or the joint path
-        // over the combined error subspace, dispatched in
-        // MaybeExtrapolateFockPair.
-        const auto extrapolation = MaybeExtrapolateFockPair(options,
-                                                            jointDiis,
-                                                            diisAlpha,
-                                                            diisBeta,
-                                                            fockAlpha,
-                                                            *errorAlpha,
-                                                            diisErrorNormAlpha,
-                                                            fockBeta,
-                                                            *errorBeta,
-                                                            diisErrorNormBeta);
-
-        if (!extrapolation.has_value())
+        // The seam path's factored joint DIIS (Q-661): the per-spin full
+        // errors above still feed the convergence gates unchanged; the
+        // extrapolation consumes the FACTORED entries built from the last
+        // diagonalization's coefficients and masks, under the joint-norm
+        // floor. The first iteration has no trusted coefficient factor yet
+        // and appends nothing, so the trajectory starts per-spin-free but
+        // joint thereafter.
+        if (jointFactored.has_value())
         {
-            return std::unexpected(extrapolation.error());
-        }
+            if (iteration > 0 && lastMaskAlpha.size() > 0 && lastMaskBeta.size() > 0)
+            {
+                auto factorsAlpha =
+                    UhfErrorFactorsOf(fockAlpha, coefficientsAlpha, lastMaskAlpha, overlap, x);
+                auto factorsBeta =
+                    UhfErrorFactorsOf(fockBeta, coefficientsBeta, lastMaskBeta, overlap, x);
 
-        fockAlpha = extrapolation->first;
-        fockBeta = extrapolation->second;
+                if (!factorsAlpha.has_value())
+                {
+                    return std::unexpected(factorsAlpha.error());
+                }
+
+                if (!factorsBeta.has_value())
+                {
+                    return std::unexpected(factorsBeta.error());
+                }
+
+                const double jointNorm =
+                    internal::JointDiisExtrapolator::JointNorm(*factorsAlpha, *factorsBeta);
+
+                if (jointNorm > internal::kDiisFloorThreshold)
+                {
+                    jointFactored->Append(fockAlpha,
+                                          std::move(*factorsAlpha),
+                                          fockBeta,
+                                          std::move(*factorsBeta),
+                                          jointNorm);
+                }
+
+                if (jointFactored->Ready())
+                {
+                    const auto extrapolated = jointFactored->Extrapolate();
+
+                    if (!extrapolated.has_value())
+                    {
+                        return std::unexpected(extrapolated.error());
+                    }
+
+                    fockAlpha = extrapolated->first;
+                    fockBeta = extrapolated->second;
+                }
+            }
+        } else
+        {
+            // The per-spin CDIIS path (default; each channel's error against
+            // its own density goes into its own extrapolator) or the
+            // experimental joint path over the combined error subspace,
+            // dispatched in MaybeExtrapolateFockPair.
+            const auto extrapolation = MaybeExtrapolateFockPair(options,
+                                                                jointDiis,
+                                                                diisAlpha,
+                                                                diisBeta,
+                                                                fockAlpha,
+                                                                *errorAlpha,
+                                                                diisErrorNormAlpha,
+                                                                fockBeta,
+                                                                *errorBeta,
+                                                                diisErrorNormBeta);
+
+            if (!extrapolation.has_value())
+            {
+                return std::unexpected(extrapolation.error());
+            }
+
+            fockAlpha = extrapolation->first;
+            fockBeta = extrapolation->second;
+        }
 
         finalFockAlpha = fockAlpha;
         finalFockBeta = fockBeta;
@@ -1454,6 +1625,9 @@ qcx::Result<UhfLoopResult> RunUhfLoop(const qcx::molecule::Molecule& molecule,
                 ? MomOccupationMask(
                       coefficientsBeta, options.momReferenceBeta, overlap, numOccupiedBeta)
                 : occupationsBeta;
+
+        lastMaskAlpha = occAlphaVector;
+        lastMaskBeta = occBetaVector;
 
         auto newDAlphaResult = BuildSpinDensity(coefficientsAlpha, occAlphaVector);
 
@@ -1587,6 +1761,11 @@ qcx::Result<UhfLoopResult> RunUhfLoop(const qcx::molecule::Molecule& molecule,
                                                previousTotalEnergy,
                                                previousElectronicEnergy};
 
+            if (jointFactored.has_value())
+            {
+                finished.restart.diisJoint = jointFactored->Snapshot();
+            }
+
             if (const auto labeled = applyLabeling(finished,
                                                    finalFockAlpha,
                                                    finalFockBeta,
@@ -1639,6 +1818,11 @@ qcx::Result<UhfLoopResult> RunUhfLoop(const qcx::molecule::Molecule& molecule,
                                        diisStates.second,
                                        previousTotalEnergy,
                                        previousElectronicEnergy};
+
+    if (jointFactored.has_value())
+    {
+        finished.restart.diisJoint = jointFactored->Snapshot();
+    }
 
     if (const auto labeled = applyLabeling(
             finished, finalFockAlpha, finalFockBeta, occupiedAlpha.size(), occupiedBeta.size());
@@ -2056,6 +2240,16 @@ qcx::Result<UhfResult> RunUhfScf(const qcx::molecule::Molecule& molecule,
     const Eigen::VectorXd occupationsBeta =
         IntegerOccupations(static_cast<Eigen::Index>(n), occupations->second);
 
+    // The seam loop's DIIS form is joint (owner ruling 2026-11-30, Q-615 D1,
+    // implemented to the Q-661 contract): ONE coefficient vector over the
+    // factored per-spin errors, engaged by the seam flag on the RunUhfLoop
+    // call below. With per-spin extrapolation the extrapolated alpha Fock
+    // belongs to the alpha-weighted total density while the beta one belongs
+    // to a different one, so the pair is the Fock pair of no single density
+    // and the loop stalls about 1e-6 off stationarity while its density gate
+    // holds; the shared coefficient set removes the mismatch. The
+    // experimental full-square joint switch (useJointDiis) remains a
+    // trace-overload option and is not read on this path.
     auto result = RunUhfLoop(molecule,
                              overlap,
                              coreHamiltonian,
@@ -2065,7 +2259,8 @@ qcx::Result<UhfResult> RunUhfScf(const qcx::molecule::Molecule& molecule,
                              &energyContribution,
                              occupationsAlpha,
                              occupationsBeta,
-                             basisSet);
+                             basisSet,
+                             /*seamJointDiis=*/true);
 
     if (!result.has_value())
     {

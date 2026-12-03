@@ -136,4 +136,204 @@ Eigen::MatrixXd DiagonalizeFock(const Eigen::MatrixXd& fock, const Eigen::Matrix
     return x * solver.eigenvectors();
 }
 
+JointDiisExtrapolator::JointDiisExtrapolator(std::size_t phaseOneLimit, std::size_t phaseTwoLimit) :
+    _limit(phaseOneLimit), _phaseOneLimit(phaseOneLimit), _phaseTwoLimit(phaseTwoLimit) {}
+
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): the two channels, in name order.
+double JointDiisExtrapolator::JointNorm(const DiisErrorFactors& alpha,
+                                        const DiisErrorFactors& beta) {
+    const double self =
+        0.5 *
+        (DiisExtrapolator::FactoredInnerProduct(
+             alpha.b, alpha.r, alpha.s, alpha.b, alpha.r, alpha.s) +
+         DiisExtrapolator::FactoredInnerProduct(beta.b, beta.r, beta.s, beta.b, beta.r, beta.s));
+    return std::sqrt(std::max(self, 0.0));
+}
+
+void JointDiisExtrapolator::Append(Eigen::MatrixXd fockAlpha,
+                                   DiisErrorFactors alpha,
+                                   Eigen::MatrixXd fockBeta,
+                                   DiisErrorFactors beta,
+                                   double jointNorm) {
+    if (_fockAlpha.size() == _limit && !_fockAlpha.empty())
+    {
+        _fockAlpha.erase(_fockAlpha.begin());
+        _fockBeta.erase(_fockBeta.begin());
+        _errorAlpha.erase(_errorAlpha.begin());
+        _errorBeta.erase(_errorBeta.begin());
+        // The surviving pairs are old entries 1..limit-1: drop the evicted
+        // pair's row and column from the Gram before regrowing it.
+        const Eigen::Index survivors = static_cast<Eigen::Index>(_fockAlpha.size());
+        _gram = _gram.block(1, 1, survivors, survivors).eval();
+    }
+
+    _fockAlpha.push_back(std::move(fockAlpha));
+    _fockBeta.push_back(std::move(fockBeta));
+    _errorAlpha.push_back(std::move(alpha));
+    _errorBeta.push_back(std::move(beta));
+    _lastJointNorm = jointNorm;
+
+    if (_inPhaseOne && jointNorm < kPhaseHandoffNorm && _phaseTwoLimit > _limit)
+    {
+        // The handoff is one-way: the two stored pairs carry over (they are
+        // already in lockstep) and only the window grows.
+        _limit = _phaseTwoLimit;
+        _inPhaseOne = false;
+    }
+
+    const Eigen::Index m = static_cast<Eigen::Index>(_fockAlpha.size());
+    Eigen::MatrixXd grown = Eigen::MatrixXd::Zero(m, m);
+
+    if (m > 1)
+    {
+        grown.topLeftCorner(m - 1, m - 1) = _gram;
+    }
+
+    for (Eigen::Index i = 0; i < m; ++i)
+    {
+        const DiisErrorFactors& alphaI = _errorAlpha[static_cast<std::size_t>(i)];
+        const DiisErrorFactors& betaI = _errorBeta[static_cast<std::size_t>(i)];
+        const double value = 0.5 * (DiisExtrapolator::FactoredInnerProduct(alphaI.b,
+                                                                           alphaI.r,
+                                                                           alphaI.s,
+                                                                           _errorAlpha.back().b,
+                                                                           _errorAlpha.back().r,
+                                                                           _errorAlpha.back().s) +
+                                    DiisExtrapolator::FactoredInnerProduct(betaI.b,
+                                                                           betaI.r,
+                                                                           betaI.s,
+                                                                           _errorBeta.back().b,
+                                                                           _errorBeta.back().r,
+                                                                           _errorBeta.back().s));
+        grown(i, m - 1) = value;
+        grown(m - 1, i) = value;
+    }
+
+    _gram = std::move(grown);
+}
+
+qcx::Result<std::pair<Eigen::MatrixXd, Eigen::MatrixXd>> JointDiisExtrapolator::Extrapolate()
+    const {
+    const auto withCoefficients = ExtrapolateWithCoefficients();
+
+    if (!withCoefficients.has_value())
+    {
+        return std::unexpected(withCoefficients.error());
+    }
+
+    return withCoefficients->first;
+}
+
+qcx::Result<std::pair<std::pair<Eigen::MatrixXd, Eigen::MatrixXd>, Eigen::VectorXd>>
+JointDiisExtrapolator::ExtrapolateWithCoefficients() const {
+    if (!Ready())
+    {
+        return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                                          "DIIS extrapolation needs at least two stored pairs"});
+    }
+
+    const Eigen::Index m = static_cast<Eigen::Index>(_fockAlpha.size());
+    Eigen::MatrixXd bordered = Eigen::MatrixXd::Zero(m + 1, m + 1);
+    bordered.topLeftCorner(m, m) = _gram;
+
+    bordered.row(m).head(m).setConstant(-1.0);
+    bordered.col(m).head(m).setConstant(-1.0);
+
+    Eigen::VectorXd rhs = Eigen::VectorXd::Zero(m + 1);
+    rhs(m) = -1.0;
+
+    const Eigen::VectorXd coefficients = bordered.completeOrthogonalDecomposition().solve(rhs);
+
+    Eigen::MatrixXd extrapolatedAlpha =
+        Eigen::MatrixXd::Zero(_fockAlpha.front().rows(), _fockAlpha.front().cols());
+    Eigen::MatrixXd extrapolatedBeta =
+        Eigen::MatrixXd::Zero(_fockBeta.front().rows(), _fockBeta.front().cols());
+
+    for (Eigen::Index i = 0; i < m; ++i)
+    {
+        extrapolatedAlpha += coefficients(i) * _fockAlpha[static_cast<std::size_t>(i)];
+        extrapolatedBeta += coefficients(i) * _fockBeta[static_cast<std::size_t>(i)];
+    }
+
+    return std::make_pair(std::make_pair(std::move(extrapolatedAlpha), std::move(extrapolatedBeta)),
+                          Eigen::VectorXd(coefficients.head(m)));
+}
+
+void JointDiisExtrapolator::Reset() {
+    _fockAlpha.clear();
+    _fockBeta.clear();
+    _errorAlpha.clear();
+    _errorBeta.clear();
+    _gram = Eigen::MatrixXd();
+    _limit = _phaseOneLimit;
+    _inPhaseOne = true;
+    _lastJointNorm = 0.0;
+}
+
+JointDiisState JointDiisExtrapolator::Snapshot() const {
+    return JointDiisState{_fockAlpha, _fockBeta, _errorAlpha, _errorBeta, _limit, _inPhaseOne};
+}
+
+qcx::Result<void> JointDiisExtrapolator::Restore(const JointDiisState& state) {
+    if (state.fockAlpha.size() != state.fockBeta.size() ||
+        state.fockAlpha.size() != state.errorAlpha.size() ||
+        state.fockAlpha.size() != state.errorBeta.size())
+    {
+        return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                                          "the joint DIIS state must keep the spins in lockstep"});
+    }
+
+    if (state.fockAlpha.size() > _phaseTwoLimit)
+    {
+        return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                                          "the joint DIIS state exceeds the extrapolator's "
+                                          "limit"});
+    }
+
+    for (std::size_t i = 0; i < state.fockAlpha.size(); ++i)
+    {
+        const Eigen::MatrixXd& fockAlpha = state.fockAlpha[i];
+        const Eigen::MatrixXd& fockBeta = state.fockBeta[i];
+
+        if (fockAlpha.rows() != fockAlpha.cols() || fockBeta.rows() != fockBeta.cols() ||
+            fockAlpha.rows() != fockBeta.rows())
+        {
+            return std::unexpected(
+                qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                           "the joint DIIS Focks must be square and shape-consistent"});
+        }
+    }
+
+    _fockAlpha = state.fockAlpha;
+    _fockBeta = state.fockBeta;
+    _errorAlpha = state.errorAlpha;
+    _errorBeta = state.errorBeta;
+    _limit = state.limit;
+    _inPhaseOne = state.inPhaseOne;
+    _lastJointNorm = 0.0;
+
+    const Eigen::Index m = static_cast<Eigen::Index>(_fockAlpha.size());
+    _gram = Eigen::MatrixXd::Zero(m, m);
+
+    for (Eigen::Index i = 0; i < m; ++i)
+    {
+        for (Eigen::Index j = 0; j <= i; ++j)
+        {
+            const DiisErrorFactors& alphaI = _errorAlpha[static_cast<std::size_t>(i)];
+            const DiisErrorFactors& alphaJ = _errorAlpha[static_cast<std::size_t>(j)];
+            const DiisErrorFactors& betaI = _errorBeta[static_cast<std::size_t>(i)];
+            const DiisErrorFactors& betaJ = _errorBeta[static_cast<std::size_t>(j)];
+            const double value =
+                0.5 * (DiisExtrapolator::FactoredInnerProduct(
+                           alphaI.b, alphaI.r, alphaI.s, alphaJ.b, alphaJ.r, alphaJ.s) +
+                       DiisExtrapolator::FactoredInnerProduct(
+                           betaI.b, betaI.r, betaI.s, betaJ.b, betaJ.r, betaJ.s));
+            _gram(i, j) = value;
+            _gram(j, i) = value;
+        }
+    }
+
+    return {};
+}
+
 } // namespace qcx::scf::internal

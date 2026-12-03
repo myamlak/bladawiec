@@ -454,8 +454,9 @@ nocv_fragments = [[0], [1, 2]]
     EXPECT_NEAR(nocv.bindingEnergy, nocv.electrostatic + nocv.pauli + nocv.orbital, 1e-9);
 
     // The measured terms on the quoted deck (re-recorded 2026-12-01 on
-    // excgrid v0.14.0): E_elstat -0.65532443358964088, E_Pauli
-    // 1.3658052746911267, E_orb -0.95291526107628555, binding
+    // excgrid v0.14.0; the seam-route rows are re-pinned again on the joint
+    // DIIS trajectory in this landing): E_elstat -0.65532443358964088,
+    // E_Pauli 1.3658052746911267, E_orb -0.95291526107628555, binding
     // -0.24243441997479975. The kNormal gate carries the 1e-6 density
     // acceptance, so the density-dependent terms are pinned at 1e-6 and
     // E_orb (the three-point value) at 1e-4.

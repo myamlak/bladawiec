@@ -253,7 +253,10 @@ TEST(ResultJsonTest, SchemaVersionIsFiftyOne) {
     // `right_hand_side_terms` list are removed and
     // `total_gradient.terms.energy_weighted` is added. Keys removed, so the
     // number moves.
-    EXPECT_EQ(qcx::io::RunResult::kSchemaVersion, 54);
+    // v54 -> v55 (B1): `total_gradient` gains `reference_kind`, `spin_squared`
+    // and `num_occupied_beta`, present exactly when the gradient was assembled
+    // from a spin reference (UHF/UKS/ROHF/ROKS).
+    EXPECT_EQ(qcx::io::RunResult::kSchemaVersion, 55);
 }
 
 TEST(ResultJsonTest, TheBuildBlockStatesTheImagesIsaIdentity) {
@@ -956,6 +959,44 @@ TEST(ResultJsonTest, TotalGradientDispersionTierIsWrittenOnlyWhenTheTermNamesOne
 
     const std::string tierlessJson = qcx::io::SerializeRunResultJson(withoutTier);
     EXPECT_EQ(tierlessJson.find("dispersion_tier"), std::string::npos);
+}
+
+TEST(ResultJsonTest, TheSpinReferenceKeysAreWrittenOnlyWhenTheReferenceIsSpinResolved) {
+    // Schema 55: a spin reference's total gradient states its kind, <S^2> and
+    // beta count; the closed-shell assembly states none of them.
+    qcx::io::RunResult result;
+    qcx::io::RunProperties properties;
+
+    qcx::io::RunTotalGradient total;
+    total.gradient = {0.125, -0.375};
+    total.referenceKind = "unrestricted";
+    total.spinSquared = 0.7553;
+    total.numOccupiedBeta = 4;
+    properties.totalGradient = total;
+    result.properties = std::move(properties);
+
+    const std::string json = qcx::io::SerializeRunResultJson(result);
+    const std::size_t blockStart = json.find("\"total_gradient\"");
+    ASSERT_NE(blockStart, std::string::npos);
+    const std::string block = json.substr(blockStart);
+    EXPECT_NE(block.find("\"reference_kind\": \"unrestricted\""), std::string::npos);
+    EXPECT_NE(block.find("\"num_occupied_beta\": 4"), std::string::npos);
+    EXPECT_NE(block.find("\"spin_squared\":"), std::string::npos);
+
+    qcx::io::RunResult closedShell;
+    qcx::io::RunProperties closedProperties;
+    qcx::io::RunTotalGradient closedGradient;
+    closedGradient.gradient = {0.125, -0.375};
+    closedProperties.totalGradient = std::move(closedGradient);
+    closedShell.properties = std::move(closedProperties);
+
+    const std::string closedJson = qcx::io::SerializeRunResultJson(closedShell);
+    const std::size_t closedStart = closedJson.find("\"total_gradient\"");
+    ASSERT_NE(closedStart, std::string::npos);
+    const std::string closedBlock = closedJson.substr(closedStart);
+    EXPECT_EQ(closedBlock.find("reference_kind"), std::string::npos);
+    EXPECT_EQ(closedBlock.find("spin_squared"), std::string::npos);
+    EXPECT_EQ(closedBlock.find("num_occupied_beta"), std::string::npos);
 }
 
 TEST(ResultJsonTest, TotalGradientXcTermIsPresentOnlyOnADensityFunctionalReference) {

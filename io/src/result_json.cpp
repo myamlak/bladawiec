@@ -498,6 +498,24 @@ std::string SerializeRunResultJson(const RunResult& result) {
                 block["dispersion_tier"] = *total.dispersionTier;
             }
 
+            // The spin reference's identity (schema 55): present exactly when
+            // the gradient was assembled from a spin reference, absent on the
+            // closed-shell assembly.
+            if (total.referenceKind.has_value())
+            {
+                block["reference_kind"] = *total.referenceKind;
+            }
+
+            if (total.spinSquared.has_value())
+            {
+                block["spin_squared"] = *total.spinSquared;
+            }
+
+            if (total.numOccupiedBeta.has_value())
+            {
+                block["num_occupied_beta"] = *total.numOccupiedBeta;
+            }
+
             document["total_gradient"] = std::move(block);
         }
     } else
