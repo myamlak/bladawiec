@@ -7280,12 +7280,7 @@ qcx::Result<std::optional<qcx::io::RunTotalGradient>> BuildSpinTotalGradientBloc
     block.stationarityResidual = total->stationarityResidual;
     block.energyResidualHartree = total->energyResidual;
     block.referenceKind = std::string(qcx::scf::SpinReferenceKindName(kind));
-
-    if (total->spinSquared.has_value())
-    {
-        block.spinSquared = *total->spinSquared;
-    }
-
+    block.spinSquared = total->spinSquared;
     block.numOccupiedBeta = total->numOccupiedBeta;
     return block;
 }

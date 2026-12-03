@@ -73,12 +73,15 @@ double DiisExtrapolator::ProjectedInnerProduct(const ErrorEntry& lhs, const Erro
     return FactoredInnerProduct(lhs.b, lhs.r, lhs.s, rhs.b, rhs.r, rhs.s);
 }
 
-double DiisExtrapolator::FactoredInnerProduct(const Eigen::MatrixXd& bLhs,
-                                              const Eigen::MatrixXd& rLhs,
-                                              const Eigen::MatrixXd& sLhs,
-                                              const Eigen::MatrixXd& bRhs,
-                                              const Eigen::MatrixXd& rRhs,
-                                              const Eigen::MatrixXd& sRhs) {
+double DiisExtrapolator::FactoredInnerProduct(
+    const Eigen::MatrixXd& bLhs,
+    const Eigen::MatrixXd& rLhs,
+    // NOLINTNEXTLINE(bugprone-easily-swappable-parameters):
+    // the factor side and channel are positional by name.
+    const Eigen::MatrixXd& sLhs,
+    const Eigen::MatrixXd& bRhs,
+    const Eigen::MatrixXd& rRhs,
+    const Eigen::MatrixXd& sRhs) {
     // e = P W P^T with P = [B R] (n x 2 n_occ) and W = [[s, -I], [I, 0]], so
     //
     //     <e_i, e_j> = tr(W_i G W_j^T G^T),   G = P_i^T P_j,

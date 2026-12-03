@@ -93,7 +93,7 @@ constexpr double kKohnShamScreen = 1e-8;
 constexpr qcx::grid::XcGridSettings kKohnShamGrid{};
 
 /// Which SCF a reference comes from.
-enum class Method { kUhf, kRohf, kUks, kRoks };
+enum class Method : std::uint8_t { kUhf, kRohf, kUks, kRoks };
 
 /// One method of the ladder, with its functional when it has one.
 struct MethodCase {
@@ -257,6 +257,7 @@ qcx::Result<SpinGradientReference> MakeSpinReference(
     const Molecule& molecule,
     const qcx::basisset::BasisSet& basis,
     const MethodCase& method,
+    // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): the pair is one (energy, density) gate.
     double energyTolerance = 1e-12,
     double densityTolerance = 1e-10,
     // useDiis/focksOut: the stationarity route - run the seam with DIIS

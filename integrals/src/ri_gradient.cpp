@@ -273,6 +273,8 @@ void ScatterPairBlocks(const MdPairData& pair,
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): shape, offsets.
 double ExchangeEnergyBlock(std::span<const double> block,
                            const std::array<std::size_t, 4>& shape,
+                           // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): the outer and
+                           // inner densities, in contraction order.
                            const Eigen::MatrixXd& outer,
                            const Eigen::MatrixXd& inner,
                            const std::array<std::size_t, 4>& offsets,
@@ -395,6 +397,8 @@ double ExchangeEnergyBlock(std::span<const double> block,
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): shape, offsets.
 double AccumulateExchangeDerivative(std::span<const double> block,
                                     const std::array<std::size_t, 4>& shape,
+                                    // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): the
+                                    // outer and inner densities, in contraction order.
                                     const Eigen::MatrixXd& outer,
                                     const Eigen::MatrixXd& inner,
                                     const std::array<std::size_t, 4>& offsets,

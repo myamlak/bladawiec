@@ -136,6 +136,7 @@ Eigen::MatrixXd DiagonalizeFock(const Eigen::MatrixXd& fock, const Eigen::Matrix
     return x * solver.eigenvectors();
 }
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): the two window sizes, in phase order.
 JointDiisExtrapolator::JointDiisExtrapolator(std::size_t phaseOneLimit, std::size_t phaseTwoLimit) :
     _limit(phaseOneLimit), _phaseOneLimit(phaseOneLimit), _phaseTwoLimit(phaseTwoLimit) {}
 
