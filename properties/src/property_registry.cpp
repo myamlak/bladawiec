@@ -230,18 +230,19 @@ constexpr std::array<PropertyDeclaration, 14> kDeclarations{{
         .kind = PropertyKind::kTotalGradient,
         .name = "total-gradient",
         .byMethod = {RefusalReason::kNone,
-                     RefusalReason::kTotalGradientRequiresClosedShell,
                      RefusalReason::kNone,
-                     RefusalReason::kTotalGradientRequiresClosedShell,
-                     RefusalReason::kTotalGradientRequiresClosedShell,
-                     RefusalReason::kTotalGradientRequiresClosedShell},
+                     RefusalReason::kNone,
+                     RefusalReason::kNone,
+                     RefusalReason::kNone,
+                     RefusalReason::kNone},
         .refusesWhenFunctionalNamed = false,
         .maxAtomicNumber = 0,
         .elementRefusal = RefusalReason::kNone,
-        .evidence = "BuildTotalGradientBlock; tests TheKeyIsRefusedOnTheUnrestrictedMethods, "
+        .evidence = "BuildTotalGradientBlock, BuildSpinTotalGradientBlock; tests "
                     "TheKohnShamGradientMatchesTheEnergyItDifferentiates, "
-                    "RunInputValidationTest."
-                    "TotalGradientIsAdmittedOnTheClosedShellMethodsAndRefusedOnTheUnrestricted",
+                    "AUhfGradientNamesItsSpinReferenceAndMatchesTheEnergy, "
+                    "ARoksGradientNamesItsSpinReferenceAndMatchesTheEnergy, "
+                    "RunInputValidationTest.TotalGradientIsAdmittedOnAllSixScfMethods",
     },
 }};
 
@@ -344,8 +345,6 @@ std::string_view ToString(RefusalReason reason) noexcept {
         return "ets-nocv-fragment-table-z-limit";
     case RefusalReason::kXcGradientRequiresFunctional:
         return "xc-gradient-requires-functional";
-    case RefusalReason::kTotalGradientRequiresClosedShell:
-        return "total-gradient-requires-closed-shell";
     case RefusalReason::kUnclassifiedMethod:
         return "unclassified-method";
     }

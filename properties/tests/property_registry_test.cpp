@@ -177,11 +177,11 @@ constexpr std::array<ExpectedRow, kPropertyCount> kExpected{{
       RefusalReason::kNone}},
     {PropertyKind::kTotalGradient,
      {RefusalReason::kNone,
-      RefusalReason::kTotalGradientRequiresClosedShell,
       RefusalReason::kNone,
-      RefusalReason::kTotalGradientRequiresClosedShell,
-      RefusalReason::kTotalGradientRequiresClosedShell,
-      RefusalReason::kTotalGradientRequiresClosedShell}},
+      RefusalReason::kNone,
+      RefusalReason::kNone,
+      RefusalReason::kNone,
+      RefusalReason::kNone}},
 }};
 
 // True when any issue starts with the given property key.
@@ -259,7 +259,6 @@ TEST(PropertyRegistryTest, EveryDeclaredWordIsUnique) {
                                        RefusalReason::kNalewajskiFragmentTableZLimit,
                                        RefusalReason::kEtsNocvFragmentTableZLimit,
                                        RefusalReason::kXcGradientRequiresFunctional,
-                                       RefusalReason::kTotalGradientRequiresClosedShell,
                                        RefusalReason::kUnclassifiedMethod})
     {
         EXPECT_FALSE(ToString(reason).empty());
