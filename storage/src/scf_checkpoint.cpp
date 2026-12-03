@@ -883,13 +883,14 @@ qcx::Result<qcx::scf::ScfRestartState> LoadScfCheckpoint(const std::filesystem::
     {
         const std::size_t k = jointDims[0].size() == 3 ? jointDims[0][0] : 0;
 
-        // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): the index and the two dimensions,
-        // in axis order.
+        // The index and the two dimensions, in axis order.
+        // NOLINTBEGIN(bugprone-easily-swappable-parameters)
         const auto expectDims = [&](std::size_t index, std::size_t rows, std::size_t cols) {
             const std::vector<std::size_t>& dims = jointDims[index];
 
             return dims.size() == 3 && dims[0] == k && dims[1] == rows && dims[2] == cols;
         };
+        // NOLINTEND(bugprone-easily-swappable-parameters)
 
         const std::size_t nAlpha = jointDims[2].size() == 3 ? jointDims[2][2] : 0;
         const std::size_t nBeta = jointDims[5].size() == 3 ? jointDims[5][2] : 0;

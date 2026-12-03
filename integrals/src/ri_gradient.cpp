@@ -270,11 +270,10 @@ void ScatterPairBlocks(const MdPairData& pair,
 /// \param offsets The four shells' first functions.
 /// \param kMultiplicity The quartet's fixing-involution product.
 /// \returns The exchange energy the block contributes.
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): shape, offsets.
+// The shape, the offsets and the densities, in contraction order.
+// NOLINTBEGIN(bugprone-easily-swappable-parameters)
 double ExchangeEnergyBlock(std::span<const double> block,
                            const std::array<std::size_t, 4>& shape,
-                           // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): the outer and
-                           // inner densities, in contraction order.
                            const Eigen::MatrixXd& outer,
                            const Eigen::MatrixXd& inner,
                            const std::array<std::size_t, 4>& offsets,
@@ -380,6 +379,8 @@ double ExchangeEnergyBlock(std::span<const double> block,
     return total;
 }
 
+// NOLINTEND(bugprone-easily-swappable-parameters)
+
 /// The four-target exchange contraction's derivative: the kernel's K'
 /// accumulation into one coordinate's AO matrix, and the skeleton value
 /// 1/2 Tr(D K') the same targets produce.
@@ -394,11 +395,10 @@ double ExchangeEnergyBlock(std::span<const double> block,
 /// skeleton-only walk. The skeleton value is the same arithmetic either way;
 /// only the matrix writes are skipped.
 /// \returns The skeleton entry the block contributes.
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): shape, offsets.
+// The shape, the offsets and the densities, in contraction order.
+// NOLINTBEGIN(bugprone-easily-swappable-parameters)
 double AccumulateExchangeDerivative(std::span<const double> block,
                                     const std::array<std::size_t, 4>& shape,
-                                    // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): the
-                                    // outer and inner densities, in contraction order.
                                     const Eigen::MatrixXd& outer,
                                     const Eigen::MatrixXd& inner,
                                     const std::array<std::size_t, 4>& offsets,
@@ -550,6 +550,8 @@ double AccumulateExchangeDerivative(std::span<const double> block,
 
     return skeleton;
 }
+
+// NOLINTEND(bugprone-easily-swappable-parameters)
 
 /// The ordered multiplicities a canonical shell pair stands for: how many
 /// target orientations each side of the quartet contributes.
