@@ -111,6 +111,10 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
     # Debug (measured 2026-11-29, MSVC avx2 Debug: still running after ~1 h of
     # CPU), so it carries the large label; the fast equivalences, gate and
     # extraction rows of the same suite stay in the routine run.
+    # The seam stationarity regression converges a reference to 1e-12/1e-10
+    # for two methods - minutes in Debug (measured 2026-12-03) - so it carries
+    # the large label with the FD row.
     qcx_mark_large_cases(properties
-        SpinGradientTest.EachOpenShellGradientIsItsEnergysDerivative)
+        SpinGradientTest.EachOpenShellGradientIsItsEnergysDerivative
+        SpinGradientTest.ADiisSeamReferenceIsStationary)
 endif()
