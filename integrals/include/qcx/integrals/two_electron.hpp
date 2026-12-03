@@ -347,4 +347,71 @@ qcx::Result<TwoElectronSkeletonGradient> ComputeTwoElectronSpinSkeletonGradient(
     std::size_t numOrbitals,
     const TwoElectronFockDerivativeOptions& options = {});
 
+/// One bilinear term of a two-electron skeleton gradient.
+///
+/// The pair contributes `coulombWeight * J(L, R)` to the Coulomb sums and
+/// `exchangeWeight * K(L, R)` to the exchange sums, where
+/// `J(L, R) = 1/2 sum (uv|ls) 1/2 (L_uv R_ls + R_uv L_ls)` and
+/// `K(L, R) = 1/2 sum (ul|vs) 1/2 (L_uv R_ls + R_uv L_ls)` - the symmetrised
+/// product in every Coulomb and exchange pattern, so `J(D, D)` and `K(D, D)`
+/// are ComputeTwoElectronSkeletonGradient's two energies at D. The weights
+/// carry the term's share of the energy without the functional's
+/// exact-exchange fraction: the two-electron energy is `sum_p
+/// coulombWeight_p J_p - c_HF sum_p exchangeWeight_p K_p`. A closed shell is
+/// the one pair `(D, D, 1, 1/2)`; a spin-resolved determinant is `(D_t, D_t,
+/// 1, 0)`, `(D_alpha, D_alpha, 0, 1)` and `(D_beta, D_beta, 0, 1)`; a
+/// correlated gradient adds its separable pairs.
+/// \ingroup qcx-integrals
+struct TwoElectronDensityPair {
+    /// L, nBasis x nBasis, symmetric. Not owned; must outlive the call.
+    const Eigen::MatrixXd* left = nullptr;
+    /// R, the same shape; null means R = L (a diagonal pair).
+    const Eigen::MatrixXd* right = nullptr;
+    /// The pair's Coulomb weight.
+    double coulombWeight = 0.0;
+    /// The pair's exchange weight, without the exact-exchange fraction.
+    double exchangeWeight = 0.0;
+};
+
+/// Assembles the two-electron skeleton gradient of a list of density pairs.
+///
+/// One canonical walk serves every pair: each quartet is differentiated
+/// once, and its contributions from all pairs are summed in list order
+/// before they join the running sums. A diagonal pair (R = L, by pointer or
+/// by value) runs the one-density kernels unchanged, so the spin-resolved
+/// list reproduces ComputeTwoElectronSpinSkeletonGradient to the bit (that
+/// entry is this one), and the closed-shell pair `(D, D, 1, 1/2)` reproduces
+/// ComputeTwoElectronSkeletonGradient's Coulomb skeleton and energy to the
+/// bit and its exchange ones at exactly one half. The screen reads, per
+/// shell pair, `|coulombWeight| max(p[L], p[R])` over the Coulomb pairs for
+/// the Coulomb predicate, and the larger of that and `2 |exchangeWeight|
+/// max(p[L], p[R])` over the exchange pairs for the exchange predicate, so
+/// both existing kinds keep their predicates exactly.
+///
+/// The non-separable RI term of a correlated gradient is not a density pair:
+/// it contracts three-index and metric derivatives, which this four-index
+/// walk cannot reach. It is refused by name above this entry
+/// (`properties.gradient-ri-two-particle`, Phase 3).
+/// \param molecule Molecule providing the atom coordinates (Bohr).
+/// \param basisSet Basis set; every shell must satisfy l <= kMaxEngineL.
+/// \param pairs The pairs, at least one.
+/// \param screenCoefficients Orbital coefficients, row-major nBasis x
+/// screenColumns, read by the screen alone (the largest per function); pass
+/// every channel's columns.
+/// \param screenColumns The columns in \p screenCoefficients.
+/// \param options The walk's settings.
+/// \returns `coulombSkeleton`/`coulombEnergy` = sum_p coulombWeight_p dJ_p and
+/// J_p, `exchangeSkeleton`/`exchangeEnergy` = sum_p exchangeWeight_p dK_p and
+/// K_p, and the counted cost; or kInvalidArgument for an empty list, a
+/// missing or mis-shaped density or a non-finite weight, or the walk's
+/// errors.
+/// \ingroup qcx-integrals
+qcx::Result<TwoElectronSkeletonGradient> ComputeTwoElectronPairSkeletonGradient(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basisSet,
+    std::span<const TwoElectronDensityPair> pairs,
+    std::span<const double> screenCoefficients,
+    std::size_t screenColumns,
+    const TwoElectronFockDerivativeOptions& options = {});
+
 } // namespace qcx::integrals

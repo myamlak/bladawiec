@@ -2139,7 +2139,7 @@ qcx::Result<void> ValidateCombination(const qcx::io::RunInput& input) {
     }
 
     // The per-family MECHANISM keys, refused by name on a family that has no
-    // route for them (the key split, owner-ruled 2026-09-13: a key naming
+    // route for them (the key split: a key naming
     // a mechanism the author is relying on is REFUSED, while a key that is
     // only a size hint is dropped and the run proceeds). The distinction is
     // the #24 defect class - an unwired request running something else under
@@ -4671,6 +4671,12 @@ struct WiredUhfBuilders {
 /// both loops, the guess densities included.
 /// \param wired The resolved seam and its companions.
 /// \returns The loop's result, or the classifier's refusal, or the loop's.
+// The restricted open-shell lanes' default level shift, Hartree, relative to
+// the closed block (RunPerSpinScf's comment gives the measurement and why it
+// cannot move the fixed point).
+constexpr double kRohfDefaultLevelShiftOpen = 0.3;
+constexpr double kRohfDefaultLevelShiftVirtual = 0.6;
+
 qcx::Result<qcx::scf::UhfResult> RunPerSpinScf(qcx::io::MethodType method,
                                                const qcx::molecule::Molecule& molecule,
                                                const qcx::basisset::BasisSet& basis,
@@ -4725,6 +4731,23 @@ qcx::Result<qcx::scf::UhfResult> RunPerSpinScf(qcx::io::MethodType method,
     rohfOptions.initialDensityBeta = options.initialDensityBeta;
     rohfOptions.initialScfState = options.initialScfState;
     rohfOptions.traceFile = options.traceFile;
+
+    // The restricted open-shell lanes' default level shift: the open
+    // block 0.3 and the virtual block 0.6 Hartree above the closed one. The
+    // unshifted Roothaan iteration oscillates between near-degenerate open
+    // orbital choices on ordinary doublets (measured: H2O+ in STO-3G at the
+    // spin-gradient fixture's geometry did not converge in 400 iterations
+    // with DIIS, at dE ~ 2e-3), and no input key sets a shift. The shift
+    // cannot move the converged state: it is added to the diagonalization
+    // input only, after the DIIS extrapolation and outside the energy and the
+    // DIIS error (RohfOptions::useLevelShift), and a shifted Fock has the
+    // same eigenvectors as the unshifted one wherever the unshifted Fock's
+    // closed-open, closed-virtual and open-virtual blocks vanish - which is
+    // the fixed point's own definition. So it changes the path and the
+    // iteration count, never the answer.
+    rohfOptions.useLevelShift = true;
+    rohfOptions.levelShiftOpen = kRohfDefaultLevelShiftOpen;
+    rohfOptions.levelShiftVirtual = kRohfDefaultLevelShiftVirtual;
 
     return isKsSeam ? qcx::scf::RunRohfScf(molecule,
                                            overlap,
@@ -4785,8 +4808,8 @@ qcx::Result<UhfRun> RunUhfScfWithBuilder(
     // ROHF bound -147.63216699080 - in 37 iterations, while GWH and SAD
     // both reach the pyscf UHF value -147.63394678556 (2.7e-8) in 23 and 34
     // iterations. OH/STO-3G is unaffected by either (2e-8 from pyscf).
-    // Owner ruling 2026-09-15: use our good defaults rather than an
-    // inferior start chosen to match a reference.
+    // Use our good defaults rather than an inferior start chosen to match a
+    // reference.
     if (input.guess == qcx::io::GuessKind::kGwh || input.guess == qcx::io::GuessKind::kCore)
     {
         auto gwh = qcx::scf::BuildGwhGuess(overlap, core, nAlpha, nBeta);
@@ -5618,8 +5641,8 @@ qcx::Result<UhfRun> RunQfmmUhfScf(
     // ROHF bound -147.63216699080 - in 37 iterations, while GWH and SAD
     // both reach the pyscf UHF value -147.63394678556 (2.7e-8) in 23 and 34
     // iterations. OH/STO-3G is unaffected by either (2e-8 from pyscf).
-    // Owner ruling 2026-09-15: use our good defaults rather than an
-    // inferior start chosen to match a reference.
+    // Use our good defaults rather than an inferior start chosen to match a
+    // reference.
     if (input.guess == qcx::io::GuessKind::kGwh || input.guess == qcx::io::GuessKind::kCore)
     {
         auto gwh = qcx::scf::BuildGwhGuess(overlap, core, nAlpha, nBeta);
@@ -7122,7 +7145,7 @@ qcx::Result<std::optional<qcx::io::RunTotalGradient>> BuildTotalGradientBlock(
     return block;
 }
 
-// The opt-in spin-resolved total analytic gradient (B1): the same terms as the
+// The opt-in spin-resolved total analytic gradient: the same terms as the
 // closed-shell entry, every density resolved by spin. It takes the UHF-family
 // result rather than the densities, because the reference is extracted from a
 // converged UhfResult; the caller states which spin constraint the run's
@@ -7885,7 +7908,7 @@ std::optional<qcx::io::RunRiTensorMode> MakeRiTensorModeRecord(
 }
 
 // The ri_chunk_bytes request record: the disclosure arm of the key split
-// key split (owner-ruled 2026-09-13). The key is a pure SIZE HINT and is read
+// key split. The key is a pure SIZE HINT and is read
 // at exactly one site - the ri_j_link family's disk-rung lambda
 // (engageDiskRung below), where it lands in DiskRiFockOptions::chunkBytes - so
 // on every other family, and on ri_j_link when a fitting in-memory rung rides,
@@ -10833,7 +10856,7 @@ qcx::Result<void> FillUhfRunOutcome(
         return std::unexpected(properties.error());
     }
 
-    // The spin reference's total gradient (B1). The assembly needs the
+    // The spin reference's total gradient. The assembly needs the
     // converged UhfResult, which only this tail holds; the closed-shell lanes
     // take their own assembly in RunDriver's restricted arm.
     if (input.properties.totalGradient)

@@ -35,6 +35,7 @@
 #include "qcx/memory/tensor.hpp"
 #include "qcx/molecule/molecule.hpp"
 #include "qcx/properties/gradient.hpp"
+#include "qcx/scf/gradient_densities.hpp"
 #include "qcx/scf/gradient_reference.hpp"
 #include "qcx/scf/rhf.hpp"
 #include "qcx/scf/rohf.hpp"
@@ -258,7 +259,7 @@ qcx::Result<SpinGradientReference> MakeSpinReference(
     const MethodCase& method,
     double energyTolerance = 1e-12,
     double densityTolerance = 1e-10,
-    // useDiis/focksOut: the Q-661 stationarity route - run the seam with DIIS
+    // useDiis/focksOut: the stationarity route - run the seam with DIIS
     // on (the default trajectory) and hand back the Focks rebuilt at the
     // returned densities (unrestricted methods only).
     bool useDiis = false,
@@ -366,7 +367,7 @@ qcx::Result<SpinGradientReference> MakeSpinReference(
         // returns the orbitals of its last DIIS-extrapolated Focks, not of
         // the Focks at the returned densities (UhfResult's carve-out), and
         // under the old per-spin extrapolation those orbitals sat about 1e-6
-        // off stationary whatever the tolerances. The Q-661 stationarity test
+        // off stationary whatever the tolerances. The stationarity test
         // runs with DIIS ON instead, where the seam loop's factored joint
         // extrapolation makes the returned state stationary.
         options.useDiis = useDiis;
@@ -892,15 +893,15 @@ TEST(SpinGradientTest, TheSpinWalkDifferentiatesEachQuartetOnce) {
 } // namespace
 
 TEST(SpinGradientTest, ADiisSeamReferenceIsStationary) {
-    // Q-661: the seam loop's factored joint DIIS leaves the returned state
+    // The seam loop's factored joint DIIS leaves the returned state
     // stationary. The per-spin extrapolation this replaced produced the Fock
     // pair of no single density (each spin's extrapolated Fock belonged to a
     // differently weighted total density), and the loop then met its density
     // gate about 1e-6 off stationarity - the defect the joint coefficient set
     // removes. The residual is the one the properties gate reads, measured
-    // against the Focks rebuilt at the returned densities; Q-615 measured
-    // 5.4e-10 (UHF) and 6.2e-10 (UKS-pbe0) on this fixture with one polish
-    // step, and the gate is 1e-8.
+    // against the Focks rebuilt at the returned densities; the joint-DIIS
+    // measurement reached 5.4e-10 (UHF) and 6.2e-10 (UKS-pbe0) on this
+    // fixture with one polish step, and the gate is 1e-8.
     const auto basis = MakeH2oSto3gBasis();
     ASSERT_TRUE(basis.has_value()) << basis.error().message;
     const auto molecule = MakeCation();
@@ -926,4 +927,237 @@ TEST(SpinGradientTest, ADiisSeamReferenceIsStationary) {
         std::cout << Name(method) << ": seam DIIS stationarity = " << residual << '\n';
         EXPECT_LT(residual, 1e-8);
     }
+}
+
+// --- the density-pair walk -------------------------------------------------
+
+/// `J(L, R) = 1/2 Tr(L J[R])` and `K(L, R) = 1/4 (Tr(L K[R]) + Tr(R K[L]))`
+/// by hand over the AO tensor: the symmetrised `1/2 (L x R + R x L)` in every
+/// Coulomb and exchange pattern, with the walk's 1/2 normalization.
+std::pair<double, double> HandPairEnergies(const std::vector<double>& aoTensor,
+                                           const Eigen::MatrixXd& left,
+                                           const Eigen::MatrixXd& right) {
+    const double coulomb = 0.25 * (left.cwiseProduct(CoulombMatrix(aoTensor, right)).sum() +
+                                   right.cwiseProduct(CoulombMatrix(aoTensor, left)).sum());
+    const double exchange = 0.25 * (left.cwiseProduct(ExchangeMatrix(aoTensor, right)).sum() +
+                                    right.cwiseProduct(ExchangeMatrix(aoTensor, left)).sum());
+    return {coulomb, exchange};
+}
+
+// A nonzero off-diagonal pair against the hand contraction: the alpha and
+// beta densities of the cation as L and R, with weights that are not powers
+// of two, beside a diagonal pair. Energies against the AO-tensor contraction
+// at the geometry; skeletons against the central difference of the same hand
+// contraction over displaced geometries at fixed L and R (h = 1e-4 Bohr); and
+// the pair against the polarization identity J(L, R) = 1/2 (J(L+R) - J(L) -
+// J(R)) through three diagonal walks, which shares no off-diagonal arithmetic
+// with it.
+TEST(SpinGradientTest, AnOffDiagonalPairIsItsHandContraction) {
+    const auto basis = MakeH2oSto3gBasis();
+    ASSERT_TRUE(basis.has_value()) << basis.error().message;
+    const auto molecule = MakeCation();
+    ASSERT_TRUE(molecule.has_value()) << molecule.error().message;
+    const auto reference = MakeSpinReference(*molecule, *basis, MethodCase{Method::kUhf, {}});
+    ASSERT_TRUE(reference.has_value()) << reference.error().message;
+    const Eigen::MatrixXd& left = reference->densityAlpha;
+    const Eigen::MatrixXd& right = reference->densityBeta;
+    ASSERT_GT((left - right).cwiseAbs().maxCoeff(), 1e-2) << "the pair must be off-diagonal";
+
+    Eigen::MatrixXd screenOrbitals(static_cast<Eigen::Index>(kNumBasis),
+                                   static_cast<Eigen::Index>(2 * kNumBasis));
+    screenOrbitals << reference->coefficientsAlpha, reference->coefficientsBeta;
+    const std::vector<double> screen = RowMajor(screenOrbitals);
+    constexpr double kCoulombWeight = 0.7;
+    constexpr double kExchangeWeight = -0.3;
+    constexpr double kDiagonalWeight = 0.45;
+
+    const auto walk =
+        [&](const Molecule& at,
+            bool screened) -> qcx::Result<qcx::integrals::TwoElectronSkeletonGradient> {
+        qcx::scf::GradientDensities densities;
+        densities.pairs.push_back(
+            qcx::scf::GradientDensityPair{left, right, kCoulombWeight, kExchangeWeight});
+        densities.pairs.push_back(
+            qcx::scf::GradientDensityPair{right, {}, kDiagonalWeight, kDiagonalWeight});
+        TotalGradientOptions options;
+        options.useDensityScreening = screened;
+        return qcx::properties::ComputeTwoElectronGradientSkeleton(
+            at, *basis, densities, screen, 2 * kNumBasis, options);
+    };
+    const auto handEnergies = [&](const Molecule& at) -> std::pair<double, double> {
+        const auto ops = MakeOperands(at, *basis);
+        EXPECT_TRUE(ops.has_value());
+        const auto [crossJ, crossK] = HandPairEnergies(ops->aoTensor, left, right);
+        const auto [diagJ, diagK] = HandPairEnergies(ops->aoTensor, right, right);
+        return {kCoulombWeight * crossJ + kDiagonalWeight * diagJ,
+                kExchangeWeight * crossK + kDiagonalWeight * diagK};
+    };
+
+    const auto [handCoulomb, handExchange] = handEnergies(*molecule);
+
+    for (const bool screened : {false, true})
+    {
+        SCOPED_TRACE(screened ? "screened" : "unscreened");
+        const auto walked = walk(*molecule, screened);
+        ASSERT_TRUE(walked.has_value()) << walked.error().message;
+        EXPECT_NEAR(walked->coulombEnergy, handCoulomb, screened ? 1e-10 : 1e-12);
+        EXPECT_NEAR(walked->exchangeEnergy, handExchange, screened ? 1e-10 : 1e-12);
+    }
+
+    const auto walked = walk(*molecule, false);
+    ASSERT_TRUE(walked.has_value()) << walked.error().message;
+    constexpr double kStepBohr = 1e-4;
+    double worst = 0.0;
+
+    for (std::size_t coordinate = 0; coordinate < 3 * kNumAtoms; ++coordinate)
+    {
+        const auto plus = MakeCation(coordinate, kStepBohr);
+        const auto minus = MakeCation(coordinate, -kStepBohr);
+        ASSERT_TRUE(plus.has_value() && minus.has_value());
+        const auto [plusJ, plusK] = handEnergies(*plus);
+        const auto [minusJ, minusK] = handEnergies(*minus);
+        const double coulombDifference = (plusJ - minusJ) / (2.0 * kStepBohr);
+        const double exchangeDifference = (plusK - minusK) / (2.0 * kStepBohr);
+        const auto entry = static_cast<Eigen::Index>(coordinate);
+        worst = std::max({worst,
+                          std::abs(walked->coulombSkeleton(entry) - coulombDifference),
+                          std::abs(walked->exchangeSkeleton(entry) - exchangeDifference)});
+        EXPECT_NEAR(walked->coulombSkeleton(entry), coulombDifference, 1e-8) << coordinate;
+        EXPECT_NEAR(walked->exchangeSkeleton(entry), exchangeDifference, 1e-8) << coordinate;
+    }
+
+    std::cout << "[pair walk] worst |skeleton - central difference of the hand contraction| = "
+              << worst << '\n';
+
+    // The polarization identity through diagonal walks only.
+    const auto diagonalWalk = [&](const Eigen::MatrixXd& density)
+        -> qcx::Result<qcx::integrals::TwoElectronSkeletonGradient> {
+        qcx::scf::GradientDensities densities;
+        densities.pairs.push_back(qcx::scf::GradientDensityPair{density, {}, 1.0, 1.0});
+        TotalGradientOptions options;
+        options.useDensityScreening = false;
+        return qcx::properties::ComputeTwoElectronGradientSkeleton(
+            *molecule, *basis, densities, screen, 2 * kNumBasis, options);
+    };
+    const auto sum = diagonalWalk(left + right);
+    const auto onlyLeft = diagonalWalk(left);
+    const auto onlyRight = diagonalWalk(right);
+    qcx::scf::GradientDensities cross;
+    cross.pairs.push_back(qcx::scf::GradientDensityPair{left, right, 1.0, 1.0});
+    TotalGradientOptions unscreened;
+    unscreened.useDensityScreening = false;
+    const auto crossWalk = qcx::properties::ComputeTwoElectronGradientSkeleton(
+        *molecule, *basis, cross, screen, 2 * kNumBasis, unscreened);
+    ASSERT_TRUE(sum.has_value() && onlyLeft.has_value() && onlyRight.has_value() &&
+                crossWalk.has_value());
+    const Eigen::VectorXd polarizedJ =
+        0.5 * (sum->coulombSkeleton - onlyLeft->coulombSkeleton - onlyRight->coulombSkeleton);
+    const Eigen::VectorXd polarizedK =
+        0.5 * (sum->exchangeSkeleton - onlyLeft->exchangeSkeleton - onlyRight->exchangeSkeleton);
+    EXPECT_LT((crossWalk->coulombSkeleton - polarizedJ).cwiseAbs().maxCoeff(), 1e-12);
+    EXPECT_LT((crossWalk->exchangeSkeleton - polarizedK).cwiseAbs().maxCoeff(), 1e-12);
+}
+
+// G-T7: a closed shell through the pair list is the closed-shell walk to the
+// bit. The pair (D, D, 1, 1/2) carries the closed shell's energy weights, so
+// its Coulomb skeleton and energy are the closed-shell entry's bits and its
+// exchange ones exactly one half of them; the screened and retained quartet
+// counts are the same.
+TEST(SpinGradientTest, AClosedShellPairIsTheClosedShellWalkToTheBit) {
+    const auto basis = MakeH2oSto3gBasis();
+    ASSERT_TRUE(basis.has_value()) << basis.error().message;
+    const auto closed = MakeClosedShellReference(*basis);
+    ASSERT_TRUE(closed.has_value()) << closed.error().message;
+    const auto molecule = MakeMolecule(kReferenceCoordinates, 0, 1);
+    ASSERT_TRUE(molecule.has_value()) << molecule.error().message;
+    const std::vector<double> coefficients = RowMajor(closed->coefficients);
+
+    for (const bool screened : {true, false})
+    {
+        SCOPED_TRACE(screened ? "screened" : "unscreened");
+        qcx::integrals::TwoElectronFockDerivativeOptions walkOptions;
+        walkOptions.useDensityScreening = screened;
+        const auto reference = qcx::integrals::ComputeTwoElectronSkeletonGradient(
+            *molecule, *basis, TensorOf(closed->density), coefficients, kNumBasis, walkOptions);
+        ASSERT_TRUE(reference.has_value()) << reference.error().message;
+
+        qcx::scf::GradientDensities densities;
+        densities.pairs.push_back(qcx::scf::GradientDensityPair{closed->density, {}, 1.0, 0.5});
+        TotalGradientOptions options;
+        options.useDensityScreening = screened;
+        const auto paired = qcx::properties::ComputeTwoElectronGradientSkeleton(
+            *molecule, *basis, densities, coefficients, kNumBasis, options);
+        ASSERT_TRUE(paired.has_value()) << paired.error().message;
+
+        for (Eigen::Index entry = 0; entry < reference->coulombSkeleton.size(); ++entry)
+        {
+            EXPECT_EQ(paired->coulombSkeleton(entry), reference->coulombSkeleton(entry)) << entry;
+            EXPECT_EQ(paired->exchangeSkeleton(entry), 0.5 * reference->exchangeSkeleton(entry))
+                << entry;
+        }
+
+        EXPECT_EQ(paired->coulombEnergy, reference->coulombEnergy);
+        EXPECT_EQ(paired->exchangeEnergy, 0.5 * reference->exchangeEnergy);
+        EXPECT_EQ(paired->counts.quartets, reference->counts.quartets);
+        EXPECT_EQ(paired->counts.screenedQuartets, reference->counts.screenedQuartets);
+    }
+}
+
+// The instrument cannot see qcx::memory::Tensor storage,
+// so the open-shell gradient proves it builds no dense two-electron tensor
+// the way the closed-shell one does (TotalGradientTest.
+// TheGradientBuildsNoDenseTensor): with the admission cap at one byte every
+// open-shell method's gradient is assembled and is the default-cap gradient
+// to the bit, because no path it takes reads the cap. Three methods cover
+// every branch the cap could hide in: both reference kinds, exact exchange,
+// and the exchange-correlation term.
+TEST(SpinGradientTest, TheOpenShellGradientBuildsNoDenseTensor) {
+    const auto basis = MakeH2oSto3gBasis();
+    ASSERT_TRUE(basis.has_value()) << basis.error().message;
+    const auto molecule = MakeCation();
+    ASSERT_TRUE(molecule.has_value()) << molecule.error().message;
+    const std::vector<MethodCase> methods{
+        {Method::kUhf, {}}, {Method::kRohf, {}}, {Method::kRoks, "pbe0"}};
+
+    for (const MethodCase& method : methods)
+    {
+        SCOPED_TRACE(Name(method));
+        const auto reference = MakeSpinReference(*molecule, *basis, method);
+        ASSERT_TRUE(reference.has_value()) << reference.error().message;
+        const auto atDefault =
+            ComputeTotalGradient(*molecule, *basis, *reference, MakeOptions(method));
+        ASSERT_TRUE(atDefault.has_value()) << atDefault.error().message;
+        TotalGradientOptions options = MakeOptions(method);
+        options.eri.maxTensorBytes = 1;
+        const auto gradient = ComputeTotalGradient(*molecule, *basis, *reference, options);
+        ASSERT_TRUE(gradient.has_value()) << gradient.error().message;
+
+        for (Eigen::Index entry = 0; entry < gradient->gradient.size(); ++entry)
+        {
+            EXPECT_EQ(gradient->gradient(entry), atDefault->gradient(entry)) << entry;
+        }
+    }
+}
+
+// The RI slot is named and refused by name: a correlated gradient that filled
+// it gets no number with its non-separable term missing.
+TEST(SpinGradientTest, TheRiSlotIsRefusedByName) {
+    const auto basis = MakeH2oSto3gBasis();
+    ASSERT_TRUE(basis.has_value()) << basis.error().message;
+    const auto molecule = MakeCation();
+    ASSERT_TRUE(molecule.has_value()) << molecule.error().message;
+    const auto reference = MakeSpinReference(*molecule, *basis, MethodCase{Method::kUhf, {}});
+    ASSERT_TRUE(reference.has_value()) << reference.error().message;
+    qcx::scf::GradientDensities densities = qcx::scf::SpinGradientDensities(*reference);
+    densities.ri = qcx::scf::RiTwoParticleDensity{};
+    const std::vector<double> coefficients = RowMajor(reference->coefficientsAlpha);
+    const auto refused = qcx::properties::ComputeTwoElectronGradientSkeleton(
+        *molecule, *basis, densities, coefficients, kNumBasis);
+    ASSERT_FALSE(refused.has_value());
+    EXPECT_EQ(refused.error().code, qcx::ErrorCode::kUnimplemented);
+    EXPECT_NE(refused.error().message.find("properties.gradient-ri-two-particle"),
+              std::string::npos)
+        << refused.error().message;
+    EXPECT_NE(refused.error().message.find("Phase 3"), std::string::npos)
+        << refused.error().message;
 }

@@ -36,12 +36,14 @@
 #include "qcx/response/response_kernel.hpp"
 #include "qcx/response/response_solver.hpp"
 #include "qcx/response/response_state.hpp"
+#include "qcx/scf/gradient_densities.hpp"
 #include "qcx/scf/gradient_reference.hpp"
 #include "qcx/scf/spin_gradient_reference.hpp"
 
 #include <Eigen/Core>
 #include <cstddef>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -438,5 +440,37 @@ qcx::Result<TotalGradient> ComputeTotalGradient(const qcx::molecule::Molecule& m
                                                 const qcx::basisset::BasisSet& basisSet,
                                                 const qcx::scf::SpinGradientReference& reference,
                                                 const TotalGradientOptions& options = {});
+
+/// The two-electron skeleton gradient of a density list:
+/// every pair of \p densities through one walk
+/// (integrals::ComputeTwoElectronPairSkeletonGradient), at the screening and
+/// accuracy \p options name.
+///
+/// The spin-resolved ComputeTotalGradient runs its two-electron term through
+/// this entry with qcx::scf::SpinGradientDensities, so the open-shell gradient
+/// already reads a pair list; a correlated gradient adds pairs. The
+/// non-separable RI slot is refused by name - `properties.gradient-ri-two-
+/// particle`, owning phase 3 - because the three-index walk that contracts it
+/// does not exist before the Phase 3 RI-MP2 gradient, and a four-index pair
+/// walk cannot stand in for it.
+/// \param molecule The molecule.
+/// \param basisSet The basis set.
+/// \param densities The pairs and the RI slot.
+/// \param screenCoefficients Every channel's orbital coefficients, row-major
+/// nBasis x screenColumns, read by the screen alone.
+/// \param screenColumns The columns in \p screenCoefficients.
+/// \param options Read for `eri.accuracy` and `useDensityScreening`.
+/// \returns The weighted skeletons and energies (see
+/// integrals::TwoElectronDensityPair), or kUnimplemented for a filled RI
+/// slot, kInvalidArgument for an empty or mis-shaped list, or the walk's
+/// errors.
+/// \ingroup qcx-properties
+qcx::Result<qcx::integrals::TwoElectronSkeletonGradient> ComputeTwoElectronGradientSkeleton(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basisSet,
+    const qcx::scf::GradientDensities& densities,
+    std::span<const double> screenCoefficients,
+    std::size_t screenColumns,
+    const TotalGradientOptions& options = {});
 
 } // namespace qcx::properties

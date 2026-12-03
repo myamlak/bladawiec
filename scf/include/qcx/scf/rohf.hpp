@@ -71,7 +71,9 @@ struct RohfOptions {
     /// over the alpha occupied set, then shift_2 - shift_1 over the beta
     /// set): open = shift_2 - shift_1, virtual = shift_2. Skipped on the
     /// first iterate, whose projectors do not come from a diagonalization.
-    /// Off by default.
+    /// Off by default at this layer; the driver's ROHF/ROKS runs switch it on
+    /// at the owner-ruled 0.3 open / 0.6 virtual (RunPerSpinScf), so the
+    /// module's own callers keep the unshifted trajectory.
     bool useLevelShift = false;
 
     /// Shift of the open block relative to the closed one (Hartree); must be

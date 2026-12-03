@@ -1665,17 +1665,12 @@ qcx::Result<TotalGradient> ComputeTotalGradient(const qcx::molecule::Molecule& m
         qcx::scf::AssembleLagrangian(reference, (*focks)[0], (*focks)[1]);
     const Eigen::MatrixXd totalDensity = reference.TotalDensity();
     auto totalTensor = MatrixTensor(totalDensity);
-    auto alphaTensor = MatrixTensor(reference.densityAlpha);
-    auto betaTensor = MatrixTensor(reference.densityBeta);
     auto energyWeightedTensor = MatrixTensor(energyWeighted);
 
-    if (!totalTensor.has_value() || !alphaTensor.has_value() || !betaTensor.has_value() ||
-        !energyWeightedTensor.has_value())
+    if (!totalTensor.has_value() || !energyWeightedTensor.has_value())
     {
-        return std::unexpected(!totalTensor.has_value()   ? totalTensor.error()
-                               : !alphaTensor.has_value() ? alphaTensor.error()
-                               : !betaTensor.has_value()  ? betaTensor.error()
-                                                          : energyWeightedTensor.error());
+        return std::unexpected(!totalTensor.has_value() ? totalTensor.error()
+                                                        : energyWeightedTensor.error());
     }
 
     auto oneElectron = integrals::ComputeOneElectronGradient(
@@ -1686,19 +1681,20 @@ qcx::Result<TotalGradient> ComputeTotalGradient(const qcx::molecule::Molecule& m
         return std::unexpected(oneElectron.error());
     }
 
-    integrals::TwoElectronFockDerivativeOptions twoElectronOptions;
-    twoElectronOptions.accuracy = options.eri.accuracy;
-    twoElectronOptions.useDensityScreening = options.useDensityScreening;
-    const std::vector<double> alphaCoefficients = RowMajor(reference.coefficientsAlpha);
-    const std::vector<double> betaCoefficients = RowMajor(reference.coefficientsBeta);
-    auto twoElectron = integrals::ComputeTwoElectronSpinSkeletonGradient(molecule,
-                                                                         basisSet,
-                                                                         *alphaTensor,
-                                                                         *betaTensor,
-                                                                         alphaCoefficients,
-                                                                         betaCoefficients,
-                                                                         numBasis,
-                                                                         twoElectronOptions);
+    // The two-electron term through the density-pair seam: the spin
+    // reference's three diagonal pairs, both channels' orbitals for the
+    // screen. The walk is ComputeTwoElectronSpinSkeletonGradient's to the bit.
+    Eigen::MatrixXd screenOrbitals(static_cast<Eigen::Index>(numBasis),
+                                   static_cast<Eigen::Index>(2 * numBasis));
+    screenOrbitals << reference.coefficientsAlpha, reference.coefficientsBeta;
+    const std::vector<double> screenCoefficients = RowMajor(screenOrbitals);
+    auto twoElectron =
+        ComputeTwoElectronGradientSkeleton(molecule,
+                                           basisSet,
+                                           qcx::scf::SpinGradientDensities(reference),
+                                           screenCoefficients,
+                                           2 * numBasis,
+                                           options);
 
     if (!twoElectron.has_value())
     {
@@ -1800,4 +1796,47 @@ qcx::Result<TotalGradient> ComputeTotalGradient(const qcx::molecule::Molecule& m
     result.gradient = std::move(total);
     return result;
 }
+
+qcx::Result<qcx::integrals::TwoElectronSkeletonGradient> ComputeTwoElectronGradientSkeleton(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basisSet,
+    const qcx::scf::GradientDensities& densities,
+    std::span<const double> screenCoefficients,
+    std::size_t screenColumns,
+    const TotalGradientOptions& options) {
+    // The RI slot first: a correlated gradient that filled it must not get a
+    // number with its non-separable term silently missing.
+    if (densities.ri.has_value())
+    {
+        return std::unexpected(qcx::Error{
+            qcx::ErrorCode::kUnimplemented,
+            "properties.gradient-ri-two-particle: the non-separable RI two-particle gradient "
+            "term (three-index and metric derivatives) is not served before Phase 3; only "
+            "density pairs are contracted"});
+    }
+
+    if (densities.pairs.empty())
+    {
+        return std::unexpected(Invalid("the gradient density list has no pair"));
+    }
+
+    std::vector<integrals::TwoElectronDensityPair> pairs;
+    pairs.reserve(densities.pairs.size());
+
+    for (const qcx::scf::GradientDensityPair& pair : densities.pairs)
+    {
+        pairs.push_back(
+            integrals::TwoElectronDensityPair{&pair.left,
+                                              pair.right.size() == 0 ? nullptr : &pair.right,
+                                              pair.coulombWeight,
+                                              pair.exchangeWeight});
+    }
+
+    integrals::TwoElectronFockDerivativeOptions twoElectronOptions;
+    twoElectronOptions.accuracy = options.eri.accuracy;
+    twoElectronOptions.useDensityScreening = options.useDensityScreening;
+    return integrals::ComputeTwoElectronPairSkeletonGradient(
+        molecule, basisSet, pairs, screenCoefficients, screenColumns, twoElectronOptions);
+}
+
 } // namespace qcx::properties
