@@ -8,7 +8,7 @@
 // wired only on the string path is a run no input file can start.
 //
 // Dependency: the driver reaches tau_x through XcGridEngine, so this gate is
-// red until B1's tau plumbing lands. The failure it must not be is a silent
+// red until the tau plumbing lands. The failure it must not be is a silent
 // one: with the five-argument adapter still in place the engine reads tau = 0,
 // converges on the 13/12 defect and records "tau_x" anyway. The second case is
 // what makes the name's reach into the physics visible: a tau-reading

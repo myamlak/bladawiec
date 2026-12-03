@@ -461,7 +461,7 @@ ValidationReport ValidateInput(const RunInput& input) {
     // `[properties] total_gradient` is admitted on all six SCF methods. The
     // closed-shell lanes (`rhf`, `rks`) take the closed-shell assembly; the
     // unrestricted and restricted open-shell lanes (`uhf`, `uks`, `rohf`,
-    // `roks`) take the spin assembly (B1), which differentiates the same
+    // `roks`) take the spin assembly, which differentiates the same
     // converged reference through its per-spin densities. The method-specific
     // admission that remains is the run-time one in the assembly: a
     // non-converged or non-stationary reference is refused there, by name,

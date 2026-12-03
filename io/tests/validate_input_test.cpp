@@ -952,7 +952,7 @@ full_group = false
 
 TEST(RunInputValidationTest, TotalGradientIsAdmittedOnAllSixScfMethods) {
     // The key is admitted on every SCF method: the closed-shell assembly takes
-    // `rhf` and `rks`, and the spin assembly (B1) takes `uhf`, `uks` and the
+    // `rhf` and `rks`, and the spin assembly takes `uhf`, `uks` and the
     // restricted open-shell pair. The run-time refusals - a non-converged or
     // non-stationary reference - live in the assembly and fail the run by
     // name, so a requested gradient is never silently dropped.

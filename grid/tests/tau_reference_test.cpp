@@ -21,9 +21,10 @@
 // Bohr^-5, and tau_x's Pauli variable is tau_P = tau_s - sigma_ss/(8 rho_s).
 //
 // Dependencies at build time: gates 1-5 and the energy/potential half of gate 6
-// need B1's engine support (present in the tree when this file was written);
-// the gradient half of gate 6 needs B2. Before B2 the gradient walk reads
-// tau = 0 and its integrated energy disagrees with the energy path's - the
+// need the engine support (present in the tree when this file was written);
+// the gradient half of gate 6 needs the later derivative work. Before that
+// work the gradient walk reads tau = 0 and its integrated energy disagrees
+// with the energy path's - the
 // assertion that says so is marked in the gate-6 gradient case.
 
 #include "h2_sto3g.hpp"

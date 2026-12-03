@@ -2312,7 +2312,7 @@ struct RunResult {
     /// number moved; no other block changes, and the gradient itself agrees
     /// with schema 53's to the stationarity gate's order.
     ///
-    /// Schema 55 (B1) adds `total_gradient.reference_kind`, `spin_squared`
+    /// Schema 55 adds `total_gradient.reference_kind`, `spin_squared`
     /// and `num_occupied_beta`: present exactly when the gradient was
     /// assembled from a spin reference (UHF/UKS/ROHF/ROKS), absent on the
     /// closed-shell assembly.

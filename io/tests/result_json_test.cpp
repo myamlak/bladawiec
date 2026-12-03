@@ -253,7 +253,7 @@ TEST(ResultJsonTest, SchemaVersionIsFiftyOne) {
     // `right_hand_side_terms` list are removed and
     // `total_gradient.terms.energy_weighted` is added. Keys removed, so the
     // number moves.
-    // v54 -> v55 (B1): `total_gradient` gains `reference_kind`, `spin_squared`
+    // v54 -> v55: `total_gradient` gains `reference_kind`, `spin_squared`
     // and `num_occupied_beta`, present exactly when the gradient was assembled
     // from a spin reference (UHF/UKS/ROHF/ROKS).
     EXPECT_EQ(qcx::io::RunResult::kSchemaVersion, 55);
@@ -1271,7 +1271,7 @@ TEST(ResultJsonTest, ModeRecordBlockEmittedWhenPresent) {
     mode.defaultTeamSize = 5;
     result.resourcesResolved.modeRecord = std::move(mode);
 
-    // The UHF exchange half (N1, 2026-08-31): a UHF run's Fock builds from
+    // The UHF exchange half: a UHF run's Fock builds from
     // two direct builders, and the exchange builder's admission evidence
     // serializes as a second block under its own key.
     qcx::io::RunModeRecord exchange;
