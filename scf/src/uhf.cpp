@@ -537,9 +537,14 @@ qcx::Result<DiisErrorFactors> UhfErrorFactorsOf(const Eigen::MatrixXd& fock,
 
     if (selected.empty())
     {
-        return std::unexpected(
-            qcx::Error{qcx::ErrorCode::kInvalidArgument,
-                       "the joint DIIS factors need at least one occupied orbital"});
+        // A spin channel with no occupied orbitals (an ETS-style fragment
+        // with all its electrons in the other channel) has a zero error.
+        // It enters the joint history as factors with no columns: every
+        // contraction reads a zero-column factor as zero, and the shared
+        // coefficient vector still applies to both Fock histories.
+        return DiisErrorFactors{Eigen::MatrixXd(fock.rows(), 0),
+                                Eigen::MatrixXd(fock.rows(), 0),
+                                Eigen::MatrixXd(0, 0)};
     }
 
     Eigen::MatrixXd cs(coefficients.rows(), static_cast<Eigen::Index>(selected.size()));

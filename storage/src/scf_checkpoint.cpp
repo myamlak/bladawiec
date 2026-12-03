@@ -169,7 +169,7 @@ qcx::Result<void> WriteMatrixHistory(HighFive::Group& group,
         HighFive::DataSet dataSet =
             group.createDataSet(name, HighFive::DataSpace(shape), HighFive::AtomicType<double>());
 
-        if (k > 0)
+        if (!flat.empty())
         {
             dataSet.write_raw(flat.data(), dataSet.getDataType());
         }

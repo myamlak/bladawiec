@@ -544,9 +544,16 @@ TEST(ScfCheckpointTest, CheckpointJointDiisRoundTrip) {
         factors.r << -0.5, 0.125 * scale;
         factors.s << 0.75 - scale;
         joint.errorAlpha.push_back(factors);
-        factors.b << 2.0 + scale, 0.25;
-        factors.r << 0.5, -0.125 * scale;
-        factors.s << -0.75 + scale;
+
+        // The beta channel has no occupied orbitals (an open-shell fragment
+        // with every electron in one channel): the joint history stores
+        // zero-column factors for it, and the zero-width datasets round-trip.
+        factors.b =
+            Eigen::MatrixXd::Zero(static_cast<Eigen::Index>(n), static_cast<Eigen::Index>(0));
+        factors.r =
+            Eigen::MatrixXd::Zero(static_cast<Eigen::Index>(n), static_cast<Eigen::Index>(0));
+        factors.s =
+            Eigen::MatrixXd::Zero(static_cast<Eigen::Index>(0), static_cast<Eigen::Index>(0));
         joint.errorBeta.push_back(factors);
     }
 
