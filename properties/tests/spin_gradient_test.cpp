@@ -934,6 +934,7 @@ TEST(SpinGradientTest, ADiisSeamReferenceIsStationary) {
 /// `J(L, R) = 1/2 Tr(L J[R])` and `K(L, R) = 1/4 (Tr(L K[R]) + Tr(R K[L]))`
 /// by hand over the AO tensor: the symmetrised `1/2 (L x R + R x L)` in every
 /// Coulomb and exchange pattern, with the walk's 1/2 normalization.
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters) - (left, right) reads as the pair it is.
 std::pair<double, double> HandPairEnergies(const std::vector<double>& aoTensor,
                                            const Eigen::MatrixXd& left,
                                            const Eigen::MatrixXd& right) {
