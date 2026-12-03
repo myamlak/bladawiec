@@ -4,7 +4,7 @@
 // one it selects on this host. A run's record states both (`build` block), so
 // a document says whether the vector lane was used and what alternatives the
 // image held - the property that makes the cross-tier claim checkable from the
-// run's own record (Q-593 §4.1; the E1 definition of done).
+// run's own record.
 
 #include <span>
 #include <string_view>

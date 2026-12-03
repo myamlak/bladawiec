@@ -502,7 +502,7 @@ TEST(ScfCheckpointTest, LoadRejectsMissingStateChecksum) {
 } // namespace
 
 TEST(ScfCheckpointTest, CheckpointJointDiisRoundTrip) {
-    // Q-661 §4: the typed joint DIIS state round-trips with the factored
+    // The typed joint DIIS state round-trips with the factored
     // entries preserved bit-for-bit - the reason a pair of DiisState values
     // is not the canonical form (it would expand the factors). The state is
     // hand-built so the test pins the storage contract alone.

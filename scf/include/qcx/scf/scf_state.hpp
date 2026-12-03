@@ -33,8 +33,8 @@ struct ScfRestartState {
                                       ///< compares like with like.
     double previousElectronicEnergy = 0.0; ///< Gate state.
     std::optional<JointDiisState>
-        diisJoint; ///< Schema 54: the seam loop's factored joint DIIS history
-                   ///< (Q-661). Absent on runs that did not use the joint
+        diisJoint; ///< The seam loop's factored joint DIIS history:
+                   ///< absent on runs that did not use the joint
                    ///< form; present, it is the state the joint extrapolator
                    ///< resumes from, factors preserved. An old checkpoint
                    ///< carrying only per-spin histories starts the joint

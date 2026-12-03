@@ -195,7 +195,7 @@ std::uint64_t ComputeStateChecksum(std::string_view method,
                                    double previousTotalEnergy,
                                    double previousElectronicEnergy,
                                    const std::array<std::vector<double>, 6>& historyFlats,
-                                   // The joint DIIS payload (Q-661): the flats in the fixed
+                                   // The joint DIIS payload: the flats in the fixed
                                    // order fock_alpha, fock_beta, b_alpha, r_alpha, s_alpha,
                                    // b_beta, r_beta, s_beta, then the limit/phase header. Absent
                                    // when the checkpoint carries no joint state, so an old
@@ -230,7 +230,7 @@ std::uint64_t ComputeStateChecksum(std::string_view method,
     }
 
     // The joint payload is appended ONLY when present: a checkpoint without
-    // the joint group then hashes exactly as the pre-Q-661 layout did, so an
+    // the joint group then hashes exactly as the pre-joint layout did, so an
     // old checkpoint's stored checksum still verifies.
     if (!jointFlats.empty())
     {
@@ -366,7 +366,7 @@ qcx::Result<void> SaveScfCheckpoint(const std::filesystem::path& path,
         FlattenHistory(state.diisBeta.errorHistory),
     };
 
-    // The joint DIIS payload (Q-661): the factored seam history, written as
+    // The joint DIIS payload: the factored seam history, written as
     // its own datasets and folded into the checksum in the fixed order the
     // reader re-computes. An old checkpoint has no joint group and hashes
     // exactly as before.
@@ -797,7 +797,7 @@ qcx::Result<qcx::scf::ScfRestartState> LoadScfCheckpoint(const std::filesystem::
         HighFive::Attribute checksumAttribute = group->getAttribute("state_checksum");
         checksumAttribute.read(storedChecksum);
 
-        // The joint DIIS group (Q-661), present only in checkpoints written
+        // The joint DIIS group, present only in checkpoints written
         // by a seam run with the factored joint history. An old checkpoint
         // carries none, and the empty payload hashes exactly as before.
         hasJoint = group->exist("joint_fock_alpha");

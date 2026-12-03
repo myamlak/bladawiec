@@ -1,5 +1,5 @@
 // qcx-fock-contract-digest: the cross-revision invariance driver of the
-// Fock-contraction kernel (Q-604 §I.3 T6).
+// Fock-contraction kernel.
 //
 // Runs the seeded corpus (corpus.hpp) through every compiled copy of the
 // kernel and prints one JSON record: a SHA-256 per entry over the Fock bytes

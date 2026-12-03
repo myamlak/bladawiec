@@ -16,12 +16,12 @@
 /// admission floors: a candidate is selectable only when its modeled
 /// footprint fits its budget (the GPU family against the device budget,
 /// the CPU family against the memory cap) and the run could actually wire
-/// it today. ri_jk stays OUT of the ranking DELIBERATELY (owner ruling
-/// 2026-09-16): its builder exists and runs on both legs, and the
-/// 2026-09-16 unrestricted wiring, but it is an APPROXIMATED-exchange path
+/// it today. ri_jk stays OUT of the ranking deliberately: its builder
+/// exists and runs on both legs, and the unrestricted wiring is in, but it is
+/// an APPROXIMATED-exchange path
 /// whose error is disclosed rather than clean (3 of 6 cells met, and the
 /// miss is preset-invariant because the aux fit sets it) - so it is opted into
-/// BY NAME and never chosen for the user. The nullopt is the ruling, not a
+/// BY NAME and never chosen for the user. The nullopt is deliberate, not a
 /// leftover; while
 /// gpu_split IS wireable since the batch-partition slice-A scaffold: its io kind
 /// exists (BuilderKindOf maps it) and its default state - the zero device
@@ -73,11 +73,11 @@ enum class CostCandidate {
 };
 
 /// The builder kind of a candidate, for the driver to wire a pick through
-/// the io vocabulary. Only kRiJk maps to nullopt, and that is a RULING rather
-/// than a state of the builder: ri_jk exists (`RiFullFockBuilder`)
-/// and runs on both legs since 2026-09-16, but it is an approximated-exchange
-/// path and stays out of the automatic ranking so it is never chosen for a user
-/// who did not name it (owner ruling 2026-09-16). kGpuSplit maps to io::BuilderKind::kGpuSplit -
+/// the io vocabulary. Only kRiJk maps to nullopt, and that is a design choice
+/// rather than a state of the builder: ri_jk exists (`RiFullFockBuilder`)
+/// and runs on both legs, but it is an approximated-exchange path and stays
+/// out of the automatic ranking so it is never chosen for a user who did not
+/// name it. kGpuSplit maps to io::BuilderKind::kGpuSplit -
 /// the pick vocabulary names it today (its kind exists and reports), even though no execution path
 /// consumes it until the flag-gated batch-partition slice C.
 /// \param candidate The candidate.

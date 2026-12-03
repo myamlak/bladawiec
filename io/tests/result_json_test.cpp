@@ -240,7 +240,7 @@ TEST(ResultJsonTest, SchemaVersionIsFiftyOne) {
     // `isa_selected`. Every run is produced by an image that can answer both,
     // so the keys are always present, and a consumer reads which
     // instruction-set lane produced the numbers instead of inferring it from
-    // the executable (Q-593 §4.1, the E1 definition of done).
+    // the executable.
     //
     // v52 -> v53: the `total_gradient.dispersion_tier` value for a `d4`
     // correction becomes `"charge_relaxed"` (the analytic derivative of the

@@ -510,7 +510,7 @@ qcx::Result<std::pair<Eigen::MatrixXd, Eigen::MatrixXd>> MaybeExtrapolateFockPai
     return std::make_pair(std::move(*extrapolatedAlpha), std::move(*extrapolatedBeta));
 }
 
-// The seam loop's factored spin error (Q-661 §5): C_s = C diag(sqrt(occ))
+// The seam loop's factored spin error: C_s = C diag(sqrt(occ))
 // with the occupied columns GATHERED by the loop's own mask (MOM-safe - the
 // occupied set need not be the leading block), A = X^T F C_s and
 // B = X^T S C_s, projected by ProjectDiisErrorFactors with the column
@@ -1392,13 +1392,13 @@ qcx::Result<UhfLoopResult> RunUhfLoop(const qcx::molecule::Molecule& molecule,
         }
     }
 
-    // The seam path's factored joint extrapolator (Q-661): ONE coefficient
+    // The seam path's factored joint extrapolator: ONE coefficient
     // vector over the per-spin factored error entries, the joint two-phase
     // window and the joint-norm floor. It engages only on the two-callback
     // seam overload; the trace overloads keep the per-spin route (or the
     // experimental full-square joint class when a caller sets useJointDiis).
     // The restart handoff starts this history empty: an old per-spin
-    // checkpoint's histories cannot be proven index-aligned (Q-661 §4), and
+    // checkpoint's histories cannot be proven index-aligned, and
     // the typed joint state's serialisation is a later step in the landing.
     std::optional<internal::JointDiisExtrapolator> jointFactored;
 
@@ -1409,7 +1409,7 @@ qcx::Result<UhfLoopResult> RunUhfLoop(const qcx::molecule::Molecule& molecule,
         if (options.initialScfState.diisJoint.has_value())
         {
             // A checkpoint carrying the typed joint state resumes from it,
-            // factors and window verbatim (Q-661 §4).
+            // factors and window verbatim.
             if (auto restored = jointFactored->Restore(*options.initialScfState.diisJoint);
                 !restored.has_value())
             {
@@ -1494,7 +1494,7 @@ qcx::Result<UhfLoopResult> RunUhfLoop(const qcx::molecule::Molecule& molecule,
 
         const double diisErrorNormBeta = errorBeta->norm();
 
-        // The seam path's factored joint DIIS (Q-661): the per-spin full
+        // The seam path's factored joint DIIS: the per-spin full
         // errors above still feed the convergence gates unchanged; the
         // extrapolation consumes the FACTORED entries built from the last
         // diagonalization's coefficients and masks, under the joint-norm
@@ -2240,8 +2240,7 @@ qcx::Result<UhfResult> RunUhfScf(const qcx::molecule::Molecule& molecule,
     const Eigen::VectorXd occupationsBeta =
         IntegerOccupations(static_cast<Eigen::Index>(n), occupations->second);
 
-    // The seam loop's DIIS form is joint (owner ruling 2026-11-30, Q-615 D1,
-    // implemented to the Q-661 contract): ONE coefficient vector over the
+    // The seam loop's DIIS form is joint: ONE coefficient vector over the
     // factored per-spin errors, engaged by the seam flag on the RunUhfLoop
     // call below. With per-spin extrapolation the extrapolated alpha Fock
     // belongs to the alpha-weighted total density while the beta one belongs

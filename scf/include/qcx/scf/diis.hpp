@@ -104,7 +104,7 @@ struct DiisErrorFactors {
     Eigen::MatrixXd Expand() const;
 };
 
-/// A serializable snapshot of the seam loop's JOINT DIIS history (Q-661 §4):
+/// A serializable snapshot of the seam loop's JOINT DIIS history:
 /// the two spins' Fock histories in lockstep, the FACTORED error entries
 /// (DiisErrorFactors preserved bit-for-bit - a pair of DiisState values would
 /// expand them), and the phase/window state. It is the typed state the

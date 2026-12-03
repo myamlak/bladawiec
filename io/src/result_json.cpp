@@ -146,7 +146,7 @@ std::string SerializeRunResultJson(const RunResult& result) {
     // The image's ISA identity (schema 52): the tiers this binary carries and
     // the one it selected on this host. It sits beside the schema version
     // because it states what produced every number below - the record's own
-    // evidence for the cross-tier claim (Q-593 §4.1).
+    // evidence for the cross-tier claim.
     document["build"] = nlohmann::json{{"isa_tiers_carried", result.build.isaTiersCarried},
                                        {"isa_selected", result.build.isaSelected}};
     // The coordinate unit the run's geometry was READ under (schema 28): the

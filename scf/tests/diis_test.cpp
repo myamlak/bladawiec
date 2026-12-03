@@ -640,7 +640,7 @@ TEST(DiisTest, TraceLineLogsTheMonitorMeasuresWhenExtrapolated) {
 TEST(DiisTest, JointFactoredNormMatchesTheExpandedSquares) {
     // The joint RMS norm is defined on the represented squares:
     // rho_J = sqrt(0.5 (<e_a,e_a> + <e_b,e_b>)), and the factored kernel must
-    // reproduce the squares' own values (Q-661 §1: the identity is exact, the
+    // reproduce the squares' own values (the identity is exact; the
     // arithmetic is not demanded bitwise across the two forms).
     const Eigen::MatrixXd a = Eigen::MatrixXd::Constant(3, 2, 1.0);
     Eigen::MatrixXd b = Eigen::MatrixXd::Zero(3, 2);

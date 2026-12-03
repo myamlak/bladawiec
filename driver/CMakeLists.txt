@@ -232,9 +232,8 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
         ProcessCapsTest.JobObjectCeilingRefusalNamesTheCeiling
         ProcessCapsTest.CappedProcessReadsItsCapAsEnforced
         # The driver's two open-shell FD rows re-converge a reference and then
-        # finite-difference every nuclear coordinate: minutes each. Owner
-        # ruling in the 2026-11-29 phase-2 plan (section 8): the driver
-        # open-shell gradient FD test moves to `large`.
+        # finite-difference every nuclear coordinate: minutes each, so they
+        # carry the large label.
         TotalGradientTest.AUhfGradientNamesItsSpinReferenceAndMatchesTheEnergy
         TotalGradientTest.ARoksGradientNamesItsSpinReferenceAndMatchesTheEnergy)
 

@@ -2292,7 +2292,7 @@ struct RunResult {
     /// the image carries and the one it selected on this host. A key added,
     /// and a consumer must notice it because it is the record's own statement
     /// of which instruction-set lane produced the numbers - the check the
-    /// cross-tier claim rests on (Q-593 §4.1, the E1 definition of done).
+    /// cross-tier claim rests on.
     ///
     /// Schema 53 moves the dispersion tier to its analytic reading: the
     /// `total_gradient.dispersion_tier` value is `"charge_relaxed"` (a `d4`

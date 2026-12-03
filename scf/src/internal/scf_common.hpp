@@ -807,34 +807,19 @@ private:
     std::vector<Eigen::MatrixXd> _errorHistoryBeta;
 };
 
-// The seam loop's joint DIIS (owner ruling Q-615 D1; the Q-661 contract): ONE
-// shared coefficient vector over factored error entries for both spins, with
-// the joint two-phase window. The kernel is DiisExtrapolator's factored inner
-// product, so the arithmetic matches the per-spin class; the B-system's entry
-// is the half-sum of the two channels' inner products, which is the
-// normalisation the Q-615 measurements used and keeps the phase threshold's
-// scale meaning in the symmetric case.
+// The seam loop's joint DIIS: ONE shared coefficient vector over factored
+// error entries for both spins, with the joint two-phase window. The kernel
+// is DiisExtrapolator's factored inner product, so the arithmetic matches the
+// per-spin class; the B-system's entry is the half-sum of the two channels'
+// inner products, which keeps the phase threshold's scale meaning in the
+// symmetric case.
 //
 // The window starts at two pairs; when the joint RMS norm
 // sqrt(0.5 (||e_alpha||^2 + ||e_beta||^2)) drops below 0.5 the history hands
 // off ONCE to the eight-pair window and never returns. The floor guard is the
 // caller's: it appends only when that joint norm is above the per-spin floor,
 // so a small alpha error beside a material beta error is a nonzero joint
-// vector and is kept (Q-661 §3's correction of the experimental class).
-// The seam loop's joint DIIS (owner ruling Q-615 D1; the Q-661 contract): ONE
-// shared coefficient vector over factored error entries for both spins, with
-// the joint two-phase window. The kernel is DiisExtrapolator's factored inner
-// product, so the arithmetic matches the per-spin class; the B-system's entry
-// is the half-sum of the two channels' inner products, which is the
-// normalisation the Q-615 measurements used and keeps the phase threshold's
-// scale meaning in the symmetric case.
-//
-// The window starts at two pairs; when the joint RMS norm
-// sqrt(0.5 (||e_alpha||^2 + ||e_beta||^2)) drops below 0.5 the history hands
-// off ONCE to the eight-pair window and never returns. The floor guard is the
-// caller's: it appends only when that joint norm is above the per-spin floor,
-// so a small alpha error beside a material beta error is a nonzero joint
-// vector and is kept (Q-661 §3's correction of the experimental class).
+// vector and is kept (the correction of the experimental full-square class).
 //
 // The bodies live in scf_common.cpp: MSVC 14.51 crashed in codegen while
 // compiling them as inline members in unrelated test translation units.
