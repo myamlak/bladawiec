@@ -162,6 +162,7 @@ add_library(qcx-integrals ${QCX_MODULE_LIBRARY_TYPE}
   src/one_electron.cpp
   src/one_electron_gradient.cpp
   src/two_electron.cpp
+  src/two_electron_kernel.cpp
   src/eri_batch.cpp
   src/eri_cache.cpp
   src/eri_dense.cpp
@@ -176,6 +177,7 @@ add_library(qcx-integrals ${QCX_MODULE_LIBRARY_TYPE}
   src/ri_occ_k.cpp
   src/ri_full_fock.cpp
   src/ri_gradient.cpp
+  src/ri_exchange_gradient.cpp
   src/screening.cpp
   src/shell_pairs.cpp
   src/symmetry_reduction.cpp
@@ -582,6 +584,7 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
         tests/eri_cache_test.cpp
         tests/fock_build_test.cpp
         tests/fock_contract_body_test.cpp
+        tests/jk_many_test.cpp
         tests/distributed_fock_test.cpp
         tests/lean_direct_fock_builder_test.cpp
         tests/lean_point_group_test.cpp
@@ -592,6 +595,7 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
         tests/ri_engine_test.cpp
         tests/ri_engine_chunk_test.cpp
         tests/ri_coulomb_gradient_test.cpp
+        tests/ri_exchange_gradient_test.cpp
         tests/one_electron_fock_derivative_test.cpp
         tests/two_electron_fock_derivative_test.cpp
         tests/ri_orbit_test.cpp

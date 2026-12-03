@@ -64,6 +64,7 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
         tests/density_at_nuclei_test.cpp
         tests/qtaim_test.cpp
         tests/gradient_test.cpp
+        tests/fitted_gradient_test.cpp
         tests/spin_gradient_test.cpp
         tests/wavefunction_view_test.cpp
         tests/property_registry_test.cpp)

@@ -37,10 +37,12 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
+#include <cstdio>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <span>
+#include <string>
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
@@ -4692,6 +4694,522 @@ const EriCacheStats* DirectJkFockBuilder::CacheStats() const noexcept {
     // allocated, stable address), so the returned pointer is valid for the
     // builder's lifetime. Null when the cache was never engaged.
     return _state->_eriCache ? &_state->_eriCache->Stats() : nullptr;
+}
+
+namespace {
+
+/// The exchange contraction of one canonical quartet block for a density of
+/// ANY symmetry: the four targets of the symmetric kernel
+/// (fock_contract_kernel.hpp, K1..K4), each with its transpose write reading
+/// the TRANSPOSED density block instead of assuming the two reads are equal.
+/// For target (m,n) = (a,c) the stored assignment gives
+/// K_ac += (ab|cd) P_bd, and the pair exchange of the same integral gives
+/// K_ca += (cd|ab) P_db; the other three targets follow by the bra and ket
+/// swaps. The multiplicity divisor is the symmetric kernel's (the fixing
+/// involutions collapse the same assignments whatever P is). No per-element
+/// filter: every element of a kept block is contracted. Accumulates -K.
+/// \param block The quartet's integrals, EriBlockIndex layout.
+/// \param quartet The quartet's shells (a b | c d).
+/// \param pairList The shell/pair list.
+/// \param density The density P.
+/// \param target The accumulator (receives -K contributions).
+void AccumulateGeneralExchange(const double* block,
+                               const ShellQuartet& quartet,
+                               const ShellPairList& pairList,
+                               const Eigen::MatrixXd& density,
+                               Eigen::MatrixXd& target) {
+    const std::size_t a = quartet.i;
+    const std::size_t b = quartet.j;
+    const std::size_t c = quartet.k;
+    const std::size_t dIndex = quartet.l;
+    const std::size_t oA = pairList.shells[a].functionOffset;
+    const std::size_t oB = pairList.shells[b].functionOffset;
+    const std::size_t oC = pairList.shells[c].functionOffset;
+    const std::size_t oD = pairList.shells[dIndex].functionOffset;
+    const std::size_t nA = ShellFunctionCount(pairList.shells[a]);
+    const std::size_t nB = ShellFunctionCount(pairList.shells[b]);
+    const std::size_t nC = ShellFunctionCount(pairList.shells[c]);
+    const std::size_t nD = ShellFunctionCount(pairList.shells[dIndex]);
+    const double kMultiplicity = ((a == b) ? 2.0 : 1.0) * ((c == dIndex) ? 2.0 : 1.0) *
+                                 ((a == c && b == dIndex) ? 2.0 : 1.0);
+    const auto at = [&density](std::size_t row, std::size_t column) {
+        return density(static_cast<Eigen::Index>(row), static_cast<Eigen::Index>(column));
+    };
+    const auto sub = [&target](std::size_t row, std::size_t column, double value) {
+        target(static_cast<Eigen::Index>(row), static_cast<Eigen::Index>(column)) -= value;
+    };
+
+    for (std::size_t fa = 0; fa < nA; ++fa)
+    {
+        for (std::size_t fb = 0; fb < nB; ++fb)
+        {
+            for (std::size_t fc = 0; fc < nC; ++fc)
+            {
+                for (std::size_t fd = 0; fd < nD; ++fd)
+                {
+                    const double g =
+                        block[EriBlockIndex(fa, fb, fc, fd, nA, nB, nC, nD)] / kMultiplicity;
+                    const std::size_t ia = oA + fa;
+                    const std::size_t ib = oB + fb;
+                    const std::size_t ic = oC + fc;
+                    const std::size_t id = oD + fd;
+                    // K1 (a,c) <- P_bd, and (c,a) <- P_db.
+                    sub(ia, ic, g * at(ib, id));
+                    sub(ic, ia, g * at(id, ib));
+                    // K2 (a,d) <- P_bc, and (d,a) <- P_cb.
+                    sub(ia, id, g * at(ib, ic));
+                    sub(id, ia, g * at(ic, ib));
+                    // K3 (b,c) <- P_ad, and (c,b) <- P_da.
+                    sub(ib, ic, g * at(ia, id));
+                    sub(ic, ib, g * at(id, ia));
+                    // K4 (b,d) <- P_ac, and (d,b) <- P_ca.
+                    sub(ib, id, g * at(ia, ic));
+                    sub(id, ib, g * at(ic, ia));
+                }
+            }
+        }
+    }
+}
+
+/// One screened part of a many-density build: a request's J or its K.
+struct JkManyPart {
+    std::size_t request = 0; ///< The request it belongs to.
+    bool exchange = false; ///< False: J; true: K.
+    bool general = false; ///< K through the general (non-symmetric) kernel.
+    std::vector<double> pairMaxDensity; ///< Its per-element filter vector (may be empty).
+    Eigen::MatrixXd accumulator; ///< 2J or -K, zero-started.
+};
+
+/// The symmetry violation of a density against its asserted symmetry, as
+/// max|P - s P^T| over max(1, max|P|) with s = +1 (symmetric) or -1
+/// (antisymmetric); zero for kAsymmetric.
+/// \param density The density.
+/// \param symmetry The asserted symmetry.
+/// \returns The relative violation.
+double SymmetryViolation(const Eigen::MatrixXd& density, DensitySymmetry symmetry) {
+    if (symmetry == DensitySymmetry::kAsymmetric || density.size() == 0)
+    {
+        return 0.0;
+    }
+
+    const double sign = symmetry == DensitySymmetry::kSymmetric ? 1.0 : -1.0;
+    const double scale = std::max(1.0, density.cwiseAbs().maxCoeff());
+    return (density - sign * density.transpose()).cwiseAbs().maxCoeff() / scale;
+}
+
+} // namespace
+
+qcx::Result<JkManyResult> DirectJkFockBuilder::BuildJkMany(
+    std::span<const JkRequest> requests, const TwoElectronKernel* exchangeKernel) const {
+    const State& state = *_state;
+    const std::size_t n = state._pairList.functionCount;
+    constexpr std::size_t kMaxRequests = 32;
+    constexpr double kSymmetryTolerance = 1e-12;
+
+    if (requests.empty() || requests.size() > kMaxRequests)
+    {
+        return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                                          "BuildJkMany takes 1 to " + std::to_string(kMaxRequests) +
+                                              " requests, got " + std::to_string(requests.size())});
+    }
+
+    if (exchangeKernel != nullptr && !exchangeKernel->IsPureCoulomb())
+    {
+        return std::unexpected(qcx::Error{
+            qcx::ErrorCode::kUnimplemented,
+            "[integrals.kernel-kind-unserved] BuildJkMany serves the Coulomb exchange kernel "
+            "only; the attenuated kinds wait for the attenuated engine and the Gaussian kinds "
+            "are owned by phase 5"});
+    }
+
+    if (state._classTable != nullptr || state._lightPathChunkPairs != 0)
+    {
+        return std::unexpected(qcx::Error{
+            qcx::ErrorCode::kUnimplemented,
+            "[integrals.jk-many-route-unserved] BuildJkMany runs the plain FastPath; the "
+            "symmetry class path and the LightPath chunk loop are not composed with it"});
+    }
+
+    JkManyResult result;
+    result.stats.densities = requests.size();
+    result.stats.certifiedLaneDemoted = ResolveCertifiedLane(state._options) &&
+                                        MixedPrecisionThreshold(state._options.accuracy) > 0.0;
+    result.matrices.resize(requests.size());
+
+    // The densities, checked, and the parts (one screen each).
+    std::vector<Eigen::MatrixXd> densities(requests.size());
+    std::vector<JkManyPart> parts;
+    parts.reserve(2 * requests.size());
+
+    for (std::size_t r = 0; r < requests.size(); ++r)
+    {
+        const JkRequest& request = requests[r];
+
+        if (request.density == nullptr || request.density->Shape()[0] != n ||
+            request.density->Shape()[1] != n)
+        {
+            return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                                              "BuildJkMany request " + std::to_string(r) +
+                                                  ": null or mis-shaped density"});
+        }
+
+        densities[r] = internal::TensorToEigen(*request.density);
+        const double violation = SymmetryViolation(densities[r], request.symmetry);
+
+        if (violation > kSymmetryTolerance)
+        {
+            return std::unexpected(qcx::Error{
+                qcx::ErrorCode::kInvalidArgument,
+                "[integrals.jk-density-symmetry] BuildJkMany request " + std::to_string(r) +
+                    " breaks its asserted symmetry (relative violation " +
+                    std::to_string(violation) + ")"});
+        }
+
+        // J of an antisymmetric density is exactly zero: no part, no screen.
+        if (request.coulomb && request.symmetry != DensitySymmetry::kAntisymmetric)
+        {
+            parts.push_back(JkManyPart{r, false, false, {}, {}});
+        }
+
+        if (request.exchange)
+        {
+            parts.push_back(
+                JkManyPart{r, true, request.symmetry != DensitySymmetry::kSymmetric, {}, {}});
+        }
+    }
+
+    if (parts.size() > 64)
+    {
+        return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                                          "BuildJkMany: more than 64 screened parts"});
+    }
+
+    // One screen per part, with the BuildFock gate of the part's mode. A
+    // symmetric density screens on itself (BuildFock's decisions, bit for
+    // bit); a non-symmetric one on max(|P|, |P^T|), whose block maxima bound
+    // both orientations the general kernel reads.
+    const double densityThreshold = DensityThreshold(state._options.accuracy);
+    const auto& offsets = state._neighborPattern->RowOffsets().HostView();
+    const auto& indices = state._neighborPattern->Indices().HostView();
+    const std::size_t nPairs = state._pairList.pairs.size();
+    result.stats.candidateQuartets = indices.size();
+    // Each candidate's part mask, filed by its position in the Create-time
+    // neighbor list. No per-part list and no per-part sort: the union below
+    // is sorted once, and a part's quartets in the union's order ARE its
+    // sorted list (one total order).
+    std::vector<std::uint64_t> candidateMasks(indices.size(), 0);
+    qcx::backend::Backend<qcx::backend::CpuTag> screenBackend;
+
+    for (std::size_t r = 0; r < requests.size(); ++r)
+    {
+        // The request's parts and their bits.
+        std::uint64_t coulombBit = 0;
+        std::uint64_t exchangeBit = 0;
+
+        for (std::size_t p = 0; p < parts.size(); ++p)
+        {
+            if (parts[p].request == r)
+            {
+                (parts[p].exchange ? exchangeBit : coulombBit) = std::uint64_t{1} << p;
+            }
+        }
+
+        if (coulombBit == 0 && exchangeBit == 0)
+        {
+            continue;
+        }
+
+        const Eigen::MatrixXd& density = densities[r];
+        const bool symmetric = requests[r].symmetry == DensitySymmetry::kSymmetric;
+        const Eigen::MatrixXd screenDensity =
+            symmetric
+                ? Eigen::MatrixXd()
+                : Eigen::MatrixXd(density.cwiseAbs().cwiseMax(density.transpose().cwiseAbs()));
+        const Eigen::MatrixXd& screenOn = symmetric ? density : screenDensity;
+        std::vector<double> pairMax;
+
+        if (state._options.usePerElementScreening)
+        {
+            pairMax = internal::BuildShellPairMaxDensity(screenOn, state._pairList);
+        }
+
+        const bool pairMaxPresent = !pairMax.empty();
+
+        // ScreenOne's decisions (fock_screen.hpp) with the certified lane off,
+        // both mode gates from one evaluation of the six block weights: the
+        // Coulomb-only gate decides the J part, the exchange-only gate the K
+        // part - each exactly what a BuildFock in that mode keeps, which the
+        // k = 1 bit-identity test pins. Rows are disjoint mask ranges, so the
+        // row-parallel walk writes race-free.
+        screenBackend.ParallelFor(nPairs, [&](std::size_t bra) {
+            const ShellPairIndex& braPair = state._pairList.pairs[bra];
+            const std::size_t a = braPair.i;
+            const std::size_t b = braPair.j;
+
+            for (std::size_t position = offsets[bra]; position < offsets[bra + 1]; ++position)
+            {
+                const std::size_t ket = indices[position];
+
+                if (!state._options.restrictToPairPairs.Empty() &&
+                    !state._options.restrictToPairPairs.Contains(bra, ket))
+                {
+                    continue;
+                }
+
+                if (!state._options.useDensityScreening)
+                {
+                    candidateMasks[position] |= coulombBit | exchangeBit;
+                    continue;
+                }
+
+                const ShellPairIndex& ketPair = state._pairList.pairs[ket];
+                const std::size_t c = ketPair.i;
+                const std::size_t dIndex = ketPair.j;
+
+                if (!pairMaxPresent)
+                {
+                    const std::size_t oA = state._pairList.shells[a].functionOffset;
+                    const std::size_t oB = state._pairList.shells[b].functionOffset;
+                    const std::size_t oC = state._pairList.shells[c].functionOffset;
+                    const std::size_t oD = state._pairList.shells[dIndex].functionOffset;
+                    const std::size_t nA = ShellFunctionCount(state._pairList.shells[a]);
+                    const std::size_t nB = ShellFunctionCount(state._pairList.shells[b]);
+                    const std::size_t nC = ShellFunctionCount(state._pairList.shells[c]);
+                    const std::size_t nD = ShellFunctionCount(state._pairList.shells[dIndex]);
+                    const double dMax =
+                        std::max({internal::DensityBlockMax(screenOn, oA, oB, nA, nB),
+                                  internal::DensityBlockMax(screenOn, oC, oD, nC, nD),
+                                  internal::DensityBlockMax(screenOn, oA, oC, nA, nC),
+                                  internal::DensityBlockMax(screenOn, oB, oD, nB, nD),
+                                  internal::DensityBlockMax(screenOn, oA, oD, nA, nD),
+                                  internal::DensityBlockMax(screenOn, oB, oC, nB, nC)});
+
+                    // The six-block gate is mode-blind: both parts or neither.
+                    if (dMax * state._schwarz[bra] * state._schwarz[ket] >= densityThreshold)
+                    {
+                        candidateMasks[position] |= coulombBit | exchangeBit;
+                    }
+
+                    continue;
+                }
+
+                const std::size_t ac = internal::CanonicalPairIndexOf(a, c, state._pairList);
+                const std::size_t bd = internal::CanonicalPairIndexOf(b, dIndex, state._pairList);
+                const std::size_t ad = internal::CanonicalPairIndexOf(a, dIndex, state._pairList);
+                const std::size_t bc = internal::CanonicalPairIndexOf(b, c, state._pairList);
+                const std::array<double, 6> bounds = {
+                    pairMax[bra], pairMax[ket], pairMax[ac], pairMax[bd], pairMax[ad], pairMax[bc]};
+                const std::array<double, 6> q = {state._schwarz[bra],
+                                                 state._schwarz[ket],
+                                                 state._schwarz[ac],
+                                                 state._schwarz[bd],
+                                                 state._schwarz[ad],
+                                                 state._schwarz[bc]};
+
+                if (coulombBit != 0 &&
+                    internal::QuartetDensityGate(bounds, q, false, true, densityThreshold))
+                {
+                    candidateMasks[position] |= coulombBit;
+                }
+
+                if (exchangeBit != 0 &&
+                    internal::QuartetDensityGate(bounds, q, true, false, densityThreshold))
+                {
+                    candidateMasks[position] |= exchangeBit;
+                }
+            }
+        });
+
+        for (std::size_t p = 0; p < parts.size(); ++p)
+        {
+            if (parts[p].request == r)
+            {
+                parts[p].pairMaxDensity = pairMax;
+            }
+        }
+    }
+
+    for (JkManyPart& part : parts)
+    {
+        part.accumulator =
+            Eigen::MatrixXd::Zero(static_cast<Eigen::Index>(n), static_cast<Eigen::Index>(n));
+    }
+
+    result.stats.parts = parts.size();
+
+    // The union in the canonical order - ONE sort, as BuildFock sorts its one
+    // list. Each task's pre-sort index rides through the sort in its
+    // outputOffset (zero out of the screen, and rewritten batch-relative by
+    // the cursor), so the part masks follow without a permutation pass.
+    std::vector<internal::MdQuartetTask> unionTasks;
+    std::vector<std::uint64_t> unionMasks;
+    result.stats.partQuartets.assign(parts.size(), 0);
+
+    for (std::size_t bra = 0; bra < nPairs; ++bra)
+    {
+        for (std::size_t position = offsets[bra]; position < offsets[bra + 1]; ++position)
+        {
+            const std::uint64_t mask = candidateMasks[position];
+
+            if (mask != 0)
+            {
+                unionTasks.push_back(
+                    internal::MdQuartetTask{bra, indices[position], unionMasks.size()});
+                unionMasks.push_back(mask);
+
+                for (std::size_t p = 0; p < parts.size(); ++p)
+                {
+                    result.stats.partQuartets[p] += (mask >> p) & 1U;
+                }
+            }
+        }
+    }
+
+    candidateMasks = {};
+    internal::SortScreenedTasks(state._pairList, unionTasks);
+    result.stats.unionQuartets = unionTasks.size();
+    std::vector<std::uint64_t> masks(unionTasks.size(), 0);
+
+    for (std::size_t u = 0; u < unionTasks.size(); ++u)
+    {
+        masks[u] = unionMasks[unionTasks[u].outputOffset];
+        unionTasks[u].outputOffset = 0;
+    }
+
+    unionMasks = {};
+
+    // The single walk: one assembly per batch, then every part contracts the
+    // batch's blocks it kept, in batch order - parts in parallel (each its
+    // own accumulator), each part serially, so no reduction order exists.
+    if (!unionTasks.empty())
+    {
+        Eigen::MatrixXd unusedDensity;
+        Eigen::MatrixXd unusedFock;
+        const FockContractor assembler(
+            state._pairList, state._pairStore, state._options, unusedDensity, unusedFock);
+        internal::MdClassBatchCursor cursor(
+            state._pairStore, state._pairList, unionTasks, state._options.maxBatchBytes);
+        static const bool kAvx2 = internal::FockAvx2Available();
+        const bool useAvx2 = kAvx2 && !state._options.forceScalarContract;
+        std::vector<std::size_t> partVisits(parts.size(), 0);
+        qcx::backend::Backend<qcx::backend::CpuTag> backend;
+        result.stats.quartetPasses = 1;
+
+        for (;;)
+        {
+            internal::MdClassBatch batch;
+
+            if (!cursor.Next(batch))
+            {
+                break;
+            }
+
+            const std::size_t base = batch.boundsBase;
+            auto half = assembler.AssembleBatch(std::move(batch), false);
+
+            if (!half.has_value())
+            {
+                return std::unexpected(half.error());
+            }
+
+            ++result.stats.batches;
+            result.stats.quartetsEvaluated += half->computed.size();
+
+            backend.ParallelFor(parts.size(), [&](std::size_t p) {
+                JkManyPart& part = parts[p];
+                const Eigen::MatrixXd& density = densities[part.request];
+                const internal::FockContractContext context{
+                    state._pairList,
+                    density,
+                    part.accumulator,
+                    part.exchange,
+                    !part.exchange,
+                    densityThreshold,
+                    part.pairMaxDensity.empty() ? nullptr : &part.pairMaxDensity,
+                    nullptr,
+                    1.0};
+                const std::uint64_t bit = std::uint64_t{1} << p;
+
+                for (std::size_t t = 0; t < half->computed.size(); ++t)
+                {
+                    if ((masks[base + t] & bit) == 0)
+                    {
+                        continue;
+                    }
+
+                    const ShellQuartet& quartet = half->computed[t];
+                    const double* block = half->values.data() + half->quartetOffsets[t];
+                    ++partVisits[p];
+
+                    if (part.general)
+                    {
+                        AccumulateGeneralExchange(
+                            block, quartet, state._pairList, density, part.accumulator);
+                        continue;
+                    }
+
+                    const std::size_t braPair = PairIndexOf(quartet.i, quartet.j, state._pairList);
+                    const std::size_t ketPair = PairIndexOf(quartet.k, quartet.l, state._pairList);
+
+                    if (useAvx2)
+                    {
+                        internal::AccumulateBlockAvx2(block, quartet, braPair, ketPair, context);
+                    } else
+                    {
+                        internal::AccumulateBlockScalar(block, quartet, braPair, ketPair, context);
+                    }
+                }
+            });
+        }
+
+        for (const std::size_t visits : partVisits)
+        {
+            result.stats.blockVisits += visits;
+        }
+    }
+
+    // The matrices: J = (2J)/2 and K = -(-K), both exact in binary floating
+    // point; an antisymmetric request's J is the exact zero.
+    for (std::size_t r = 0; r < requests.size(); ++r)
+    {
+        const JkRequest& request = requests[r];
+        const Eigen::MatrixXd zero =
+            Eigen::MatrixXd::Zero(static_cast<Eigen::Index>(n), static_cast<Eigen::Index>(n));
+
+        if (request.coulomb && request.symmetry == DensitySymmetry::kAntisymmetric)
+        {
+            auto tensor = internal::EigenToTensor(zero);
+
+            if (!tensor.has_value())
+            {
+                return std::unexpected(tensor.error());
+            }
+
+            result.matrices[r].coulomb.emplace(std::move(*tensor));
+        }
+    }
+
+    for (const JkManyPart& part : parts)
+    {
+        const Eigen::MatrixXd matrix = part.exchange ? Eigen::MatrixXd(-part.accumulator)
+                                                     : Eigen::MatrixXd(0.5 * part.accumulator);
+        auto tensor = internal::EigenToTensor(matrix);
+
+        if (!tensor.has_value())
+        {
+            return std::unexpected(tensor.error());
+        }
+
+        if (part.exchange)
+        {
+            result.matrices[part.request].exchange.emplace(std::move(*tensor));
+        } else
+        {
+            result.matrices[part.request].coulomb.emplace(std::move(*tensor));
+        }
+    }
+
+    return result;
 }
 
 } // namespace qcx::integrals

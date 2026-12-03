@@ -150,24 +150,6 @@ orbital = "sto-3g"
 )" + std::string(trailing);
 }
 
-// Water/STO-3G in Angstrom, for the row that needs a reference the exact Fock
-// rebuild puts outside the stationarity gate (see that row's comment).
-std::string WaterToml(std::string_view methodBody, std::string_view trailing = {}) {
-    return std::string(R"(
-[molecule]
-charge = 0
-multiplicity = 1
-atoms = [["O", 0.0, 0.0, 0.117], ["H", 0.0, 0.757, -0.469], ["H", 0.0, -0.757, -0.469]]
-
-[basis]
-orbital = "sto-3g"
-
-[method]
-)") + std::string(methodBody) +
-           R"(accuracy = "kNormal"
-)" + std::string(trailing);
-}
-
 // The same water in CANONICAL molecule order, at a caller-chosen geometry.
 // Molecule::Create renumbers atoms by (Z, x, y, z), so the record's gradient
 // comes back hydrogens first (y decides between them) and oxygen last - not
@@ -611,32 +593,72 @@ TEST(TotalGradientTest, ANonConvergedScfIsRefusedByName) {
         << outcome.error().message;
 }
 
-TEST(TotalGradientTest, ANonStationaryReferenceIsRefusedByName) {
-    // The stationarity gate: the assembly rebuilds the exact Roothaan Fock and
-    // refuses a reference whose occupied-virtual block is not zero. Reaching
-    // the gate through the direct builder is not possible on these systems -
-    // the SCF's own density gate bounds the rebuilt residual orders below 1e-6
-    // (measured: 5.3e-16 on H2 at the operating defaults; the kLoose rung, the
-    // loosest, stayed below the gate on water, benzene, C2, F2, N2 and
-    // stretched H2). The route that does reach it is an approximate Fock
-    // builder: the
-    // RI-J lane converges the density against a FITTED Fock, so the exact
-    // rebuilt matrix is not the one the orbitals diagonalized and the gate sees
-    // a real occupied-virtual block (measured: 3.1e-4 on water at the operating
-    // defaults). The refusal names the residual and the request.
-    const auto path = TempInputPath("non-stationary");
+TEST(TotalGradientTest, ARiJLinkRunIsDifferentiatedOnItsOwnRoute) {
+    // Builder-consistent admission. This row used to reach the stationarity
+    // gate through ri_j_link: the assembly rebuilt the EXACT Fock on a density
+    // converged against the fitted one and refused the run (measured: max|2
+    // F_ai| = 3.1e-4 on this water). The assembly now rebuilds the Fock with
+    // the SCF's own builder and differentiates the fitted Coulomb energy, so
+    // the same run is stationary and admitted, and its energy terms rebuild
+    // the run's fitted energy. The gate itself is still pinned by the
+    // properties module's swapped-orbital row; through the driver no admitted
+    // builder can reach it any more, which is the point of the change. H2
+    // rather than the water: the water's J-fit carries oxygen g shells, which
+    // a capped class matrix (QCX_INTEGRALS_LMAX < 4) cannot evaluate.
+    const auto path = TempInputPath("ri-j-link");
     auto outcome = RunFile(path,
-                           WaterToml(R"(type = "rhf"
+                           HydrogenToml(R"(type = "rhf"
 fock_builder = "ri_j_link"
 )",
-                                     kRequest));
-    ASSERT_FALSE(outcome.has_value()) << "a non-stationary reference was differentiated";
-    EXPECT_EQ(outcome.error().code, qcx::ErrorCode::kInvalidArgument);
-    EXPECT_NE(outcome.error().message.find("properties.total_gradient:"), std::string::npos)
-        << outcome.error().message;
-    EXPECT_NE(outcome.error().message.find("not stationary"), std::string::npos)
-        << outcome.error().message;
-    EXPECT_NE(outcome.error().message.find("max|2 F_ai|"), std::string::npos)
+                                        kRequest));
+    ASSERT_TRUE(outcome.has_value()) << outcome.error().message;
+    const qcx::io::RunResult& result = outcome->result;
+    ASSERT_TRUE(result.properties.has_value());
+    ASSERT_TRUE(result.properties->totalGradient.has_value());
+    const qcx::io::RunTotalGradient& total = *result.properties->totalGradient;
+    EXPECT_LE(total.stationarityResidual, 1e-6);
+    EXPECT_LE(total.energyResidualHartree, 1e-8);
+    EXPECT_NEAR(total.energies.electronic, result.electronicEnergyHartree, 1e-12);
+}
+
+TEST(TotalGradientTest, ARiJkRunIsDifferentiatedOnItsOwnRoute) {
+    // The composed full-RI family: both halves fitted, the auxiliary set the
+    // ri_jk resolution picks (a JK-optimized fit). The gradient's energy terms
+    // rebuild the run's fitted energy and its Fock the run's own.
+    const auto path = TempInputPath("ri-jk");
+    auto outcome = RunFile(path,
+                           HydrogenToml(R"(type = "rhf"
+fock_builder = "ri_jk"
+)",
+                                        kRequest));
+    ASSERT_TRUE(outcome.has_value()) << outcome.error().message;
+    const qcx::io::RunResult& result = outcome->result;
+    ASSERT_TRUE(result.properties.has_value());
+    ASSERT_TRUE(result.properties->totalGradient.has_value());
+    const qcx::io::RunTotalGradient& total = *result.properties->totalGradient;
+    EXPECT_LE(total.stationarityResidual, 1e-6);
+    EXPECT_LE(total.energyResidualHartree, 1e-8);
+
+    for (std::size_t d = 0; d < 3; ++d)
+    {
+        EXPECT_NEAR(total.gradient[d] + total.gradient[3 + d], 0.0, 1e-8) << "direction " << d;
+    }
+}
+
+TEST(TotalGradientTest, AMultipoleRunIsRefusedByName) {
+    // A builder with no gradient route is refused by name, before any
+    // derivative is evaluated: differentiating the four-index energy in its
+    // place would be the gradient of another energy.
+    const auto path = TempInputPath("qfmm");
+    auto outcome = RunFile(path,
+                           HydrogenToml(R"(type = "rhf"
+fock_builder = "qfmm"
+)",
+                                        kRequest));
+    ASSERT_FALSE(outcome.has_value()) << "a qfmm reference was differentiated";
+    EXPECT_EQ(outcome.error().code, qcx::ErrorCode::kUnimplemented);
+    EXPECT_NE(outcome.error().message.find("properties.gradient-builder-unserved"),
+              std::string::npos)
         << outcome.error().message;
 }
 

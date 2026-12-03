@@ -17,6 +17,10 @@
 #include "qcx/integrals/eri_dense.hpp"
 #include "qcx/integrals/fock_build.hpp"
 #include "qcx/integrals/one_electron.hpp"
+#include "qcx/integrals/ri_engine.hpp"
+#include "qcx/integrals/ri_exchange_gradient.hpp"
+#include "qcx/integrals/ri_full_fock.hpp"
+#include "qcx/integrals/ri_gradient.hpp"
 #include "qcx/integrals/screening.hpp"
 #include "qcx/integrals/shell_pairs.hpp"
 #include "qcx/integrals/two_electron.hpp"
@@ -764,6 +768,223 @@ qcx::Result<Eigen::MatrixXd> BuildReferenceFock(const qcx::molecule::Molecule& m
     return fock;
 }
 
+// The reference Fock of a fitted route, rebuilt by the SCF's own builder
+// family: ri_j_link through RiJkFockBuilder (RI-J beside the direct
+// exchange-only builder), ri_jk through RiFullFockBuilder (both halves from
+// the metric-transformed tensor). The halves are assembled as the SCF's
+// seam assembles them: F = H + 2 J(rho) - c K(rho) (+ V for Kohn-Sham), with
+// rho = D / 2. The Hartree-Fock ri_j_link Fock is the builder's own fused
+// BuildFock, so it is the matrix the SCF iterated with.
+qcx::Result<Eigen::MatrixXd> BuildFittedReferenceFock(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basisSet,
+    const qcx::scf::ScfGradientReference& reference,
+    const TotalGradientOptions& options,
+    const Eigen::MatrixXd* potential,
+    double exchangeFraction) {
+    const std::size_t numBasis = reference.numBasisFunctions;
+    auto core = BuildCoreTensor(molecule, basisSet, numBasis);
+
+    if (!core.has_value())
+    {
+        return std::unexpected(core.error());
+    }
+
+    auto spatialDensity = MatrixTensor(0.5 * reference.density);
+
+    if (!spatialDensity.has_value())
+    {
+        return std::unexpected(spatialDensity.error());
+    }
+
+    integrals::RiEngineOptions engine;
+    engine.accuracy = options.eri.accuracy;
+    engine.maxBatchBytes = options.eri.maxBatchBytes;
+    engine.metricFloorEpsilon = options.ri->metricFloorEpsilon;
+    Eigen::MatrixXd hamiltonian(static_cast<Eigen::Index>(numBasis),
+                                static_cast<Eigen::Index>(numBasis));
+
+    for (std::size_t u = 0; u < numBasis; ++u)
+    {
+        for (std::size_t v = 0; v < numBasis; ++v)
+        {
+            hamiltonian(static_cast<Eigen::Index>(u), static_cast<Eigen::Index>(v)) = (*core)(u, v);
+        }
+    }
+
+    const auto toMatrix = [numBasis](
+                              const qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>& t) {
+        Eigen::MatrixXd m(static_cast<Eigen::Index>(numBasis), static_cast<Eigen::Index>(numBasis));
+
+        for (std::size_t u = 0; u < numBasis; ++u)
+        {
+            for (std::size_t v = 0; v < numBasis; ++v)
+            {
+                m(static_cast<Eigen::Index>(u), static_cast<Eigen::Index>(v)) = t(u, v);
+            }
+        }
+
+        return m;
+    };
+
+    Eigen::MatrixXd twoCoulomb;
+    Eigen::MatrixXd exchange;
+
+    if (options.route == TwoElectronGradientRoute::kRiJLink)
+    {
+        auto builder = integrals::RiJkFockBuilder::Create(
+            molecule, basisSet, *options.ri->auxBasis, *core, engine);
+
+        if (!builder.has_value())
+        {
+            return std::unexpected(builder.error());
+        }
+
+        if (potential == nullptr)
+        {
+            auto fused = builder->BuildFock(*spatialDensity);
+
+            if (!fused.has_value())
+            {
+                return std::unexpected(fused.error());
+            }
+
+            return toMatrix(*fused);
+        }
+
+        auto coulomb = builder->BuildCoulombOnly(*spatialDensity);
+
+        if (!coulomb.has_value())
+        {
+            return std::unexpected(coulomb.error());
+        }
+
+        twoCoulomb = toMatrix(*coulomb);
+
+        if (exchangeFraction != 0.0)
+        {
+            auto exchangeOnly = builder->BuildExchangeOnly(*spatialDensity);
+
+            if (!exchangeOnly.has_value())
+            {
+                return std::unexpected(exchangeOnly.error());
+            }
+
+            exchange = hamiltonian - toMatrix(*exchangeOnly);
+        }
+    } else
+    {
+        auto zero = MatrixTensor(Eigen::MatrixXd::Zero(static_cast<Eigen::Index>(numBasis),
+                                                       static_cast<Eigen::Index>(numBasis)));
+
+        if (!zero.has_value())
+        {
+            return std::unexpected(zero.error());
+        }
+
+        auto builder = integrals::RiFullFockBuilder::Create(
+            molecule, basisSet, *options.ri->auxBasis, *zero, engine);
+
+        if (!builder.has_value())
+        {
+            return std::unexpected(builder.error());
+        }
+
+        const Eigen::MatrixXd occupied =
+            reference.coefficients.leftCols(static_cast<Eigen::Index>(reference.numOccupied));
+        auto halves = builder->BuildFockHalves(*spatialDensity, occupied);
+
+        if (!halves.has_value())
+        {
+            return std::unexpected(halves.error());
+        }
+
+        twoCoulomb = 2.0 * toMatrix(halves->coulomb);
+        exchange = toMatrix(halves->exchange);
+    }
+
+    Eigen::MatrixXd fock = hamiltonian + twoCoulomb;
+
+    if (potential != nullptr)
+    {
+        fock += *potential;
+
+        if (exchangeFraction != 0.0)
+        {
+            fock -= exchangeFraction * exchange;
+        }
+    } else
+    {
+        fock -= exchange;
+    }
+
+    return fock;
+}
+
+// The fitted routes' skeleton: the RI-J gradient of E_J = 1/2 d^T M^-1 d,
+// and either the four-index exchange skeleton (ri_j_link) or the RI-K one
+// (ri_jk), in the four-index walk's conventions (E_K = 1/2 sum D D (ul|vs)).
+qcx::Result<integrals::TwoElectronSkeletonGradient> FittedSkeleton(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basisSet,
+    const qcx::scf::ScfGradientReference& reference,
+    const TotalGradientOptions& options,
+    const qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>& densityTensor) {
+    integrals::RiEngineOptions engine;
+    engine.accuracy = options.eri.accuracy;
+    engine.maxBatchBytes = options.eri.maxBatchBytes;
+    engine.metricFloorEpsilon = options.ri->metricFloorEpsilon;
+    auto coulomb = integrals::ComputeRiCoulombGradient(
+        molecule, basisSet, *options.ri->auxBasis, densityTensor, engine);
+
+    if (!coulomb.has_value())
+    {
+        return std::unexpected(coulomb.error());
+    }
+
+    integrals::TwoElectronSkeletonGradient skeleton;
+    skeleton.coulombSkeleton = std::move(coulomb->gradient);
+    skeleton.coulombEnergy = coulomb->energy;
+
+    if (options.route == TwoElectronGradientRoute::kRiJLink)
+    {
+        integrals::TwoElectronFockDerivativeOptions twoElectronOptions;
+        twoElectronOptions.accuracy = options.eri.accuracy;
+        twoElectronOptions.useDensityScreening = options.useDensityScreening;
+        auto exact = integrals::ComputeTwoElectronSkeletonGradient(molecule,
+                                                                   basisSet,
+                                                                   densityTensor,
+                                                                   RowMajor(reference.coefficients),
+                                                                   reference.numBasisFunctions,
+                                                                   twoElectronOptions);
+
+        if (!exact.has_value())
+        {
+            return std::unexpected(exact.error());
+        }
+
+        skeleton.exchangeSkeleton = std::move(exact->exchangeSkeleton);
+        skeleton.exchangeEnergy = exact->exchangeEnergy;
+        skeleton.counts = exact->counts;
+        return skeleton;
+    }
+
+    integrals::RiExchangeGradientOptions exchangeOptions;
+    exchangeOptions.accuracy = options.eri.accuracy;
+    exchangeOptions.metricFloorEpsilon = options.ri->metricFloorEpsilon;
+    auto exchange = integrals::ComputeRiExchangeGradient(
+        molecule, basisSet, *options.ri->auxBasis, densityTensor, exchangeOptions);
+
+    if (!exchange.has_value())
+    {
+        return std::unexpected(exchange.error());
+    }
+
+    skeleton.exchangeSkeleton = std::move(exchange->gradient);
+    skeleton.exchangeEnergy = exchange->energy;
+    return skeleton;
+}
+
 } // namespace
 
 qcx::Result<response::ResponseOperatorBand> ResolveOperatorBand(
@@ -1127,6 +1348,16 @@ qcx::Result<TotalGradient> ComputeTotalGradient(const qcx::molecule::Molecule& m
         return std::unexpected(validated.error());
     }
 
+    const bool fitted = options.route != TwoElectronGradientRoute::kExact;
+
+    if (fitted && (!options.ri.has_value() || options.ri->auxBasis == nullptr))
+    {
+        return std::unexpected(
+            Invalid("total gradient: a fitted two-electron route needs the auxiliary basis the "
+                    "SCF fitted with; none was given, and a gradient of another fit would "
+                    "differentiate an energy the reference did not converge"));
+    }
+
     // The dispersion correction first: it is cheap, and a D4 request the
     // module cannot take (an uncovered element, a kernel-level refusal)
     // refuses here by name before any heavy build runs. A D4 request otherwise
@@ -1191,12 +1422,12 @@ qcx::Result<TotalGradient> ComputeTotalGradient(const qcx::molecule::Molecule& m
                                        "; the reference belongs to another basis"));
     }
 
-    auto fock = BuildReferenceFock(molecule,
-                                   basisSet,
-                                   reference,
-                                   options.eri,
-                                   kohnSham.has_value() ? &kohnSham->potential : nullptr,
-                                   exchangeFraction);
+    const Eigen::MatrixXd* potential = kohnSham.has_value() ? &kohnSham->potential : nullptr;
+    auto fock = fitted
+                    ? BuildFittedReferenceFock(
+                          molecule, basisSet, reference, options, potential, exchangeFraction)
+                    : BuildReferenceFock(
+                          molecule, basisSet, reference, options.eri, potential, exchangeFraction);
 
     if (!fock.has_value())
     {
@@ -1275,12 +1506,13 @@ qcx::Result<TotalGradient> ComputeTotalGradient(const qcx::molecule::Molecule& m
     twoElectronOptions.accuracy = options.eri.accuracy;
     twoElectronOptions.useDensityScreening = options.useDensityScreening;
     auto twoElectron =
-        integrals::ComputeTwoElectronSkeletonGradient(molecule,
-                                                      basisSet,
-                                                      *densityTensor,
-                                                      RowMajor(reference.coefficients),
-                                                      numBasis,
-                                                      twoElectronOptions);
+        fitted ? FittedSkeleton(molecule, basisSet, reference, options, *densityTensor)
+               : integrals::ComputeTwoElectronSkeletonGradient(molecule,
+                                                               basisSet,
+                                                               *densityTensor,
+                                                               RowMajor(reference.coefficients),
+                                                               numBasis,
+                                                               twoElectronOptions);
 
     if (!twoElectron.has_value())
     {
@@ -1565,6 +1797,18 @@ qcx::Result<TotalGradient> ComputeTotalGradient(const qcx::molecule::Molecule& m
             Invalid("total gradient: both gate tolerances must be positive; the request states " +
                     std::to_string(options.stationarityTolerance) + " (stationarity) and " +
                     std::to_string(options.energyTolerance) + " (energy)"));
+    }
+
+    // The fitted routes are the closed-shell entry's: the spin entry
+    // differentiates the four-index energy only, and a fitted SCF's spin
+    // gradient is refused by name rather than evaluated on another energy.
+    if (options.route != TwoElectronGradientRoute::kExact)
+    {
+        return std::unexpected(qcx::Error{
+            qcx::ErrorCode::kUnimplemented,
+            "total gradient [properties.spin-gradient-fitted-route]: the open-shell gradient "
+            "differentiates the four-index two-electron energy only; an ri_j_link or ri_jk "
+            "open-shell reference is not served yet (owning phase 3)"});
     }
 
     auto validated = ValidateSpinReference(molecule, reference);

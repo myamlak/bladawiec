@@ -17,7 +17,9 @@
 #include "qcx/error.hpp"
 #include "qcx/integrals/accuracy.hpp"
 #include "qcx/integrals/eri_cache.hpp"
+#include "qcx/integrals/jk_many.hpp"
 #include "qcx/integrals/precision_policy.hpp"
+#include "qcx/integrals/two_electron_kernel.hpp"
 #include "qcx/memory/device_workspace_budget.hpp"
 #include "qcx/memory/tensor.hpp"
 #include "qcx/memory/workspace_budget.hpp"
@@ -28,6 +30,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -1116,6 +1119,39 @@ public:
         const PrecisionLadderInputs* ladderInputs = nullptr,
         CertifiedBudgetOutcome* budgetOut = nullptr,
         const qcx::backend::ExecutionContext* executionContext = nullptr) const;
+
+    /// Builds J and/or K for k densities in ONE screened quartet pass.
+    ///
+    /// Each request is screened on its own (the BuildFock density-weighted
+    /// gate, once per wanted part: the Coulomb-only gate for J, the
+    /// exchange-only gate for K), the screened lists are merged into one
+    /// canonical union, and the union is walked once: every quartet's
+    /// integral block is evaluated once and contracted into every part whose
+    /// own screen kept it, in the canonical order. A part therefore sees
+    /// exactly the quartets, in exactly the order, that a one-request call
+    /// gives it - so a k-request call equals k one-request calls bit for bit,
+    /// and at k = 1 a J-only (K-only) symmetric request contracts the same
+    /// blocks in the same order with the same kernel as BuildFock with
+    /// buildCoulombOnly (buildExchangeOnly) on a serial builder.
+    ///
+    /// Served on the plain FastPath (no symmetry class table, no LightPath);
+    /// the other routes refuse by name. The certified fp32 lane is not
+    /// engaged here (JkManyStats::certifiedLaneDemoted records it) and the
+    /// ERI cache is bypassed; the contraction runs the parts in parallel and
+    /// each part serially, so the result does not depend on the thread count.
+    /// \param requests The densities, at most 32 (each has up to two parts;
+    /// the masks are 64 bits).
+    /// \param exchangeKernel The kernel K is built with: null or the pure
+    /// Coulomb kernel are served; any other term list is refused
+    /// ([integrals.kernel-kind-unserved]) - the attenuated kinds wait for
+    /// their engine, the Gaussian kinds are phase 5.
+    /// \returns J and K per request plus the call's counters, or an Error:
+    /// kInvalidArgument for a null or mis-shaped density, a density that
+    /// breaks its asserted symmetry ([integrals.jk-density-symmetry]), an
+    /// empty request list or one past 32 requests; kUnimplemented for the
+    /// unserved routes and kernels.
+    qcx::Result<JkManyResult> BuildJkMany(std::span<const JkRequest> requests,
+                                          const TwoElectronKernel* exchangeKernel = nullptr) const;
 
     /// The core Hamiltonian this builder was constructed with (H in
     /// F = H + 2J(rho) - K(rho)). Exposed for callers that need to combine
