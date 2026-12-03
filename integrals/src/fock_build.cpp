@@ -5151,13 +5151,7 @@ qcx::Result<JkManyResult> DirectJkFockBuilder::BuildJkMany(
                     const std::size_t braPair = PairIndexOf(quartet.i, quartet.j, state._pairList);
                     const std::size_t ketPair = PairIndexOf(quartet.k, quartet.l, state._pairList);
 
-                    if (useAvx2)
-                    {
-                        internal::AccumulateBlockAvx2(block, quartet, braPair, ketPair, context);
-                    } else
-                    {
-                        internal::AccumulateBlockScalar(block, quartet, braPair, ketPair, context);
-                    }
+                    internal::ContractBlock(block, quartet, braPair, ketPair, context, !useAvx2);
                 }
             });
         }
