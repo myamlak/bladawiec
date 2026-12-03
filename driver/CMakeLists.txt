@@ -230,7 +230,13 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
         ProcessCapsTest.TinyCapKillsTheChildAtTheCap
         ProcessCapsTest.EqualCapAppliesReuseTheJobInForce
         ProcessCapsTest.JobObjectCeilingRefusalNamesTheCeiling
-        ProcessCapsTest.CappedProcessReadsItsCapAsEnforced)
+        ProcessCapsTest.CappedProcessReadsItsCapAsEnforced
+        # The driver's two open-shell FD rows re-converge a reference and then
+        # finite-difference every nuclear coordinate: minutes each. Owner
+        # ruling in the 2026-11-29 phase-2 plan (section 8): the driver
+        # open-shell gradient FD test moves to `large`.
+        TotalGradientTest.AUhfGradientNamesItsSpinReferenceAndMatchesTheEnergy
+        TotalGradientTest.ARoksGradientNamesItsSpinReferenceAndMatchesTheEnergy)
 
     # THE CAP FAMILY: every case that spawns a capped child process
     # (qcx::testing::RunCapChild, i.e. qcx-driver-cap-child under a job-object
