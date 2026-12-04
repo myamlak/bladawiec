@@ -1,0 +1,18 @@
+# Unconverted ErrorCode::kUnimplemented tokens per module (src/ + include/).
+# Written by tools/check_refusal_migration.py --update; may only fall.
+core 1
+backend 0
+memory 0
+linalg 0
+molecule 0
+symmetry 0
+basisset 0
+grid 11
+dispersion 5
+integrals 45
+scf 20
+response 1
+storage 1
+io 1
+properties 1
+driver 49

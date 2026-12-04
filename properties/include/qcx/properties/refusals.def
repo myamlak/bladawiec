@@ -1,0 +1,18 @@
+// The properties module's named refusals. One row per refusal:
+//   QcxRefusal(Name, "properties.slug", kCode, kPhaseN | kContract | kOutOfScope, "summary")
+// Name is the constant's suffix (kName); the id is stable across releases;
+// the phase is a qcx::OwningPhase enumerator - the phase that lifts the
+// refusal (owner ruling R5: every debt row names one), kContract for a
+// refusal that is correct behaviour, kOutOfScope for one the owner ruled out.
+// The expansion static_asserts every row (qcx::IsWellFormedRefusal), and
+// tools/gen_refusals.py renders the rows into docs/refusals.md.
+// No include guard: this file is an X-macro table, included once per expansion.
+
+QcxRefusal(GradientOpenShell, "properties.gradient.open-shell", kUnimplemented, kPhase2,
+           "the total gradient differentiates a closed-shell reference; the open-shell gradients are B1")
+QcxRefusal(GradientNotStationary, "properties.gradient.not-stationary", kInvalidArgument, kContract,
+           "the reference's max|2 F_ai| exceeds the stationarity gate")
+QcxRefusal(NocvRestrictedOpenShell, "properties.nocv.restricted-open-shell", kUnimplemented, kPhase4,
+           "ETS-NOCV on a restricted open-shell determinant is not served")
+QcxRefusal(AufbauTableRange, "properties.aufbau.table-range", kUnimplemented, kPhase7,
+           "the Nalewajski-Mrozek and NOCV Aufbau table covers Z = 1..19")

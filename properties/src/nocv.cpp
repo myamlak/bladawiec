@@ -29,6 +29,7 @@
 #include "qcx/integrals/eri_dense.hpp"
 #include "qcx/integrals/one_electron.hpp"
 #include "qcx/properties/populations.hpp"
+#include "qcx/properties/refusals.hpp"
 #include "qcx/scf/density_energy.hpp"
 #include "qcx/scf/uhf.hpp"
 
@@ -58,7 +59,7 @@ qcx::Result<int> HundMultiplicity(int atomicNumber) {
     if (atomicNumber < 1 || atomicNumber > 19)
     {
         return std::unexpected(
-            qcx::Error{qcx::ErrorCode::kUnimplemented, "the Aufbau table covers Z = 1..19"});
+            qcx::Refuse(refusal::kAufbauTableRange, "the Aufbau table covers Z = 1..19"));
     }
 
     int electrons = atomicNumber;
@@ -221,8 +222,8 @@ qcx::Result<KsSpinEvaluation> EvaluateKsSpin(
 // The ROHF/ROKS refusal: the restricted formulation is the missing piece,
 // and the message names it rather than the path's absence.
 qcx::Error RestrictedOpenShellRefusal() {
-    return qcx::Error{
-        qcx::ErrorCode::kUnimplemented,
+    return qcx::Refuse(
+        refusal::kNocvRestrictedOpenShell,
         "the restricted open-shell ETS-NOCV (ROHF/ROKS) is not served: a restricted "
         "open-shell determinant's two spin densities are each idempotent, so the "
         "unrestricted path would run on it unchanged and return NOCV pairs of different "
@@ -232,7 +233,7 @@ qcx::Error RestrictedOpenShellRefusal() {
         "a transition-state Fock defined from the ROHF effective Fock operators (F_c and "
         "F_o) and a channel pairing rule for a spectrum that is not +-nu paired. Neither "
         "exists in this module; use the unrestricted or closed-shell entry point, or "
-        "implement the restricted transition-state Fock first"};
+        "implement the restricted transition-state Fock first");
 }
 
 // One fragment's ETS embedding: its own SCF at its molecular geometry in

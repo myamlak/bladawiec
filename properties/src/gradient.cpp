@@ -25,6 +25,7 @@
 #include "qcx/integrals/shell_pairs.hpp"
 #include "qcx/integrals/two_electron.hpp"
 #include "qcx/molecule/mass_properties.hpp"
+#include "qcx/properties/refusals.hpp"
 #include "qcx/response/response_gradient.hpp"
 #include "qcx/response/response_operator.hpp"
 #include "qcx/scf/density_energy.hpp"
@@ -555,11 +556,11 @@ qcx::Result<void> ValidateClosedShellReference(const qcx::molecule::Molecule& mo
 
     if (electrons % 2 != 0)
     {
-        return std::unexpected(qcx::Error{
-            qcx::ErrorCode::kUnimplemented,
+        return std::unexpected(qcx::Refuse(
+            refusal::kGradientOpenShell,
             "total gradient: the molecule has " + std::to_string(electrons) +
                 " electrons, so it is not a closed shell; the total gradient is closed-shell "
-                "only (an open-shell response is not implemented)"});
+                "only (an open-shell response is not implemented)"));
     }
 
     if (electrons != 2 * reference.numOccupied)
@@ -1621,12 +1622,13 @@ qcx::Result<TotalGradient> ComputeTotalGradient(const qcx::molecule::Molecule& m
 
     if (stationarityResidual > options.stationarityTolerance)
     {
-        return std::unexpected(Invalid(
+        return std::unexpected(qcx::Refuse(
+            refusal::kGradientNotStationary,
             "total gradient: the reference is not stationary - max|2 F_ai| = " +
-            std::to_string(stationarityResidual) + " exceeds the tolerance " +
-            std::to_string(options.stationarityTolerance) +
-            " - so the gradient would differentiate an energy this density is not the minimum "
-            "of; converge the reference tighter, or pass the tolerance the run needs"));
+                std::to_string(stationarityResidual) + " exceeds the tolerance " +
+                std::to_string(options.stationarityTolerance) +
+                " - so the gradient would differentiate an energy this density is not the minimum "
+                "of; converge the reference tighter, or pass the tolerance the run needs"));
     }
 
     // The energy-weighted density. At a stationary closed-shell reference the

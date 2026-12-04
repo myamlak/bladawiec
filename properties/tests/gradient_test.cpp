@@ -39,6 +39,7 @@
 #include "qcx/molecule/mass_properties.hpp"
 #include "qcx/molecule/molecule.hpp"
 #include "qcx/properties/gradient.hpp"
+#include "qcx/properties/refusals.hpp"
 #include "qcx/response/response_gradient.hpp"
 #include "qcx/response/response_kernel.hpp"
 #include "qcx/response/response_state.hpp"
@@ -771,7 +772,8 @@ TEST(TotalGradientTest, AnOpenShellMoleculeIsRefusedByName) {
     const auto state = BuildResponseState(*cation, *basis, *reference);
     ASSERT_FALSE(state.has_value());
     EXPECT_EQ(state.error().code, qcx::ErrorCode::kUnimplemented);
-    EXPECT_NE(state.error().message.find("closed shell"), std::string::npos)
+    // The refusal is matched by its id, not its prose (tools/check_refusal_ids.py).
+    EXPECT_EQ(state.error().id, qcx::properties::refusal::kGradientOpenShell.id)
         << state.error().message;
 }
 
@@ -1056,9 +1058,7 @@ TEST(TotalGradientTest, ANonStationaryReferenceIsRefusedByName) {
     const auto gradient = ComputeTotalGradient(*molecule, *basis, rotated, MakeOptions());
     ASSERT_FALSE(gradient.has_value());
     EXPECT_EQ(gradient.error().code, qcx::ErrorCode::kInvalidArgument);
-    EXPECT_NE(gradient.error().message.find("not stationary"), std::string::npos)
-        << gradient.error().message;
-    EXPECT_NE(gradient.error().message.find("max|2 F_ai|"), std::string::npos)
+    EXPECT_EQ(gradient.error().id, qcx::properties::refusal::kGradientNotStationary.id)
         << gradient.error().message;
 }
 

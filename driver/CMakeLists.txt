@@ -6,6 +6,8 @@
 
 add_library(qcx-driver ${QCX_MODULE_LIBRARY_TYPE}
   src/run_driver.cpp
+  src/calculation.cpp
+  src/calculation_surface.cpp
   src/process_caps.cpp
   src/accuracy_class_report.cpp
   src/selection_heuristic.cpp
@@ -29,7 +31,7 @@ target_compile_features(qcx-driver PUBLIC cxx_std_23)
 # reaches the compile, and the driver fails to compile instead.
 target_link_libraries(qcx-driver
   PUBLIC qcx-io qcx-scf qcx-integrals qcx-basisset qcx-molecule
-  PRIVATE qcx-properties qcx-memory qcx-grid)
+  PRIVATE qcx-properties qcx-response qcx-memory qcx-grid)
 # The bundled basis directory is baked into the library (the same macro the
 # basisset tests define for themselves); callers never name the path.
 target_compile_definitions(qcx-driver PRIVATE
@@ -119,6 +121,11 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
     # and qcx-io keeps nlohmann PRIVATE, so the target is named here.
     target_link_libraries(qcx-driver-tests PRIVATE
         ${QCX_LINK_driver} ${QCX_LINK_grid} qcx-test-fixtures json gtest gtest_main)
+    # A driver test asserts a refusal by its id, and the id constants of a
+    # properties-owned refusal live in qcx/properties/refusals.hpp: the driver
+    # links properties PRIVATE, so its tests name the module themselves
+    # (properties is upstream of driver, so the DAG allows it).
+    target_link_libraries(qcx-driver-tests PRIVATE ${QCX_LINK_properties})
 
     if (QCX_ENABLE_IO)
         # QcxHasStorage comes in through qcx-driver (PUBLIC), but the

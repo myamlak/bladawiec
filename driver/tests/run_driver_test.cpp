@@ -26,6 +26,7 @@
 #include "qcx/memory/allocation_instrument.hpp"
 #include "qcx/memory/tensor.hpp"
 #include "qcx/molecule/molecule.hpp"
+#include "qcx/properties/refusals.hpp"
 #if defined(QcxHasStorage)
 #include "qcx/storage/scf_checkpoint.hpp"
 #endif
@@ -9169,11 +9170,7 @@ nocv_fragments = [[0], [1]]
 )");
     ASSERT_FALSE(rohf.has_value());
     EXPECT_EQ(rohf.error().code, qcx::ErrorCode::kUnimplemented);
-    EXPECT_NE(rohf.error().message.find("the restricted open-shell ETS-NOCV (ROHF/ROKS) is not "
-                                        "served"),
-              std::string::npos)
-        << rohf.error().message;
-    EXPECT_NE(rohf.error().message.find("transition-state Fock"), std::string::npos)
+    EXPECT_EQ(rohf.error().id, qcx::properties::refusal::kNocvRestrictedOpenShell.id)
         << rohf.error().message;
     EXPECT_NE(rohf.error().message.find("F_c"), std::string::npos) << rohf.error().message;
     EXPECT_NE(rohf.error().message.find("F_o"), std::string::npos) << rohf.error().message;
@@ -9198,11 +9195,7 @@ nocv_fragments = [[0], [1]]
 )");
     ASSERT_FALSE(roks.has_value());
     EXPECT_EQ(roks.error().code, qcx::ErrorCode::kUnimplemented);
-    EXPECT_NE(roks.error().message.find("the restricted open-shell ETS-NOCV (ROHF/ROKS) is not "
-                                        "served"),
-              std::string::npos)
-        << roks.error().message;
-    EXPECT_NE(roks.error().message.find("transition-state Fock"), std::string::npos)
+    EXPECT_EQ(roks.error().id, qcx::properties::refusal::kNocvRestrictedOpenShell.id)
         << roks.error().message;
 }
 
@@ -9240,8 +9233,7 @@ nocv_fragments = [[0], [1, 2]]
 )");
     ASSERT_FALSE(calciumHydride.has_value());
     EXPECT_EQ(calciumHydride.error().code, qcx::ErrorCode::kUnimplemented);
-    EXPECT_NE(calciumHydride.error().message.find("the Aufbau table covers Z = 1..19"),
-              std::string::npos)
+    EXPECT_EQ(calciumHydride.error().id, qcx::properties::refusal::kAufbauTableRange.id)
         << calciumHydride.error().message;
 }
 

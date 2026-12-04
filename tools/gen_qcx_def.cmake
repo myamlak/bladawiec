@@ -10,7 +10,8 @@
 # import library then exceeds MSVC's 65,535-member limit and the link dies with
 # LNK1189. Those instantiations are not a consumer's API - a consumer compiles
 # its own copy from the headers - so the export list carries the `qcx::` API and
-# the `boys::` kernel symbols its public header exposes, and nothing else. The
+# the boys tier guard, and nothing else (the boys kernels are compiled at the library's
+# instruction-set tier and are not exported; see tools/qcx_exports.map). The
 # Boys carried tiers are excluded by their token (@isa_...): they are the
 # dispatcher's bodies, not its surface. The list is regenerated from the
 # target's own objects on every build, so it cannot drift from the code.
@@ -58,10 +59,14 @@ foreach(_qcxObject IN LISTS _qcxObjects)
 
     set(_qcxName "${CMAKE_MATCH_1}")
 
-    # The qcx API and the boys kernel its public header carries: the mangled
-    # form carries the namespace token. The vendored template instantiations
-    # and the other external libraries stay out.
-    if (NOT _qcxName MATCHES "qcx@|@boys@")
+    # The qcx API and the boys tier guard: the mangled form carries the
+    # namespace token. The boys kernels stay out - their instantiations are
+    # compiled at the library's instruction-set tier, and a consumer compiles
+    # its own (the ELF rule, tools/qcx_exports.map, hides the same set) - and
+    # so do the vendored template instantiations. The tier guard's registry is
+    # exported so a consumer at another tier meets the same registry and is
+    # refused at start-up.
+    if (NOT _qcxName MATCHES "qcx@|@tier_guard@detail@boys@")
       continue()
     endif()
 
