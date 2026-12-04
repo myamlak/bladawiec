@@ -157,7 +157,7 @@ TEST(CalculationSeamTest, MoveToKeepsOldSnapshotAndRefusesStaleResponseState) {
 
     auto first = calculation.Snapshot();
     ASSERT_TRUE(first.has_value()) << first.error().message;
-    const std::shared_ptr<const qcx::driver::CalculationSnapshot> old = *first;
+    const std::shared_ptr<const qcx::driver::CalculationSnapshot>& old = *first;
     ASSERT_TRUE(old->converged);
     const Eigen::MatrixXd oldCoefficients = old->coefficientsAlpha;
     const Eigen::MatrixXd oldCoordinates = old->coordinatesBohr;
