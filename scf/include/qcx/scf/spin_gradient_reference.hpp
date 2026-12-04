@@ -48,7 +48,7 @@ namespace qcx::scf {
 /// the rotations the stationarity residual is measured over and nothing else:
 /// the Lagrangian and the skeleton terms are one formula for all three.
 /// \ingroup qcx-scf
-enum class SpinReferenceKind {
+enum class SpinReferenceKind : std::uint8_t {
     /// One set of doubly occupied orbitals, `D_alpha = D_beta = D/2`.
     kRestrictedClosedShell,
     /// Independent alpha and beta orbitals.
