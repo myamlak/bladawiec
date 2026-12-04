@@ -35,6 +35,7 @@
 #include "qcx/memory/tensor.hpp"
 #include "qcx/molecule/molecule.hpp"
 #include "qcx/properties/gradient.hpp"
+#include "qcx/properties/refusals.hpp"
 #include "qcx/scf/gradient_densities.hpp"
 #include "qcx/scf/gradient_reference.hpp"
 #include "qcx/scf/rhf.hpp"
@@ -808,7 +809,7 @@ TEST(SpinGradientTest, TheGateReadsTheReferencesOwnRotations) {
     const auto refused = ComputeTotalGradient(*molecule, *basis, misread, MakeOptions(rohf));
     ASSERT_FALSE(refused.has_value());
     EXPECT_EQ(refused.error().code, qcx::ErrorCode::kInvalidArgument);
-    EXPECT_NE(refused.error().message.find("not stationary"), std::string::npos)
+    EXPECT_EQ(refused.error().id, qcx::properties::refusal::kGradientNotStationary.id)
         << refused.error().message;
 
     const MethodCase uhf{Method::kUhf, {}};
@@ -818,7 +819,7 @@ TEST(SpinGradientTest, TheGateReadsTheReferencesOwnRotations) {
     strict.stationarityTolerance = 1e-9;
     const auto refusedLoose = ComputeTotalGradient(*molecule, *basis, *loose, strict);
     ASSERT_FALSE(refusedLoose.has_value());
-    EXPECT_NE(refusedLoose.error().message.find("not stationary"), std::string::npos)
+    EXPECT_EQ(refusedLoose.error().id, qcx::properties::refusal::kGradientNotStationary.id)
         << refusedLoose.error().message;
 }
 

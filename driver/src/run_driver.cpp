@@ -7316,8 +7316,7 @@ qcx::Result<std::optional<qcx::io::RunTotalGradient>> BuildSpinTotalGradientBloc
 
     if (!reference.has_value())
     {
-        return std::unexpected(
-            Err(reference.error().code, "properties.total_gradient: " + reference.error().message));
+        return std::unexpected(qcx::WithContext(reference.error(), "properties.total_gradient: "));
     }
 
     // The same option resolution as the closed-shell entry: the run's one
@@ -7360,8 +7359,8 @@ qcx::Result<std::optional<qcx::io::RunTotalGradient>> BuildSpinTotalGradientBloc
 
         if (!resolved.has_value())
         {
-            return std::unexpected(Err(resolved.error().code,
-                                       "properties.total_gradient: " + resolved.error().message));
+            return std::unexpected(
+                qcx::WithContext(resolved.error(), "properties.total_gradient: "));
         }
 
         options.dispersion = std::move(*resolved);
@@ -7371,8 +7370,7 @@ qcx::Result<std::optional<qcx::io::RunTotalGradient>> BuildSpinTotalGradientBloc
 
     if (!total.has_value())
     {
-        return std::unexpected(
-            Err(total.error().code, "properties.total_gradient: " + total.error().message));
+        return std::unexpected(qcx::WithContext(total.error(), "properties.total_gradient: "));
     }
 
     qcx::io::RunTotalGradient block;

@@ -15,16 +15,22 @@
 #include "qcx/driver/calculation.hpp"
 #include "qcx/driver/calculation_surface.hpp"
 #include "qcx/driver/refusals.hpp"
+#include "qcx/integrals/jk_many.hpp"
+#include "qcx/integrals/point_charges.hpp"
+#include "qcx/integrals/two_electron_kernel.hpp"
 #include "qcx/molecule/harmonic.hpp"
 #include "qcx/properties/refusals.hpp"
 #include "qcx/refusal.hpp"
 #include "qcx/response/response_state.hpp"
+#include "qcx/scf/gradient_densities.hpp"
+#include "qcx/scf/one_body_term.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cstdint>
 #include <gtest/gtest.h>
 #include <memory>
+#include <optional>
 #include <set>
 #include <span>
 #include <string>
@@ -205,6 +211,67 @@ static_assert(std::is_same_v<decltype(&qcx::driver::CalculationSurface::Create),
                              qcx::Result<qcx::driver::CalculationSurface> (*)(Calculation&)>);
 
 // ---------------------------------------------------------------------------
+// S3  GradientDensities: pair list + RI slot (B1)      scf/gradient_densities.hpp
+// ---------------------------------------------------------------------------
+//
+// The answer's row (Q-618 section 2.4) named `DensityPair` and
+// `RiTwoParticleTerm` from the Q-614 plan; the B1 landing spells them
+// `GradientDensityPair` and `RiTwoParticleDensity` - the row changes with the
+// item, which is the point of the pending guard it replaces.
+
+static_assert(std::is_same_v<decltype(qcx::scf::GradientDensities::pairs),
+                             std::vector<qcx::scf::GradientDensityPair>>);
+static_assert(std::is_same_v<decltype(qcx::scf::GradientDensities::ri),
+                             std::optional<qcx::scf::RiTwoParticleDensity>>);
+
+// ---------------------------------------------------------------------------
+// S5  BuildJkMany with DensitySymmetry (B2b)                 integrals/jk_many.hpp
+// ---------------------------------------------------------------------------
+//
+// The general-density lane (Q-617) added kAsymmetric to the answer's two
+// values; J(P) of an antisymmetric density is zero by symmetry, which the
+// builder serves rather than refusing.
+
+static_assert(static_cast<int>(qcx::integrals::DensitySymmetry::kSymmetric) == 0);
+static_assert(static_cast<int>(qcx::integrals::DensitySymmetry::kAntisymmetric) == 1);
+static_assert(static_cast<int>(qcx::integrals::DensitySymmetry::kAsymmetric) == 2);
+
+// ---------------------------------------------------------------------------
+// S6  TwoElectronKernel term list, ladder seed contract (D1) integrals/two_electron_kernel.hpp
+// ---------------------------------------------------------------------------
+
+static_assert(static_cast<int>(qcx::integrals::KernelKind::kCoulomb) == 0);
+static_assert(static_cast<int>(qcx::integrals::KernelKind::kGaussianR2) == 5);
+
+// ---------------------------------------------------------------------------
+// S7  OneBodyTerm hooks (R1)                                 scf/one_body_term.hpp
+// ---------------------------------------------------------------------------
+//
+// The answer's row read `Matrix(d)` and `Energy(d)`; the landed hooks take a
+// context (the molecule, basis and density), so the row pins the landed
+// spelling of the same contract.
+
+static_assert(std::is_abstract_v<qcx::scf::OneBodyTerm>);
+static_assert(std::is_same_v<decltype(&qcx::scf::OneBodyTerm::Energy),
+                             qcx::Result<qcx::scf::OneBodyEnergy> (qcx::scf::OneBodyTerm::*)(
+                                 const qcx::scf::OneBodyContext&)>);
+static_assert(std::is_same_v<decltype(&qcx::scf::OneBodyTerm::AddFock),
+                             qcx::Result<void> (qcx::scf::OneBodyTerm::*)(
+                                 const qcx::scf::OneBodyContext&, std::span<double>)>);
+
+// ---------------------------------------------------------------------------
+// S8  batched point-charge builder (R1)                    integrals/point_charges.hpp
+// ---------------------------------------------------------------------------
+//
+// The answer's run-time rows (batched == per-charge loop, boysBatches counted)
+// live in the integrals tests. Its "kErfc accepted" landed the other way
+// round: kErfcAttenuated is named and refused by
+// integrals.point-charge-kernel-erfc (the Ewald real-space kernel is Phase 8).
+
+static_assert(static_cast<int>(qcx::integrals::PointChargeKernel::kCoulomb) == 0);
+static_assert(static_cast<int>(qcx::integrals::PointChargeKernel::kErfcAttenuated) == 1);
+
+// ---------------------------------------------------------------------------
 // PENDING seams: their Phase 2 items have not landed. Each guard fails the
 // build when the item's header appears, naming the row to convert (the
 // static_asserts each row becomes are written out in the Q-618 answer, from
@@ -214,23 +281,8 @@ static_assert(std::is_same_v<decltype(&qcx::driver::CalculationSurface::Create),
 #if __has_include("qcx/scf/correlation_provider.hpp")
 #error "S2 landed (CorrelationProvider): convert its pending row to static_asserts here"
 #endif
-#if __has_include("qcx/scf/gradient_densities.hpp")
-#error "S3 landed (GradientDensities): convert its pending row to static_asserts here"
-#endif
 #if __has_include("qcx/response/paired_operator.hpp")
 #error "S4 landed (PairedResponseOperator): convert its pending row to static_asserts here"
-#endif
-#if __has_include("qcx/integrals/jk_many.hpp")
-#error "S5 landed (BuildJkMany): convert its pending row to static_asserts here"
-#endif
-#if __has_include("qcx/integrals/two_electron_kernel.hpp")
-#error "S6 landed (TwoElectronKernel): convert its pending row to static_asserts here"
-#endif
-#if __has_include("qcx/scf/one_body_term.hpp")
-#error "S7 landed (OneBodyTerm): convert its pending row to static_asserts here"
-#endif
-#if __has_include("qcx/integrals/point_charges.hpp")
-#error "S8 landed (point-charge builder): convert its pending row to static_asserts here"
 #endif
 #if __has_include("qcx/integrals/core_hamiltonian.hpp")
 #error "S9 landed (CoreHamiltonianProvider): convert its pending row to static_asserts here"
@@ -253,12 +305,12 @@ struct SeamStatus {
 constexpr std::array kSeams{
     SeamStatus{"S1", true},
     SeamStatus{"S2", false},
-    SeamStatus{"S3", false},
+    SeamStatus{"S3", true},
     SeamStatus{"S4", false},
-    SeamStatus{"S5", false},
-    SeamStatus{"S6", false},
-    SeamStatus{"S7", false},
-    SeamStatus{"S8", false},
+    SeamStatus{"S5", true},
+    SeamStatus{"S6", true},
+    SeamStatus{"S7", true},
+    SeamStatus{"S8", true},
     SeamStatus{"S9", false},
     SeamStatus{"S10", false},
     SeamStatus{"S11", true},
@@ -268,13 +320,14 @@ constexpr std::array kSeams{
     SeamStatus{"S15", false},
 };
 
-TEST(SeamInventoryTest, FifteenSeamsAreListedAndTheBuiltOnesAreTheExpectedFour) {
+TEST(SeamInventoryTest, FifteenSeamsAreListedAndTheBuiltOnesAreTheExpectedNine) {
     ASSERT_EQ(kSeams.size(), 15U);
     const auto built =
         std::count_if(kSeams.begin(), kSeams.end(), [](const SeamStatus& s) { return s.built; });
-    // S1, S11, S13 and S14 are built by this target's change; every other row
-    // is pending, and its guard above flips it.
-    EXPECT_EQ(built, 4);
+    // S1, S3, S5, S6, S7, S8, S11, S13 and S14 are built (S3 by B1, S5/S6 by
+    // Q-617, S7/S8 by the embedding stack); every other row is pending, and
+    // its guard above flips it.
+    EXPECT_EQ(built, 9);
 }
 
 } // namespace

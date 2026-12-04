@@ -98,6 +98,7 @@ ALLOWED_TOKENS = frozenset({
     # build record: library tokens, not project naming.
     "BOYS_ISA_AVX2_FMA", "BOYS_ISA_DISPATCH",
     # C++ standard-library trait functions used in static_asserts (std::, not ours).
+    "is_abstract_v",
     "is_base_of_v",
     "is_final_v",
     "is_same_v",

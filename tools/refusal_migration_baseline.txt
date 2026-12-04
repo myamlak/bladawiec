@@ -1,5 +1,11 @@
 # Unconverted ErrorCode::kUnimplemented tokens per module (src/ + include/).
 # Written by tools/check_refusal_migration.py --update; may only fall.
+#
+# MEASURED AT THIS PR'S LANDING BASE (2026-12-04, post-embedding). The Q-618
+# answer's snapshot predates the final B1, Q-617 and embedding merges; their
+# pre-registry sites are the 12 tokens above that snapshot's integrals/scf/
+# properties/driver counts. The registry arrives here, so this measurement is
+# the ratchet's starting line: from this commit the counts may only fall.
 core 1
 backend 0
 memory 0
@@ -9,10 +15,10 @@ symmetry 0
 basisset 0
 grid 11
 dispersion 5
-integrals 45
-scf 20
+integrals 49
+scf 22
 response 1
 storage 1
 io 1
-properties 1
-driver 49
+properties 3
+driver 53
