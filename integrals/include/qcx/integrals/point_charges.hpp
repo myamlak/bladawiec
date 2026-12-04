@@ -88,8 +88,10 @@ public:
         return _exponents;
     }
 
-    /// \returns A copy with charge \p index moved to \p positionBohr.
-    /// \pre index < Count().
+    /// A copy of the set with one charge moved.
+    /// \param index The charge's index; must be below Count().
+    /// \param positionBohr The new position, Bohr.
+    /// \returns The copy with charge \p index at \p positionBohr.
     PointChargeSet WithPosition(std::size_t index, const std::array<double, 3>& positionBohr) const;
 
     /// \returns The FNV-1a 64-bit digest of the set's bytes: the count, then
