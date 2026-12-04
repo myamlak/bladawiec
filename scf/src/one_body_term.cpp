@@ -309,10 +309,14 @@ qcx::Result<void> AddOneBodyResponses(const OneBodyTermList& terms,
     return {};
 }
 
+// The set is moved into the term, not copied for the call.
+// NOLINTBEGIN(performance-unnecessary-value-param)
 std::shared_ptr<PointChargeTerm> PointChargeTerm::Create(
     qcx::integrals::PointChargeSet charges, qcx::integrals::PointChargeOptions options) {
     return std::shared_ptr<PointChargeTerm>(new PointChargeTerm(std::move(charges), options));
 }
+
+// NOLINTEND(performance-unnecessary-value-param)
 
 std::uint64_t PointChargeTerm::Digest() const noexcept {
     std::uint64_t hash = _charges.Digest();

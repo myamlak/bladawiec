@@ -181,6 +181,8 @@ inline int CartesianPower(const CartIndex& index, int axis) noexcept {
 /// \param axis The axis: 0 = x, 1 = y, 2 = z.
 /// \param delta The shift (+1 for a raise, -1 for a lower).
 /// \returns The shifted index.
+// The axis and the shift are positional, in (axis, delta) order.
+// NOLINTBEGIN(bugprone-easily-swappable-parameters)
 inline CartIndex ShiftCartIndex(CartIndex index, int axis, int delta) noexcept {
     if (axis == 0)
     {
@@ -196,6 +198,8 @@ inline CartIndex ShiftCartIndex(CartIndex index, int axis, int delta) noexcept {
     return index;
 }
 
+// NOLINTEND(bugprone-easily-swappable-parameters)
+
 /// The flat storage index of one per-axis E table cell - the layout
 /// PerAxisETable::At carries, at the table's own storage dims.
 /// \param i Bra index.
@@ -205,7 +209,10 @@ inline CartIndex ShiftCartIndex(CartIndex index, int axis, int delta) noexcept {
 /// \param tMax The table's storage Hermite extent.
 /// \returns The index into the table's values.
 inline std::size_t PerAxisTableIndex(int i, int j, int t, int strideLb, int tMax) noexcept {
-    return static_cast<std::size_t>((i * (strideLb + 1) + j) * (tMax + 1) + t);
+    return ((static_cast<std::size_t>(i) * static_cast<std::size_t>(strideLb + 1)) +
+            static_cast<std::size_t>(j)) *
+               static_cast<std::size_t>(tMax + 1) +
+           static_cast<std::size_t>(t);
 }
 
 /// The block-span element count of one derivative request: one pair block
@@ -407,6 +414,8 @@ inline qcx::Result<MdDerivativeTerms> DerivativeTermsOf(
 /// \param strideLb The table's storage ket extent.
 /// \param tMax The table's storage Hermite extent.
 /// \param scratch Caller storage for the pre-update copy.
+// The flag and the geometry are positional, in the operator's own order.
+// NOLINTBEGIN(bugprone-easily-swappable-parameters)
 inline void ApplyDerivativeOperator(PerAxisETable& table,
                                     bool braSide,
                                     double exponent,
@@ -465,6 +474,8 @@ inline void ApplyDerivativeOperator(PerAxisETable& table,
         }
     }
 }
+
+// NOLINTEND(bugprone-easily-swappable-parameters)
 
 /// Builds one derivative term's per-axis tables into the caller's scratch:
 /// the pair's tables at the term's raised extent, with the term's bra

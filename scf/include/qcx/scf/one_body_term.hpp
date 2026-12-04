@@ -109,6 +109,11 @@ struct OneBodyEnergy {
 /// \ingroup qcx-scf
 class OneBodyTerm {
 public:
+    OneBodyTerm() = default;
+    OneBodyTerm(const OneBodyTerm&) = delete;
+    OneBodyTerm& operator=(const OneBodyTerm&) = delete;
+    OneBodyTerm(OneBodyTerm&&) = delete;
+    OneBodyTerm& operator=(OneBodyTerm&&) = delete;
     virtual ~OneBodyTerm() = default;
 
     /// \returns The term's name, unique within a list ("point-charges", "uniform-field").

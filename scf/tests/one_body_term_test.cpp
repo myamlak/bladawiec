@@ -173,8 +173,8 @@ TEST(OneBodyTermTest, TheResponseAdmissionRefusesAnUnstatedTermAndCallsLinearOne
     OneBodyTermList admitted;
     ASSERT_TRUE(admitted.Add(none).has_value());
     ASSERT_TRUE(admitted.Add(linear).has_value());
-    std::vector<double> densities(2 * 4, 1.0);
-    std::vector<double> responses(2 * 4, 0.0);
+    std::vector<double> densities(std::size_t{2} * 4, 1.0);
+    std::vector<double> responses(std::size_t{2} * 4, 0.0);
     ASSERT_TRUE(qcx::scf::AddOneBodyResponses(
                     admitted, qcx::scf::OneBodyResponseContext{}, 2, densities, responses)
                     .has_value());

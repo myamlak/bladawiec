@@ -474,7 +474,7 @@ inline void BuildQuadrupolePair(const MdPairData& pair,
                     {
                         const std::size_t base = (fa * nAngB + fb) * nHerm;
                         const double eK = hasFirstOrder ? folded[base + tK] : 0.0;
-                        double value;
+                        double value = 0.0;
 
                         if (axisK == axisL)
                         {
