@@ -286,7 +286,8 @@ public:
                                   std::span<double> externalGradient) override;
 
     /// \copydoc OneBodyTerm::AddResponse
-    qcx::Result<void> AddResponse(std::size_t count,
+    qcx::Result<void> AddResponse(const OneBodyResponseContext& context,
+                                  std::size_t count,
                                   std::span<const double> perturbedDensities,
                                   std::span<double> fockResponses) override;
 
@@ -348,7 +349,8 @@ public:
                                   std::span<double> externalGradient) override;
 
     /// \copydoc OneBodyTerm::AddResponse
-    qcx::Result<void> AddResponse(std::size_t count,
+    qcx::Result<void> AddResponse(const OneBodyResponseContext& context,
+                                  std::size_t count,
                                   std::span<const double> perturbedDensities,
                                   std::span<double> fockResponses) override;
 
