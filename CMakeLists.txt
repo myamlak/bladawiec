@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.27)
-project(qcx VERSION 0.16.0 LANGUAGES CXX)
+project(qcx VERSION 0.17.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -270,7 +270,7 @@ function(qcx_apply_fast_test_mode target)
 endfunction()
 
 # ===========================================================================
-# THE LARGE TEST CATEGORY (owner ruling 2026-09-18)
+# THE LARGE TEST CATEGORY
 # ===========================================================================
 #
 # Long tests are MOVED out of the routine selection, never shortened. They are
@@ -305,7 +305,7 @@ endfunction()
 # CI runs it in the release lane only (.github/workflows/ci-windows-release.yml);
 # never Debug, never on the per-push lane.
 option(QCX_ENABLE_LARGE_TESTS
-    "Register the long-running test targets qcx-<module>-large-tests (owner ruling 2026-09-18)"
+    "Register the long-running test targets qcx-<module>-large-tests"
     OFF)
 
 # qcx_add_large_tests(<module> <source>... [LINK <lib>...] [INCLUDES <dir>...]
@@ -761,8 +761,8 @@ endif()
 # ===========================================================================
 #
 # QCX_ISA selects the flag set every first-party translation unit is compiled
-# at. `avx2` is the default and the shipped configuration: the AVX2 + FMA tier
-# (owner ruling 2026-10-17). `baseline` is the x86-64 baseline, for a machine
+# at. `avx2` is the default and the shipped configuration: the AVX2 + FMA tier.
+# `baseline` is the x86-64 baseline, for a machine
 # that has no AVX2 and for checking that the portable paths still build.
 # `dispatch` carries BOTH tiers in one image and selects one at run time (the
 # Boys library's dispatcher caches the selection on its first call): every
@@ -886,7 +886,7 @@ endif()
 # WHETHER THE IMAGE DISPATCHES AT RUN TIME (QCX_ISA=dispatch): the one
 # configuration whose selected tier is a property of the host rather than of
 # the flags. The record's `build` block reads this and QcxIsaCarriesAvx2 to
-# state what the image carries and which tier it selected (Q-593 §4.1), which
+# state what the image carries and which tier it selected, which
 # is what makes the cross-tier claim checkable from a run's own record.
 if (QCX_ARCH_X86_64 AND QCX_ISA STREQUAL "dispatch")
     add_compile_definitions(QcxIsaDispatch=1)

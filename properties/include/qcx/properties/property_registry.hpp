@@ -75,10 +75,6 @@ enum class RefusalReason : std::uint8_t {
     /// (`"properties.xc_gradient: <method> does not take an
     /// exchange-correlation gradient"`).
     kXcGradientRequiresFunctional,
-    /// The total analytic gradient on an unrestricted lane. The assembly
-    /// differentiates a converged closed-shell reference (`"properties.
-    /// total_gradient: <method> does not take the total analytic gradient"`).
-    kTotalGradientRequiresClosedShell,
     /// A method value no qcx::io::MethodType enumerator names. The run path's
     /// own classifier refuses such a word before the registry is consulted;
     /// the value keeps the lookup total and fail-closed.

@@ -155,8 +155,9 @@ preserve the closed/open split the method is built from. `properties.nocv_fragme
 because the restricted open-shell ETS-NOCV is not served: the restricted reference needs a
 transition-state Fock built from the ROHF effective operators `F_c` and `F_o`, and a channel pairing
 rule for a spectrum that is not `+-nu` paired, and neither exists. `properties.total_gradient` is
-refused: it differentiates a converged closed-shell reference, and the open-shell response is not
-implemented.
+admitted on all six SCF methods: the reference is read as one orbital set with a closed and an open
+shell, and the orbital term is the restricted open-shell Lagrangian `sum_s D_s F_s D_s`, so no
+response is solved.
 
 #### The deprecated builder key
 

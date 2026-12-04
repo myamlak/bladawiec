@@ -637,4 +637,171 @@ TEST(DiisTest, TraceLineLogsTheMonitorMeasuresWhenExtrapolated) {
     EXPECT_EQ(waitLine.find(" parityImb="), std::string::npos);
 }
 
+TEST(DiisTest, JointFactoredNormMatchesTheExpandedSquares) {
+    // The joint RMS norm is defined on the represented squares:
+    // rho_J = sqrt(0.5 (<e_a,e_a> + <e_b,e_b>)), and the factored kernel must
+    // reproduce the squares' own values (the identity is exact; the
+    // arithmetic is not demanded bitwise across the two forms).
+    const Eigen::MatrixXd a = Eigen::MatrixXd::Constant(3, 2, 1.0);
+    Eigen::MatrixXd b = Eigen::MatrixXd::Zero(3, 2);
+    b(0, 0) = 1.0;
+    b(1, 1) = 1.0;
+    const Eigen::VectorXd ones = Eigen::VectorXd::Ones(2);
+
+    auto alpha = qcx::scf::internal::ProjectDiisErrorFactors(0.7 * a, b, ones);
+    auto beta = qcx::scf::internal::ProjectDiisErrorFactors(1.3 * a, 2.0 * b, ones);
+    ASSERT_TRUE(alpha.has_value()) << alpha.error().message;
+    ASSERT_TRUE(beta.has_value()) << beta.error().message;
+
+    const Eigen::MatrixXd expandedAlpha = alpha->Expand();
+    const Eigen::MatrixXd expandedBeta = beta->Expand();
+    const double expected = std::sqrt(0.5 * ((expandedAlpha.array() * expandedAlpha.array()).sum() +
+                                             (expandedBeta.array() * expandedBeta.array()).sum()));
+
+    EXPECT_NEAR(
+        qcx::scf::internal::JointDiisExtrapolator::JointNorm(*alpha, *beta), expected, 1e-12);
+}
+
+TEST(DiisTest, JointDiisSharesOneCoefficientVectorAcrossTheSpins) {
+    // One bordered solve, one weight vector, applied to BOTH Fock histories.
+    const Eigen::MatrixXd a = Eigen::MatrixXd::Constant(3, 2, 1.0);
+    Eigen::MatrixXd b = Eigen::MatrixXd::Zero(3, 2);
+    b(0, 0) = 1.0;
+    b(1, 1) = 1.0;
+    const Eigen::VectorXd ones = Eigen::VectorXd::Ones(2);
+
+    // Small errors: their joint norms sit below the 0.5 handoff, so the
+    // window is the phase-two eight and all three pairs stay in the history.
+    auto alpha0 = qcx::scf::internal::ProjectDiisErrorFactors(0.02 * a, b, ones);
+    auto alpha1 = qcx::scf::internal::ProjectDiisErrorFactors(0.01 * a, b, ones);
+    auto alpha2 = qcx::scf::internal::ProjectDiisErrorFactors(0.005 * a, b, ones);
+    auto beta0 = qcx::scf::internal::ProjectDiisErrorFactors(0.03 * a, b, ones);
+    auto beta1 = qcx::scf::internal::ProjectDiisErrorFactors(0.015 * a, b, ones);
+    auto beta2 = qcx::scf::internal::ProjectDiisErrorFactors(0.0075 * a, b, ones);
+    ASSERT_TRUE(alpha0 && alpha1 && alpha2 && beta0 && beta1 && beta2);
+
+    const Eigen::MatrixXd f0 = Eigen::MatrixXd::Identity(3, 3);
+    const Eigen::MatrixXd f1 = 2.0 * f0;
+    const Eigen::MatrixXd f2 = 4.0 * f0;
+    qcx::scf::internal::JointDiisExtrapolator diis;
+    diis.Append(f0,
+                *alpha0,
+                f0,
+                *beta0,
+                qcx::scf::internal::JointDiisExtrapolator::JointNorm(*alpha0, *beta0));
+    diis.Append(f1,
+                *alpha1,
+                f1,
+                *beta1,
+                qcx::scf::internal::JointDiisExtrapolator::JointNorm(*alpha1, *beta1));
+    diis.Append(f2,
+                *alpha2,
+                f2,
+                *beta2,
+                qcx::scf::internal::JointDiisExtrapolator::JointNorm(*alpha2, *beta2));
+
+    const auto result = diis.ExtrapolateWithCoefficients();
+    ASSERT_TRUE(result.has_value()) << result.error().message;
+    const Eigen::VectorXd& c = result->second;
+    ASSERT_EQ(c.size(), 3);
+    EXPECT_NEAR(c.sum(), 1.0, 1e-12);
+
+    const Eigen::MatrixXd combined = c(0) * f0 + c(1) * f1 + c(2) * f2;
+    EXPECT_NEAR((result->first.first - combined).norm(), 0.0, 1e-12);
+    EXPECT_NEAR((result->first.second - combined).norm(), 0.0, 1e-12);
+}
+
+TEST(DiisTest, JointDiisPhaseHandsOffOnceOnTheJointNorm) {
+    const Eigen::MatrixXd a = Eigen::MatrixXd::Constant(3, 2, 1.0);
+    Eigen::MatrixXd b = Eigen::MatrixXd::Zero(3, 2);
+    b(0, 0) = 1.0;
+    b(1, 1) = 1.0;
+    const Eigen::VectorXd ones = Eigen::VectorXd::Ones(2);
+
+    auto big = qcx::scf::internal::ProjectDiisErrorFactors(2.0 * a, b, ones);
+    auto small = qcx::scf::internal::ProjectDiisErrorFactors(0.01 * a, b, ones);
+    ASSERT_TRUE(big.has_value() && small.has_value());
+
+    qcx::scf::internal::JointDiisExtrapolator diis;
+    const Eigen::MatrixXd fock = Eigen::MatrixXd::Identity(3, 3);
+
+    diis.Append(
+        fock, *big, fock, *big, qcx::scf::internal::JointDiisExtrapolator::JointNorm(*big, *big));
+    EXPECT_TRUE(diis.inPhaseOne());
+    EXPECT_EQ(diis.limit(), 2u);
+
+    diis.Append(fock,
+                *small,
+                fock,
+                *small,
+                qcx::scf::internal::JointDiisExtrapolator::JointNorm(*small, *small));
+    EXPECT_FALSE(diis.inPhaseOne());
+    EXPECT_EQ(diis.limit(), 8u);
+
+    diis.Append(
+        fock, *big, fock, *big, qcx::scf::internal::JointDiisExtrapolator::JointNorm(*big, *big));
+    EXPECT_EQ(diis.limit(), 8u); // one-way: never back to phase one
+}
+
+TEST(DiisTest, JointDiisSnapshotRestorePreservesTheFactorsBitForBit) {
+    const Eigen::MatrixXd a = Eigen::MatrixXd::Constant(3, 2, 1.0);
+    Eigen::MatrixXd b = Eigen::MatrixXd::Zero(3, 2);
+    b(0, 0) = 1.0;
+    b(1, 1) = 1.0;
+    const Eigen::VectorXd ones = Eigen::VectorXd::Ones(2);
+
+    auto alpha0 = qcx::scf::internal::ProjectDiisErrorFactors(1.0 * a, b, ones);
+    auto alpha1 = qcx::scf::internal::ProjectDiisErrorFactors(0.5 * a, b, ones);
+    auto beta0 = qcx::scf::internal::ProjectDiisErrorFactors(2.0 * a, b, ones);
+    auto beta1 = qcx::scf::internal::ProjectDiisErrorFactors(1.0 * a, b, ones);
+    ASSERT_TRUE(alpha0 && alpha1 && beta0 && beta1);
+
+    qcx::scf::internal::JointDiisExtrapolator original;
+    const Eigen::MatrixXd f0 = Eigen::MatrixXd::Identity(3, 3);
+    const Eigen::MatrixXd f1 = 3.0 * f0;
+    original.Append(f0,
+                    *alpha0,
+                    f0,
+                    *beta0,
+                    qcx::scf::internal::JointDiisExtrapolator::JointNorm(*alpha0, *beta0));
+    original.Append(f1,
+                    *alpha1,
+                    f1,
+                    *beta1,
+                    qcx::scf::internal::JointDiisExtrapolator::JointNorm(*alpha1, *beta1));
+
+    const auto state = original.Snapshot();
+    qcx::scf::internal::JointDiisExtrapolator restored;
+    const auto restoredResult = restored.Restore(state);
+    ASSERT_TRUE(restoredResult.has_value()) << restoredResult.error().message;
+
+    ASSERT_EQ(state.errorAlpha.size(), 2u);
+
+    for (std::size_t i = 0; i < state.errorAlpha.size(); ++i)
+    {
+        EXPECT_EQ(
+            std::memcmp(state.errorAlpha[i].b.data(),
+                        restored.Snapshot().errorAlpha[i].b.data(),
+                        static_cast<std::size_t>(state.errorAlpha[i].b.size()) * sizeof(double)),
+            0);
+        EXPECT_EQ(
+            std::memcmp(state.errorAlpha[i].s.data(),
+                        restored.Snapshot().errorAlpha[i].s.data(),
+                        static_cast<std::size_t>(state.errorAlpha[i].s.size()) * sizeof(double)),
+            0);
+    }
+
+    const auto expected = original.Extrapolate();
+    const auto actual = restored.Extrapolate();
+    ASSERT_TRUE(expected.has_value() && actual.has_value());
+    EXPECT_EQ(std::memcmp(expected->first.data(),
+                          actual->first.data(),
+                          static_cast<std::size_t>(expected->first.size()) * sizeof(double)),
+              0);
+    EXPECT_EQ(std::memcmp(expected->second.data(),
+                          actual->second.data(),
+                          static_cast<std::size_t>(expected->second.size()) * sizeof(double)),
+              0);
+}
+
 } // namespace

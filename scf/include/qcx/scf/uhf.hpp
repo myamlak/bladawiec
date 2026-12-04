@@ -63,10 +63,13 @@ struct UhfOptions {
     /// combined alpha+beta error vectors - the B-matrix entries are the
     /// symmetrized sum 0.5·(<eAlpha_i, eAlpha_j> + <eBeta_i, eBeta_j>),
     /// one Lagrange constraint, and a single coefficient vector applied to
-    /// both spins' Fock histories (the joint form). Replaces the two
-    /// per-spin extrapolators when useDiis is also set; the two-phase cap
-    /// does not combine with the joint form (the combination is rejected).
-    /// Off by default - per-spin CDIIS stays the default.
+    /// both spins' Fock histories (the joint form). Requires useDiis (the
+    /// combination without it is rejected). Off by default here - per-spin
+    /// CDIIS stays the default of the trace overloads. The two-callback
+    /// energy-seam overload below engages it unconditionally whenever DIIS
+    /// runs, because its loop's DIIS is joint by construction. The
+    /// two-phase cap does not combine with the joint form (the combination
+    /// is rejected).
     bool useJointDiis = false;
 
     /// Virtual-space level shift: each iteration's
@@ -157,16 +160,14 @@ struct UhfResult {
                                        ///< pair D_seed of the polish), columns ascending by
                                        ///< orbital energy - the returned densities are built from
                                        ///< THESE coefficients, so the pair is one state. Not
-                                       ///< the DIIS-extrapolated Focks'. EXCEPT the two-callback
-                                       ///< (seam/KS) path, which returns the loop's own
-                                       ///< diagonalization as before - the same carve-out the
-                                       ///< energy fix-A took.
+                                       ///< the DIIS-extrapolated Focks'. The same polish runs on
+                                       ///< the two-callback (seam/KS) path, whose energy is
+                                       ///< re-formed through its own seam expression.
     Eigen::MatrixXd coefficientsBeta; ///< Beta MO coefficients; see
                                       ///< coefficientsAlpha.
     Eigen::VectorXd orbitalEnergiesAlpha; ///< Eigenvalues of the seed pair's Focks, ascending:
                                           ///< the returned coefficients' orbital energies. Not the
-                                          ///< final (DIIS-extrapolated) Focks' MO diagonal. Same
-                                          ///< seam/KS carve-out as coefficientsAlpha.
+                                          ///< final (DIIS-extrapolated) Focks' MO diagonal.
     Eigen::VectorXd orbitalEnergiesBeta; ///< Beta orbital energies; see
                                          ///< orbitalEnergiesAlpha.
 
@@ -207,8 +208,7 @@ struct UhfResult {
     /// (the SAD atomic fragments' averaged shells) does NOT satisfy the
     /// projector identity at all - its density is a weighted sum, not a
     /// projector - so a nonzero value there is a property of the occupation
-    /// rule, not a defect signal. Same seam/KS carve-out as
-    /// HfResult::stateConsistencyResidual.
+    /// rule, not a defect signal.
     double stateConsistencyResidualAlpha = 0.0;
     /// The beta channel's projector residual; see
     /// stateConsistencyResidualAlpha.
@@ -223,10 +223,9 @@ struct UhfResult {
     /// pre-fix path this quantity WAS the projector residual above, because the
     /// returned density was the seed.
     ///
-    /// On the seam/KS carve-out path no polish runs, so the returned densities
-    /// ARE the densities the returned coefficients were built with and these
-    /// are zero by identity rather than by measurement - unlike the projector
-    /// residuals beside them, which that path does measure.
+    /// The pre-fix path this quantity WAS the projector residual above,
+    /// because the returned density was the seed. The polish measures it on
+    /// every path, the seam/KS one included.
     double stateFixedPointResidualAlpha = 0.0;
     /// The beta channel's fixed-point residual; see
     /// stateFixedPointResidualAlpha.
@@ -363,6 +362,15 @@ qcx::Result<UhfResult> RunUhfScf(const qcx::molecule::Molecule& molecule,
 /// for the exchange reproduces the Hartree-Fock result of the overload above
 /// (algebraically - the two trace expressions sum in different orders, so
 /// equality is to rounding, not bit for bit).
+///
+/// The seam loop's DIIS form is joint: one coefficient set extrapolates both
+/// spins' histories together, and UhfOptions::useJointDiis is engaged whenever
+/// DIIS runs whatever the caller's setting of it. Per-spin extrapolation would
+/// leave the returned pair the Fock pair of no single density - each spin's
+/// extrapolated Fock belongs to a differently weighted total density - and the
+/// loop then stalls about 1e-6 off stationarity while its density gate holds.
+/// The per-spin two-phase cap has no joint analogue and is refused on this
+/// overload.
 /// \param molecule Validated molecule; the electron count and spin multiplicity
 /// fix nAlpha/nBeta, and the nuclear repulsion comes from
 /// molecule::NuclearRepulsionEnergy.

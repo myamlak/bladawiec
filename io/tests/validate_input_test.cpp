@@ -950,15 +950,12 @@ full_group = false
     EXPECT_TRUE(roks.IsValid()) << (roks.issues.empty() ? "" : roks.issues[0]);
 }
 
-TEST(RunInputValidationTest,
-     TotalGradientIsAdmittedOnTheClosedShellMethodsAndRefusedOnTheUnrestricted) {
-    // The key is the closed-shell analytic gradient's: legal exactly on the two
-    // closed-shell words - the rhf reference and, through the density
-    // functional's kernel term, the rks one - and refused by name on the
-    // unrestricted lanes, whose references the closed-shell assembly does not
-    // describe. Refused, never ignored: an absent `total_gradient` block in the
-    // record would otherwise read as "no gradient was computed", which is true,
-    // while the file's own request vanished without a word.
+TEST(RunInputValidationTest, TotalGradientIsAdmittedOnAllSixScfMethods) {
+    // The key is admitted on every SCF method: the closed-shell assembly takes
+    // `rhf` and `rks`, and the spin assembly takes `uhf`, `uks` and the
+    // restricted open-shell pair. The run-time refusals - a non-converged or
+    // non-stationary reference - live in the assembly and fail the run by
+    // name, so a requested gradient is never silently dropped.
     const auto rhf = Validate(R"(
 [molecule]
 atoms = [["H", 0.0, 0.0, 0.0], ["H", 0.0, 0.0, 0.74]]
@@ -997,11 +994,7 @@ accuracy = "kNormal"
 [properties]
 total_gradient = true
 )");
-    ASSERT_EQ(uhf.issues.size(), 1u);
-    EXPECT_EQ(uhf.issues[0],
-              "properties.total_gradient: uhf does not take the total analytic gradient (the "
-              "assembly differentiates a converged closed-shell reference; the rhf and rks "
-              "methods are the only lanes that run one)");
+    EXPECT_TRUE(uhf.IsValid()) << (uhf.issues.empty() ? "" : uhf.issues[0]);
 
     const auto uks = Validate(R"(
 [molecule]
@@ -1015,16 +1008,8 @@ functional = "pbe"
 [properties]
 total_gradient = true
 )");
-    ASSERT_EQ(uks.issues.size(), 1u);
-    EXPECT_EQ(uks.issues[0],
-              "properties.total_gradient: uks does not take the total analytic gradient (the "
-              "assembly differentiates a converged closed-shell reference; the rhf and rks "
-              "methods are the only lanes that run one)");
+    EXPECT_TRUE(uks.IsValid()) << (uks.issues.empty() ? "" : uks.issues[0]);
 
-    // The restricted open-shell words are refused too, and for the sharper
-    // reason: their converged reference is a restricted determinant with an
-    // OPEN shell, and the closed-shell assembly (and the response layer behind
-    // it) does not describe it - the open-shell response is not implemented.
     const auto rohf = Validate(R"(
 [molecule]
 multiplicity = 2
@@ -1040,11 +1025,7 @@ total_gradient = true
 [symmetry]
 full_group = false
 )");
-    ASSERT_EQ(rohf.issues.size(), 1u);
-    EXPECT_EQ(rohf.issues[0],
-              "properties.total_gradient: rohf does not take the total analytic gradient (the "
-              "assembly differentiates a converged closed-shell reference; the rhf and rks "
-              "methods are the only lanes that run one)");
+    EXPECT_TRUE(rohf.IsValid()) << (rohf.issues.empty() ? "" : rohf.issues[0]);
 
     const auto roks = Validate(R"(
 [molecule]
@@ -1061,11 +1042,7 @@ total_gradient = true
 [symmetry]
 full_group = false
 )");
-    ASSERT_EQ(roks.issues.size(), 1u);
-    EXPECT_EQ(roks.issues[0],
-              "properties.total_gradient: roks does not take the total analytic gradient (the "
-              "assembly differentiates a converged closed-shell reference; the rhf and rks "
-              "methods are the only lanes that run one)");
+    EXPECT_TRUE(roks.IsValid()) << (roks.issues.empty() ? "" : roks.issues[0]);
 }
 
 TEST(RunInputValidationTest, DispersionIsMethodIndependent) {

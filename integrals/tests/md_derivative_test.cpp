@@ -1,8 +1,8 @@
 // The MD derivative tier's tests: the analytic nuclear-coordinate
 // derivatives of the one-electron pair blocks against the CENTRAL FINITE
 // DIFFERENCE of the existing base builders at displaced geometries (the
-// plan's B1 threshold, 1e-8), the exactly-zero mixed-operator-center case,
-// the order-taking call shape (B4), and the refusal paths. The finite
+// the design threshold, 1e-8), the exactly-zero mixed-operator-center case,
+// the order-taking call shape, and the refusal paths. The finite
 // difference runs no second analytic path - it is BuildOverlapPair,
 // BuildKineticPair and BuildNuclearPair, unchanged, on a displaced water
 // molecule, so a drift between the derivative tier and the base builders

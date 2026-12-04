@@ -64,6 +64,7 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
         tests/density_at_nuclei_test.cpp
         tests/qtaim_test.cpp
         tests/gradient_test.cpp
+        tests/spin_gradient_test.cpp
         tests/wavefunction_view_test.cpp
         tests/property_registry_test.cpp)
     target_link_libraries(qcx-properties-tests PRIVATE ${QCX_LINK_properties} ${QCX_LINK_integrals} ${QCX_LINK_scf} ${QCX_LINK_response} ${QCX_LINK_dispersion} ${QCX_LINK_grid} qcx-test-fixtures gtest gtest_main)
@@ -105,4 +106,15 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
     else()
         gtest_discover_tests(qcx-properties-tests DISCOVERY_TIMEOUT ${QCX_TEST_DISCOVERY_TIMEOUT_SECONDS} PROPERTIES TIMEOUT ${QCX_TEST_TIMEOUT_SECONDS})
     endif()
+
+    # The six-method open-shell FD row is minutes in Release and much longer in
+    # Debug (measured 2026-11-29, MSVC avx2 Debug: still running after ~1 h of
+    # CPU), so it carries the large label; the fast equivalences, gate and
+    # extraction rows of the same suite stay in the routine run.
+    # The seam stationarity regression converges a reference to 1e-12/1e-10
+    # for two methods - minutes in Debug (measured 2026-12-03) - so it carries
+    # the large label with the FD row.
+    qcx_mark_large_cases(properties
+        SpinGradientTest.EachOpenShellGradientIsItsEnergysDerivative
+        SpinGradientTest.ADiisSeamReferenceIsStationary)
 endif()

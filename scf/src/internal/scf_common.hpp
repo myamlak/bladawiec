@@ -807,6 +807,118 @@ private:
     std::vector<Eigen::MatrixXd> _errorHistoryBeta;
 };
 
+// The seam loop's joint DIIS: ONE shared coefficient vector over factored
+// error entries for both spins, with the joint two-phase window. The kernel
+// is DiisExtrapolator's factored inner product, so the arithmetic matches the
+// per-spin class; the B-system's entry is the half-sum of the two channels'
+// inner products, which keeps the phase threshold's scale meaning in the
+// symmetric case.
+//
+// The window starts at two pairs; when the joint RMS norm
+// sqrt(0.5 (||e_alpha||^2 + ||e_beta||^2)) drops below 0.5 the history hands
+// off ONCE to the eight-pair window and never returns. The floor guard is the
+// caller's: it appends only when that joint norm is above the per-spin floor,
+// so a small alpha error beside a material beta error is a nonzero joint
+// vector and is kept (the correction of the experimental full-square class).
+//
+// The bodies live in scf_common.cpp: MSVC 14.51 crashed in codegen while
+// compiling them as inline members in unrelated test translation units.
+struct JointDiisExtrapolator {
+    static constexpr std::size_t kPhaseOneLimit = 2; ///< The phase-1 window.
+    static constexpr std::size_t kPhaseTwoLimit = 8; ///< The phase-2 window.
+    static constexpr double kPhaseHandoffNorm = 0.5; ///< The handoff RMS norm.
+
+    /// Creates the extrapolator with the two window sizes.
+    /// \param phaseOneLimit Window before the handoff; at least 2.
+    /// \param phaseTwoLimit Window after the handoff; at least phaseOneLimit.
+    explicit JointDiisExtrapolator(std::size_t phaseOneLimit = kPhaseOneLimit,
+                                   std::size_t phaseTwoLimit = kPhaseTwoLimit);
+
+    /// The joint RMS norm of one error pair: sqrt(0.5 (<e_a,e_a> + <e_b,e_b>))
+    /// under the half-sum Gram.
+    /// \param alpha The alpha error's factors.
+    /// \param beta The beta error's factors.
+    /// \returns The joint norm.
+    // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): the two channels, in name order.
+    static double JointNorm(const DiisErrorFactors& alpha, const DiisErrorFactors& beta);
+
+    /// Appends one (F, factors) pair per spin, evicting the oldest pair
+    /// beyond the current window. The phase handoff reads \p jointNorm, which
+    /// the caller computed for its floor guard, so no extra contraction runs
+    /// here.
+    /// \param fockAlpha The alpha Fock.
+    /// \param alpha The alpha factors.
+    /// \param fockBeta The beta Fock.
+    /// \param beta The beta factors.
+    /// \param jointNorm The pair's JointNorm().
+    void Append(Eigen::MatrixXd fockAlpha,
+                DiisErrorFactors alpha,
+                Eigen::MatrixXd fockBeta,
+                DiisErrorFactors beta,
+                double jointNorm);
+
+    /// True once the history holds at least two pairs.
+    /// \returns The readiness flag.
+    bool Ready() const noexcept {
+        return _fockAlpha.size() >= 2;
+    }
+
+    /// The current window size (2 or 8).
+    /// \returns The limit.
+    std::size_t limit() const noexcept {
+        return _limit;
+    }
+
+    /// Whether the handoff has happened.
+    /// \returns The phase flag.
+    bool inPhaseOne() const noexcept {
+        return _inPhaseOne;
+    }
+
+    /// The last appended pair's joint norm.
+    /// \returns The norm.
+    double jointNorm() const noexcept {
+        return _lastJointNorm;
+    }
+
+    /// Extrapolates both Focks from the one shared coefficient vector.
+    /// \returns The Fock pair, or an Error with fewer than two pairs.
+    qcx::Result<std::pair<Eigen::MatrixXd, Eigen::MatrixXd>> Extrapolate() const;
+
+    /// Extrapolates like Extrapolate(), also returning the one coefficient
+    /// vector (the DIIS trace status).
+    /// \returns The Fock pair and the weights, or an Error with fewer than two pairs.
+    qcx::Result<std::pair<std::pair<Eigen::MatrixXd, Eigen::MatrixXd>, Eigen::VectorXd>>
+    ExtrapolateWithCoefficients() const;
+
+    /// Drops the whole history and returns to phase 1.
+    void Reset();
+
+    /// The history as a value, factors preserved bit-for-bit (the typed
+    /// joint checkpoint state).
+    /// \returns The state.
+    JointDiisState Snapshot() const;
+
+    /// Replaces the history from a typed joint state; the Gram is recomputed
+    /// from the factors in the same append order, so a restored history
+    /// extrapolates bit-identically.
+    /// \param state The state to restore.
+    /// \returns An Error on shape or size inconsistency.
+    qcx::Result<void> Restore(const JointDiisState& state);
+
+private:
+    std::size_t _limit;
+    std::size_t _phaseOneLimit;
+    std::size_t _phaseTwoLimit;
+    bool _inPhaseOne = true;
+    double _lastJointNorm = 0.0;
+    std::vector<Eigen::MatrixXd> _fockAlpha;
+    std::vector<Eigen::MatrixXd> _fockBeta;
+    std::vector<DiisErrorFactors> _errorAlpha;
+    std::vector<DiisErrorFactors> _errorBeta;
+    Eigen::MatrixXd _gram;
+};
+
 // Runs the joint-system DIIS extrapolation when engaged: the
 // (fock, error) pair of BOTH spins is appended to the joint extrapolator
 // and both Focks are replaced with the extrapolated matrices once the

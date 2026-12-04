@@ -458,26 +458,14 @@ ValidationReport ValidateInput(const RunInput& input) {
             "differentiated; the Kohn-Sham methods rks, uks and roks do)");
     }
 
-    // `[properties] total_gradient` is the closed-shell analytic gradient's
-    // key, so it follows its own rule rather than the XcKeyPolicy above: the
-    // assembly differentiates a CONVERGED closed-shell reference's energy, and
-    // both closed-shell lanes run one - `rhf` directly, `rks` through the
-    // density functional's exchange-correlation term the assembly adds. The
-    // unrestricted lanes are closed out in the other direction: the assembly
-    // is closed-shell by construction, so an RHF- or RKS-shaped number under
-    // a UHF or UKS label would be a different energy's derivative. Refused,
-    // never ignored: an absent `total_gradient` block in the record would read
-    // as "no gradient was computed", which is true, while the file's own
-    // request vanished without a word.
-    if (input.properties.totalGradient && input.method.method != MethodType::kRhf &&
-        input.method.method != MethodType::kRks)
-    {
-        report.issues.push_back(
-            "properties.total_gradient: " + std::string(MethodWord(input.method.method)) +
-            " does not take the total analytic gradient (the assembly differentiates a "
-            "converged closed-shell reference; the rhf and rks methods are the only lanes "
-            "that run one)");
-    }
+    // `[properties] total_gradient` is admitted on all six SCF methods. The
+    // closed-shell lanes (`rhf`, `rks`) take the closed-shell assembly; the
+    // unrestricted and restricted open-shell lanes (`uhf`, `uks`, `rohf`,
+    // `roks`) take the spin assembly, which differentiates the same
+    // converged reference through its per-spin densities. The method-specific
+    // admission that remains is the run-time one in the assembly: a
+    // non-converged or non-stationary reference is refused there, by name,
+    // with the record never silently dropping a requested gradient.
 
     // `[symmetry] full_group` is refused on the restricted open-shell lanes,
     // by name. The labeling stage symmetrizes the occupied space it is handed,

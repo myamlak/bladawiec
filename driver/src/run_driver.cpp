@@ -2139,7 +2139,7 @@ qcx::Result<void> ValidateCombination(const qcx::io::RunInput& input) {
     }
 
     // The per-family MECHANISM keys, refused by name on a family that has no
-    // route for them (the key split, owner-ruled 2026-09-13: a key naming
+    // route for them (the key split: a key naming
     // a mechanism the author is relying on is REFUSED, while a key that is
     // only a size hint is dropped and the run proceeds). The distinction is
     // the #24 defect class - an unwired request running something else under
@@ -4671,6 +4671,12 @@ struct WiredUhfBuilders {
 /// both loops, the guess densities included.
 /// \param wired The resolved seam and its companions.
 /// \returns The loop's result, or the classifier's refusal, or the loop's.
+// The restricted open-shell lanes' default level shift, Hartree, relative to
+// the closed block (RunPerSpinScf's comment gives the measurement and why it
+// cannot move the fixed point).
+constexpr double kRohfDefaultLevelShiftOpen = 0.3;
+constexpr double kRohfDefaultLevelShiftVirtual = 0.6;
+
 qcx::Result<qcx::scf::UhfResult> RunPerSpinScf(qcx::io::MethodType method,
                                                const qcx::molecule::Molecule& molecule,
                                                const qcx::basisset::BasisSet& basis,
@@ -4725,6 +4731,23 @@ qcx::Result<qcx::scf::UhfResult> RunPerSpinScf(qcx::io::MethodType method,
     rohfOptions.initialDensityBeta = options.initialDensityBeta;
     rohfOptions.initialScfState = options.initialScfState;
     rohfOptions.traceFile = options.traceFile;
+
+    // The restricted open-shell lanes' default level shift: the open
+    // block 0.3 and the virtual block 0.6 Hartree above the closed one. The
+    // unshifted Roothaan iteration oscillates between near-degenerate open
+    // orbital choices on ordinary doublets (measured: H2O+ in STO-3G at the
+    // spin-gradient fixture's geometry did not converge in 400 iterations
+    // with DIIS, at dE ~ 2e-3), and no input key sets a shift. The shift
+    // cannot move the converged state: it is added to the diagonalization
+    // input only, after the DIIS extrapolation and outside the energy and the
+    // DIIS error (RohfOptions::useLevelShift), and a shifted Fock has the
+    // same eigenvectors as the unshifted one wherever the unshifted Fock's
+    // closed-open, closed-virtual and open-virtual blocks vanish - which is
+    // the fixed point's own definition. So it changes the path and the
+    // iteration count, never the answer.
+    rohfOptions.useLevelShift = true;
+    rohfOptions.levelShiftOpen = kRohfDefaultLevelShiftOpen;
+    rohfOptions.levelShiftVirtual = kRohfDefaultLevelShiftVirtual;
 
     return isKsSeam ? qcx::scf::RunRohfScf(molecule,
                                            overlap,
@@ -4785,8 +4808,8 @@ qcx::Result<UhfRun> RunUhfScfWithBuilder(
     // ROHF bound -147.63216699080 - in 37 iterations, while GWH and SAD
     // both reach the pyscf UHF value -147.63394678556 (2.7e-8) in 23 and 34
     // iterations. OH/STO-3G is unaffected by either (2e-8 from pyscf).
-    // Owner ruling 2026-09-15: use our good defaults rather than an
-    // inferior start chosen to match a reference.
+    // Use our good defaults rather than an inferior start chosen to match a
+    // reference.
     if (input.guess == qcx::io::GuessKind::kGwh || input.guess == qcx::io::GuessKind::kCore)
     {
         auto gwh = qcx::scf::BuildGwhGuess(overlap, core, nAlpha, nBeta);
@@ -5618,8 +5641,8 @@ qcx::Result<UhfRun> RunQfmmUhfScf(
     // ROHF bound -147.63216699080 - in 37 iterations, while GWH and SAD
     // both reach the pyscf UHF value -147.63394678556 (2.7e-8) in 23 and 34
     // iterations. OH/STO-3G is unaffected by either (2e-8 from pyscf).
-    // Owner ruling 2026-09-15: use our good defaults rather than an
-    // inferior start chosen to match a reference.
+    // Use our good defaults rather than an inferior start chosen to match a
+    // reference.
     if (input.guess == qcx::io::GuessKind::kGwh || input.guess == qcx::io::GuessKind::kCore)
     {
         auto gwh = qcx::scf::BuildGwhGuess(overlap, core, nAlpha, nBeta);
@@ -7122,6 +7145,146 @@ qcx::Result<std::optional<qcx::io::RunTotalGradient>> BuildTotalGradientBlock(
     return block;
 }
 
+// The opt-in spin-resolved total analytic gradient: the same terms as the
+// closed-shell entry, every density resolved by spin. It takes the UHF-family
+// result rather than the densities, because the reference is extracted from a
+// converged UhfResult; the caller states which spin constraint the run's
+// orbitals satisfy and the two occupation counts.
+qcx::Result<std::optional<qcx::io::RunTotalGradient>> BuildSpinTotalGradientBlock(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basis,
+    const qcx::scf::UhfResult& scf,
+    qcx::scf::SpinReferenceKind kind,
+    std::size_t numAlpha,
+    std::size_t numBeta,
+    const qcx::io::RunInput& input) {
+    if (!input.properties.totalGradient)
+    {
+        return std::nullopt;
+    }
+
+    const auto method = input.method.method;
+
+    if (method != qcx::io::MethodType::kUhf && method != qcx::io::MethodType::kUks &&
+        method != qcx::io::MethodType::kRohf && method != qcx::io::MethodType::kRoks)
+    {
+        return std::unexpected(
+            Err(qcx::ErrorCode::kInvalidArgument,
+                "properties.total_gradient: " + std::string(qcx::io::ToString(method)) +
+                    " has no spin-gradient assembly (the uhf, uks, rohf and roks lanes do)"));
+    }
+
+    auto reference = qcx::scf::ExtractSpinGradientReference(scf, kind, numAlpha, numBeta);
+
+    if (!reference.has_value())
+    {
+        return std::unexpected(
+            Err(reference.error().code, "properties.total_gradient: " + reference.error().message));
+    }
+
+    // The same option resolution as the closed-shell entry: the run's one
+    // accuracy preset, the Kohn-Sham functional/grid/screening keys on a KS
+    // lane, and the resolved dispersion request. Kept beside that entry's copy
+    // until the two are factored into one helper; the statements must stay the
+    // same, because the two entries must differentiate one surface.
+    qcx::properties::TotalGradientOptions options;
+    options.eri.accuracy = input.method.accuracy;
+
+    if (method == qcx::io::MethodType::kUks || method == qcx::io::MethodType::kRoks)
+    {
+        if (!input.method.functional.has_value())
+        {
+            return std::unexpected(
+                Err(qcx::ErrorCode::kInvalidArgument,
+                    "properties.total_gradient: no method.functional to differentiate"));
+        }
+
+        auto functional = qcx::driver::internal::ResolveKsFunctional(*input.method.functional);
+
+        if (!functional.has_value())
+        {
+            return std::unexpected(functional.error());
+        }
+
+        qcx::properties::TotalGradientXcOptions xc;
+        xc.functional = functional->name;
+        xc.grid = ResolveXcGridSettings(input.grid.value_or(qcx::io::RunGridInput{}));
+        xc.screeningTolerance =
+            input.method.screeningTolerance.value_or(qcx::io::kDefaultScreeningTolerance);
+        options.xc = std::move(xc);
+    }
+
+    if (input.dispersion.has_value())
+    {
+        auto resolved = qcx::dispersion::ResolveDispersion(
+            *input.dispersion, qcx::driver::internal::DispersionMethodFamily(input));
+
+        if (!resolved.has_value())
+        {
+            return std::unexpected(Err(resolved.error().code,
+                                       "properties.total_gradient: " + resolved.error().message));
+        }
+
+        options.dispersion = std::move(*resolved);
+    }
+
+    auto total = qcx::properties::ComputeTotalGradient(molecule, basis, *reference, options);
+
+    if (!total.has_value())
+    {
+        return std::unexpected(
+            Err(total.error().code, "properties.total_gradient: " + total.error().message));
+    }
+
+    qcx::io::RunTotalGradient block;
+    block.gradient = ToStdVector(total->gradient);
+    block.terms.oneElectron = ToStdVector(total->terms.oneElectron);
+    block.terms.nuclearRepulsion = ToStdVector(total->terms.nuclearRepulsion);
+    block.terms.coulomb = ToStdVector(total->terms.coulomb);
+    block.terms.exchange = ToStdVector(total->terms.exchange);
+
+    if (method == qcx::io::MethodType::kUks || method == qcx::io::MethodType::kRoks)
+    {
+        block.terms.xc = ToStdVector(total->terms.xc);
+    }
+
+    block.terms.energyWeighted = ToStdVector(total->terms.energyWeighted);
+
+    if (input.dispersion.has_value())
+    {
+        block.terms.dispersion = ToStdVector(total->terms.dispersion);
+        block.energies.dispersion = total->energies.dispersion;
+
+        if (input.dispersion->form == qcx::dispersion::DispersionForm::kD4)
+        {
+            block.dispersionTier = "charge_relaxed";
+        }
+    }
+
+    block.energies.electronic = total->energies.electronic;
+    block.energies.reconstructedElectronic = total->energies.reconstructedElectronic;
+    block.energies.nuclearRepulsion = total->energies.nuclearRepulsion;
+    block.energies.total = total->energies.total;
+    block.sizes.atomCount = total->atomCount;
+    block.sizes.numBasisFunctions = total->numBasisFunctions;
+    block.sizes.numOccupied = total->numOccupied;
+    block.sizes.numVirtual = total->numVirtual;
+    block.counts.oneElectron.orbitalPairs = total->counts.oneElectron.orbitalPairs;
+    block.counts.oneElectron.overlapTuples = total->counts.oneElectron.overlapTuples;
+    block.counts.oneElectron.kineticTuples = total->counts.oneElectron.kineticTuples;
+    block.counts.oneElectron.nuclearTuples = total->counts.oneElectron.nuclearTuples;
+    block.counts.twoElectron.braPairs = total->counts.twoElectron.braPairs;
+    block.counts.twoElectron.ketPairs = total->counts.twoElectron.ketPairs;
+    block.counts.twoElectron.quartets = total->counts.twoElectron.quartets;
+    block.counts.twoElectron.screenedQuartets = total->counts.twoElectron.screenedQuartets;
+    block.stationarityResidual = total->stationarityResidual;
+    block.energyResidualHartree = total->energyResidual;
+    block.referenceKind = std::string(qcx::scf::SpinReferenceKindName(kind));
+    block.spinSquared = total->spinSquared;
+    block.numOccupiedBeta = total->numOccupiedBeta;
+    return block;
+}
+
 // The opt-in Bader QTAIM block (second increment): the (3,-1)
 // bond critical points of the spin-summed density with their bond paths,
 // plus the reported non-bond and unconverged critical points (the failed-
@@ -7740,7 +7903,7 @@ std::optional<qcx::io::RunRiTensorMode> MakeRiTensorModeRecord(
 }
 
 // The ri_chunk_bytes request record: the disclosure arm of the key split
-// key split (owner-ruled 2026-09-13). The key is a pure SIZE HINT and is read
+// key split. The key is a pure SIZE HINT and is read
 // at exactly one site - the ri_j_link family's disk-rung lambda
 // (engageDiskRung below), where it lands in DiskRiFockOptions::chunkBytes - so
 // on every other family, and on ri_j_link when a fitting in-memory rung rides,
@@ -10686,6 +10849,39 @@ qcx::Result<void> FillUhfRunOutcome(
     if (!properties.has_value())
     {
         return std::unexpected(properties.error());
+    }
+
+    // The spin reference's total gradient. The assembly needs the
+    // converged UhfResult, which only this tail holds; the closed-shell lanes
+    // take their own assembly in RunDriver's restricted arm.
+    if (input.properties.totalGradient)
+    {
+        const auto method = input.method.method;
+        const auto kind =
+            (method == qcx::io::MethodType::kRohf || method == qcx::io::MethodType::kRoks)
+                ? qcx::scf::SpinReferenceKind::kRestrictedOpenShell
+                : qcx::scf::SpinReferenceKind::kUnrestricted;
+        const int electrons = molecule.ElectronCount();
+        const int spinAlpha = (electrons + molecule.Multiplicity() - 1) / 2;
+        const int spinBeta = electrons - spinAlpha;
+
+        auto gradient = BuildSpinTotalGradientBlock(molecule,
+                                                    basis,
+                                                    scf,
+                                                    kind,
+                                                    static_cast<std::size_t>(spinAlpha),
+                                                    static_cast<std::size_t>(spinBeta),
+                                                    input);
+
+        if (!gradient.has_value())
+        {
+            return std::unexpected(gradient.error());
+        }
+
+        if (result.properties.has_value())
+        {
+            result.properties->totalGradient = std::move(*gradient);
+        }
     }
 
     // The Molden export of the converged or

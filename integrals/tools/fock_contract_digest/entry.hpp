@@ -8,7 +8,7 @@
 //   * origin/main and the pre-refactor branch commit: FockContractContext
 //     and the (block, ShellQuartet, pairBra, pairKet, context) entries
 //     (integrals/src/internal/fock_contract_kernel.hpp);
-//   * after the Q-604 refactor: FockContractView, built per quartet by
+//   * after the refactor: FockContractView, built per quartet by
 //     MakeFockContractView, and the (block, view) noexcept entries.
 //
 // So one driver source builds unchanged at both commits, which is what a

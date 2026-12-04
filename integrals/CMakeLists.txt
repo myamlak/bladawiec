@@ -663,7 +663,7 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
         gtest_discover_tests(qcx-integrals-tests DISCOVERY_TIMEOUT ${QCX_TEST_DISCOVERY_TIMEOUT_SECONDS} PROPERTIES TIMEOUT ${QCX_TEST_TIMEOUT_SECONDS})
     endif()
 
-    # The cross-revision Fock-contract digest (Q-604 T6): the seeded corpus
+    # The cross-revision Fock-contract digest: the seeded corpus
     # through every compiled copy of the kernel, one JSON record per build.
     # Run it at the pre-refactor commit and at head, per toolchain and
     # configuration; the entry digests are equal for a refactor that moves no

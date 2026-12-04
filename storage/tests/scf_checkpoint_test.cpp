@@ -50,11 +50,17 @@ constexpr double kEnergyTolerance = 1e-12;
 void ExpectBitIdentical(const Eigen::MatrixXd& expected, const Eigen::MatrixXd& actual) {
     ASSERT_EQ(actual.rows(), expected.rows());
     ASSERT_EQ(actual.cols(), expected.cols());
-    EXPECT_EQ(std::memcmp(actual.data(),
-                          expected.data(),
-                          static_cast<std::size_t>(expected.rows()) *
-                              static_cast<std::size_t>(expected.cols()) * sizeof(double)),
-              0);
+    const std::size_t bytes = static_cast<std::size_t>(expected.rows()) *
+                              static_cast<std::size_t>(expected.cols()) * sizeof(double);
+
+    if (bytes == 0)
+    {
+        // A zero-size matrix (the empty spin channel's factors) holds no data
+        // storage, and memcmp on a null pointer is undefined even at length 0.
+        return;
+    }
+
+    EXPECT_EQ(std::memcmp(actual.data(), expected.data(), bytes), 0);
 }
 
 void ExpectDiisBitIdentical(const qcx::scf::DiisState& expected,
@@ -500,3 +506,90 @@ TEST(ScfCheckpointTest, LoadRejectsMissingStateChecksum) {
 }
 
 } // namespace
+
+TEST(ScfCheckpointTest, CheckpointJointDiisRoundTrip) {
+    // The typed joint DIIS state round-trips with the factored
+    // entries preserved bit-for-bit - the reason a pair of DiisState values
+    // is not the canonical form (it would expand the factors). The state is
+    // hand-built so the test pins the storage contract alone.
+    const auto basis = MakeSto3gBasis();
+    ASSERT_TRUE(basis.has_value()) << basis.error().message;
+    auto molecule = MakeH2Sto3g();
+    ASSERT_TRUE(molecule.has_value()) << molecule.error().message;
+
+    const std::size_t n = 2;
+    const std::size_t occupied = 1;
+    qcx::scf::ScfRestartState state;
+    state.densityAlpha =
+        Eigen::MatrixXd::Identity(static_cast<Eigen::Index>(n), static_cast<Eigen::Index>(n));
+    state.densityBeta = 0.5 * state.densityAlpha;
+    state.previousTotalEnergy = -1.25;
+    state.previousElectronicEnergy = -1.75;
+
+    qcx::scf::JointDiisState joint;
+    joint.limit = 8;
+    joint.inPhaseOne = false;
+
+    for (std::size_t entry = 0; entry < 2; ++entry)
+    {
+        const double scale = entry == 0 ? 1.0 : 0.5;
+        Eigen::MatrixXd fock =
+            Eigen::MatrixXd::Identity(static_cast<Eigen::Index>(n), static_cast<Eigen::Index>(n));
+        fock *= scale;
+        joint.fockAlpha.push_back(fock);
+        joint.fockBeta.push_back(2.0 * fock);
+
+        qcx::scf::DiisErrorFactors factors;
+        factors.b =
+            Eigen::MatrixXd(static_cast<Eigen::Index>(n), static_cast<Eigen::Index>(occupied));
+        factors.r =
+            Eigen::MatrixXd(static_cast<Eigen::Index>(n), static_cast<Eigen::Index>(occupied));
+        factors.s = Eigen::MatrixXd(static_cast<Eigen::Index>(occupied),
+                                    static_cast<Eigen::Index>(occupied));
+        factors.b << 1.0 + scale, -0.25;
+        factors.r << -0.5, 0.125 * scale;
+        factors.s << 0.75 - scale;
+        joint.errorAlpha.push_back(factors);
+
+        // The beta channel has no occupied orbitals (an open-shell fragment
+        // with every electron in one channel): the joint history stores
+        // zero-column factors for it, and the zero-width datasets round-trip.
+        factors.b =
+            Eigen::MatrixXd::Zero(static_cast<Eigen::Index>(n), static_cast<Eigen::Index>(0));
+        factors.r =
+            Eigen::MatrixXd::Zero(static_cast<Eigen::Index>(n), static_cast<Eigen::Index>(0));
+        factors.s =
+            Eigen::MatrixXd::Zero(static_cast<Eigen::Index>(0), static_cast<Eigen::Index>(0));
+        joint.errorBeta.push_back(factors);
+    }
+
+    state.diisJoint = joint;
+
+    ScopedTempStoreFile tempFile("qcx_scf_checkpoint_joint");
+    auto saved = SaveScfCheckpoint(tempFile.Path(), *molecule, "sto-3g", "", state);
+    ASSERT_TRUE(saved.has_value()) << saved.error().message;
+
+    auto loaded = LoadScfCheckpoint(tempFile.Path(), *molecule, "sto-3g", "");
+    ASSERT_TRUE(loaded.has_value()) << loaded.error().message;
+    ASSERT_TRUE(loaded->diisJoint.has_value());
+
+    const qcx::scf::JointDiisState& restored = *loaded->diisJoint;
+    EXPECT_EQ(restored.limit, joint.limit);
+    EXPECT_EQ(restored.inPhaseOne, joint.inPhaseOne);
+    ASSERT_EQ(restored.fockAlpha.size(), joint.fockAlpha.size());
+    ASSERT_EQ(restored.fockBeta.size(), joint.fockBeta.size());
+    ASSERT_EQ(restored.errorAlpha.size(), joint.errorAlpha.size());
+    ASSERT_EQ(restored.errorBeta.size(), joint.errorBeta.size());
+
+    for (std::size_t entry = 0; entry < joint.fockAlpha.size(); ++entry)
+    {
+        ExpectBitIdentical(joint.fockAlpha[entry], restored.fockAlpha[entry]);
+        ExpectBitIdentical(joint.fockBeta[entry], restored.fockBeta[entry]);
+        ExpectBitIdentical(joint.errorAlpha[entry].b, restored.errorAlpha[entry].b);
+        ExpectBitIdentical(joint.errorAlpha[entry].r, restored.errorAlpha[entry].r);
+        ExpectBitIdentical(joint.errorAlpha[entry].s, restored.errorAlpha[entry].s);
+        ExpectBitIdentical(joint.errorBeta[entry].b, restored.errorBeta[entry].b);
+        ExpectBitIdentical(joint.errorBeta[entry].r, restored.errorBeta[entry].r);
+        ExpectBitIdentical(joint.errorBeta[entry].s, restored.errorBeta[entry].s);
+    }
+}

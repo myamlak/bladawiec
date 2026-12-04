@@ -1,8 +1,8 @@
 #pragma once
 
 /// \file
-/// The seeded corpus of the cross-revision Fock-contraction digest (Q-604
-/// §I.3 T6). Nothing here calls the integral engine: the blocks, the density
+/// The seeded corpus of the cross-revision Fock-contraction digest.
+/// Nothing here calls the integral engine: the blocks, the density
 /// and the per-pair density maxima are synthetic and seeded, so the digest
 /// moves only when the contraction kernel moves, never when an integral, a
 /// screening rule or a basis file does. The corpus's own digest is recorded

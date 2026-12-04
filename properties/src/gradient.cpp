@@ -1391,4 +1391,452 @@ qcx::Result<TotalGradient> ComputeTotalGradient(const qcx::molecule::Molecule& m
     return result;
 }
 
+namespace {
+
+// The reference's two spin Focks at its spin densities, by the direct
+// screened builder:
+//     F_s = H + J[D_t] - c_HF K[D_s] + V_xc,s.
+// The Coulomb-only build at rho = D_t / 2 supplies H + J[D_t]; the
+// exchange-only build at rho = D_s supplies H - K[D_s], so
+// F_s = (H + J[D_t]) + c_HF ((H - K[D_s]) - H) + V_xc,s. A functional with
+// c_HF = 0 never forms an exchange build.
+qcx::Result<std::array<Eigen::MatrixXd, 2>> BuildSpinReferenceFock(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basisSet,
+    const qcx::scf::SpinGradientReference& reference,
+    const integrals::EriDenseOptions& eriOptions,
+    const SpinKohnShamContext* kohnSham,
+    double exchangeFraction) {
+    const std::size_t numBasis = reference.numBasisFunctions;
+    auto core = BuildCoreTensor(molecule, basisSet, numBasis);
+
+    if (!core.has_value())
+    {
+        return std::unexpected(core.error());
+    }
+
+    Eigen::MatrixXd coreMatrix(static_cast<Eigen::Index>(numBasis),
+                               static_cast<Eigen::Index>(numBasis));
+
+    for (std::size_t row = 0; row < numBasis; ++row)
+    {
+        for (std::size_t column = 0; column < numBasis; ++column)
+        {
+            coreMatrix(static_cast<Eigen::Index>(row), static_cast<Eigen::Index>(column)) =
+                (*core)(row, column);
+        }
+    }
+
+    auto halfTotal = MatrixTensor(0.5 * reference.TotalDensity());
+
+    if (!halfTotal.has_value())
+    {
+        return std::unexpected(halfTotal.error());
+    }
+
+    const integrals::FockBuildOptions buildOptions = DirectBuildOptions(eriOptions);
+    auto coulombOptions = buildOptions;
+    coulombOptions.buildCoulombOnly = true;
+    auto coulomb =
+        integrals::DirectJkFockBuilder::Create(molecule, basisSet, *core, coulombOptions);
+
+    if (!coulomb.has_value())
+    {
+        return std::unexpected(coulomb.error());
+    }
+
+    auto coulombOnly = BuildDirectFock(*coulomb, *halfTotal, numBasis);
+
+    if (!coulombOnly.has_value())
+    {
+        return std::unexpected(coulombOnly.error());
+    }
+
+    std::array<Eigen::MatrixXd, 2> focks = {*coulombOnly, *coulombOnly};
+
+    if (exchangeFraction != 0.0)
+    {
+        auto exchangeOptions = buildOptions;
+        exchangeOptions.buildExchangeOnly = true;
+        auto exchange =
+            integrals::DirectJkFockBuilder::Create(molecule, basisSet, *core, exchangeOptions);
+
+        if (!exchange.has_value())
+        {
+            return std::unexpected(exchange.error());
+        }
+
+        const Eigen::MatrixXd* spinDensities[2] = {&reference.densityAlpha, &reference.densityBeta};
+
+        for (std::size_t spin = 0; spin < 2; ++spin)
+        {
+            auto density = MatrixTensor(*spinDensities[spin]);
+
+            if (!density.has_value())
+            {
+                return std::unexpected(density.error());
+            }
+
+            auto exchangeOnly = BuildDirectFock(*exchange, *density, numBasis);
+
+            if (!exchangeOnly.has_value())
+            {
+                return std::unexpected(exchangeOnly.error());
+            }
+
+            focks[spin] += exchangeFraction * (*exchangeOnly - coreMatrix);
+        }
+    }
+
+    if (kohnSham != nullptr)
+    {
+        focks[0] += kohnSham->potentialAlpha;
+        focks[1] += kohnSham->potentialBeta;
+    }
+
+    return focks;
+}
+
+// The checks a spin-resolved reference must pass before it is read: square
+// n x n arrays, occupied counts inside the basis with numBeta <= numAlpha,
+// and an electron count and spin the molecule agrees with.
+qcx::Result<void> ValidateSpinReference(const qcx::molecule::Molecule& molecule,
+                                        const qcx::scf::SpinGradientReference& reference) {
+    const std::size_t numBasis = reference.numBasisFunctions;
+    const Eigen::Index basis = static_cast<Eigen::Index>(numBasis);
+
+    for (const Eigen::MatrixXd* matrix : {&reference.coefficientsAlpha,
+                                          &reference.coefficientsBeta,
+                                          &reference.densityAlpha,
+                                          &reference.densityBeta})
+    {
+        if (matrix->rows() != basis || matrix->cols() != basis)
+        {
+            return std::unexpected(Invalid(
+                "total gradient: the spin reference's coefficients and densities must be "
+                "numBasis x numBasis = " +
+                std::to_string(numBasis) + " x " + std::to_string(numBasis) + "; one carries " +
+                std::to_string(matrix->rows()) + " x " + std::to_string(matrix->cols())));
+        }
+    }
+
+    if (reference.numAlpha == 0 || reference.numAlpha > numBasis ||
+        reference.numBeta > reference.numAlpha)
+    {
+        return std::unexpected(Invalid(
+            "total gradient: the spin reference needs 0 <= numBeta <= numAlpha <= numBasis with "
+            "at least one alpha electron; it states " +
+            std::to_string(reference.numAlpha) + " alpha and " + std::to_string(reference.numBeta) +
+            " beta of " + std::to_string(numBasis)));
+    }
+
+    const std::size_t electrons = static_cast<std::size_t>(molecule.ElectronCount());
+    const std::size_t unpaired = static_cast<std::size_t>(molecule.Multiplicity() - 1);
+
+    if (electrons != reference.numAlpha + reference.numBeta ||
+        unpaired != reference.numAlpha - reference.numBeta)
+    {
+        return std::unexpected(Invalid(
+            "total gradient: the molecule's " + std::to_string(electrons) +
+            " electrons at multiplicity " + std::to_string(molecule.Multiplicity()) +
+            " do not match the reference's " + std::to_string(reference.numAlpha) + " alpha and " +
+            std::to_string(reference.numBeta) + " beta; the reference belongs to another system"));
+    }
+
+    if (reference.kind == qcx::scf::SpinReferenceKind::kRestrictedClosedShell &&
+        reference.numAlpha != reference.numBeta)
+    {
+        return std::unexpected(
+            Invalid("total gradient: a closed-shell reference needs numAlpha = numBeta"));
+    }
+
+    return {};
+}
+
+} // namespace
+
+qcx::Result<TotalGradient> ComputeTotalGradient(const qcx::molecule::Molecule& molecule,
+                                                const qcx::basisset::BasisSet& basisSet,
+                                                const qcx::scf::SpinGradientReference& reference,
+                                                const TotalGradientOptions& options) {
+    if (!(options.stationarityTolerance > 0.0) || !(options.energyTolerance > 0.0))
+    {
+        return std::unexpected(
+            Invalid("total gradient: both gate tolerances must be positive; the request states " +
+                    std::to_string(options.stationarityTolerance) + " (stationarity) and " +
+                    std::to_string(options.energyTolerance) + " (energy)"));
+    }
+
+    auto validated = ValidateSpinReference(molecule, reference);
+
+    if (!validated.has_value())
+    {
+        return std::unexpected(validated.error());
+    }
+
+    // The dispersion correction first, as on the closed-shell entry: a D4
+    // request the module cannot take refuses before any heavy build runs.
+    std::optional<dispersion::DispersionGradient> dispersion;
+
+    if (options.dispersion.has_value())
+    {
+        auto evaluated = dispersion::EvaluateDispersionGradient(molecule, *options.dispersion);
+
+        if (!evaluated.has_value())
+        {
+            return std::unexpected(evaluated.error());
+        }
+
+        dispersion = *evaluated;
+    }
+
+    const std::size_t numBasis = reference.numBasisFunctions;
+    std::optional<SpinKohnShamContext> kohnSham;
+    double exchangeFraction = 1.0;
+
+    if (options.xc.has_value())
+    {
+        auto context = BuildSpinKohnShamContext(molecule,
+                                                basisSet,
+                                                numBasis,
+                                                reference.densityAlpha,
+                                                reference.densityBeta,
+                                                *options.xc);
+
+        if (!context.has_value())
+        {
+            return std::unexpected(context.error());
+        }
+
+        kohnSham = std::move(*context);
+        exchangeFraction = kohnSham->engine->ExchangeFraction();
+    }
+
+    const std::size_t atoms = molecule.AtomCount();
+    const std::size_t displacements = 3 * atoms;
+    auto shellPairs = integrals::BuildShellPairs(molecule, basisSet);
+
+    if (!shellPairs.has_value())
+    {
+        return std::unexpected(shellPairs.error());
+    }
+
+    if (shellPairs->functionCount != numBasis)
+    {
+        return std::unexpected(Invalid("total gradient: the reference states " +
+                                       std::to_string(numBasis) +
+                                       " basis functions but the basis set spans " +
+                                       std::to_string(shellPairs->functionCount) +
+                                       "; the reference belongs to another basis"));
+    }
+
+    auto focks = BuildSpinReferenceFock(molecule,
+                                        basisSet,
+                                        reference,
+                                        options.eri,
+                                        kohnSham.has_value() ? &*kohnSham : nullptr,
+                                        exchangeFraction);
+
+    if (!focks.has_value())
+    {
+        return std::unexpected(focks.error());
+    }
+
+    // The stationarity gate over the rotations the reference's constraint
+    // allows (SpinStationarityResidual): the energy-weighted term below is
+    // the orbital response only at a point stationary in all of them.
+    const double stationarityResidual =
+        qcx::scf::SpinStationarityResidual(reference, (*focks)[0], (*focks)[1]);
+
+    if (stationarityResidual > options.stationarityTolerance)
+    {
+        return std::unexpected(Invalid(
+            std::string("total gradient: the ") + qcx::scf::SpinReferenceKindName(reference.kind) +
+            " reference is not stationary - its largest allowed-rotation gradient " +
+            Scientific(stationarityResidual) + " exceeds the tolerance " +
+            Scientific(options.stationarityTolerance) +
+            " - so the gradient would differentiate an energy this state is not the minimum "
+            "of; converge the reference tighter, or pass the tolerance the run needs"));
+    }
+
+    // W = sum_s D_s F_s D_s, the one Lagrangian of every kind
+    // [Pople1979; Helgaker2000].
+    const Eigen::MatrixXd energyWeighted =
+        qcx::scf::AssembleLagrangian(reference, (*focks)[0], (*focks)[1]);
+    const Eigen::MatrixXd totalDensity = reference.TotalDensity();
+    auto totalTensor = MatrixTensor(totalDensity);
+    auto energyWeightedTensor = MatrixTensor(energyWeighted);
+
+    if (!totalTensor.has_value() || !energyWeightedTensor.has_value())
+    {
+        return std::unexpected(!totalTensor.has_value() ? totalTensor.error()
+                                                        : energyWeightedTensor.error());
+    }
+
+    auto oneElectron = integrals::ComputeOneElectronGradient(
+        molecule, basisSet, *totalTensor, *energyWeightedTensor);
+
+    if (!oneElectron.has_value())
+    {
+        return std::unexpected(oneElectron.error());
+    }
+
+    // The two-electron term through the density-pair seam: the spin
+    // reference's three diagonal pairs, both channels' orbitals for the
+    // screen. The walk is ComputeTwoElectronSpinSkeletonGradient's to the bit.
+    Eigen::MatrixXd screenOrbitals(static_cast<Eigen::Index>(numBasis),
+                                   static_cast<Eigen::Index>(2 * numBasis));
+    screenOrbitals << reference.coefficientsAlpha, reference.coefficientsBeta;
+    const std::vector<double> screenCoefficients = RowMajor(screenOrbitals);
+    auto twoElectron =
+        ComputeTwoElectronGradientSkeleton(molecule,
+                                           basisSet,
+                                           qcx::scf::SpinGradientDensities(reference),
+                                           screenCoefficients,
+                                           2 * numBasis,
+                                           options);
+
+    if (!twoElectron.has_value())
+    {
+        return std::unexpected(twoElectron.error());
+    }
+
+    std::optional<qcx::grid::XcGradientEvaluation> xcGradient;
+
+    if (kohnSham.has_value())
+    {
+        auto walk = qcx::grid::EvaluateXcGradient(*kohnSham->engine,
+                                                  reference.densityAlpha,
+                                                  reference.densityBeta,
+                                                  *kohnSham->provider,
+                                                  kohnSham->thresholds,
+                                                  options.xc->batch);
+
+        if (!walk.has_value())
+        {
+            return std::unexpected(walk.error());
+        }
+
+        xcGradient = std::move(*walk);
+    }
+
+    // The energy-reconstruction gate. The spin walk's exchange energy is
+    // sum_s 1/2 Tr(D_s K[D_s]), so the exchange enters with -c_HF.
+    double reconstructedElectronic = oneElectron->kineticContraction +
+                                     oneElectron->nuclearContraction + twoElectron->coulombEnergy -
+                                     exchangeFraction * twoElectron->exchangeEnergy;
+
+    if (xcGradient.has_value())
+    {
+        reconstructedElectronic += xcGradient->energy;
+    }
+
+    const double energyResidual = std::abs(reconstructedElectronic - reference.electronicEnergy);
+
+    if (energyResidual > options.energyTolerance)
+    {
+        return std::unexpected(
+            Invalid("total gradient: the derivative terms rebuild an electronic energy of " +
+                    std::to_string(reconstructedElectronic) + " Hartree against the reference's " +
+                    std::to_string(reference.electronicEnergy) + " (residual " +
+                    Scientific(energyResidual) + " exceeds the tolerance " +
+                    Scientific(options.energyTolerance) +
+                    "); the reference and the molecule or basis do not describe one state"));
+    }
+
+    TotalGradient result;
+    result.terms.oneElectron = oneElectron->kineticGradient + oneElectron->nuclearGradient;
+    result.terms.nuclearRepulsion = NuclearRepulsionGradient(molecule);
+    result.terms.coulomb = twoElectron->coulombSkeleton;
+    result.terms.exchange = -exchangeFraction * twoElectron->exchangeSkeleton;
+
+    if (xcGradient.has_value())
+    {
+        result.terms.xc = std::move(xcGradient->gradient);
+    }
+
+    result.terms.energyWeighted = -oneElectron->overlapGradient;
+
+    Eigen::VectorXd total = Eigen::VectorXd::Zero(static_cast<Eigen::Index>(displacements));
+    total += result.terms.oneElectron;
+    total += result.terms.nuclearRepulsion;
+    total += result.terms.coulomb;
+    total += result.terms.exchange;
+
+    if (xcGradient.has_value())
+    {
+        total += result.terms.xc;
+    }
+
+    total += result.terms.energyWeighted;
+
+    if (dispersion.has_value())
+    {
+        result.terms.dispersion = dispersion->gradient;
+        total += result.terms.dispersion;
+    }
+
+    result.energies.electronic = reference.electronicEnergy;
+    result.energies.reconstructedElectronic = reconstructedElectronic;
+    result.energies.nuclearRepulsion = qcx::molecule::NuclearRepulsionEnergy(molecule);
+    result.energies.dispersion = dispersion.has_value() ? dispersion->energy : 0.0;
+    result.energies.total =
+        result.energies.electronic + result.energies.nuclearRepulsion + result.energies.dispersion;
+    result.counts.oneElectron = oneElectron->counts;
+    result.counts.twoElectron = twoElectron->counts;
+    result.atomCount = atoms;
+    result.numBasisFunctions = numBasis;
+    result.numOccupied = reference.numAlpha;
+    result.numOccupiedBeta = reference.numBeta;
+    result.numVirtual = numBasis - reference.numAlpha;
+    result.referenceKind = reference.kind;
+    result.spinSquared = reference.spinSquared;
+    result.stationarityResidual = stationarityResidual;
+    result.energyResidual = energyResidual;
+    result.gradient = std::move(total);
+    return result;
+}
+
+qcx::Result<qcx::integrals::TwoElectronSkeletonGradient> ComputeTwoElectronGradientSkeleton(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basisSet,
+    const qcx::scf::GradientDensities& densities,
+    std::span<const double> screenCoefficients,
+    std::size_t screenColumns,
+    const TotalGradientOptions& options) {
+    // The RI slot first: a correlated gradient that filled it must not get a
+    // number with its non-separable term silently missing.
+    if (densities.ri.has_value())
+    {
+        return std::unexpected(qcx::Error{
+            qcx::ErrorCode::kUnimplemented,
+            "properties.gradient-ri-two-particle: the non-separable RI two-particle gradient "
+            "term (three-index and metric derivatives) is not served before Phase 3; only "
+            "density pairs are contracted"});
+    }
+
+    if (densities.pairs.empty())
+    {
+        return std::unexpected(Invalid("the gradient density list has no pair"));
+    }
+
+    std::vector<integrals::TwoElectronDensityPair> pairs;
+    pairs.reserve(densities.pairs.size());
+
+    for (const qcx::scf::GradientDensityPair& pair : densities.pairs)
+    {
+        pairs.push_back(
+            integrals::TwoElectronDensityPair{&pair.left,
+                                              pair.right.size() == 0 ? nullptr : &pair.right,
+                                              pair.coulombWeight,
+                                              pair.exchangeWeight});
+    }
+
+    integrals::TwoElectronFockDerivativeOptions twoElectronOptions;
+    twoElectronOptions.accuracy = options.eri.accuracy;
+    twoElectronOptions.useDensityScreening = options.useDensityScreening;
+    return integrals::ComputeTwoElectronPairSkeletonGradient(
+        molecule, basisSet, pairs, screenCoefficients, screenColumns, twoElectronOptions);
+}
+
 } // namespace qcx::properties

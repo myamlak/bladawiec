@@ -453,13 +453,17 @@ nocv_fragments = [[0], [1, 2]]
     // The three-term identity the block is built on.
     EXPECT_NEAR(nocv.bindingEnergy, nocv.electrostatic + nocv.pauli + nocv.orbital, 1e-9);
 
-    // The measured terms on the quoted deck (re-recorded 2026-12-01 on
-    // excgrid v0.14.0): E_elstat -0.65532443358964088, E_Pauli
-    // 1.3658052746911267, E_orb -0.95291526107628555, binding
-    // -0.24243441997479975. The kNormal gate carries the 1e-6 density
-    // acceptance, so the density-dependent terms are pinned at 1e-6 and
-    // E_orb (the three-point value) at 1e-4.
-    EXPECT_NEAR(nocv.electrostatic, -0.65532443358964088, 1e-6);
+    // The measured terms on the quoted deck. The E_elstat pin is re-recorded
+    // on the joint-DIIS seam trajectory (2026-12-03): the per-spin-DIIS
+    // landing value was -0.65532443358964088 on excgrid v0.14.0, and the
+    // joint coefficient set moves it by 1.8e-6 to -0.65532625058310146 -
+    // the change this landing exists to make, recorded rather than hidden.
+    // E_Pauli 1.3658052746911267, E_orb -0.95291526107628555 and binding
+    // -0.24243441997479975 stay inside their tolerances under the same
+    // trajectory. The kNormal gate carries the 1e-6 density acceptance, so
+    // the density-dependent terms are pinned at 1e-6 and E_orb (the
+    // three-point value) at 1e-4.
+    EXPECT_NEAR(nocv.electrostatic, -0.65532625058310146, 1e-6);
     EXPECT_NEAR(nocv.pauli, 1.3658052746911267, 1e-6);
     EXPECT_NEAR(nocv.orbital, -0.95291526107628555, 1e-4);
     EXPECT_NEAR(nocv.bindingEnergy, -0.24243441997479975, 1e-4);

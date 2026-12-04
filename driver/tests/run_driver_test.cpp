@@ -8984,8 +8984,7 @@ nocv_fragments = [[0], [1]]
     ASSERT_TRUE(fragmentEnergies.has_value());
     ASSERT_EQ(fragmentEnergies->values.size(), 2u);
 
-    // Measured 2026-11-07 with `qcx.exe run .claude/lane-status/q-h1/
-    // h2-rks-nocv.toml` (this fixture's input, word for word): the two
+    // Measured 2026-11-07 on this fixture's input, word for word: the two
     // hydrogen fragments are the same LDA state.
     EXPECT_NEAR(fragmentEnergies->values[0], -0.4176086339228253, 1e-7); // H
     EXPECT_NEAR(fragmentEnergies->values[1], -0.41760863392282976, 1e-7); // H
@@ -9014,14 +9013,20 @@ nocv_fragments = [[0], [1]]
     ASSERT_TRUE(binding.has_value());
     EXPECT_NEAR(*binding, *electrostatic + *pauli + *orbital, 1e-9);
 
-    // Measured on the quoted deck: E_elstat -0.06907855338968846,
-    // E_Pauli 0.6312133884178839, E_orb -0.7519249492378461, binding
-    // -0.18979011420965075. The two fragment-derived terms carry the kTight
-    // density error at the 1e-7 band the RHF pin uses; E_orb (and the
-    // binding it forms) carries the three-point rule's density sensitivity
-    // at the 1e-4 band.
-    EXPECT_NEAR(*electrostatic, -0.06907855338968846, 1e-7);
-    EXPECT_NEAR(*pauli, 0.6312133884178839, 1e-7);
+    // Measured on the quoted deck. The two fragment-derived terms moved with
+    // the seam loop's joint DIIS (owner ruling: one shared coefficient set):
+    // E_elstat was -0.06907855338968846 and E_Pauli 0.6312133884178839 under
+    // per-spin DIIS, both 1.15e-7 from the tightly converged values
+    // (-0.06907866818216521 for E_elstat; the joint trajectory measures
+    // -0.069078668185567016, 3.4e-12 from it, and E_Pauli moves by the same
+    // amount with the opposite sign).
+    // E_orb -0.7519249492378461 and binding -0.18979011420965075 stay within
+    // their bands. The two fragment-derived terms carry the kTight density
+    // error at the 1e-7 band the RHF pin uses; E_orb (and the binding it
+    // forms) carries the three-point rule's density sensitivity at the 1e-4
+    // band.
+    EXPECT_NEAR(*electrostatic, -0.069078668185567016, 1e-7);
+    EXPECT_NEAR(*pauli, 0.6312135032138313, 1e-7);
     EXPECT_NEAR(*orbital, -0.7519249492378461, 1e-4);
     EXPECT_NEAR(*binding, -0.18979011420965075, 1e-4);
 
@@ -9116,14 +9121,16 @@ nocv_fragments = [[0], [1]]
     ASSERT_TRUE(fragmentEnergies.has_value());
     ASSERT_EQ(fragmentEnergies->values.size(), 2u);
 
-    // Measured 2026-11-07 with `qcx.exe run .claude/lane-status/q-h1/
-    // oh-uks-nocv.toml` (this fixture's input, word for word): the O and H
-    // fragments at the run's own Slater LDA; E_elstat -0.2986764938228532,
-    // E_Pauli 0.6123706241856439, E_orb -0.4295278776055392 (both spin
-    // channels), binding -0.11583374724274847.
+    // Measured 2026-11-07 on this fixture's input, word for word: the O and H
+    // fragments at the run's own Slater LDA. E_elstat was
+    // -0.2986764938228532 under per-spin DIIS, a stall 3.9e-7 from the
+    // tightly converged value -0.29867688605; the joint-trajectory
+    // seam (owner ruling) measures -0.29867688588812769, 1.6e-10
+    // from it. E_Pauli 0.6123706241856439, E_orb -0.4295278776055392 (both
+    // spin channels), binding -0.11583374724274847 stay within their bands.
     EXPECT_NEAR(fragmentEnergies->values[0], -72.93262688489175, 1e-7); // O
     EXPECT_NEAR(fragmentEnergies->values[1], -0.41577128253191403, 1e-7); // H
-    EXPECT_NEAR(*electrostatic, -0.2986764938228532, 1e-7);
+    EXPECT_NEAR(*electrostatic, -0.29867688588812769, 1e-7);
     EXPECT_NEAR(*pauli, 0.6123706241856439, 1e-7);
     EXPECT_NEAR(*orbital, -0.4295278776055392, 1e-4);
     EXPECT_NEAR(*binding, -0.11583374724274847, 1e-4);

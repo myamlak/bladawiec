@@ -102,8 +102,7 @@ bool ProcessMemoryCapEnforced(double memoryCapGiB) noexcept;
 /// The process's own peak committed bytes, read from the same job-object
 /// metric the cap and the attribution instrument use (QueryInformationJobObject,
 /// JobObjectExtendedLimitInformation.PeakProcessMemoryUsed) - the ACTUAL
-/// number the prediction is checked against at run end (the 2026-09-17
-/// owner ruling's continuous check). Fail-open: nullopt when the read
+/// number the prediction is checked against at run end. Fail-open: nullopt when the read
 /// fails, on a platform without job objects, or for a process in no job at
 /// all, and a nullopt logs nothing rather than a zero that would read as a
 /// measurement.

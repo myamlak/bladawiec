@@ -10,7 +10,7 @@
 //      tau_x;
 //   5. the tau potential as the finite difference of the engine's energy, with
 //      the missing-half defect shown by the size of the tau contribution;
-//   6. the tau screening sweep (Q-251's open risk): screened against dense tau,
+//   6. the tau screening sweep (an open risk): screened against dense tau,
 //      grad tau, energy, potential and gradient on a tight-core/diffuse
 //      fixture, with the density-weight selection reproduced from the public
 //      rule;
@@ -21,9 +21,10 @@
 // Bohr^-5, and tau_x's Pauli variable is tau_P = tau_s - sigma_ss/(8 rho_s).
 //
 // Dependencies at build time: gates 1-5 and the energy/potential half of gate 6
-// need B1's engine support (present in the tree when this file was written);
-// the gradient half of gate 6 needs B2. Before B2 the gradient walk reads
-// tau = 0 and its integrated energy disagrees with the energy path's - the
+// need the engine support (present in the tree when this file was written);
+// the gradient half of gate 6 needs the later derivative work. Before that
+// work the gradient walk reads tau = 0 and its integrated energy disagrees
+// with the energy path's - the
 // assertion that says so is marked in the gate-6 gradient case.
 
 #include "h2_sto3g.hpp"
@@ -704,7 +705,7 @@ TEST(TauReferenceTest, TheTauPotentialIsTheEnergyDerivativeAndAMissingHalfIsVisi
 }
 
 // ---------------------------------------------------------------------------
-// Gate 6: the tau screening sweep (Q-251's open risk)
+// Gate 6: the tau screening sweep (an open risk)
 // ---------------------------------------------------------------------------
 
 // A fixture with both ends the density-weight envelope was not tuned for: an
@@ -1079,7 +1080,7 @@ TEST(TauReferenceTest, TheScreeningSelectionCoversTauAtTheDensityTestsOwnOrder) 
     // The sweep must bite at its loose end, or it measures nothing.
     EXPECT_LT(keeps[4], tests[4]) << "the loose tolerance keeps every shell";
 
-    // Q-251's criterion. The density-weight test bounds the neglected density;
+    // The criterion. The density-weight test bounds the neglected density;
     // tau's tail carries an extra (2 zeta r)^2, so the question the gate asks
     // is whether that factor keeps the neglected tau at the density test's own
     // practical order at 1e-8. An error above these bars says the selection is

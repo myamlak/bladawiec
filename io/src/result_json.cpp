@@ -146,7 +146,7 @@ std::string SerializeRunResultJson(const RunResult& result) {
     // The image's ISA identity (schema 52): the tiers this binary carries and
     // the one it selected on this host. It sits beside the schema version
     // because it states what produced every number below - the record's own
-    // evidence for the cross-tier claim (Q-593 §4.1).
+    // evidence for the cross-tier claim.
     document["build"] = nlohmann::json{{"isa_tiers_carried", result.build.isaTiersCarried},
                                        {"isa_selected", result.build.isaSelected}};
     // The coordinate unit the run's geometry was READ under (schema 28): the
@@ -496,6 +496,24 @@ std::string SerializeRunResultJson(const RunResult& result) {
             if (total.dispersionTier.has_value())
             {
                 block["dispersion_tier"] = *total.dispersionTier;
+            }
+
+            // The spin reference's identity (schema 55): present exactly when
+            // the gradient was assembled from a spin reference, absent on the
+            // closed-shell assembly.
+            if (total.referenceKind.has_value())
+            {
+                block["reference_kind"] = *total.referenceKind;
+            }
+
+            if (total.spinSquared.has_value())
+            {
+                block["spin_squared"] = *total.spinSquared;
+            }
+
+            if (total.numOccupiedBeta.has_value())
+            {
+                block["num_occupied_beta"] = *total.numOccupiedBeta;
             }
 
             document["total_gradient"] = std::move(block);

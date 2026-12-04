@@ -154,6 +154,28 @@ qcx::Result<std::vector<Eigen::MatrixXd>> ReadHistory(HighFive::Group& group,
     return UnflattenHistory(flat, n);
 }
 
+// Writes the {k,r,c} matrix-history dataset the joint DIIS factors and Focks
+// use (0-length k is legal HDF5).
+qcx::Result<void> WriteMatrixHistory(HighFive::Group& group,
+                                     const std::string& name,
+                                     const std::vector<Eigen::MatrixXd>& history,
+                                     std::size_t rows,
+                                     std::size_t cols) {
+    const std::vector<double> flat = FlattenHistory(history);
+    const std::size_t k = history.size();
+    const std::vector<std::size_t> shape = {k, rows, cols};
+
+    return WrapH5([&]() {
+        HighFive::DataSet dataSet =
+            group.createDataSet(name, HighFive::DataSpace(shape), HighFive::AtomicType<double>());
+
+        if (!flat.empty())
+        {
+            dataSet.write_raw(flat.data(), dataSet.getDataType());
+        }
+    });
+}
+
 // The /scf/state checksum: FNV-1a-64 over the fixed-order byte
 // layout of everything the group carries - the method bytes, the channel
 // densities (RHF: density; UHF: density_alpha then density_beta), the
@@ -172,7 +194,14 @@ std::uint64_t ComputeStateChecksum(std::string_view method,
                                    // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
                                    double previousTotalEnergy,
                                    double previousElectronicEnergy,
-                                   const std::array<std::vector<double>, 6>& historyFlats) {
+                                   const std::array<std::vector<double>, 6>& historyFlats,
+                                   // The joint DIIS payload: the flats in the fixed
+                                   // order fock_alpha, fock_beta, b_alpha, r_alpha, s_alpha,
+                                   // b_beta, r_beta, s_beta, then the limit/phase header. Absent
+                                   // when the checkpoint carries no joint state, so an old
+                                   // checkpoint hashes exactly as before.
+                                   const std::vector<std::vector<double>>& jointFlats,
+                                   std::uint64_t jointHeader) {
     std::uint64_t hash = internal::kFnvOffsetBasis;
 
     const auto addBytes = [&hash](const std::byte* data, std::size_t size) {
@@ -198,6 +227,19 @@ std::uint64_t ComputeStateChecksum(std::string_view method,
     for (const std::vector<double>& flat : historyFlats)
     {
         addDoubles(flat);
+    }
+
+    // The joint payload is appended ONLY when present: a checkpoint without
+    // the joint group then hashes exactly as the pre-joint layout did, so an
+    // old checkpoint's stored checksum still verifies.
+    if (!jointFlats.empty())
+    {
+        for (const std::vector<double>& flat : jointFlats)
+        {
+            addDoubles(flat);
+        }
+
+        addBytes(reinterpret_cast<const std::byte*>(&jointHeader), sizeof(jointHeader));
     }
 
     return hash;
@@ -323,6 +365,83 @@ qcx::Result<void> SaveScfCheckpoint(const std::filesystem::path& path,
         FlattenHistory(state.diisBeta.fockHistory),
         FlattenHistory(state.diisBeta.errorHistory),
     };
+
+    // The joint DIIS payload: the factored seam history, written as
+    // its own datasets and folded into the checksum in the fixed order the
+    // reader re-computes. An old checkpoint has no joint group and hashes
+    // exactly as before.
+    std::vector<std::vector<double>> jointFlats;
+    std::uint64_t jointHeader = 0;
+
+    if (state.diisJoint.has_value())
+    {
+        const qcx::scf::JointDiisState& joint = *state.diisJoint;
+
+        if (joint.fockAlpha.size() != joint.fockBeta.size() ||
+            joint.fockAlpha.size() != joint.errorAlpha.size() ||
+            joint.fockAlpha.size() != joint.errorBeta.size())
+        {
+            return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                                              "the checkpoint joint DIIS state must keep the spins "
+                                              "in lockstep"});
+        }
+
+        if (!validHistory(joint.fockAlpha) || !validHistory(joint.fockBeta))
+        {
+            return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                                              "the checkpoint joint DIIS Focks must be square on "
+                                              "the function count"});
+        }
+
+        const auto factorConsistent = [n](const std::vector<qcx::scf::DiisErrorFactors>& errors) {
+            if (errors.empty())
+            {
+                return true;
+            }
+
+            const Eigen::Index occupied = errors.front().b.cols();
+
+            return std::all_of(errors.begin(), errors.end(), [n, occupied](const auto& entry) {
+                return static_cast<std::size_t>(entry.b.rows()) == n &&
+                       entry.b.cols() == occupied && entry.r.rows() == entry.b.rows() &&
+                       entry.r.cols() == entry.b.cols() && entry.s.rows() == occupied &&
+                       entry.s.cols() == occupied;
+            });
+        };
+
+        if (!factorConsistent(joint.errorAlpha) || !factorConsistent(joint.errorBeta))
+        {
+            return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                                              "the checkpoint joint DIIS factors must be n x "
+                                              "n_occ and square on the occupied count"});
+        }
+
+        const auto component = [](const std::vector<qcx::scf::DiisErrorFactors>& errors,
+                                  const Eigen::MatrixXd qcx::scf::DiisErrorFactors::* member) {
+            std::vector<Eigen::MatrixXd> out;
+            out.reserve(errors.size());
+
+            for (const qcx::scf::DiisErrorFactors& entry : errors)
+            {
+                out.push_back(entry.*member);
+            }
+
+            return out;
+        };
+
+        jointHeader = (static_cast<std::uint64_t>(joint.limit) << 1) | (joint.inPhaseOne ? 1u : 0u);
+        jointFlats = {
+            FlattenHistory(joint.fockAlpha),
+            FlattenHistory(joint.fockBeta),
+            FlattenHistory(component(joint.errorAlpha, &qcx::scf::DiisErrorFactors::b)),
+            FlattenHistory(component(joint.errorAlpha, &qcx::scf::DiisErrorFactors::r)),
+            FlattenHistory(component(joint.errorAlpha, &qcx::scf::DiisErrorFactors::s)),
+            FlattenHistory(component(joint.errorBeta, &qcx::scf::DiisErrorFactors::b)),
+            FlattenHistory(component(joint.errorBeta, &qcx::scf::DiisErrorFactors::r)),
+            FlattenHistory(component(joint.errorBeta, &qcx::scf::DiisErrorFactors::s)),
+        };
+    }
+
     const std::uint64_t stateChecksum = ComputeStateChecksum(
         isUhf ? std::string_view("uhf") : std::string_view("rhf"),
         state.density.size() != 0 ? FlattenMatrix(state.density) : std::vector<double>{},
@@ -331,7 +450,9 @@ qcx::Result<void> SaveScfCheckpoint(const std::filesystem::path& path,
         std::vector<double>(n * n, 0.0),
         state.previousTotalEnergy,
         state.previousElectronicEnergy,
-        historyFlats);
+        historyFlats,
+        jointFlats,
+        jointHeader);
 
     auto group = WrapH5Value([&]() { return file->createGroup("scf/state"); });
 
@@ -431,6 +552,117 @@ qcx::Result<void> SaveScfCheckpoint(const std::filesystem::path& path,
                 return std::unexpected(written.error());
             }
 
+            if (state.diisJoint.has_value())
+            {
+                const qcx::scf::JointDiisState& joint = *state.diisJoint;
+                const std::size_t nAlpha =
+                    joint.errorAlpha.empty()
+                        ? 0
+                        : static_cast<std::size_t>(joint.errorAlpha.front().b.cols());
+                const std::size_t nBeta =
+                    joint.errorBeta.empty()
+                        ? 0
+                        : static_cast<std::size_t>(joint.errorBeta.front().b.cols());
+
+                const auto component =
+                    [](const std::vector<qcx::scf::DiisErrorFactors>& errors,
+                       const Eigen::MatrixXd qcx::scf::DiisErrorFactors::* member) {
+                        std::vector<Eigen::MatrixXd> out;
+                        out.reserve(errors.size());
+
+                        for (const qcx::scf::DiisErrorFactors& entry : errors)
+                        {
+                            out.push_back(entry.*member);
+                        }
+
+                        return out;
+                    };
+
+                if (auto written =
+                        WriteMatrixHistory(group, "joint_fock_alpha", joint.fockAlpha, n, n);
+                    !written.has_value())
+                {
+                    return std::unexpected(written.error());
+                }
+
+                if (auto written =
+                        WriteMatrixHistory(group, "joint_fock_beta", joint.fockBeta, n, n);
+                    !written.has_value())
+                {
+                    return std::unexpected(written.error());
+                }
+
+                if (auto written = WriteMatrixHistory(
+                        group,
+                        "joint_b_alpha",
+                        component(joint.errorAlpha, &qcx::scf::DiisErrorFactors::b),
+                        n,
+                        nAlpha);
+                    !written.has_value())
+                {
+                    return std::unexpected(written.error());
+                }
+
+                if (auto written = WriteMatrixHistory(
+                        group,
+                        "joint_r_alpha",
+                        component(joint.errorAlpha, &qcx::scf::DiisErrorFactors::r),
+                        n,
+                        nAlpha);
+                    !written.has_value())
+                {
+                    return std::unexpected(written.error());
+                }
+
+                if (auto written = WriteMatrixHistory(
+                        group,
+                        "joint_s_alpha",
+                        component(joint.errorAlpha, &qcx::scf::DiisErrorFactors::s),
+                        nAlpha,
+                        nAlpha);
+                    !written.has_value())
+                {
+                    return std::unexpected(written.error());
+                }
+
+                if (auto written = WriteMatrixHistory(
+                        group,
+                        "joint_b_beta",
+                        component(joint.errorBeta, &qcx::scf::DiisErrorFactors::b),
+                        n,
+                        nBeta);
+                    !written.has_value())
+                {
+                    return std::unexpected(written.error());
+                }
+
+                if (auto written = WriteMatrixHistory(
+                        group,
+                        "joint_r_beta",
+                        component(joint.errorBeta, &qcx::scf::DiisErrorFactors::r),
+                        n,
+                        nBeta);
+                    !written.has_value())
+                {
+                    return std::unexpected(written.error());
+                }
+
+                if (auto written = WriteMatrixHistory(
+                        group,
+                        "joint_s_beta",
+                        component(joint.errorBeta, &qcx::scf::DiisErrorFactors::s),
+                        nBeta,
+                        nBeta);
+                    !written.has_value())
+                {
+                    return std::unexpected(written.error());
+                }
+
+                group.createDataSet("joint_limit", static_cast<std::uint64_t>(joint.limit));
+                group.createDataSet("joint_phase",
+                                    static_cast<std::uint8_t>(joint.inPhaseOne ? 1 : 0));
+            }
+
             return WrapH5([&]() { file->flush(); });
         });
 }
@@ -492,6 +724,10 @@ qcx::Result<qcx::scf::ScfRestartState> LoadScfCheckpoint(const std::filesystem::
     std::vector<std::size_t> fockDims;
     std::array<std::vector<double>, 6> historyFlats;
     std::array<std::vector<std::size_t>, 6> historyDims;
+    std::vector<std::vector<double>> jointFlats;
+    std::array<std::vector<std::size_t>, 8> jointDims;
+    bool hasJoint = false;
+    std::uint64_t jointHeader = 0;
     double previousTotalEnergy = 0.0;
     double previousElectronicEnergy = 0.0;
     std::uint64_t storedChecksum = 0;
@@ -560,6 +796,44 @@ qcx::Result<qcx::scf::ScfRestartState> LoadScfCheckpoint(const std::filesystem::
 
         HighFive::Attribute checksumAttribute = group->getAttribute("state_checksum");
         checksumAttribute.read(storedChecksum);
+
+        // The joint DIIS group, present only in checkpoints written
+        // by a seam run with the factored joint history. An old checkpoint
+        // carries none, and the empty payload hashes exactly as before.
+        hasJoint = group->exist("joint_fock_alpha");
+
+        if (hasJoint)
+        {
+            const std::array<std::string_view, 8> jointNames = {
+                "joint_fock_alpha",
+                "joint_fock_beta",
+                "joint_b_alpha",
+                "joint_r_alpha",
+                "joint_s_alpha",
+                "joint_b_beta",
+                "joint_r_beta",
+                "joint_s_beta",
+            };
+            jointFlats.resize(jointNames.size());
+
+            for (std::size_t i = 0; i < jointNames.size(); ++i)
+            {
+                HighFive::DataSet jointDataSet = group->getDataSet(std::string(jointNames[i]));
+                jointDims[i] = jointDataSet.getSpace().getDimensions();
+                resizeToDims(jointFlats[i], jointDims[i]);
+
+                if (!jointFlats[i].empty())
+                {
+                    jointDataSet.read_raw(jointFlats[i].data(), jointDataSet.getDataType());
+                }
+            }
+
+            std::uint64_t limitRaw = 0;
+            std::uint8_t phaseRaw = 0;
+            group->getDataSet("joint_limit").read(limitRaw);
+            group->getDataSet("joint_phase").read(phaseRaw);
+            jointHeader = (limitRaw << 1) | (phaseRaw != 0 ? 1u : 0u);
+        }
     });
 
     if (!read.has_value())
@@ -603,6 +877,34 @@ qcx::Result<qcx::scf::ScfRestartState> LoadScfCheckpoint(const std::filesystem::
         }
     }
 
+    // The joint payload's shapes: focks {k,n,n}, b/r {k,n,n_occ}, s
+    // {k,n_occ,n_occ}, every dataset the same k.
+    if (hasJoint)
+    {
+        const std::size_t k = jointDims[0].size() == 3 ? jointDims[0][0] : 0;
+
+        // The index and the two dimensions, in axis order.
+        // NOLINTBEGIN(bugprone-easily-swappable-parameters)
+        const auto expectDims = [&](std::size_t index, std::size_t rows, std::size_t cols) {
+            const std::vector<std::size_t>& dims = jointDims[index];
+
+            return dims.size() == 3 && dims[0] == k && dims[1] == rows && dims[2] == cols;
+        };
+        // NOLINTEND(bugprone-easily-swappable-parameters)
+
+        const std::size_t nAlpha = jointDims[2].size() == 3 ? jointDims[2][2] : 0;
+        const std::size_t nBeta = jointDims[5].size() == 3 ? jointDims[5][2] : 0;
+
+        if (!expectDims(0, n, n) || !expectDims(1, n, n) || !expectDims(2, n, nAlpha) ||
+            !expectDims(3, n, nAlpha) || !expectDims(4, nAlpha, nAlpha) ||
+            !expectDims(5, n, nBeta) || !expectDims(6, n, nBeta) || !expectDims(7, nBeta, nBeta))
+        {
+            return std::unexpected(qcx::Error{qcx::ErrorCode::kIOError,
+                                              "the checkpoint joint DIIS datasets have "
+                                              "inconsistent shapes"});
+        }
+    }
+
     // The checksum: recompute over the read-back data in
     // the fixed layout and compare against the stored attribute.
     const std::uint64_t expectedChecksum =
@@ -613,7 +915,9 @@ qcx::Result<qcx::scf::ScfRestartState> LoadScfCheckpoint(const std::filesystem::
                              fockFlat,
                              previousTotalEnergy,
                              previousElectronicEnergy,
-                             historyFlats);
+                             historyFlats,
+                             jointFlats,
+                             jointHeader);
 
     if (expectedChecksum != storedChecksum)
     {
@@ -643,6 +947,64 @@ qcx::Result<qcx::scf::ScfRestartState> LoadScfCheckpoint(const std::filesystem::
         state.density = UnflattenMatrix(densityFlat, n);
         state.diis.fockHistory = UnflattenHistory(historyFlats[0], n);
         state.diis.errorHistory = UnflattenHistory(historyFlats[1], n);
+    }
+
+    if (hasJoint)
+    {
+        // The checked shapes above guarantee these dimensions.
+        const std::size_t nAlpha = jointDims[2][2];
+        const std::size_t nBeta = jointDims[5][2];
+        const std::size_t k = jointDims[0][0];
+
+        const auto rectHistory = [k](const std::vector<double>& flat,
+                                     std::size_t rows,
+                                     std::size_t cols) {
+            std::vector<Eigen::MatrixXd> history(
+                k,
+                Eigen::MatrixXd(static_cast<Eigen::Index>(rows), static_cast<Eigen::Index>(cols)));
+
+            for (std::size_t e = 0; e < k; ++e)
+            {
+                for (std::size_t r = 0; r < rows; ++r)
+                {
+                    for (std::size_t c = 0; c < cols; ++c)
+                    {
+                        history[e](static_cast<Eigen::Index>(r), static_cast<Eigen::Index>(c)) =
+                            flat[e * rows * cols + r * cols + c];
+                    }
+                }
+            }
+
+            return history;
+        };
+
+        const auto factors = [&](const std::vector<double>& bFlat,
+                                 const std::vector<double>& rFlat,
+                                 const std::vector<double>& sFlat,
+                                 std::size_t occupied) {
+            std::vector<qcx::scf::DiisErrorFactors> errors;
+            errors.reserve(k);
+
+            const auto bHistory = rectHistory(bFlat, n, occupied);
+            const auto rHistory = rectHistory(rFlat, n, occupied);
+            const auto sHistory = rectHistory(sFlat, occupied, occupied);
+
+            for (std::size_t e = 0; e < k; ++e)
+            {
+                errors.push_back(qcx::scf::DiisErrorFactors{bHistory[e], rHistory[e], sHistory[e]});
+            }
+
+            return errors;
+        };
+
+        qcx::scf::JointDiisState joint;
+        joint.fockAlpha = UnflattenHistory(jointFlats[0], n);
+        joint.fockBeta = UnflattenHistory(jointFlats[1], n);
+        joint.errorAlpha = factors(jointFlats[2], jointFlats[3], jointFlats[4], nAlpha);
+        joint.errorBeta = factors(jointFlats[5], jointFlats[6], jointFlats[7], nBeta);
+        joint.limit = static_cast<std::size_t>(jointHeader >> 1);
+        joint.inPhaseOne = (jointHeader & 1u) != 0;
+        state.diisJoint = std::move(joint);
     }
 
     return state;
