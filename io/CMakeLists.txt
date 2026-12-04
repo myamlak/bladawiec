@@ -5,6 +5,7 @@ add_library(qcx-io ${QCX_MODULE_LIBRARY_TYPE}
   src/validate_input.cpp
   src/molden_export.cpp
   src/selection_coefficients.cpp
+  src/embedding_record.cpp
 )
 target_include_directories(qcx-io PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_features(qcx-io PUBLIC cxx_std_23)
@@ -25,7 +26,7 @@ target_compile_features(qcx-io PUBLIC cxx_std_23)
 # include path must travel with the link.
 target_link_libraries(qcx-io
   PUBLIC qcx-core qcx-integrals eigen qcx-dispersion
-  PRIVATE qcx-molecule qcx-basisset qcx-grid tomlplusplus json)
+  PRIVATE qcx-molecule qcx-basisset qcx-grid qcx-scf tomlplusplus json)
 
 # The bundled basis directory is baked into the library (the same macro the
 # driver and the basisset tests define for themselves); validate_input.cpp
@@ -45,12 +46,13 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
         tests/parse_input_test.cpp
         tests/validate_input_test.cpp
         tests/result_json_test.cpp
+        tests/embedding_record_test.cpp
         tests/result_report_test.cpp
         tests/approximation_notice_test.cpp
         tests/exchange_error_test.cpp
         tests/molden_export_test.cpp
         tests/selection_coefficients_test.cpp)
-    target_link_libraries(qcx-io-tests PRIVATE ${QCX_LINK_io} ${QCX_LINK_molecule} ${QCX_LINK_basisset} gtest gtest_main)
+    target_link_libraries(qcx-io-tests PRIVATE ${QCX_LINK_io} ${QCX_LINK_scf} json ${QCX_LINK_molecule} ${QCX_LINK_basisset} gtest gtest_main)
 
     qcx_apply_asan_runtime(qcx-io-tests)
     qcx_apply_blas_runtime(qcx-io-tests)

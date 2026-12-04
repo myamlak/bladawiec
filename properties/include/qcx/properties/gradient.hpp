@@ -38,6 +38,7 @@
 #include "qcx/response/response_state.hpp"
 #include "qcx/scf/gradient_densities.hpp"
 #include "qcx/scf/gradient_reference.hpp"
+#include "qcx/scf/one_body_term.hpp"
 #include "qcx/scf/spin_gradient_reference.hpp"
 
 #include <Eigen/Core>
@@ -46,6 +47,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace qcx::properties {
@@ -84,6 +86,12 @@ struct TotalGradientTerms {
     /// absent term stays absent rather than being a zero that a consumer
     /// could read as a computed one).
     Eigen::VectorXd dispersion;
+    /// The one-body terms' gradient (external charges and fields): the
+    /// basis-center and Hellmann-Feynman derivatives of Tr(V D) and the
+    /// nuclei's classical interaction with the sources. Empty when the run has
+    /// no term; their orbital response is inside `energyWeighted`, whose Fock
+    /// carries V.
+    Eigen::VectorXd oneBody;
 };
 
 /// The energies the gradient's terms belong to, in Hartree.
@@ -102,7 +110,12 @@ struct TotalGradientEnergies {
     double nuclearRepulsion = 0.0;
     /// The dispersion correction; zero when none was requested.
     double dispersion = 0.0;
-    /// `electronic + nuclearRepulsion + dispersion`.
+    /// The one-body terms' Tr(V D), already inside `electronic`; zero without terms.
+    double oneBodyElectronic = 0.0;
+    /// The one-body terms' density-free energy (nuclei in the external
+    /// potential); zero without terms.
+    double oneBodyConstant = 0.0;
+    /// `electronic + nuclearRepulsion + dispersion + oneBodyConstant`.
     double total = 0.0;
 };
 
@@ -157,6 +170,10 @@ struct TotalGradient {
     /// `|reconstructedElectronic - electronic|`. The entry refuses when it
     /// exceeds TotalGradientOptions' energyTolerance.
     double energyResidual = 0.0;
+    /// The derivative with respect to the one-body terms' own coordinates (3
+    /// per point charge), term by term in list order: the force on the
+    /// environment, which a QM/MM driver adds to its own. Empty without terms.
+    Eigen::VectorXd externalGradient;
 };
 
 /// The exchange-correlation inputs a restricted Kohn-Sham total gradient
@@ -245,6 +262,11 @@ struct TotalGradientOptions {
     /// The gate on `|E_reconstructed - E_reference|`: the derivative walks'
     /// own energies must agree with the reference's electronic energy.
     double energyTolerance = 1e-8;
+    /// The one-body terms the reference was converged with, or null for none.
+    /// Their digest must equal the reference's oneBodyTermDigest; otherwise the
+    /// entry refuses by name (kRefusalOneBodyTermNotInScf,
+    /// kRefusalOneBodyTermMissingFromGradient, kRefusalOneBodyTermMismatch).
+    const qcx::scf::OneBodyTermList* oneBodyTerms = nullptr;
     /// The two-electron energy the SCF evaluated. kExact (the default) is the
     /// four-index route this entry has always taken, unchanged; the fitted
     /// routes rebuild the reference Fock with the SCF's own RI builder and
@@ -254,6 +276,17 @@ struct TotalGradientOptions {
     /// is not kExact, and refused (kInvalidArgument) when absent there.
     std::optional<TotalGradientRiOptions> ri;
 };
+
+/// Refused: a term in the gradient's list that the reference's SCF did not
+/// assemble.
+inline constexpr std::string_view kRefusalOneBodyTermNotInScf = "gradient.one-body-term-not-in-scf";
+
+/// Refused: a reference converged with terms, differentiated without them.
+inline constexpr std::string_view kRefusalOneBodyTermMissingFromGradient =
+    "gradient.one-body-term-missing-from-gradient";
+
+/// Refused: both sides carry terms, but not the same ones (parameters or order).
+inline constexpr std::string_view kRefusalOneBodyTermMismatch = "gradient.one-body-term-mismatch";
 
 /// The Kohn-Sham half of the reference a response state is built for.
 ///

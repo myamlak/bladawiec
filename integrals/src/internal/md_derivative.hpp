@@ -181,6 +181,8 @@ inline int CartesianPower(const CartIndex& index, int axis) noexcept {
 /// \param axis The axis: 0 = x, 1 = y, 2 = z.
 /// \param delta The shift (+1 for a raise, -1 for a lower).
 /// \returns The shifted index.
+// The axis and the shift are positional, in (axis, delta) order.
+// NOLINTBEGIN(bugprone-easily-swappable-parameters)
 inline CartIndex ShiftCartIndex(CartIndex index, int axis, int delta) noexcept {
     if (axis == 0)
     {
@@ -196,6 +198,8 @@ inline CartIndex ShiftCartIndex(CartIndex index, int axis, int delta) noexcept {
     return index;
 }
 
+// NOLINTEND(bugprone-easily-swappable-parameters)
+
 /// The flat storage index of one per-axis E table cell - the layout
 /// PerAxisETable::At carries, at the table's own storage dims.
 /// \param i Bra index.
@@ -205,7 +209,10 @@ inline CartIndex ShiftCartIndex(CartIndex index, int axis, int delta) noexcept {
 /// \param tMax The table's storage Hermite extent.
 /// \returns The index into the table's values.
 inline std::size_t PerAxisTableIndex(int i, int j, int t, int strideLb, int tMax) noexcept {
-    return static_cast<std::size_t>((i * (strideLb + 1) + j) * (tMax + 1) + t);
+    return ((static_cast<std::size_t>(i) * static_cast<std::size_t>(strideLb + 1)) +
+            static_cast<std::size_t>(j)) *
+               static_cast<std::size_t>(tMax + 1) +
+           static_cast<std::size_t>(t);
 }
 
 /// The block-span element count of one derivative request: one pair block
@@ -407,6 +414,8 @@ inline qcx::Result<MdDerivativeTerms> DerivativeTermsOf(
 /// \param strideLb The table's storage ket extent.
 /// \param tMax The table's storage Hermite extent.
 /// \param scratch Caller storage for the pre-update copy.
+// The flag and the geometry are positional, in the operator's own order.
+// NOLINTBEGIN(bugprone-easily-swappable-parameters)
 inline void ApplyDerivativeOperator(PerAxisETable& table,
                                     bool braSide,
                                     double exponent,
@@ -465,6 +474,8 @@ inline void ApplyDerivativeOperator(PerAxisETable& table,
         }
     }
 }
+
+// NOLINTEND(bugprone-easily-swappable-parameters)
 
 /// Builds one derivative term's per-axis tables into the caller's scratch:
 /// the pair's tables at the term's raised extent, with the term's bra
@@ -592,6 +603,11 @@ inline void AccumulateFoldContraction(const MdPairData& pair,
 /// \param pref The pair's 2pi/p * prefactor kernel factor.
 /// \param g Out: [t]^(0) for every |t| <= l1 + |raise|.
 /// \param scratch The call's scratch (its VRR buffers).
+/// \param exponent The source's Gaussian exponent zeta, 0 for a point source:
+/// a smeared source runs the table at mu = p zeta / (p + zeta) with the
+/// seeds scaled by sqrt(mu / p) (BuildNuclearPair's note).
+// The primitives and the geometry are positional, in the builder's own order.
+// NOLINTBEGIN(bugprone-easily-swappable-parameters, bugprone-misplaced-widening-cast)
 inline void BuildCenterTable(const MdPrimPair& prim,
                              const Eigen::Vector3d& center,
                              double charge,
@@ -599,7 +615,8 @@ inline void BuildCenterTable(const MdPrimPair& prim,
                              const std::array<int, 3>& raise,
                              double pref,
                              std::vector<double>& g,
-                             MdDerivativeScratch& scratch) {
+                             MdDerivativeScratch& scratch,
+                             double exponent = 0.0) {
     const int order = l1 + raise[0] + raise[1] + raise[2];
     const int nHerm = Hermite3DCount(order);
     g.assign(static_cast<std::size_t>(nHerm), 0.0);
@@ -610,7 +627,10 @@ inline void BuildCenterTable(const MdPrimPair& prim,
     const double dcx = prim.px - center.x();
     const double dcy = prim.py - center.y();
     const double dcz = prim.pz - center.z();
-    const double x = prim.p * (dcx * dcx + dcy * dcy + dcz * dcz);
+    const bool smeared = exponent > 0.0;
+    const double alpha = smeared ? prim.p * exponent / (prim.p + exponent) : prim.p;
+    const double sourceCharge = smeared ? charge * std::sqrt(alpha / prim.p) : charge;
+    const double x = alpha * (dcx * dcx + dcy * dcy + dcz * dcz);
     double tmp[1 + kMaxBoysOrder];
     // Seeds the one-center VRR table of this primitive pair at this nucleus.
     // The library's published bound for the double batch ladder is the larger
@@ -620,13 +640,13 @@ inline void BuildCenterTable(const MdPrimPair& prim,
 
     for (int m = 0; m <= order; ++m)
     {
-        scratch.seeds[static_cast<std::size_t>(m)] = charge * pref * tmp[m];
+        scratch.seeds[static_cast<std::size_t>(m)] = sourceCharge * pref * tmp[m];
     }
 
-    const double c2 = -2.0 * prim.p;
-    const double c1x = -2.0 * prim.p * dcx;
-    const double c1y = -2.0 * prim.p * dcy;
-    const double c1z = -2.0 * prim.p * dcz;
+    const double c2 = -2.0 * alpha;
+    const double c1x = -2.0 * alpha * dcx;
+    const double c1y = -2.0 * alpha * dcy;
+    const double c1z = -2.0 * alpha * dcz;
     std::vector<double>& slice = scratch.slice;
     std::vector<double>& prevSlice = scratch.prevSlice;
     g[0] += scratch.seeds[0];
@@ -696,6 +716,8 @@ inline void BuildCenterTable(const MdPrimPair& prim,
         slice.swap(prevSlice);
     }
 }
+
+// NOLINTEND(bugprone-easily-swappable-parameters, bugprone-misplaced-widening-cast)
 
 /// The kinetic-energy per-Cartesian-component expression of BuildKineticPair
 /// (md_one_electron.hpp) at one bra/ket index pair: the same terms, in the
@@ -840,6 +862,8 @@ inline double KineticTermComponent(const std::array<PerAxisETable, 3>& tables,
 /// \param scratch The call's scratch.
 /// \returns Nothing, or an Error (kInvalidArgument) naming the bound or the
 /// coordinate the path cannot differentiate.
+// The pair and the geometry are positional, in the builder's own order.
+// NOLINTBEGIN(bugprone-easily-swappable-parameters)
 inline qcx::Result<void> BuildOverlapPairDerivative(const MdPairData& pair,
                                                     std::size_t braAtom,
                                                     std::size_t ketAtom,
@@ -903,6 +927,8 @@ inline qcx::Result<void> BuildOverlapPairDerivative(const MdPairData& pair,
     return {};
 }
 
+// NOLINTEND(bugprone-easily-swappable-parameters)
+
 /// The kinetic-energy block's derivative of one canonical pair: one tuple's
 /// boundary is one (nFuncsA x nFuncsB) row-major block at
 /// tuple * pair.nFuncs, in request order.
@@ -916,6 +942,8 @@ inline qcx::Result<void> BuildOverlapPairDerivative(const MdPairData& pair,
 /// \param scratch The call's scratch.
 /// \returns Nothing, or an Error (kInvalidArgument) naming the bound or the
 /// coordinate the path cannot differentiate.
+// The pair and the geometry are positional, in the builder's own order.
+// NOLINTBEGIN(bugprone-easily-swappable-parameters)
 inline qcx::Result<void> BuildKineticPairDerivative(const MdPairData& pair,
                                                     std::size_t braAtom,
                                                     std::size_t ketAtom,
@@ -1061,6 +1089,8 @@ inline qcx::Result<void> BuildKineticPairDerivative(const MdPairData& pair,
     return {};
 }
 
+// NOLINTEND(bugprone-easily-swappable-parameters)
+
 /// The tiers one derivative term's raised coefficients reach: the term's
 /// total raise count, the amount the fold and the kernel of its contraction
 /// run past la + lb. A differentiated coefficient D[E]^{(i,j)}_t =
@@ -1088,17 +1118,22 @@ inline int TermTierRaises(const MdDerivativeRaises& raises) {
 /// 3 * atom + axis with axis 0..2.
 /// \param blocks Out: MdDerivativeBlockCount(pair, order, count) elements.
 /// \param scratch The call's scratch.
+/// \param exponents Null, or one Gaussian exponent per source (0: point);
+/// a source that carries neither shell may be an external charge, smeared or
+/// not, and its coordinates are then the charge's own.
 /// \returns Nothing, or an Error (kInvalidArgument) naming the bound or the
 /// coordinate the path cannot differentiate.
-inline qcx::Result<void> BuildNuclearPairDerivative(const MdPairData& pair,
-                                                    std::size_t braAtom,
-                                                    std::size_t ketAtom,
-                                                    const std::vector<double>& charges,
-                                                    const std::vector<Eigen::Vector3d>& centers,
-                                                    int order,
-                                                    std::span<const std::size_t> coordinates,
-                                                    std::span<double> blocks,
-                                                    MdDerivativeScratch& scratch) {
+inline qcx::Result<void> BuildNuclearPairDerivative(
+    const MdPairData& pair,
+    std::size_t braAtom,
+    std::size_t ketAtom,
+    const std::vector<double>& charges,
+    const std::vector<Eigen::Vector3d>& centers,
+    int order,
+    std::span<const std::size_t> coordinates,
+    std::span<double> blocks,
+    MdDerivativeScratch& scratch,
+    const std::vector<double>* exponents = nullptr) {
     const auto checked = CheckDerivativeRequest(pair, order, coordinates.size(), blocks.size());
 
     if (!checked.has_value())
@@ -1171,6 +1206,13 @@ inline qcx::Result<void> BuildNuclearPairDerivative(const MdPairData& pair,
 
                 for (std::size_t c = 0; c < charges.size(); ++c)
                 {
+                    if (charges[c] == 0.0)
+                    {
+                        // A zero source adds an exact zero table; skipping it
+                        // leaves every sum unchanged.
+                        continue;
+                    }
+
                     BuildCenterTable(prim,
                                      centers[c],
                                      charges[c],
@@ -1178,7 +1220,8 @@ inline qcx::Result<void> BuildNuclearPairDerivative(const MdPairData& pair,
                                      std::array<int, 3>{},
                                      pref,
                                      scratch.centerRead,
-                                     scratch);
+                                     scratch,
+                                     exponents != nullptr ? (*exponents)[c] : 0.0);
 
                     for (int t = 0; t < plainHerm; ++t)
                     {
@@ -1226,6 +1269,11 @@ inline qcx::Result<void> BuildNuclearPairDerivative(const MdPairData& pair,
                 // block accumulates -weight * sum_t folded * g
                 // (BuildNuclearPair), and each application of d/dC_k
                 // multiplies its nucleus' table by -1.
+                if (charges[term.operatorAtom] == 0.0)
+                {
+                    continue;
+                }
+
                 BuildCenterTable(prim,
                                  centers[term.operatorAtom],
                                  charges[term.operatorAtom],
@@ -1233,7 +1281,8 @@ inline qcx::Result<void> BuildNuclearPairDerivative(const MdPairData& pair,
                                  term.raises.op,
                                  pref,
                                  scratch.centerRead,
-                                 scratch);
+                                 scratch,
+                                 exponents != nullptr ? (*exponents)[term.operatorAtom] : 0.0);
                 scratch.centerGather.assign(static_cast<std::size_t>(nHerm), 0.0);
 
                 for (int tx = 0; tx <= tierMax; ++tx)
