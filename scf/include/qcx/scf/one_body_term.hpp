@@ -65,6 +65,22 @@ enum class OneBodyResponse : std::uint8_t {
     kUnstated, ///< The term cannot state it; a response consumer refuses it by name.
 };
 
+/// What a response evaluation is for: a static (coupled-perturbed) solve or a
+/// frequency-dependent one (TDDFT), with the frequency in Hartree. A term whose
+/// V'[D1] depends on the frequency (a continuum model) reads it here; a static
+/// term ignores it.
+/// \ingroup qcx-scf
+struct OneBodyResponseContext {
+    /// The regime a response evaluation runs in.
+    enum class Regime : std::uint8_t {
+        kStatic, ///< The coupled-perturbed solve at zero frequency.
+        kFrequencyDependent, ///< A frequency-dependent solve (TDDFT).
+    };
+
+    Regime regime = Regime::kStatic; ///< The regime.
+    double frequency = 0.0; ///< Hartree; zero on the static regime.
+};
+
 /// What a term sees: the run's molecule and basis, and the density when one
 /// exists. Non-owning.
 /// \ingroup qcx-scf
@@ -139,7 +155,8 @@ public:
     /// \param perturbedDensities count * n * n.
     /// \param fockResponses count * n * n.
     /// \returns Nothing, or an Error.
-    virtual qcx::Result<void> AddResponse(std::size_t count,
+    virtual qcx::Result<void> AddResponse(const OneBodyResponseContext& context,
+                                          std::size_t count,
                                           std::span<const double> perturbedDensities,
                                           std::span<double> fockResponses) = 0;
 };
@@ -217,6 +234,7 @@ qcx::Result<void> CheckOneBodyResponseAdmission(const OneBodyTermList& terms);
 /// \returns Nothing, or an Error.
 /// \ingroup qcx-scf
 qcx::Result<void> AddOneBodyResponses(const OneBodyTermList& terms,
+                                      const OneBodyResponseContext& context,
                                       std::size_t count,
                                       std::span<const double> perturbedDensities,
                                       std::span<double> fockResponses);

@@ -72,7 +72,8 @@ public:
         return {};
     }
 
-    qcx::Result<void> AddResponse(std::size_t count,
+    qcx::Result<void> AddResponse(const OneBodyResponseContext&,
+                                  std::size_t count,
                                   std::span<const double> densities,
                                   std::span<double> responses) override {
         ++responseCalls;
@@ -173,7 +174,9 @@ TEST(OneBodyTermTest, TheResponseAdmissionRefusesAnUnstatedTermAndCallsLinearOne
     ASSERT_TRUE(admitted.Add(linear).has_value());
     std::vector<double> densities(2 * 4, 1.0);
     std::vector<double> responses(2 * 4, 0.0);
-    ASSERT_TRUE(qcx::scf::AddOneBodyResponses(admitted, 2, densities, responses).has_value());
+    ASSERT_TRUE(qcx::scf::AddOneBodyResponses(
+                    admitted, qcx::scf::OneBodyResponseContext{}, 2, densities, responses)
+                    .has_value());
     EXPECT_EQ(none->responseCalls, 0);
     EXPECT_EQ(linear->responseCalls, 1);
     EXPECT_EQ(responses[5], 2.0);

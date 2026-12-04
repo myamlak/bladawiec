@@ -280,6 +280,7 @@ qcx::Result<void> CheckOneBodyResponseAdmission(const OneBodyTermList& terms) {
 }
 
 qcx::Result<void> AddOneBodyResponses(const OneBodyTermList& terms,
+                                      const OneBodyResponseContext& context,
                                       std::size_t count,
                                       std::span<const double> perturbedDensities,
                                       std::span<double> fockResponses) {
@@ -297,7 +298,7 @@ qcx::Result<void> AddOneBodyResponses(const OneBodyTermList& terms,
             continue;
         }
 
-        auto added = term->AddResponse(count, perturbedDensities, fockResponses);
+        auto added = term->AddResponse(context, count, perturbedDensities, fockResponses);
 
         if (!added.has_value())
         {
@@ -445,7 +446,8 @@ qcx::Result<void> PointChargeTerm::AddGradient(const OneBodyContext& context,
     return {};
 }
 
-qcx::Result<void> PointChargeTerm::AddResponse(std::size_t,
+qcx::Result<void> PointChargeTerm::AddResponse(const OneBodyResponseContext&,
+                                               std::size_t,
                                                std::span<const double>,
                                                std::span<double>) {
     return {};
@@ -574,7 +576,8 @@ qcx::Result<void> UniformFieldTerm::AddGradient(const OneBodyContext& context,
     return {};
 }
 
-qcx::Result<void> UniformFieldTerm::AddResponse(std::size_t,
+qcx::Result<void> UniformFieldTerm::AddResponse(const OneBodyResponseContext&,
+                                                std::size_t,
                                                 std::span<const double>,
                                                 std::span<double>) {
     return {};
