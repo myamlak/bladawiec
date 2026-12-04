@@ -16,6 +16,7 @@
 
 #include <Eigen/Core>
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <utility>
 
@@ -41,6 +42,10 @@ struct ScfGradientReference {
     Eigen::MatrixXd coefficients; ///< MO coefficients C, n x n, columns ascending by energy.
     Eigen::VectorXd orbitalEnergies; ///< Eigenvalues of F[D] in the MO basis, n.
     Eigen::MatrixXd density; ///< The spin-summed density D = 2 C_occ C_occ^T, n x n.
+    /// The digest of the one-body term list assembled into the Hamiltonian
+    /// this state was converged with (OneBodyAssembly::digest); 0 for none.
+    /// The gradient refuses a term list whose digest differs.
+    std::uint64_t oneBodyTermDigest = 0;
 };
 
 /// Extracts the gradient reference from a converged RHF result.

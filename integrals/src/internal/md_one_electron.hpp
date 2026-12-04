@@ -193,12 +193,22 @@ inline void BuildKineticPair(const MdPairData& pair, double* block) {
 
 /// The nuclear-attraction block of one canonical pair with early charge
 /// summation, (nFuncsA x nFuncsB) row-major.
-/// \param charges Nuclear charges Z (one per atom).
-/// \param centers Atom centers (Bohr).
+///
+/// A source with a positive Gaussian exponent zeta is the normalized charge
+/// distribution q (zeta/pi)^{3/2} exp(-zeta |r - C|^2), whose potential is
+/// q erf(sqrt(zeta) |r - C|) / |r - C|. Against a primitive pair of exponent p
+/// it is the point-source table with p replaced by mu = p zeta / (p + zeta)
+/// in the Boys argument and the recurrence, and the seeds scaled by
+/// sqrt(mu / p) [Helgaker2000 Sec 9.9]. A zero (or absent) exponent is the
+/// point source, evaluated by the unchanged point arithmetic.
+/// \param charges Source charges (nuclear Z, or external point charges).
+/// \param centers Source centers (Bohr).
+/// \param exponents Null, or one Gaussian exponent per source (0: point).
 inline void BuildNuclearPair(const MdPairData& pair,
                              const std::vector<double>& charges,
                              const std::vector<Eigen::Vector3d>& centers,
-                             double* block) {
+                             double* block,
+                             const std::vector<double>* exponents = nullptr) {
     const int l1 = pair.la + pair.lb;
     const int nHerm = Hermite3DCount(l1);
     const std::size_t nAngA = pair.nFuncsA / pair.rowsA;
@@ -223,7 +233,15 @@ inline void BuildNuclearPair(const MdPairData& pair,
             const double dcx = prim.px - centers[c].x();
             const double dcy = prim.py - centers[c].y();
             const double dcz = prim.pz - centers[c].z();
-            const double x = prim.p * (dcx * dcx + dcy * dcy + dcz * dcz);
+            // The point source keeps the pair's own exponent and the bare
+            // charge; a smeared source the attenuated exponent mu and the
+            // scaled charge (see the function's note).
+            const bool smeared = exponents != nullptr && (*exponents)[c] > 0.0;
+            const double alpha =
+                smeared ? prim.p * (*exponents)[c] / (prim.p + (*exponents)[c]) : prim.p;
+            const double sourceCharge =
+                smeared ? charges[c] * std::sqrt(alpha / prim.p) : charges[c];
+            const double x = alpha * (dcx * dcx + dcy * dcy + dcz * dcz);
             double tmp[1 + kMaxBoysOrder];
             // Seeds the nuclear-attraction block's ladder for this primitive
             // pair at this nucleus. The library's published bound for the
@@ -234,13 +252,13 @@ inline void BuildNuclearPair(const MdPairData& pair,
 
             for (int m = 0; m <= l1; ++m)
             {
-                seeds[m] = charges[c] * pref * tmp[m];
+                seeds[m] = sourceCharge * pref * tmp[m];
             }
 
-            const double c2 = -2.0 * prim.p;
-            const double c1x = -2.0 * prim.p * dcx;
-            const double c1y = -2.0 * prim.p * dcy;
-            const double c1z = -2.0 * prim.p * dcz;
+            const double c2 = -2.0 * alpha;
+            const double c1x = -2.0 * alpha * dcx;
+            const double c1y = -2.0 * alpha * dcy;
+            const double c1z = -2.0 * alpha * dcz;
             g[0] += seeds[0];
 
             for (int sliceT = 1; sliceT <= l1; ++sliceT)
