@@ -56,3 +56,10 @@ properties/tests/nocv_test.cpp :: energyTolerance :: 1e-10
 # tested bar. The reasons are above the sites in spin_gradient_test.cpp.
 properties/tests/spin_gradient_test.cpp :: energyTolerance :: 1e-12
 properties/tests/spin_gradient_test.cpp :: densityTolerance :: 1e-10
+
+# Declared 2026-12-03: the fitted-route gradient fixture converges its SCF
+# references to 1e-11/1e-09 because the finite-difference tests differentiate
+# those energies against a 1e-8 bar; a ladder gate puts the SCF noise at the
+# bar. The reason is above the site in fitted_gradient_test.cpp.
+properties/tests/fitted_gradient_test.cpp :: energyTolerance :: 1e-11
+properties/tests/fitted_gradient_test.cpp :: densityTolerance :: 1e-09

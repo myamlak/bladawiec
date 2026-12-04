@@ -42,6 +42,7 @@
 
 #include <Eigen/Core>
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <span>
 #include <string>
@@ -186,6 +187,30 @@ struct TotalGradientXcOptions {
     grid::XcBatchSettings batch;
 };
 
+/// Which two-electron energy the gradient differentiates: the one the SCF's
+/// Fock builder evaluated. A gradient of a different energy than the one the
+/// reference converged is wrong at the size of the difference (the RI fit
+/// error, 1e-5 to 1e-4 Hartree/Bohr), and no gate downstream of the terms can
+/// tell which energy was meant, so the route is stated, never inferred.
+/// \ingroup qcx-properties
+enum class TwoElectronGradientRoute : std::uint8_t {
+    kExact, ///< Four-index J and K: the direct family (direct, lean).
+    kRiJLink, ///< RI-J Coulomb and four-index exchange (`ri_j_link`).
+    kRiJk, ///< RI-J Coulomb and RI-K exchange (`ri_jk`, the composed full-RI builder).
+};
+
+/// The fitted routes' auxiliary set and the settings the SCF's RI builder
+/// used, so the gradient's metric inverse is the energy's.
+/// Public aggregate: the fields are the API (aggregate-struct exemption, G3).
+/// \ingroup qcx-properties
+struct TotalGradientRiOptions {
+    /// The auxiliary basis the SCF's builder fitted with. Not owned: it must
+    /// outlive the ComputeTotalGradient call.
+    const qcx::basisset::BasisSet* auxBasis = nullptr;
+    /// The relative floor of the metric's eigen-inverse, the builder's own.
+    double metricFloorEpsilon = 1e-10;
+};
+
 /// Total-gradient settings.
 /// Public aggregate: the fields are the API (aggregate-struct exemption, G3).
 /// \ingroup qcx-properties
@@ -220,6 +245,14 @@ struct TotalGradientOptions {
     /// The gate on `|E_reconstructed - E_reference|`: the derivative walks'
     /// own energies must agree with the reference's electronic energy.
     double energyTolerance = 1e-8;
+    /// The two-electron energy the SCF evaluated. kExact (the default) is the
+    /// four-index route this entry has always taken, unchanged; the fitted
+    /// routes rebuild the reference Fock with the SCF's own RI builder and
+    /// differentiate the fitted terms, and require `ri`.
+    TwoElectronGradientRoute route = TwoElectronGradientRoute::kExact;
+    /// The fitted routes' auxiliary set and settings; read only when `route`
+    /// is not kExact, and refused (kInvalidArgument) when absent there.
+    std::optional<TotalGradientRiOptions> ri;
 };
 
 /// The Kohn-Sham half of the reference a response state is built for.

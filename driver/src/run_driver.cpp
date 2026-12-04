@@ -309,6 +309,11 @@ std::optional<qcx::io::RunXcScreening> SnapshotXcScreening(
 // resources_resolved record, and the engine's mode record.
 struct WiredFockBuilder {
     qcx::scf::FockBuilderFn fn;
+    /// The auxiliary basis directory the fitted families (ri_j_link, ri_jk)
+    /// resolved and fitted with - the name, as resolved (an auto-selection
+    /// included), so the total gradient differentiates the energy of the fit
+    /// the SCF ran rather than re-resolving it. Empty on every other family.
+    std::optional<std::string> auxBasisName;
     /// True when the RI-J disk route was FORCED rather than ladder-selected
     /// (the input's [diagnostics] force_disk_ri, which replaced the retired
     /// method.ri_tensor_mode = "forced_disk" word): the driver skipped the
@@ -924,7 +929,10 @@ qcx::Result<std::optional<qcx::io::RunTotalGradient>> BuildTotalGradientBlock(
     const qcx::molecule::Molecule& molecule,
     const qcx::basisset::BasisSet& basis,
     const qcx::scf::HfResult& scf,
-    const qcx::io::RunInput& input);
+    const qcx::io::RunInput& input,
+    qcx::io::BuilderKind builderKind,
+    const std::optional<std::string>& auxBasisName,
+    const std::filesystem::path& root);
 
 // The Molden export: writes the [Molden Format]
 // [Atoms] (AU) [5D] [7F] [GTO] [MO] file of the converged or
@@ -6984,7 +6992,10 @@ qcx::Result<std::optional<qcx::io::RunTotalGradient>> BuildTotalGradientBlock(
     const qcx::molecule::Molecule& molecule,
     const qcx::basisset::BasisSet& basis,
     const qcx::scf::HfResult& scf,
-    const qcx::io::RunInput& input) {
+    const qcx::io::RunInput& input,
+    qcx::io::BuilderKind builderKind,
+    const std::optional<std::string>& auxBasisName,
+    const std::filesystem::path& root) {
     if (!input.properties.totalGradient)
     {
         return std::nullopt;
@@ -7003,6 +7014,70 @@ qcx::Result<std::optional<qcx::io::RunTotalGradient>> BuildTotalGradientBlock(
             "properties.total_gradient: " + std::string(qcx::io::ToString(input.method.method)) +
                 " has no total-gradient assembly (the closed-shell rhf and rks lanes are the "
                 "only ones with a converged reference to differentiate)"));
+    }
+
+    // Builder-consistent admission: the gradient differentiates the
+    // two-electron energy of the builder the SCF RAN (the resolved kind, an
+    // auto-selection included), or it is refused by name. The direct family
+    // (direct and its lean member) evaluates the four-index energy; ri_j_link
+    // and ri_jk evaluate fitted energies the gradient has routes for. The
+    // device and multipole families evaluate energies no route
+    // differentiates yet, and differentiating the four-index energy in their
+    // place would be a gradient of another energy - wrong by the builder's
+    // own error, with nothing downstream able to tell.
+    qcx::properties::TwoElectronGradientRoute route =
+        qcx::properties::TwoElectronGradientRoute::kExact;
+
+    switch (builderKind)
+    {
+    case qcx::io::BuilderKind::kDirect:
+        break;
+    case qcx::io::BuilderKind::kRiJLink:
+        route = qcx::properties::TwoElectronGradientRoute::kRiJLink;
+        break;
+    case qcx::io::BuilderKind::kRiJk:
+        route = qcx::properties::TwoElectronGradientRoute::kRiJk;
+        break;
+    case qcx::io::BuilderKind::kQfmm:
+        return std::unexpected(
+            Err(qcx::ErrorCode::kUnimplemented,
+                "properties.total_gradient [properties.gradient-builder-unserved]: the SCF ran "
+                "fock_builder = \"qfmm\", whose multipole Coulomb energy has no gradient route yet "
+                "(owning phase 2, the QFMM gradient item); differentiating the four-index energy "
+                "instead would be the gradient of another energy. Run the gradient with "
+                "fock_builder = \"direct\", \"ri_j_link\" or \"ri_jk\""));
+    case qcx::io::BuilderKind::kGpu:
+    case qcx::io::BuilderKind::kGpuSplit:
+        return std::unexpected(
+            Err(qcx::ErrorCode::kUnimplemented,
+                "properties.total_gradient [properties.gradient-builder-unserved]: the SCF ran "
+                "fock_builder = \"" +
+                    std::string(qcx::io::ToString(builderKind)) +
+                    "\", a device builder with no gradient route yet (owning phase 5, beside the "
+                    "device lane); run the gradient with fock_builder = \"direct\", \"ri_j_link\" "
+                    "or \"ri_jk\""));
+    }
+
+    std::optional<qcx::basisset::BasisSet> auxBasis;
+
+    if (route != qcx::properties::TwoElectronGradientRoute::kExact)
+    {
+        if (!auxBasisName.has_value())
+        {
+            return std::unexpected(
+                Err(qcx::ErrorCode::kInternalError,
+                    "properties.total_gradient: the fitted SCF carried no auxiliary basis name"));
+        }
+
+        auto parsed = qcx::basisset::ParseNwchemDirectoryFiltered((root / *auxBasisName).string(),
+                                                                  UniqueAtomicNumbers(molecule));
+
+        if (!parsed.has_value())
+        {
+            return std::unexpected(parsed.error());
+        }
+
+        auxBasis = std::move(*parsed);
     }
 
     const std::size_t numOccupied = static_cast<std::size_t>(molecule.ElectronCount()) / 2;
@@ -7024,6 +7099,12 @@ qcx::Result<std::optional<qcx::io::RunTotalGradient>> BuildTotalGradientBlock(
     // differentiates, and the mismatch shows up as a spurious stationarity
     // refusal at the screening floor.
     options.eri.accuracy = input.method.accuracy;
+    options.route = route;
+
+    if (auxBasis.has_value())
+    {
+        options.ri = qcx::properties::TotalGradientRiOptions{&*auxBasis};
+    }
 
     // The restricted Kohn-Sham reference's own keys: the functional, the
     // `[grid]` block and the screening tolerance, resolved exactly as the
@@ -7157,6 +7238,7 @@ qcx::Result<std::optional<qcx::io::RunTotalGradient>> BuildSpinTotalGradientBloc
     qcx::scf::SpinReferenceKind kind,
     std::size_t numAlpha,
     std::size_t numBeta,
+    qcx::io::BuilderKind builderKind,
     const qcx::io::RunInput& input) {
     if (!input.properties.totalGradient)
     {
@@ -7174,6 +7256,44 @@ qcx::Result<std::optional<qcx::io::RunTotalGradient>> BuildSpinTotalGradientBloc
                     " has no spin-gradient assembly (the uhf, uks, rohf and roks lanes do)"));
     }
 
+    // The spin lanes' builder-consistent admission, the closed-shell entry's
+    // twin: the spin assembly differentiates the four-index two-electron
+    // energy, which is the run's own on the direct family. The fitted
+    // builders have no open-shell gradient route yet - the properties entry
+    // refuses a fitted route by name - and a multipole or device run is
+    // refused here, before any derivative, rather than silently handed the
+    // gradient of another energy.
+    qcx::properties::TwoElectronGradientRoute route =
+        qcx::properties::TwoElectronGradientRoute::kExact;
+
+    switch (builderKind)
+    {
+    case qcx::io::BuilderKind::kDirect:
+        break;
+    case qcx::io::BuilderKind::kRiJLink:
+        route = qcx::properties::TwoElectronGradientRoute::kRiJLink;
+        break;
+    case qcx::io::BuilderKind::kRiJk:
+        route = qcx::properties::TwoElectronGradientRoute::kRiJk;
+        break;
+    case qcx::io::BuilderKind::kQfmm:
+        return std::unexpected(
+            Err(qcx::ErrorCode::kUnimplemented,
+                "properties.total_gradient [properties.gradient-builder-unserved]: the SCF ran "
+                "fock_builder = \"qfmm\", whose multipole Coulomb energy has no open-shell "
+                "gradient route yet (owning phase 2, the QFMM gradient item); run the gradient "
+                "with fock_builder = \"direct\""));
+    case qcx::io::BuilderKind::kGpu:
+    case qcx::io::BuilderKind::kGpuSplit:
+        return std::unexpected(
+            Err(qcx::ErrorCode::kUnimplemented,
+                "properties.total_gradient [properties.gradient-builder-unserved]: the SCF ran "
+                "fock_builder = \"" +
+                    std::string(qcx::io::ToString(builderKind)) +
+                    "\", a device builder with no open-shell gradient route yet (owning phase 5, "
+                    "beside the device lane); run the gradient with fock_builder = \"direct\""));
+    }
+
     auto reference = qcx::scf::ExtractSpinGradientReference(scf, kind, numAlpha, numBeta);
 
     if (!reference.has_value())
@@ -7189,6 +7309,7 @@ qcx::Result<std::optional<qcx::io::RunTotalGradient>> BuildSpinTotalGradientBloc
     // same, because the two entries must differentiate one surface.
     qcx::properties::TotalGradientOptions options;
     options.eri.accuracy = input.method.accuracy;
+    options.route = route;
 
     if (method == qcx::io::MethodType::kUks || method == qcx::io::MethodType::kRoks)
     {
@@ -10118,6 +10239,7 @@ qcx::Result<WiredFockBuilder> WireRhfFockBuilder(
             // counterpart, so there is no outcome to read and the engaged flag
             // stays false rather than claiming a mechanism that never ran.
             ksWired.orbitExpansionWired = wiredOrbitExpansion;
+            ksWired.auxBasisName = *auxName;
             return ksWired;
         }
 
@@ -10138,6 +10260,7 @@ qcx::Result<WiredFockBuilder> WireRhfFockBuilder(
         // increment that honours the reduction here must expose that
         // disclosure BEFORE this flag can lead the record to an outcome word.
         wired.orbitExpansionWired = wiredOrbitExpansion;
+        wired.auxBasisName = *auxName;
         return wired;
     } else if (kind == qcx::io::BuilderKind::kRiJLink)
     {
@@ -10364,6 +10487,7 @@ qcx::Result<WiredFockBuilder> WireRhfFockBuilder(
             // DiskRiFockBuilder State - the store's one open handle) and
             // then removes the scratch file.
             wired.diskStorePath = *storePath;
+            wired.auxBasisName = *auxName;
             return wired;
 #endif
         };
@@ -10547,6 +10671,7 @@ qcx::Result<WiredFockBuilder> WireRhfFockBuilder(
             ksWired.riJkBuilder = *builder;
             ksWired.orbitExpansionEngaged = builder->OrbitExpansionEngaged();
             ksWired.orbitExpansionWired = wiredOrbitExpansion;
+            ksWired.auxBasisName = *auxName;
             return ksWired;
         }
 
@@ -10569,6 +10694,7 @@ qcx::Result<WiredFockBuilder> WireRhfFockBuilder(
         // this call.
         wired.orbitExpansionEngaged = builder->OrbitExpansionEngaged();
         wired.orbitExpansionWired = wiredOrbitExpansion;
+        wired.auxBasisName = *auxName;
         return wired;
     }
 
@@ -10800,6 +10926,9 @@ qcx::Result<void> FillUhfRunOutcome(
     std::size_t workspaceReserveBytes,
     const qcx::backend::GpuComputeProfile& deviceComputeProfile,
     std::optional<bool> certifiedLaneRequest,
+    // The run's resolved builder kind, forwarded to the spin gradient's
+    // builder-consistent admission (the closed-shell entry's twin).
+    qcx::io::BuilderKind builderKind,
     // The run's resolved member choice, forwarded to the properties block
     // (the Fukui charged species run through the direct-UHF runner).
     bool leanMember) {
@@ -10871,6 +11000,7 @@ qcx::Result<void> FillUhfRunOutcome(
                                                     kind,
                                                     static_cast<std::size_t>(spinAlpha),
                                                     static_cast<std::size_t>(spinBeta),
+                                                    builderKind,
                                                     input);
 
         if (!gradient.has_value())
@@ -12265,6 +12395,7 @@ qcx::Result<RunOutcome> RunDriverOutcome(const qcx::io::RunInput& input) {
                                              workspaceReserveBytes,
                                              computeProfile,
                                              certifiedLaneRequest,
+                                             selection->kind,
                                              selection->leanMember);
 
             if (!outcome.has_value())
@@ -12363,6 +12494,7 @@ qcx::Result<RunOutcome> RunDriverOutcome(const qcx::io::RunInput& input) {
                                              workspaceReserveBytes,
                                              computeProfile,
                                              certifiedLaneRequest,
+                                             selection->kind,
                                              selection->leanMember);
 
             if (!outcome.has_value())
@@ -12440,6 +12572,7 @@ qcx::Result<RunOutcome> RunDriverOutcome(const qcx::io::RunInput& input) {
                                              workspaceReserveBytes,
                                              computeProfile,
                                              certifiedLaneRequest,
+                                             selection->kind,
                                              selection->leanMember);
 
             if (!outcome.has_value())
@@ -12523,6 +12656,7 @@ qcx::Result<RunOutcome> RunDriverOutcome(const qcx::io::RunInput& input) {
                                              workspaceReserveBytes,
                                              computeProfile,
                                              certifiedLaneRequest,
+                                             selection->kind,
                                              selection->leanMember);
 
             if (!outcome.has_value())
@@ -12943,7 +13077,8 @@ qcx::Result<RunOutcome> RunDriverOutcome(const qcx::io::RunInput& input) {
         // the module refuses (a charged D4 molecule, an uncovered element) -
         // fails the whole run by name: a requested gradient is never
         // silently dropped from the record.
-        auto totalGradient = BuildTotalGradientBlock(*molecule, *basis, *scf, input);
+        auto totalGradient = BuildTotalGradientBlock(
+            *molecule, *basis, *scf, input, selection->kind, wired->auxBasisName, root);
 
         if (!totalGradient.has_value())
         {
