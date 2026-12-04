@@ -20,6 +20,7 @@ using qcx::scf::OneBodyContext;
 using qcx::scf::OneBodyDependence;
 using qcx::scf::OneBodyEnergy;
 using qcx::scf::OneBodyResponse;
+using qcx::scf::OneBodyResponseContext;
 using qcx::scf::OneBodyTermList;
 
 /// A term that adds `value` to every Fock entry and counts its calls.
