@@ -50,11 +50,17 @@ constexpr double kEnergyTolerance = 1e-12;
 void ExpectBitIdentical(const Eigen::MatrixXd& expected, const Eigen::MatrixXd& actual) {
     ASSERT_EQ(actual.rows(), expected.rows());
     ASSERT_EQ(actual.cols(), expected.cols());
-    EXPECT_EQ(std::memcmp(actual.data(),
-                          expected.data(),
-                          static_cast<std::size_t>(expected.rows()) *
-                              static_cast<std::size_t>(expected.cols()) * sizeof(double)),
-              0);
+    const std::size_t bytes = static_cast<std::size_t>(expected.rows()) *
+                              static_cast<std::size_t>(expected.cols()) * sizeof(double);
+
+    if (bytes == 0)
+    {
+        // A zero-size matrix (the empty spin channel's factors) holds no data
+        // storage, and memcmp on a null pointer is undefined even at length 0.
+        return;
+    }
+
+    EXPECT_EQ(std::memcmp(actual.data(), expected.data(), bytes), 0);
 }
 
 void ExpectDiisBitIdentical(const qcx::scf::DiisState& expected,
