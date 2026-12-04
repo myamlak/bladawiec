@@ -386,6 +386,8 @@ qcx::Result<OneBodyEnergy> PointChargeTerm::Energy(const OneBodyContext& context
     return energy;
 }
 
+// The nuclear and the external gradients are positional, in that order.
+// NOLINTBEGIN(bugprone-easily-swappable-parameters)
 qcx::Result<void> PointChargeTerm::AddGradient(const OneBodyContext& context,
                                                std::span<double> nuclearGradient,
                                                std::span<double> externalGradient) {
@@ -449,6 +451,8 @@ qcx::Result<void> PointChargeTerm::AddGradient(const OneBodyContext& context,
 
     return {};
 }
+
+// NOLINTEND(bugprone-easily-swappable-parameters)
 
 qcx::Result<void> PointChargeTerm::AddResponse(const OneBodyResponseContext&,
                                                std::size_t,
@@ -530,6 +534,8 @@ qcx::Result<OneBodyEnergy> UniformFieldTerm::Energy(const OneBodyContext& contex
     return energy;
 }
 
+// The nuclear and the external gradients are positional, in that order.
+// NOLINTBEGIN(bugprone-easily-swappable-parameters)
 qcx::Result<void> UniformFieldTerm::AddGradient(const OneBodyContext& context,
                                                 std::span<double> nuclearGradient,
                                                 std::span<double> externalGradient) {
@@ -579,6 +585,8 @@ qcx::Result<void> UniformFieldTerm::AddGradient(const OneBodyContext& context,
 
     return {};
 }
+
+// NOLINTEND(bugprone-easily-swappable-parameters)
 
 qcx::Result<void> UniformFieldTerm::AddResponse(const OneBodyResponseContext&,
                                                 std::size_t,

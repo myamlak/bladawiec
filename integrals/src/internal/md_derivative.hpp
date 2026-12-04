@@ -606,6 +606,8 @@ inline void AccumulateFoldContraction(const MdPairData& pair,
 /// \param exponent The source's Gaussian exponent zeta, 0 for a point source:
 /// a smeared source runs the table at mu = p zeta / (p + zeta) with the
 /// seeds scaled by sqrt(mu / p) (BuildNuclearPair's note).
+// The primitives and the geometry are positional, in the builder's own order.
+// NOLINTBEGIN(bugprone-easily-swappable-parameters, bugprone-misplaced-widening-cast)
 inline void BuildCenterTable(const MdPrimPair& prim,
                              const Eigen::Vector3d& center,
                              double charge,
@@ -714,6 +716,8 @@ inline void BuildCenterTable(const MdPrimPair& prim,
         slice.swap(prevSlice);
     }
 }
+
+// NOLINTEND(bugprone-easily-swappable-parameters, bugprone-misplaced-widening-cast)
 
 /// The kinetic-energy per-Cartesian-component expression of BuildKineticPair
 /// (md_one_electron.hpp) at one bra/ket index pair: the same terms, in the
