@@ -129,6 +129,8 @@ Eigen::MatrixXd MakeDensity(std::size_t n, DensitySymmetry symmetry, unsigned se
 /// A localized density: the seeded matrix of the asked symmetry restricted
 /// to the function window [lo, hi), so densities on different windows screen
 /// to different quartet lists on an extended molecule.
+// The window and the seed are positional, in the fixture's own axis order.
+// NOLINTBEGIN(bugprone-easily-swappable-parameters)
 Eigen::MatrixXd MakeWindowDensity(
     std::size_t n, DensitySymmetry symmetry, unsigned seed, std::size_t lo, std::size_t hi) {
     Eigen::MatrixXd full = MakeDensity(n, symmetry, seed);
@@ -138,6 +140,8 @@ Eigen::MatrixXd MakeWindowDensity(
     window.block(begin, begin, size, size) = full.block(begin, begin, size, size);
     return window;
 }
+
+// NOLINTEND(bugprone-easily-swappable-parameters)
 
 double MaxAbsDiff(const CpuTensor2& a, const Eigen::MatrixXd& b) {
     return (qcx::testing::ToMatrix(a) - b).cwiseAbs().maxCoeff();
@@ -160,6 +164,8 @@ struct RequestSet {
     std::vector<JkRequest> requests;
 };
 
+// The function count and the request count, in fixture order.
+// NOLINTBEGIN(bugprone-easily-swappable-parameters)
 RequestSet MakeRequests(std::size_t n, std::size_t k) {
     constexpr std::array<DensitySymmetry, 3> kKinds = {
         DensitySymmetry::kSymmetric, DensitySymmetry::kAntisymmetric, DensitySymmetry::kAsymmetric};
@@ -182,6 +188,7 @@ RequestSet MakeRequests(std::size_t n, std::size_t k) {
     }
 
     return set;
+    // NOLINTEND(bugprone-easily-swappable-parameters)
 }
 
 void ExpectEqualToSingles(const DirectJkFockBuilder& builder, std::size_t n, std::size_t k) {
@@ -604,6 +611,7 @@ TEST(JkManyTest, TimingMeasurement) {
         constexpr int kRepeats = 3;
         const JkRequest one{&densities[0], DensitySymmetry::kSymmetric, true, true};
         std::vector<JkRequest> four;
+        four.reserve(densities.size());
 
         for (const CpuTensor2& density : densities)
         {
