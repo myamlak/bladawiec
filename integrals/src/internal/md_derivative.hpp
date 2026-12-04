@@ -862,6 +862,8 @@ inline double KineticTermComponent(const std::array<PerAxisETable, 3>& tables,
 /// \param scratch The call's scratch.
 /// \returns Nothing, or an Error (kInvalidArgument) naming the bound or the
 /// coordinate the path cannot differentiate.
+// The pair and the geometry are positional, in the builder's own order.
+// NOLINTBEGIN(bugprone-easily-swappable-parameters)
 inline qcx::Result<void> BuildOverlapPairDerivative(const MdPairData& pair,
                                                     std::size_t braAtom,
                                                     std::size_t ketAtom,
@@ -925,6 +927,8 @@ inline qcx::Result<void> BuildOverlapPairDerivative(const MdPairData& pair,
     return {};
 }
 
+// NOLINTEND(bugprone-easily-swappable-parameters)
+
 /// The kinetic-energy block's derivative of one canonical pair: one tuple's
 /// boundary is one (nFuncsA x nFuncsB) row-major block at
 /// tuple * pair.nFuncs, in request order.
@@ -938,6 +942,8 @@ inline qcx::Result<void> BuildOverlapPairDerivative(const MdPairData& pair,
 /// \param scratch The call's scratch.
 /// \returns Nothing, or an Error (kInvalidArgument) naming the bound or the
 /// coordinate the path cannot differentiate.
+// The pair and the geometry are positional, in the builder's own order.
+// NOLINTBEGIN(bugprone-easily-swappable-parameters)
 inline qcx::Result<void> BuildKineticPairDerivative(const MdPairData& pair,
                                                     std::size_t braAtom,
                                                     std::size_t ketAtom,
@@ -1082,6 +1088,8 @@ inline qcx::Result<void> BuildKineticPairDerivative(const MdPairData& pair,
 
     return {};
 }
+
+// NOLINTEND(bugprone-easily-swappable-parameters)
 
 /// The tiers one derivative term's raised coefficients reach: the term's
 /// total raise count, the amount the fold and the kernel of its contraction
