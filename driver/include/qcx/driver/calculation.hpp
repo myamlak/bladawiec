@@ -130,6 +130,8 @@ public:
 
     Calculation(Calculation&&) noexcept;
     Calculation& operator=(Calculation&&) noexcept;
+    Calculation(const Calculation&) = delete;
+    Calculation& operator=(const Calculation&) = delete;
     ~Calculation();
 
     /// Moves every atom; invalidates the current snapshot.

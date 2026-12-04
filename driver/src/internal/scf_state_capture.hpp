@@ -60,6 +60,8 @@ public:
     ~ScopedScfStateCapture();
     ScopedScfStateCapture(const ScopedScfStateCapture&) = delete;
     ScopedScfStateCapture& operator=(const ScopedScfStateCapture&) = delete;
+    ScopedScfStateCapture(ScopedScfStateCapture&&) = delete;
+    ScopedScfStateCapture& operator=(ScopedScfStateCapture&&) = delete;
 
 private:
     ScfStateSink* _previous;

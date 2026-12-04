@@ -51,6 +51,7 @@ template <typename T> using Result = std::expected<T, Error>;
 /// \param prefix Text placed before the message.
 /// \param suffix Text placed after the message.
 /// \returns The error with the message `prefix + message + suffix`.
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters) -- prefix and suffix are positional.
 inline Error WithContext(Error error, std::string_view prefix, std::string_view suffix = {}) {
     error.message.insert(0, prefix);
     error.message.append(suffix);
