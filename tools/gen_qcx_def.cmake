@@ -74,6 +74,16 @@ foreach(_qcxObject IN LISTS _qcxObjects)
       continue()
     endif()
 
+    # Compiler-generated auxiliary symbols ($pdata$, $unwind$ and friends) are
+    # COMDAT bookkeeping, not API: no header declares them, and LTCG may fold
+    # them away even while the function they belong to is exported, which
+    # fails the DLL link with LNK1120 on the missing $pdata$/$unwind$ pair.
+    # Their mangled names embed the function's tokens, so the filters above
+    # would otherwise keep them.
+    if (_qcxName MATCHES "^[$]")
+      continue()
+    endif()
+
     # A symbol line with an argument list is a function; otherwise it is data,
     # which the .def must mark so the linker exports the storage and not a
     # code thunk.
