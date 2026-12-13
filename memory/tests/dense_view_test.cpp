@@ -79,7 +79,7 @@ TEST(MdspanProbe, ToMdspanHasTheSameMapping) {
         {
             for (std::size_t k = 0; k < 2; ++k)
             {
-                EXPECT_EQ(&span[i, j, k], &box(i, j, k));
+                EXPECT_EQ(&(span[i, j, k]), &(box(i, j, k)));
             }
         }
     }
