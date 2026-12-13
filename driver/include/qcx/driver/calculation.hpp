@@ -128,10 +128,16 @@ public:
     /// \returns The calculation, with no SCF run yet.
     static qcx::Result<Calculation> Create(const qcx::io::RunInput& input);
 
-    Calculation(Calculation&&) noexcept;
-    Calculation& operator=(Calculation&&) noexcept;
+    /// \param other The calculation to move from; it is left without a state.
+    Calculation(Calculation&& other) noexcept;
+    /// \param other The calculation to move from; it is left without a state.
+    /// \returns This calculation.
+    Calculation& operator=(Calculation&& other) noexcept;
+    /// Deleted: the state owns a scratch run and is not shared.
     Calculation(const Calculation&) = delete;
+    /// Deleted: the state owns a scratch run and is not shared.
     Calculation& operator=(const Calculation&) = delete;
+    /// Releases the state.
     ~Calculation();
 
     /// Moves every atom; invalidates the current snapshot.

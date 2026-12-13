@@ -2105,13 +2105,14 @@ qcx::Result<TotalGradient> ComputeTotalGradient(const qcx::molecule::Molecule& m
 
     if (stationarityResidual > options.stationarityTolerance)
     {
-        return std::unexpected(Invalid(
+        return std::unexpected(qcx::Refuse(
+            refusal::kGradientNotStationary,
             std::string("total gradient: the ") + qcx::scf::SpinReferenceKindName(reference.kind) +
-            " reference is not stationary - its largest allowed-rotation gradient " +
-            Scientific(stationarityResidual) + " exceeds the tolerance " +
-            Scientific(options.stationarityTolerance) +
-            " - so the gradient would differentiate an energy this state is not the minimum "
-            "of; converge the reference tighter, or pass the tolerance the run needs"));
+                " reference is not stationary - its largest allowed-rotation gradient " +
+                Scientific(stationarityResidual) + " exceeds the tolerance " +
+                Scientific(options.stationarityTolerance) +
+                " - so the gradient would differentiate an energy this state is not the minimum "
+                "of; converge the reference tighter, or pass the tolerance the run needs"));
     }
 
     // W = sum_s D_s F_s D_s, the one Lagrangian of every kind
