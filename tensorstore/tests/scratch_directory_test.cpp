@@ -145,6 +145,27 @@ TEST(ScratchDirectoryTest, CorruptBlockFilesAreRefusedNotRead) {
     EXPECT_EQ((read.error()).id, refusal::kBlockFileCorrupt.id);
 }
 
+TEST(ScratchDirectoryTest, ADirectoryWithNoOwnerLockIsSwept) {
+    // owner.lock is taken immediately after the run directory is made, so a
+    // directory without one belongs to an owner that died in between; the
+    // sweep creates and takes the lock, then removes the directory.
+    const auto root = std::filesystem::temp_directory_path() / "qcx-ts-sweep-nolock";
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+    std::filesystem::create_directories(root / "qcx-scratch-orphan", ec);
+    {
+        std::ofstream block(root / "qcx-scratch-orphan" / "block.bin");
+        block << "data";
+    }
+
+    const auto report = ScratchDirectory::SweepStale(root);
+    ASSERT_TRUE(report.has_value());
+    EXPECT_EQ(report->removed, 1u);
+    EXPECT_EQ(report->live, 0u);
+    EXPECT_FALSE(std::filesystem::exists(root / "qcx-scratch-orphan"));
+    std::filesystem::remove_all(root, ec);
+}
+
 #if !defined(_WIN32)
 TEST(ScratchDirectoryTest, ACrashedRunsDirectoryIsSweptAndALiveOneIsKept) {
     const auto root = std::filesystem::temp_directory_path() / "qcx-ts-crash-sweep";

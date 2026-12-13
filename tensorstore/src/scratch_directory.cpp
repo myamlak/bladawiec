@@ -207,8 +207,12 @@ qcx::Result<SweepReport> ScratchDirectory::SweepStale(const std::filesystem::pat
 
         OwnerLock probe;
 
-        if (!std::filesystem::exists(entry.path() / kLockName, ec) ||
-            !OwnerLock::TryAcquire(entry.path() / kLockName, probe))
+        // A missing owner.lock is stale by definition: Create makes the run
+        // directory and takes the lock immediately, so a directory without one
+        // belongs to an owner that died in between. TryAcquire creates the
+        // file, so the probe itself settles the case (a live owner that has
+        // not yet locked loses the race and its own Create fails cleanly).
+        if (!OwnerLock::TryAcquire(entry.path() / kLockName, probe))
         {
             ++report.live;
             continue;
