@@ -212,12 +212,13 @@ name: CI
 # MUST HOLD for that to stay true, and neither is visible from this file:
 #   * the public tree keeps README.md. It is in INPUT and
 #     USE_MDFILE_AS_MAINPAGE names it, so dropping it reddens this gate.
-#   * the public tree keeps tools/check_dag.py and tools/check_docs_gate.py.
-#     Both are pure code-tree static checks - they read the Doxyfile and the
-#     module CMakeLists and nothing else - which is why they are the only two
-#     gates from tools/ that this workflow runs. The other tools/ gates are NOT
-#     CI's business: several of them read the documentation trees or the
-#     benchmark inputs, so they are private-tree mechanism, not public-tree CI.
+#   * the public tree keeps tools/check_dag.py, tools/check_header_dag.py and
+#     tools/check_docs_gate.py. All three are pure code-tree static checks -
+#     they read the Doxyfile, the module CMakeLists and the #include lines and
+#     nothing else - which is why they are the only gates from tools/ that this
+#     workflow runs. The other tools/ gates are NOT CI's business: several of
+#     them read the documentation trees or the benchmark inputs, so they are
+#     private-tree mechanism, not public-tree CI.
 # No CMakeLists, .cmake or Doxyfile in this tree references a directory the cut
 # removes (checked 2026-09-18); the only mentions are prose in comments.
 #
@@ -362,9 +363,11 @@ jobs:
       - name: ccache stats
         run: ccache -s
       # The static gates are NOT tests and are kept: they cost seconds and they
-      # are gates. Both read only the code tree (see the header).
+      # are gates. All three read only the code tree (see the header).
       - name: Check module DAG
         run: python3 tools/check_dag.py
+      - name: Check header DAG
+        run: python3 tools/check_header_dag.py
       - name: Check docs-gate coverage
         run: python3 tools/check_docs_gate.py
       # The configured tier is the compiled tier, read from the compile database
@@ -451,6 +454,8 @@ jobs:
         run: ccache -s
       - name: Check module DAG
         run: python3 tools/check_dag.py
+      - name: Check header DAG
+        run: python3 tools/check_header_dag.py
       - name: Check docs-gate coverage
         run: python3 tools/check_docs_gate.py
       - name: Check ISA flags (tier units carry AVX2, clients carry none)
@@ -513,6 +518,8 @@ jobs:
         run: ccache -s
       - name: Check module DAG
         run: python3 tools/check_dag.py
+      - name: Check header DAG
+        run: python3 tools/check_header_dag.py
       - name: Check docs-gate coverage
         run: python3 tools/check_docs_gate.py
       - name: Check ISA flags (no first-party unit carries the tier)
@@ -804,6 +811,8 @@ jobs:
         run: cmake --build C:/bld/windows-msvc-ci-${{ matrix.build_type }} -j $env:NUMBER_OF_PROCESSORS
       - name: Check module DAG
         run: python tools/check_dag.py
+      - name: Check header DAG
+        run: python tools/check_header_dag.py
       - name: Check docs-gate coverage
         run: python tools/check_docs_gate.py
       # The routine selection, the same one every other leg in this file runs:
@@ -885,6 +894,8 @@ jobs:
         run: cmake --build C:/bld/windows-msvc-dispatch-${{ matrix.link_mode }} -j $env:NUMBER_OF_PROCESSORS
       - name: Check module DAG
         run: python tools/check_dag.py
+      - name: Check header DAG
+        run: python tools/check_header_dag.py
       - name: Check docs-gate coverage
         run: python tools/check_docs_gate.py
       # The dispatch mode of the checker, on MSVC: /arch:AVX2 on the tier
@@ -1044,6 +1055,8 @@ jobs:
         run: ccache -s
       - name: Check module DAG
         run: python3 tools/check_dag.py
+      - name: Check header DAG
+        run: python3 tools/check_header_dag.py
       - name: Check docs-gate coverage
         run: python3 tools/check_docs_gate.py
       - name: Test (routine selection, large excluded)
@@ -1100,6 +1113,8 @@ jobs:
         run: ccache -s
       - name: Check module DAG
         run: python3 tools/check_dag.py
+      - name: Check header DAG
+        run: python3 tools/check_header_dag.py
       - name: Check docs-gate coverage
         run: python3 tools/check_docs_gate.py
       # The routine selection. The AVX2-specific cases skip themselves through
@@ -1192,6 +1207,8 @@ jobs:
           exit 1
       - name: Check module DAG
         run: python tools/check_dag.py
+      - name: Check header DAG
+        run: python tools/check_header_dag.py
       - name: Check docs-gate coverage
         run: python tools/check_docs_gate.py
       # SERIAL ON PURPOSE, for the reason stated on the arm64 Linux leg's test
@@ -1304,6 +1321,8 @@ jobs:
         run: cmake --build build/macos-ci-${{ matrix.build_type }} -j"$(sysctl -n hw.ncpu)"
       - name: Check module DAG
         run: python3 tools/check_dag.py
+      - name: Check header DAG
+        run: python3 tools/check_header_dag.py
       - name: Check docs-gate coverage
         run: python3 tools/check_docs_gate.py
       # One command, two selections: the Debug entry's heavy numerical cases
@@ -1441,6 +1460,8 @@ jobs:
       # are gates.
       - name: Check module DAG
         run: python3 tools/check_dag.py
+      - name: Check header DAG
+        run: python3 tools/check_header_dag.py
       - name: Check docs-gate coverage
         run: python3 tools/check_docs_gate.py
       # The routine selection, like every other leg's: everything except the
@@ -1523,6 +1544,8 @@ jobs:
       # are gates.
       - name: Check module DAG
         run: python tools/check_dag.py
+      - name: Check header DAG
+        run: python tools/check_header_dag.py
       - name: Check docs-gate coverage
         run: python tools/check_docs_gate.py
       # NO TEST STEP, ON PURPOSE. This leg is the evidence-carrying duplicate of

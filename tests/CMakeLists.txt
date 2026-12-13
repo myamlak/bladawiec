@@ -112,8 +112,8 @@ add_test(NAME vendor-smoke COMMAND qcx-vendor-smoke-test)
 # local-only target. Closing it needs a GPU-backed runner or an explicit toolkit
 # install, both outside the CI minute budget.
 if (QCX_ENABLE_CUDA AND TARGET qcx-integrals-cuda-md)
-    add_executable(qcx-cuda-md-tests ${CMAKE_SOURCE_DIR}/integrals/tests/eri_cuda_test.cpp
-        ${CMAKE_SOURCE_DIR}/integrals/tests/gpu_fock_build_test.cpp
+    add_executable(qcx-cuda-md-tests ${CMAKE_SOURCE_DIR}/tests/cuda/eri_cuda_test.cpp
+        ${CMAKE_SOURCE_DIR}/tests/cuda/gpu_fock_build_test.cpp
         ${CMAKE_SOURCE_DIR}/integrals/tests/gpu_precision_ladder_test.cpp
         ${CMAKE_SOURCE_DIR}/integrals/tests/gpu_device_budget_test.cpp
         ${CMAKE_SOURCE_DIR}/integrals/tests/gpu_mode_selection_test.cpp)
