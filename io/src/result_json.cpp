@@ -452,6 +452,11 @@ std::string SerializeRunResultJson(const RunResult& result) {
                 terms["dispersion"] = *total.terms.dispersion;
             }
 
+            if (total.terms.oneBody.has_value())
+            {
+                terms["one_body"] = *total.terms.oneBody;
+            }
+
             nlohmann::json energies{
                 {"electronic_hartree", total.energies.electronic},
                 {"reconstructed_electronic_hartree", total.energies.reconstructedElectronic},
@@ -496,6 +501,14 @@ std::string SerializeRunResultJson(const RunResult& result) {
             if (total.dispersionTier.has_value())
             {
                 block["dispersion_tier"] = *total.dispersionTier;
+            }
+
+            // The embedding (schema 56): its own serializer, so the record
+            // block and the standalone validator read one shape.
+            if (total.embedding.has_value())
+            {
+                block["embedding"] =
+                    nlohmann::json::parse(SerializeEmbeddingRecordJson(*total.embedding));
             }
 
             // The spin reference's identity (schema 55): present exactly when

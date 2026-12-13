@@ -631,7 +631,8 @@ qcx::Result<Eigen::MatrixXd> BuildDirectFock(
 qcx::Result<qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>> BuildCoreTensor(
     const qcx::molecule::Molecule& molecule,
     const qcx::basisset::BasisSet& basisSet,
-    std::size_t numBasis) {
+    std::size_t numBasis,
+    const Eigen::MatrixXd* oneBody = nullptr) {
     const auto kinetic = integrals::BuildKineticMatrix(molecule, basisSet);
 
     if (!kinetic.has_value())
@@ -658,6 +659,20 @@ qcx::Result<qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>> BuildCoreTenso
         for (std::size_t column = 0; column < numBasis; ++column)
         {
             (*core)(row, column) = (*kinetic)(row, column) + (*nuclearAttraction)(row, column);
+        }
+    }
+
+    // The one-body terms the SCF assembled, added after T + V in the
+    // assembly's own order (AssembleCoreHamiltonian: (T + V) + sum V_term).
+    if (oneBody != nullptr)
+    {
+        for (std::size_t row = 0; row < numBasis; ++row)
+        {
+            for (std::size_t column = 0; column < numBasis; ++column)
+            {
+                (*core)(row, column) +=
+                    (*oneBody)(static_cast<Eigen::Index>(row), static_cast<Eigen::Index>(column));
+            }
         }
     }
 
@@ -694,9 +709,10 @@ qcx::Result<Eigen::MatrixXd> BuildReferenceFock(const qcx::molecule::Molecule& m
                                                 const qcx::scf::ScfGradientReference& reference,
                                                 const integrals::EriDenseOptions& eriOptions,
                                                 const Eigen::MatrixXd* potential,
-                                                double exchangeFraction) {
+                                                double exchangeFraction,
+                                                const Eigen::MatrixXd* oneBody) {
     const std::size_t numBasis = reference.numBasisFunctions;
-    auto core = BuildCoreTensor(molecule, basisSet, numBasis);
+    auto core = BuildCoreTensor(molecule, basisSet, numBasis, oneBody);
 
     if (!core.has_value())
     {
@@ -781,9 +797,10 @@ qcx::Result<Eigen::MatrixXd> BuildFittedReferenceFock(
     const qcx::scf::ScfGradientReference& reference,
     const TotalGradientOptions& options,
     const Eigen::MatrixXd* potential,
-    double exchangeFraction) {
+    double exchangeFraction,
+    const Eigen::MatrixXd* oneBody) {
     const std::size_t numBasis = reference.numBasisFunctions;
-    auto core = BuildCoreTensor(molecule, basisSet, numBasis);
+    auto core = BuildCoreTensor(molecule, basisSet, numBasis, oneBody);
 
     if (!core.has_value())
     {
@@ -983,6 +1000,116 @@ qcx::Result<integrals::TwoElectronSkeletonGradient> FittedSkeleton(
     skeleton.exchangeSkeleton = std::move(exchange->gradient);
     skeleton.exchangeEnergy = exchange->energy;
     return skeleton;
+}
+
+// The one-body terms' side of a gradient: their summed matrix (the part of
+// the core Hamiltonian the SCF assembled), and at the reference density their
+// energies and gradients.
+struct OneBodyGradientPart {
+    Eigen::MatrixXd termMatrix;
+    double electronic = 0.0;
+    double constant = 0.0;
+    Eigen::VectorXd nuclear;
+    Eigen::VectorXd external;
+};
+
+// The exactly-once check: the term list handed to the gradient is the list
+// the reference's SCF assembled, by digest, both ways.
+qcx::Result<void> CheckOneBodyTerms(const qcx::scf::OneBodyTermList* terms,
+                                    std::uint64_t referenceDigest) {
+    const std::uint64_t listDigest = terms != nullptr ? terms->Digest() : 0;
+
+    if (listDigest == referenceDigest)
+    {
+        return {};
+    }
+
+    if (referenceDigest == 0)
+    {
+        return std::unexpected(Invalid(
+            std::string(kRefusalOneBodyTermNotInScf) + ": the gradient was given the term(s) '" +
+            terms->Names() +
+            "' but the reference's SCF assembled no term, so the gradient would differentiate an "
+            "energy that state is not the minimum of; assemble the terms into the SCF "
+            "Hamiltonian (scf::AssembleCoreHamiltonian) and stamp the reference with the "
+            "assembly's digest"));
+    }
+
+    if (listDigest == 0)
+    {
+        return std::unexpected(Invalid(
+            std::string(kRefusalOneBodyTermMissingFromGradient) +
+            ": the reference was converged with one-body terms but the gradient was given none; "
+            "pass the same list through TotalGradientOptions::oneBodyTerms"));
+    }
+
+    return std::unexpected(
+        Invalid(std::string(kRefusalOneBodyTermMismatch) + ": the gradient's term(s) '" +
+                terms->Names() + "' differ from the ones the reference's SCF assembled (digest " +
+                std::to_string(listDigest) + " against " + std::to_string(referenceDigest) +
+                "): a parameter, a term or the order changed between the two"));
+}
+
+qcx::Result<OneBodyGradientPart> EvaluateOneBodyTerms(const qcx::molecule::Molecule& molecule,
+                                                      const qcx::basisset::BasisSet& basisSet,
+                                                      const qcx::scf::OneBodyTermList& terms,
+                                                      const Eigen::MatrixXd& densityAlpha,
+                                                      const Eigen::MatrixXd& densityBeta) {
+    const std::size_t n = static_cast<std::size_t>(densityAlpha.rows());
+    const std::vector<double> alpha = RowMajor(densityAlpha);
+    const std::vector<double> beta = RowMajor(densityBeta);
+    qcx::scf::OneBodyContext context;
+    context.molecule = &molecule;
+    context.basisSet = &basisSet;
+    context.numBasisFunctions = n;
+
+    OneBodyGradientPart part;
+    std::vector<double> termMatrix(n * n, 0.0);
+    part.nuclear = Eigen::VectorXd::Zero(static_cast<Eigen::Index>(3 * molecule.AtomCount()));
+    part.external =
+        Eigen::VectorXd::Zero(static_cast<Eigen::Index>(terms.ExternalCoordinateCount()));
+    std::size_t externalOffset = 0;
+
+    for (const auto& term : terms.Terms())
+    {
+        // The static assembly first, with no density, exactly as the SCF's.
+        context.densityAlpha = {};
+        context.densityBeta = {};
+        auto added = term->AddFock(context, termMatrix);
+
+        if (!added.has_value())
+        {
+            return std::unexpected(added.error());
+        }
+
+        context.densityAlpha = alpha;
+        context.densityBeta = beta;
+        auto energy = term->Energy(context);
+
+        if (!energy.has_value())
+        {
+            return std::unexpected(energy.error());
+        }
+
+        part.electronic += energy->electronic;
+        part.constant += energy->constant;
+        const std::size_t externalCount = term->ExternalCoordinateCount();
+        auto gradient = term->AddGradient(
+            context,
+            std::span<double>(part.nuclear.data(), static_cast<std::size_t>(part.nuclear.size())),
+            std::span<double>(part.external.data() + externalOffset, externalCount));
+
+        if (!gradient.has_value())
+        {
+            return std::unexpected(gradient.error());
+        }
+
+        externalOffset += externalCount;
+    }
+
+    part.termMatrix = Eigen::Map<const Eigen::MatrixXd>(
+        termMatrix.data(), static_cast<Eigen::Index>(n), static_cast<Eigen::Index>(n));
+    return part;
 }
 
 } // namespace
@@ -1348,6 +1475,34 @@ qcx::Result<TotalGradient> ComputeTotalGradient(const qcx::molecule::Molecule& m
         return std::unexpected(validated.error());
     }
 
+    // The one-body terms: the list must be the one the SCF assembled, checked
+    // before any build so an omitted term is refused by name, not by a
+    // stationarity or energy residual.
+    auto termsChecked = CheckOneBodyTerms(options.oneBodyTerms, reference.oneBodyTermDigest);
+
+    if (!termsChecked.has_value())
+    {
+        return std::unexpected(termsChecked.error());
+    }
+
+    std::optional<OneBodyGradientPart> oneBody;
+
+    if (options.oneBodyTerms != nullptr && !options.oneBodyTerms->Empty())
+    {
+        auto evaluated = EvaluateOneBodyTerms(molecule,
+                                              basisSet,
+                                              *options.oneBodyTerms,
+                                              0.5 * reference.density,
+                                              0.5 * reference.density);
+
+        if (!evaluated.has_value())
+        {
+            return std::unexpected(evaluated.error());
+        }
+
+        oneBody = std::move(*evaluated);
+    }
+
     const bool fitted = options.route != TwoElectronGradientRoute::kExact;
 
     if (fitted && (!options.ri.has_value() || options.ri->auxBasis == nullptr))
@@ -1424,10 +1579,20 @@ qcx::Result<TotalGradient> ComputeTotalGradient(const qcx::molecule::Molecule& m
 
     const Eigen::MatrixXd* potential = kohnSham.has_value() ? &kohnSham->potential : nullptr;
     auto fock = fitted
-                    ? BuildFittedReferenceFock(
-                          molecule, basisSet, reference, options, potential, exchangeFraction)
-                    : BuildReferenceFock(
-                          molecule, basisSet, reference, options.eri, potential, exchangeFraction);
+                    ? BuildFittedReferenceFock(molecule,
+                                               basisSet,
+                                               reference,
+                                               options,
+                                               potential,
+                                               exchangeFraction,
+                                               oneBody.has_value() ? &oneBody->termMatrix : nullptr)
+                    : BuildReferenceFock(molecule,
+                                         basisSet,
+                                         reference,
+                                         options.eri,
+                                         potential,
+                                         exchangeFraction,
+                                         oneBody.has_value() ? &oneBody->termMatrix : nullptr);
 
     if (!fock.has_value())
     {
@@ -1554,6 +1719,11 @@ qcx::Result<TotalGradient> ComputeTotalGradient(const qcx::molecule::Molecule& m
         reconstructedElectronic += xcGradient->energy;
     }
 
+    if (oneBody.has_value())
+    {
+        reconstructedElectronic += oneBody->electronic;
+    }
+
     const double energyResidual = std::abs(reconstructedElectronic - reference.electronicEnergy);
 
     if (energyResidual > options.energyTolerance)
@@ -1605,12 +1775,21 @@ qcx::Result<TotalGradient> ComputeTotalGradient(const qcx::molecule::Molecule& m
         total += result.terms.dispersion;
     }
 
+    if (oneBody.has_value())
+    {
+        result.terms.oneBody = oneBody->nuclear;
+        total += result.terms.oneBody;
+        result.externalGradient = oneBody->external;
+        result.energies.oneBodyElectronic = oneBody->electronic;
+        result.energies.oneBodyConstant = oneBody->constant;
+    }
+
     result.energies.electronic = reference.electronicEnergy;
     result.energies.reconstructedElectronic = reconstructedElectronic;
     result.energies.nuclearRepulsion = qcx::molecule::NuclearRepulsionEnergy(molecule);
     result.energies.dispersion = dispersion.has_value() ? dispersion->energy : 0.0;
-    result.energies.total =
-        result.energies.electronic + result.energies.nuclearRepulsion + result.energies.dispersion;
+    result.energies.total = result.energies.electronic + result.energies.nuclearRepulsion +
+                            result.energies.dispersion + result.energies.oneBodyConstant;
     result.counts.oneElectron = oneElectron->counts;
     result.counts.twoElectron = twoElectron->counts;
     result.atomCount = atoms;
@@ -1638,9 +1817,10 @@ qcx::Result<std::array<Eigen::MatrixXd, 2>> BuildSpinReferenceFock(
     const qcx::scf::SpinGradientReference& reference,
     const integrals::EriDenseOptions& eriOptions,
     const SpinKohnShamContext* kohnSham,
-    double exchangeFraction) {
+    double exchangeFraction,
+    const Eigen::MatrixXd* oneBody) {
     const std::size_t numBasis = reference.numBasisFunctions;
-    auto core = BuildCoreTensor(molecule, basisSet, numBasis);
+    auto core = BuildCoreTensor(molecule, basisSet, numBasis, oneBody);
 
     if (!core.has_value())
     {
@@ -1818,6 +1998,34 @@ qcx::Result<TotalGradient> ComputeTotalGradient(const qcx::molecule::Molecule& m
         return std::unexpected(validated.error());
     }
 
+    // The one-body terms: the list must be the one the SCF assembled, checked
+    // before any build so an omitted term is refused by name, not by a
+    // stationarity or energy residual.
+    auto termsChecked = CheckOneBodyTerms(options.oneBodyTerms, reference.oneBodyTermDigest);
+
+    if (!termsChecked.has_value())
+    {
+        return std::unexpected(termsChecked.error());
+    }
+
+    std::optional<OneBodyGradientPart> oneBody;
+
+    if (options.oneBodyTerms != nullptr && !options.oneBodyTerms->Empty())
+    {
+        auto evaluated = EvaluateOneBodyTerms(molecule,
+                                              basisSet,
+                                              *options.oneBodyTerms,
+                                              reference.densityAlpha,
+                                              reference.densityBeta);
+
+        if (!evaluated.has_value())
+        {
+            return std::unexpected(evaluated.error());
+        }
+
+        oneBody = std::move(*evaluated);
+    }
+
     // The dispersion correction first, as on the closed-shell entry: a D4
     // request the module cannot take refuses before any heavy build runs.
     std::optional<dispersion::DispersionGradient> dispersion;
@@ -1879,7 +2087,8 @@ qcx::Result<TotalGradient> ComputeTotalGradient(const qcx::molecule::Molecule& m
                                         reference,
                                         options.eri,
                                         kohnSham.has_value() ? &*kohnSham : nullptr,
-                                        exchangeFraction);
+                                        exchangeFraction,
+                                        oneBody.has_value() ? &oneBody->termMatrix : nullptr);
 
     if (!focks.has_value())
     {
@@ -1975,6 +2184,11 @@ qcx::Result<TotalGradient> ComputeTotalGradient(const qcx::molecule::Molecule& m
         reconstructedElectronic += xcGradient->energy;
     }
 
+    if (oneBody.has_value())
+    {
+        reconstructedElectronic += oneBody->electronic;
+    }
+
     const double energyResidual = std::abs(reconstructedElectronic - reference.electronicEnergy);
 
     if (energyResidual > options.energyTolerance)
@@ -2020,12 +2234,21 @@ qcx::Result<TotalGradient> ComputeTotalGradient(const qcx::molecule::Molecule& m
         total += result.terms.dispersion;
     }
 
+    if (oneBody.has_value())
+    {
+        result.terms.oneBody = oneBody->nuclear;
+        total += result.terms.oneBody;
+        result.externalGradient = oneBody->external;
+        result.energies.oneBodyElectronic = oneBody->electronic;
+        result.energies.oneBodyConstant = oneBody->constant;
+    }
+
     result.energies.electronic = reference.electronicEnergy;
     result.energies.reconstructedElectronic = reconstructedElectronic;
     result.energies.nuclearRepulsion = qcx::molecule::NuclearRepulsionEnergy(molecule);
     result.energies.dispersion = dispersion.has_value() ? dispersion->energy : 0.0;
-    result.energies.total =
-        result.energies.electronic + result.energies.nuclearRepulsion + result.energies.dispersion;
+    result.energies.total = result.energies.electronic + result.energies.nuclearRepulsion +
+                            result.energies.dispersion + result.energies.oneBodyConstant;
     result.counts.oneElectron = oneElectron->counts;
     result.counts.twoElectron = twoElectron->counts;
     result.atomCount = atoms;

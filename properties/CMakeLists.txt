@@ -66,6 +66,7 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
         tests/gradient_test.cpp
         tests/fitted_gradient_test.cpp
         tests/spin_gradient_test.cpp
+        tests/embedding_gradient_test.cpp
         tests/wavefunction_view_test.cpp
         tests/property_registry_test.cpp)
     target_link_libraries(qcx-properties-tests PRIVATE ${QCX_LINK_properties} ${QCX_LINK_integrals} ${QCX_LINK_scf} ${QCX_LINK_response} ${QCX_LINK_dispersion} ${QCX_LINK_grid} qcx-test-fixtures gtest gtest_main)

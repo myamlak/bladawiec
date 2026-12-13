@@ -1,5 +1,6 @@
 add_library(qcx-scf ${QCX_MODULE_LIBRARY_TYPE}
   src/rhf.cpp
+  src/one_body_term.cpp
   src/density_energy.cpp
   src/uhf.cpp
   src/rohf.cpp
@@ -41,6 +42,7 @@ target_precompile_headers(qcx-scf PRIVATE
 if (QCX_BUILD_TESTS AND TARGET gtest)
     add_executable(qcx-scf-tests
         tests/rhf_test.cpp
+        tests/one_body_term_test.cpp
         tests/rhf_convergence_test.cpp
         tests/energy_leg_test.cpp
         tests/diis_test.cpp

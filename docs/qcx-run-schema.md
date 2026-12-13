@@ -578,7 +578,7 @@ which are always present and use null.
 | `qtaim` | `bond_critical_points` (each: `atom_a`, `atom_b`, `position_bohr`, `density`, `laplacian`, `ellipticity`, `eigenvalues` ascending, `bond_path` — the two gradient rays BCP -> nucleus), `other_critical_points` (`position_bohr`, `rank`, `signature_sum`), `unconverged_seeds` (3 each) | electrons/bohr³; electrons/bohr⁵ |
 | `molden` | `file` — the path of the written Molden-format F-file | path |
 | `xc_gradient` | `gradient` — dE_xc/dR at the converged density, 3 per atom in the molecule's canonical atom order; `energy_hartree` — the exchange-correlation energy the walk integrated. **Fixed density**: this is the exchange-correlation contribution to the nuclear gradient and never a total gradient | hartree/bohr; hartree |
-| `total_gradient` | Schema 45 (schema 46 adds `terms.xc`; schema 48 adds `dispersion_tier`; schema 54 replaces `terms.response` with `terms.energy_weighted` and removes `response` and `right_hand_side_terms`; schema 55 adds the spin reference's keys on a UHF/UKS/ROHF/ROKS reference). The total analytic nuclear gradient at a converged reference (`rhf` and `rks` closed-shell; `uhf`, `uks`, `rohf` and `roks` through the spin assembly): `gradient` (the terms summed, in the documented order), `terms`, `energies`, `sizes`, `counts`, `stationarity_residual`, `energy_residual_hartree`, and the spin reference's `reference_kind`, `spin_squared`, `num_occupied_beta` — the key table below | hartree/bohr for every gradient vector; hartree for the energies and residuals |
+| `total_gradient` | Schema 45 (schema 46 adds `terms.xc`; schema 48 adds `dispersion_tier`; schema 54 replaces `terms.response` with `terms.energy_weighted` and removes `response` and `right_hand_side_terms`; schema 55 adds the spin reference's keys on a UHF/UKS/ROHF/ROKS reference; schema 56 adds `terms.one_body` and `embedding` on a run that carried an electrostatic embedding). The total analytic nuclear gradient at a converged reference (`rhf` and `rks` closed-shell; `uhf`, `uks`, `rohf` and `roks` through the spin assembly): `gradient` (the terms summed, in the documented order), `terms`, `energies`, `sizes`, `counts`, `stationarity_residual`, `energy_residual_hartree`, and the spin reference's `reference_kind`, `spin_squared`, `num_occupied_beta` — the key table below | hartree/bohr for every gradient vector; hartree for the energies and residuals |
 | `dispersion` | `form` (`"d3"` \| `"d4"`), `parameter_source` (`"method"` \| `"preset"` \| `"explicit"`), `parameter_set` (the preset name for `"preset"`, the method family for `"method"`; **absent** for `"explicit"`), `parameters` (the form's own key names: `s6, s8, rs6, alpha6, rs8, alpha8` for d3; `s6, s8, a1, a2, s9, alp` for d4 — the last two state the Axilrod-Teller-Muto term the evaluation sums), `energy_hartree` (the correction's own contribution to `total_energy_hartree`) | hartree; parameters are the form's published values |
 `dispersion` is present exactly when the input wrote a `[dispersion]` block,
 and absent otherwise — never a zero-filled block standing in for a correction
@@ -620,10 +620,22 @@ block.
 | `reference_kind` | string | Schema 55. The spin reference's kind: `"unrestricted"` for UHF/UKS or `"restricted_open_shell"` for ROHF/ROKS. **Present** exactly when the gradient was assembled from a spin reference; **absent** on the closed-shell assembly |
 | `spin_squared` | number | The spin reference's `<S^2>`; present under the same rule as `reference_kind`, absent on a closed shell |
 | `num_occupied_beta` | int | The beta occupied count; present under the same rule as `reference_kind` (`num_occupied` stays the alpha count) |
+| `terms.one_body` | array of 3N | Schema 56. The electrostatic embedding's gradient on the nuclei: the basis-center and Hellmann-Feynman derivatives of `Tr(V D)` for the point charges and the field, and the nuclei's classical interaction with them. **Present** exactly when `embedding` is present |
+| `embedding` | object | Schema 56. The embedding the reference was converged in. Every key below is written and required on read (`ValidateEmbeddingRecordJson`); a missing key is refused as `io.embedding-key-missing`, an unknown one as `io.embedding-key-unknown`, a value outside its domain as `io.embedding-value-invalid`, a digest that is not the digest of the stored charges and field as `io.embedding-digest-mismatch`, and a block with neither charges nor field as `io.embedding-empty`. **Present** exactly when the run carried an embedding |
+| `embedding.charges` | array | One object per charge, in term order: `position_bohr` (3 numbers, bohr), `charge` (e), `gaussian_exponent` (bohr^-2; `0` is a point charge) |
+| `embedding.field` | object or null | `field_au` (3 numbers, hartree/(e bohr)) and `origin_bohr` (3 numbers); **null** when the run had no field |
+| `embedding.kernel` | string | `"coulomb"`. The erfc (Ewald real-space) kernel is named and refused as `integrals.point-charge-kernel-erfc` |
+| `embedding.digest` | string | 16 hex digits: the one-body term-list digest the gradient reference was stamped with; recomputed and compared on read |
+| `embedding.charge_charge_energy_included` | bool | Always `false`: the charges' mutual energy is in no recorded energy |
+| `embedding.external_gradient` | array of 3K | `dE/dC` for every charge position, hartree/bohr - the force a QM/MM driver adds to its own |
+| `embedding.constant_energy_hartree` | number | The terms' density-free energy (nuclei in the external potential), included in `energies.total_hartree` |
 
 Schema 55 adds the spin reference's three keys, and the `total_gradient`
 block of a UHF/UKS/ROHF/ROKS run differs from a closed-shell one exactly by
-them. Schema 54 removed the `response` solve report, the `right_hand_side_terms`
+them. Schema 56 adds the electrostatic embedding: the
+`terms.one_body` gradient contribution and the `embedding` block (the charge
+list, the field, the term-list digest and the force on the charges), both
+present exactly when the run carried an embedding. Schema 54 removed the `response` solve report, the `right_hand_side_terms`
 list and `terms.response`: the assembly solves no response, so there is no
 solve to report and no right-hand side to list, and a record that kept them
 as zeros would state a computation that never ran.
@@ -2383,6 +2395,13 @@ an alias by construction cannot.
   absent on the closed-shell assembly. A consumer reads which reference the
   derivative belongs to instead of inferring it from the method word, and a
   closed-shell document is unchanged under the change.
+- 55 → 56 (the embedding reaches the record): `total_gradient` gains
+  `terms.one_body` and `embedding` (the charge list, the field, the term-list
+  digest and the force on the charges), present exactly when the run carried
+  an electrostatic embedding and absent otherwise. The embedding block is
+  required-key on read: a missing or unknown key, an out-of-domain value, a
+  digest that is not the digest of the stored charges and field, or a block
+  with neither charges nor field is refused by name.
 ## 8. The builder-selection axes (schema 35)
 
 ### 8.1 What was wrong, and what the ruling is

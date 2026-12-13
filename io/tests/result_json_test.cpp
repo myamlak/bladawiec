@@ -256,7 +256,9 @@ TEST(ResultJsonTest, SchemaVersionIsFiftyOne) {
     // v54 -> v55: `total_gradient` gains `reference_kind`, `spin_squared`
     // and `num_occupied_beta`, present exactly when the gradient was assembled
     // from a spin reference (UHF/UKS/ROHF/ROKS).
-    EXPECT_EQ(qcx::io::RunResult::kSchemaVersion, 55);
+    // v55 -> v56: `total_gradient` gains `terms.one_body` and `embedding`,
+    // present exactly when the run carried an electrostatic embedding.
+    EXPECT_EQ(qcx::io::RunResult::kSchemaVersion, 56);
 }
 
 TEST(ResultJsonTest, TheBuildBlockStatesTheImagesIsaIdentity) {

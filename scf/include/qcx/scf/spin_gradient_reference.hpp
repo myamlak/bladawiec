@@ -37,6 +37,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <utility>
@@ -47,7 +48,7 @@ namespace qcx::scf {
 /// the rotations the stationarity residual is measured over and nothing else:
 /// the Lagrangian and the skeleton terms are one formula for all three.
 /// \ingroup qcx-scf
-enum class SpinReferenceKind {
+enum class SpinReferenceKind : std::uint8_t {
     /// One set of doubly occupied orbitals, `D_alpha = D_beta = D/2`.
     kRestrictedClosedShell,
     /// Independent alpha and beta orbitals.
@@ -101,6 +102,9 @@ struct SpinGradientReference {
     Eigen::MatrixXd coefficientsBeta; ///< Beta MO coefficients, n x n.
     Eigen::MatrixXd densityAlpha; ///< `D_alpha = C_alpha,occ C_alpha,occ^T`, n x n.
     Eigen::MatrixXd densityBeta; ///< `D_beta = C_beta,occ C_beta,occ^T`, n x n.
+    /// The digest of the one-body term list assembled into the Hamiltonian
+    /// this state was converged with (OneBodyAssembly::digest); 0 for none.
+    std::uint64_t oneBodyTermDigest = 0;
 
     /// \returns `D_alpha + D_beta`, the spin-summed density.
     Eigen::MatrixXd TotalDensity() const {
@@ -140,6 +144,7 @@ inline SpinGradientReference ToSpinGradientReference(const ScfGradientReference&
     spin.coefficientsBeta = reference.coefficients;
     spin.densityAlpha = 0.5 * reference.density;
     spin.densityBeta = 0.5 * reference.density;
+    spin.oneBodyTermDigest = reference.oneBodyTermDigest;
     return spin;
 }
 

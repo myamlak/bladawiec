@@ -161,6 +161,7 @@ add_library(qcx-integrals ${QCX_MODULE_LIBRARY_TYPE}
   src/boys_build_record.cpp
   src/one_electron.cpp
   src/one_electron_gradient.cpp
+  src/point_charges.cpp
   src/two_electron.cpp
   src/two_electron_kernel.cpp
   src/eri_batch.cpp
@@ -566,6 +567,7 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
         tests/aux_basis_test.cpp
         tests/one_electron_test.cpp
         tests/one_electron_gradient_test.cpp
+        tests/point_charges_test.cpp
         tests/ecp_test.cpp
         tests/two_electron_test.cpp
         tests/eri_gradient_test.cpp

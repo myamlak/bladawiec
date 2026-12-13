@@ -12,6 +12,7 @@
 #pragma once
 
 #include "qcx/error.hpp"
+#include "qcx/io/embedding_record.hpp"
 #include "qcx/io/run_input.hpp"
 
 #include <array>
@@ -280,6 +281,10 @@ struct RunTotalGradientTerms {
     /// block and ABSENT otherwise: a term nobody requested is absent, never a
     /// zero vector a consumer could read as a computed contribution.
     std::optional<std::vector<double>> dispersion;
+    /// Schema 53. The one-body terms' gradient (external charges and a
+    /// field), serialized as "one_body". Present exactly when the run carried
+    /// an embedding; absent otherwise.
+    std::optional<std::vector<double>> oneBody;
 };
 
 /// The energies a total gradient's terms belong to, in Hartree.
@@ -386,6 +391,10 @@ struct RunTotalGradient {
     /// `|reconstructed_electronic - electronic|`, Hartree - the second gate's
     /// measure, at or below its tolerance on every emitted block.
     double energyResidualHartree = 0.0;
+    /// Schema 56: the electrostatic embedding the reference was converged in
+    /// (embedding_record.hpp), serialized as "embedding". Present exactly
+    /// when the run carried one; absent otherwise.
+    std::optional<RunEmbeddingRecord> embedding;
     /// Schema 55: the spin reference's kind - `"unrestricted"` for UHF/UKS,
     /// `"restricted_open_shell"` for ROHF/ROKS. PRESENT exactly when the
     /// gradient was assembled from a spin reference; ABSENT on the
@@ -2316,7 +2325,13 @@ struct RunResult {
     /// and `num_occupied_beta`: present exactly when the gradient was
     /// assembled from a spin reference (UHF/UKS/ROHF/ROKS), absent on the
     /// closed-shell assembly.
-    static constexpr int kSchemaVersion = 55;
+    ///
+    /// Schema 56 adds `total_gradient.terms.one_body` and `total_gradient.
+    /// embedding` (the charge list, the field, the term-list digest and the
+    /// force on the charges): present exactly when the run carried an
+    /// electrostatic embedding. Keys added, so the number moved; nothing
+    /// else changes.
+    static constexpr int kSchemaVersion = 56;
 
     bool converged = false; ///< True when a convergence criterion fired.
     int iterations = 0; ///< Iterations spent; the budget when not converged.
