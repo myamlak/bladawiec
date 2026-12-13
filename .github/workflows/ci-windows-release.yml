@@ -174,10 +174,10 @@ jobs:
       # the release does.
       - name: Configure (large targets registered)
         if: runner.os == 'Linux'
-        run: cmake --preset wsl-gcc-release -DQCX_ENABLE_LARGE_TESTS=ON
+        run: cmake --preset wsl-gcc-release -DQCX_ENABLE_LARGE_TESTS=ON -DQCX_EXPECT_STD_MDSPAN=OFF
       - name: Configure (large targets registered)
         if: runner.os == 'Windows'
-        run: cmake -S . -B build/windows-large -G Ninja -DCMAKE_BUILD_TYPE=Release -DQCX_ENABLE_IO=OFF -DQCX_ENABLE_LARGE_TESTS=ON -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake
+        run: cmake -S . -B build/windows-large -G Ninja -DCMAKE_BUILD_TYPE=Release -DQCX_ENABLE_IO=OFF -DQCX_ENABLE_LARGE_TESTS=ON -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake -DQCX_EXPECT_STD_MDSPAN=ON
       # -j is the runner's own processor count on both lines, in the form each
       # system provides it, and never a fixed number: this job's cost is
       # measured in hours, so a count that under-uses a bigger runner (or

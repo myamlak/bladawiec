@@ -357,7 +357,7 @@ jobs:
             sudo apt-get install -y libomp-21-dev
           fi
       - name: Configure
-        run: cmake --preset ${{ matrix.preset }}
+        run: cmake --preset ${{ matrix.preset }} -DQCX_EXPECT_STD_MDSPAN=OFF
       - name: Build
         run: cmake --build build/${{ matrix.preset }} -j"$(nproc)"
       - name: ccache stats
@@ -447,7 +447,7 @@ jobs:
             sudo apt-get install -y libomp-21-dev
           fi
       - name: Configure
-        run: cmake --preset ${{ matrix.preset }}
+        run: cmake --preset ${{ matrix.preset }} -DQCX_EXPECT_STD_MDSPAN=OFF
       - name: Build
         run: cmake --build build/${{ matrix.preset }} -j"$(nproc)"
       - name: ccache stats
@@ -511,7 +511,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ninja-build ccache libboost-dev libboost-graph-dev libhdf5-dev
       - name: Configure
-        run: cmake --preset wsl-gcc-baseline
+        run: cmake --preset wsl-gcc-baseline -DQCX_EXPECT_STD_MDSPAN=OFF
       - name: Build
         run: cmake --build build/wsl-gcc-baseline -j"$(nproc)"
       - name: ccache stats
@@ -572,7 +572,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ninja-build ccache qemu-user libboost-dev libboost-graph-dev libhdf5-dev
       - name: Configure
-        run: cmake --preset wsl-gcc-dispatch
+        run: cmake --preset wsl-gcc-dispatch -DQCX_EXPECT_STD_MDSPAN=OFF
       - name: Build
         run: cmake --build build/wsl-gcc-dispatch -j"$(nproc)"
       - name: ccache stats
@@ -659,7 +659,7 @@ jobs:
       # build directory, so the optional configuration never shares a tree with
       # the option-off legs.
       - name: Configure (MPI on)
-        run: cmake --preset wsl-gcc-release -B build/wsl-mpi -DQCX_ENABLE_MPI=ON
+        run: cmake --preset wsl-gcc-release -B build/wsl-mpi -DQCX_ENABLE_MPI=ON -DQCX_EXPECT_STD_MDSPAN=OFF
       - name: Build
         run: cmake --build build/wsl-mpi -j"$(nproc)" --target qcx-mpi-smoke qcx-backend-tests
       # The smoke test is registered through mpiexec with two ranks and its
@@ -806,7 +806,7 @@ jobs:
       # time (42m12s at 2, 42m40s at 6), for 55 routine tests that skip at 2 and
       # run at 6.
       - name: Configure
-        run: cmake -S . -B C:/bld/windows-msvc-ci-${{ matrix.build_type }} -G Ninja -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} -DQCX_ENABLE_IO=OFF -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake
+        run: cmake -S . -B C:/bld/windows-msvc-ci-${{ matrix.build_type }} -G Ninja -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} -DQCX_ENABLE_IO=OFF -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake -DQCX_EXPECT_STD_MDSPAN=ON
       - name: Build
         run: cmake --build C:/bld/windows-msvc-ci-${{ matrix.build_type }} -j $env:NUMBER_OF_PROCESSORS
       - name: Check module DAG
@@ -889,7 +889,7 @@ jobs:
       # ceiling - with QCX_ISA=dispatch and the link mode of the matrix entry.
       # QCX_ENABLE_CUDA stays off; the configure refuses the combination.
       - name: Configure
-        run: cmake -S . -B C:/bld/windows-msvc-dispatch-${{ matrix.link_mode }} -G Ninja -DCMAKE_BUILD_TYPE=Release -DQCX_ENABLE_IO=OFF -DQCX_ISA=dispatch -DQCX_BUILD_SHARED=${{ matrix.shared }} -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake
+        run: cmake -S . -B C:/bld/windows-msvc-dispatch-${{ matrix.link_mode }} -G Ninja -DCMAKE_BUILD_TYPE=Release -DQCX_ENABLE_IO=OFF -DQCX_ISA=dispatch -DQCX_BUILD_SHARED=${{ matrix.shared }} -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake -DQCX_EXPECT_STD_MDSPAN=ON
       - name: Build
         run: cmake --build C:/bld/windows-msvc-dispatch-${{ matrix.link_mode }} -j $env:NUMBER_OF_PROCESSORS
       - name: Check module DAG
@@ -958,7 +958,7 @@ jobs:
       - name: Install Boost.Graph
         run: vcpkg install boost-graph:x64-windows
       - name: Configure (avx2, shared, benchmarks)
-        run: cmake -S . -B C:/bld/windows-msvc-avx2-shared -G Ninja -DCMAKE_BUILD_TYPE=Release -DQCX_ENABLE_IO=OFF -DQCX_ISA=avx2 -DQCX_BUILD_SHARED=ON -DQCX_BUILD_BENCHMARKS=ON -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake
+        run: cmake -S . -B C:/bld/windows-msvc-avx2-shared -G Ninja -DCMAKE_BUILD_TYPE=Release -DQCX_ENABLE_IO=OFF -DQCX_ISA=avx2 -DQCX_BUILD_SHARED=ON -DQCX_BUILD_BENCHMARKS=ON -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake -DQCX_EXPECT_STD_MDSPAN=ON
       - name: Build the two consumers and what they need
         run: cmake --build C:/bld/windows-msvc-avx2-shared --target qcx-bench-fock-hot qcx-integrals-tests -j $env:NUMBER_OF_PROCESSORS
       - name: Check ISA flags (avx2)
@@ -1036,7 +1036,7 @@ jobs:
       # report; a timeout is not a reason to narrow the matrix again.
       - name: Configure (ASan + UBSan)
         run: |
-          cmake -S . -B build/linux-sanitizers -G Ninja -DCMAKE_BUILD_TYPE=Release \
+          cmake -S . -B build/linux-sanitizers -G Ninja -DCMAKE_BUILD_TYPE=Release -DQCX_EXPECT_STD_MDSPAN=OFF \
             -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -g" \
             -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
       # A configure that silently dropped the flags would leave this leg a plain
@@ -1097,7 +1097,7 @@ jobs:
       # architecture: a different configure would make the comparison between
       # the two meaningless.
       - name: Configure
-        run: cmake --preset wsl-gcc-release
+        run: cmake --preset wsl-gcc-release -DQCX_EXPECT_STD_MDSPAN=OFF
       # This leg's whole subject is the answer that probe gives, so it is
       # checked before anything is built from it.
       - name: Assert the x86-64 vector tier is off
@@ -1183,7 +1183,7 @@ jobs:
       # QCX_INTEGRALS_LMAX: the configure takes the shipped default, so this leg
       # builds the program that ships rather than a narrower one.
       - name: Configure
-        run: cmake -S . -B build/windows-arm64-ci -G Ninja -DCMAKE_BUILD_TYPE=Release -DQCX_ENABLE_IO=OFF -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake
+        run: cmake -S . -B build/windows-arm64-ci -G Ninja -DCMAKE_BUILD_TYPE=Release -DQCX_ENABLE_IO=OFF -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake -DQCX_EXPECT_STD_MDSPAN=ON
       - name: Assert the x86-64 vector tier is off
         run: |
           if (-not (Select-String -Path build/windows-arm64-ci/CMakeCache.txt -Pattern '^QCX_ARCH_X86_64:[A-Z]+=OFF')) {
@@ -1378,7 +1378,7 @@ jobs:
       - name: Install docs dependencies
         run: sudo apt-get update && sudo apt-get install -y libboost-dev libboost-graph-dev libhdf5-dev
       - name: Configure
-        run: cmake --preset wsl-gcc
+        run: cmake --preset wsl-gcc -DQCX_EXPECT_STD_MDSPAN=OFF
       - name: Assert the gate is wired (Doxygen found at configure time)
         run: |
           if grep -q '^DOXYGEN_EXECUTABLE:FILEPATH=.*-NOTFOUND' build/wsl-gcc/CMakeCache.txt; then
@@ -1451,7 +1451,7 @@ jobs:
           # peak-memory tripwire step below.
           sudo apt-get install -y ninja-build wget ccache time libboost-dev libboost-graph-dev libhdf5-dev
       - name: Configure
-        run: cmake --preset wsl-gcc-release
+        run: cmake --preset wsl-gcc-release -DQCX_EXPECT_STD_MDSPAN=OFF
       - name: Build
         run: cmake --build build/wsl-gcc-release -j"$(nproc)"
       - name: ccache stats
@@ -1537,7 +1537,7 @@ jobs:
       # Windows leg that had ever reported green the one leg compiling a
       # different class matrix than the release does.
       - name: Configure
-        run: cmake -S . -B C:/bld/windows-msvc-release -G Ninja -DCMAKE_BUILD_TYPE=Release -DQCX_ENABLE_IO=OFF -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake
+        run: cmake -S . -B C:/bld/windows-msvc-release -G Ninja -DCMAKE_BUILD_TYPE=Release -DQCX_ENABLE_IO=OFF -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake -DQCX_EXPECT_STD_MDSPAN=ON
       - name: Build
         run: cmake --build C:/bld/windows-msvc-release -j $env:NUMBER_OF_PROCESSORS
       # The static gates are NOT tests and are kept: they cost seconds and they
@@ -1583,7 +1583,7 @@ jobs:
           sudo ./llvm.sh 21
           sudo apt-get install -y clang-tidy-21 libomp-21-dev
       - name: Configure
-        run: cmake --preset wsl-clang
+        run: cmake --preset wsl-clang -DQCX_EXPECT_STD_MDSPAN=OFF
       # Every target precompiles its headers, so the compile database carries
       # -include-pch flags; tidy needs the .pch files to exist.
       - name: Build (materializes the PCHs tidy reads)
