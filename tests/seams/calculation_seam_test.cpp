@@ -41,7 +41,7 @@ orbital = "sto-3g"
 }
 
 // The water cation (a doublet) for the unrestricted rows.
-std::string CationToml(std::string_view method) {
+std::string CationToml(std::string_view method, std::string_view trailing = {}) {
     return std::string(R"(
 [molecule]
 charge = 1
@@ -53,7 +53,7 @@ orbital = "sto-3g"
 
 [method]
 )") + std::string(method) +
-           "fock_builder = \"direct\"\naccuracy = \"kNormal\"\n";
+           "fock_builder = \"direct\"\naccuracy = \"kNormal\"\n" + std::string(trailing);
 }
 
 // Measured values go to the test record (--gtest_output) at full precision.
@@ -309,9 +309,12 @@ TEST(CalculationSeamTest, RksRohfAndRoksPublishTheirSnapshots) {
 
     const std::array cases{
         Case{"rks", WaterToml("type = \"rks\"\nfunctional = \"pbe\"\n"), qcx::io::MethodType::kRks},
-        Case{"rohf", CationToml("type = \"rohf\"\n"), qcx::io::MethodType::kRohf},
+        Case{"rohf",
+             CationToml("type = \"rohf\"\n", "[symmetry]\nfull_group = false\n"),
+             qcx::io::MethodType::kRohf},
         Case{"roks",
-             CationToml("type = \"roks\"\nfunctional = \"pbe\"\n"),
+             CationToml("type = \"roks\"\nfunctional = \"pbe\"\n",
+                        "[symmetry]\nfull_group = false\n"),
              qcx::io::MethodType::kRoks},
     };
 

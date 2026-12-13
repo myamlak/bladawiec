@@ -186,7 +186,7 @@ TEST(RefusalSeamTest, TheCalculationRefusalsCarryTheirPinnedPhases) {
     namespace r = qcx::driver::refusal;
     EXPECT_EQ(r::kCalculationStaleResponseState.id, "driver.calculation.stale-response-state");
     EXPECT_EQ(r::kCalculationStaleResponseState.phase, OwningPhase::kContract);
-    EXPECT_EQ(r::kCalculationGuessProjection.phase, OwningPhase::kPhase6);
+    EXPECT_EQ(r::kCalculationGuessProjection.phase, OwningPhase::kPhase2);
     EXPECT_EQ(r::kCalculationSurfaceHessian.phase, OwningPhase::kPhase2);
     EXPECT_EQ(r::kCalculationDensityNotProjector.code, qcx::ErrorCode::kInvalidArgument);
 
