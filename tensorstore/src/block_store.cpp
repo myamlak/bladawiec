@@ -542,6 +542,18 @@ qcx::Result<BlockStore<Rank>> BlockStore<Rank>::Create(TensorId id,
         return std::unexpected(footprint.error());
     }
 
+    // The raw block-file header stores each block extent in a 32-bit field;
+    // a larger block would truncate it and the file would not describe the
+    // block it holds.
+    for (std::size_t d = 0; d < Rank; ++d)
+    {
+        if (spec.spaces[d].MaxBlockExtent() > std::numeric_limits<std::uint32_t>::max())
+        {
+            return std::unexpected(
+                Refuse(refusal::kInvalidSpec, id.Text() + ": a block extent exceeds 2^32"));
+        }
+    }
+
     if (context.pool == nullptr)
     {
         return std::unexpected(Refuse(refusal::kInvalidSpec, id.Text() + ": no host pool"));

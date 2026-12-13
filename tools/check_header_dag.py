@@ -29,7 +29,7 @@ _DAG = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(_DAG)
 ORDER: list[str] = _DAG.ORDER
 RANK = {m: i for i, m in enumerate(ORDER)}
-CORE_HEADERS = {"error.hpp", "logging.hpp"}
+CORE_HEADERS = {"error.hpp", "logging.hpp", "refusal.hpp"}
 INCLUDE = re.compile(r'^\s*#\s*include\s*[<"]qcx/([A-Za-z0-9_]+)(/|\.hpp)', re.MULTILINE)
 SUFFIXES = {".hpp", ".h", ".cpp", ".cu", ".cuh", ".def"}
 
