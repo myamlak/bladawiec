@@ -104,16 +104,11 @@ qcx::Result<qcx::molecule::HarmonicPoint> CalculationSurface::Evaluate(
     }
 
     qcx::molecule::HarmonicPoint point;
-    auto energy = _calculation->Energy();
-
-    if (!energy.has_value())
-    {
-        return std::unexpected(energy.error());
-    }
-
-    point.energy = *energy;
     unsigned fulfilled = static_cast<unsigned>(HarmonicRequest::kEnergy);
 
+    // A gradient request runs the driver once with the gradient on; the energy
+    // then comes from that same run's snapshot. Energy first would run a
+    // second SCF for the gradient.
     if (Has(request, HarmonicRequest::kGradient))
     {
         auto gradient = _calculation->Gradient();
@@ -126,6 +121,15 @@ qcx::Result<qcx::molecule::HarmonicPoint> CalculationSurface::Evaluate(
         point.gradient = std::move(*gradient);
         fulfilled |= static_cast<unsigned>(HarmonicRequest::kGradient);
     }
+
+    auto energy = _calculation->Energy();
+
+    if (!energy.has_value())
+    {
+        return std::unexpected(energy.error());
+    }
+
+    point.energy = *energy;
 
     auto snapshot = _calculation->Snapshot();
 

@@ -21,6 +21,7 @@ namespace qcx::driver {
 struct Calculation::State {
     qcx::io::RunInput input;
     std::uint64_t generation = 0;
+    std::size_t runCount = 0;
     std::shared_ptr<const CalculationSnapshot> current;
     std::optional<qcx::io::RunResult> record;
 };
@@ -186,8 +187,8 @@ qcx::Result<void> Calculation::MoveTo(std::span<const std::array<double, 3>> coo
 
     // Projection needs the cross-overlap between the two bases AND the
     // canonical renumbering at both geometries, which can differ (the molecule
-    // orders atoms by position); it is the optimiser's cost lever, measured
-    // there (M8), so it is refused by name until then rather than half-done.
+    // orders atoms by position); it is the geometry optimiser's warm start,
+    // served there, so it is refused by name until then rather than half-done.
     if (policy == GuessPolicy::kProjectPrevious)
     {
         return std::unexpected(
@@ -221,6 +222,7 @@ qcx::Result<void> Calculation::Evaluate(bool withGradient) {
 
     internal::ScfStateSink sink;
     qcx::Result<RunOutcome> outcome;
+    ++_state->runCount;
     {
         internal::ScopedScfStateCapture capture(sink);
         outcome = RunDriverOutcome(input);
@@ -323,6 +325,10 @@ qcx::Result<void> Calculation::AdmitResponseState(const qcx::response::ResponseS
 
 std::uint64_t Calculation::Generation() const noexcept {
     return _state->generation;
+}
+
+std::size_t Calculation::RunCount() const noexcept {
+    return _state->runCount;
 }
 
 std::size_t Calculation::AtomCount() const noexcept {

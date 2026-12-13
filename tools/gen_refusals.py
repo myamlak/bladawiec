@@ -15,7 +15,7 @@ its renderer:
   * the phase is a qcx::OwningPhase enumerator: kPhase2..kPhase8, kContract
     (a refusal that is correct behaviour: an invalid input, a gate, a stale
     state) or kOutOfScope (ruled out of the programme). A kUnimplemented row
-    is debt and must not be kContract (owner ruling R5: every debt carries a
+    is debt and must not be kContract (every debt carries a
     phase). The C++ expansion static_asserts the same rule
     (qcx::IsWellFormedRefusal), so this is the table's second gate, not its
     only one;
@@ -99,7 +99,7 @@ def check(rows: list[dict]) -> list[str]:
         if r["phase"] not in PHASES:
             errors.append(f"{where}: phase '{r['phase']}' must be kPhase2..kPhase8, kContract or kOutOfScope")
         if r["code"] == "kUnimplemented" and r["phase"] == "kContract":
-            errors.append(f"{where}: a kUnimplemented refusal is debt and must name its phase (R5)")
+            errors.append(f"{where}: a kUnimplemented refusal is debt and must name its phase")
         if not r["summary"].strip() or "\n" in r["summary"]:
             errors.append(f"{where}: the summary must be one non-empty line")
     return errors

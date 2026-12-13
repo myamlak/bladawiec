@@ -6,8 +6,8 @@
 
 QcxRefusal(CalculationMoveAtomCount, "driver.calculation.move-atom-count", kInvalidArgument, kContract,
            "MoveTo must give one coordinate row per atom of the calculation")
-QcxRefusal(CalculationGuessProjection, "driver.calculation.guess-projection", kUnimplemented, kPhase6,
-           "projecting the previous density onto a moved basis is the optimiser's cost lever (M8)")
+QcxRefusal(CalculationGuessProjection, "driver.calculation.guess-projection", kUnimplemented, kPhase2,
+           "projecting the previous density onto a moved basis is the geometry optimiser's warm start, not served yet")
 QcxRefusal(CalculationDensityNotProjector, "driver.calculation.density-not-projector", kInvalidArgument, kContract,
            "a snapshot's density must be the projector of its occupied orbitals")
 QcxRefusal(CalculationStateNotCaptured, "driver.calculation.state-not-captured", kUnimplemented, kPhase2,

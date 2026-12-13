@@ -38,7 +38,7 @@ namespace qcx {
 /// Who owns a named refusal: the phase whose work lifts it, or the reason no
 /// phase will.
 ///
-/// Every debt names a phase (owner ruling R5). A refusal that is the correct
+/// Every debt names a phase. A refusal that is the correct
 /// behaviour rather than a missing feature - an invalid input, a failed gate,
 /// a stale state - is a contract and is never lifted. A refusal of something
 /// the owner ruled out of the programme is out of scope. The enumerator
@@ -51,7 +51,7 @@ enum class OwningPhase : std::uint8_t {
     kPhase3 = 3, ///< Lifted in Phase 3 (correlation I, the minimal Python binding).
     kPhase4 = 4, ///< Lifted in Phase 4 (response theory).
     kPhase5 = 5, ///< Lifted in Phase 5 (multireference, F12, GPU QFMM).
-    kPhase6 = 6, ///< Lifted in Phase 6 (geometry optimisation; runs before Phase 5, R6).
+    kPhase6 = 6, ///< Lifted in Phase 6 (geometry optimisation; runs before Phase 5).
     kPhase7 = 7, ///< Lifted in Phase 7 (hardening and ecosystem).
     kPhase8 = 8, ///< Lifted in Phase 8 (environment and relativity).
     kOutOfScope = 9, ///< Ruled out of the programme; a separate owner decision would reopen it.
@@ -135,7 +135,7 @@ constexpr bool IsWellFormedRefusalId(std::string_view id) noexcept {
 }
 
 /// Whether a refusal row is complete: a valid id, an owning phase inside the
-/// enumeration, a non-empty one-line summary, and the R5 pairing rules - a
+/// enumeration, a non-empty one-line summary, and the debt/contract pairing rules - a
 /// kUnimplemented refusal is debt and must name a phase or be out of scope,
 /// and a contract is never kUnimplemented.
 /// \param refusal The row.

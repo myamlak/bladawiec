@@ -300,6 +300,31 @@ TEST(CalculationSeamTest, UnrestrictedSnapshotsKeepTheProjectorAndNameTheCarveOu
     }
 }
 
+TEST(CalculationSeamTest, RksRohfAndRoksPublishTheirSnapshots) {
+    struct Case {
+        const char* name;
+        std::string toml;
+        qcx::io::MethodType method;
+    };
+
+    const std::array cases{
+        Case{"rks", WaterToml("type = \"rks\"\nfunctional = \"pbe\"\n"), qcx::io::MethodType::kRks},
+        Case{"rohf", CationToml("type = \"rohf\"\n"), qcx::io::MethodType::kRohf},
+        Case{"roks",
+             CationToml("type = \"roks\"\nfunctional = \"pbe\"\n"),
+             qcx::io::MethodType::kRoks},
+    };
+
+    for (const auto& c : cases)
+    {
+        SCOPED_TRACE(c.name);
+        auto calculation = MakeCalculation(c.toml);
+        auto snapshot = calculation.Snapshot();
+        ASSERT_TRUE(snapshot.has_value()) << snapshot.error().message;
+        EXPECT_EQ((*snapshot)->method, c.method);
+    }
+}
+
 TEST(CalculationSeamTest, RefusedMovesChangeNothing) {
     auto calculation = MakeCalculation(WaterToml("type = \"rhf\"\n"));
     auto before = calculation.Snapshot();
@@ -340,6 +365,18 @@ TEST(CalculationSurfaceSeamTest, EvaluateIsMoveToPlusGradientBitwise) {
     ASSERT_TRUE(gradient.has_value());
     EXPECT_EQ(point->gradient, *gradient);
     EXPECT_TRUE(point->converged);
+
+    auto counted = MakeCalculation(WaterToml("type = \"rhf\"\n"));
+    auto countedSurface = qcx::driver::CalculationSurface::Create(counted);
+    ASSERT_TRUE(countedSurface.has_value()) << countedSurface.error().message;
+    qcx::molecule::MolecularGeometry countedGeometry = countedSurface->EquilibriumGeometry();
+    countedGeometry.coordinatesBohr(1, 2) += 0.02;
+    const std::size_t before = counted.RunCount();
+    auto countedPoint =
+        countedSurface->Evaluate(countedGeometry, qcx::molecule::HarmonicRequest::kGradient);
+    ASSERT_TRUE(countedPoint.has_value()) << countedPoint.error().message;
+    EXPECT_EQ(counted.RunCount(), before + 1)
+        << "a gradient surface evaluation must run the driver once";
 
     auto hessian = surface->Evaluate(geometry, qcx::molecule::HarmonicRequest::kHessian);
     ASSERT_FALSE(hessian.has_value());

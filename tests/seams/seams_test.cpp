@@ -94,7 +94,7 @@ static_assert(!qcx::IsWellFormedRefusalId("driver"));
 static_assert(!qcx::IsWellFormedRefusalId("Driver.x"));
 static_assert(!qcx::IsWellFormedRefusalId("driver..x"));
 static_assert(!qcx::IsWellFormedRefusalId("driver.x-"));
-// The R5 pairing: a kUnimplemented row is debt and cannot be a contract.
+// The debt/contract pairing: a kUnimplemented row is debt and cannot be a contract.
 static_assert(!qcx::IsWellFormedRefusal(RefusalInfo{
     "driver.x", qcx::ErrorCode::kUnimplemented, OwningPhase::kContract, "s"}));
 static_assert(!qcx::IsWellFormedRefusal(RefusalInfo{
@@ -112,10 +112,10 @@ const std::array kModuleTables{
     ModuleTable{"driver", qcx::driver::refusal::kAll},
 };
 
-// The ids the Phase 3-8 plan names (Q-614 section 7.5) that are raised by
-// seams still pending in Phase 2, with the phase each must carry when its
-// seam lands and moves the row into the module's refusals.def. "Phase N tail"
-// is spelt as Phase N; out of scope is kOutOfScope.
+// The ids the later phases raise on seams still pending in Phase 2, with the
+// phase each must carry when its seam lands and moves the row into the
+// module's refusals.def. "Phase N tail" is spelt as Phase N; out of scope is
+// kOutOfScope.
 struct PlannedRefusal {
     std::string_view id;
     OwningPhase phase;
@@ -127,9 +127,9 @@ constexpr std::array kPlannedRefusals{
     PlannedRefusal{"properties.gradient-ri-two-particle", OwningPhase::kPhase3, "S3"},
     PlannedRefusal{"response.minus-not-served", OwningPhase::kPhase4, "S4"},
     PlannedRefusal{"integrals.jk-antisymmetric-density", OwningPhase::kPhase4, "S5"},
-    PlannedRefusal{"properties.rohf-total-hessian", OwningPhase::kPhase4, "R2"},
+    PlannedRefusal{"properties.rohf-total-hessian", OwningPhase::kPhase4, "the rotation space"},
     PlannedRefusal{"integrals.kernel-kind-unserved", OwningPhase::kPhase5, "S6"},
-    PlannedRefusal{"integrals.qfmm-device", OwningPhase::kPhase5, "R4"},
+    PlannedRefusal{"integrals.qfmm-device", OwningPhase::kPhase5, "the device QFMM path"},
     PlannedRefusal{"integrals.scalar-relativity-x2c", OwningPhase::kPhase8, "S9"},
     PlannedRefusal{"integrals.nuclear-model-gaussian", OwningPhase::kPhase8, "S9"},
     PlannedRefusal{"integrals.scalar-relativity-dkh2", OwningPhase::kPhase8, "S9"},
@@ -211,11 +211,11 @@ static_assert(std::is_same_v<decltype(&qcx::driver::CalculationSurface::Create),
                              qcx::Result<qcx::driver::CalculationSurface> (*)(Calculation&)>);
 
 // ---------------------------------------------------------------------------
-// S3  GradientDensities: pair list + RI slot (B1)      scf/gradient_densities.hpp
+// S3  GradientDensities: pair list + RI slot          scf/gradient_densities.hpp
 // ---------------------------------------------------------------------------
 //
-// The answer's row (Q-618 section 2.4) named `DensityPair` and
-// `RiTwoParticleTerm` from the Q-614 plan; the B1 landing spells them
+// The planned row named `DensityPair` and `RiTwoParticleTerm`; the landed
+// spelling is
 // `GradientDensityPair` and `RiTwoParticleDensity` - the row changes with the
 // item, which is the point of the pending guard it replaces.
 
@@ -225,10 +225,10 @@ static_assert(std::is_same_v<decltype(qcx::scf::GradientDensities::ri),
                              std::optional<qcx::scf::RiTwoParticleDensity>>);
 
 // ---------------------------------------------------------------------------
-// S5  BuildJkMany with DensitySymmetry (B2b)                 integrals/jk_many.hpp
+// S5  BuildJkMany with DensitySymmetry                       integrals/jk_many.hpp
 // ---------------------------------------------------------------------------
 //
-// The general-density lane (Q-617) added kAsymmetric to the answer's two
+// The general-density lane added kAsymmetric to the planned two
 // values; J(P) of an antisymmetric density is zero by symmetry, which the
 // builder serves rather than refusing.
 
@@ -237,17 +237,17 @@ static_assert(static_cast<int>(qcx::integrals::DensitySymmetry::kAntisymmetric) 
 static_assert(static_cast<int>(qcx::integrals::DensitySymmetry::kAsymmetric) == 2);
 
 // ---------------------------------------------------------------------------
-// S6  TwoElectronKernel term list, ladder seed contract (D1) integrals/two_electron_kernel.hpp
+// S6  TwoElectronKernel term list, ladder seed contract     integrals/two_electron_kernel.hpp
 // ---------------------------------------------------------------------------
 
 static_assert(static_cast<int>(qcx::integrals::KernelKind::kCoulomb) == 0);
 static_assert(static_cast<int>(qcx::integrals::KernelKind::kGaussianR2) == 5);
 
 // ---------------------------------------------------------------------------
-// S7  OneBodyTerm hooks (R1)                                 scf/one_body_term.hpp
+// S7  OneBodyTerm hooks                                      scf/one_body_term.hpp
 // ---------------------------------------------------------------------------
 //
-// The answer's row read `Matrix(d)` and `Energy(d)`; the landed hooks take a
+// The planned row read `Matrix(d)` and `Energy(d)`; the landed hooks take a
 // context (the molecule, basis and density), so the row pins the landed
 // spelling of the same contract.
 
@@ -260,10 +260,10 @@ static_assert(std::is_same_v<decltype(&qcx::scf::OneBodyTerm::AddFock),
                                  const qcx::scf::OneBodyContext&, std::span<double>)>);
 
 // ---------------------------------------------------------------------------
-// S8  batched point-charge builder (R1)                    integrals/point_charges.hpp
+// S8  batched point-charge builder                          integrals/point_charges.hpp
 // ---------------------------------------------------------------------------
 //
-// The answer's run-time rows (batched == per-charge loop, boysBatches counted)
+// The planned run-time rows (batched == per-charge loop, boysBatches counted)
 // live in the integrals tests. Its "kErfc accepted" landed the other way
 // round: kErfcAttenuated is named and refused by
 // integrals.point-charge-kernel-erfc (the Ewald real-space kernel is Phase 8).
@@ -274,8 +274,8 @@ static_assert(static_cast<int>(qcx::integrals::PointChargeKernel::kErfcAttenuate
 // ---------------------------------------------------------------------------
 // PENDING seams: their Phase 2 items have not landed. Each guard fails the
 // build when the item's header appears, naming the row to convert (the
-// static_asserts each row becomes are written out in the Q-618 answer, from
-// the Q-614 plan's interfaces).
+// static_asserts each row becomes are written out in the planned rows, from
+// the planned interfaces).
 // ---------------------------------------------------------------------------
 
 #if __has_include("qcx/scf/correlation_provider.hpp")
@@ -324,8 +324,8 @@ TEST(SeamInventoryTest, FifteenSeamsAreListedAndTheBuiltOnesAreTheExpectedNine) 
     ASSERT_EQ(kSeams.size(), 15U);
     const auto built =
         std::count_if(kSeams.begin(), kSeams.end(), [](const SeamStatus& s) { return s.built; });
-    // S1, S3, S5, S6, S7, S8, S11, S13 and S14 are built (S3 by B1, S5/S6 by
-    // Q-617, S7/S8 by the embedding stack); every other row is pending, and
+    // S1, S3, S5, S6, S7, S8, S11, S13 and S14 are built; every other row is
+    // pending, and
     // its guard above flips it.
     EXPECT_EQ(built, 9);
 }

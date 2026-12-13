@@ -170,6 +170,9 @@ public:
     /// \returns The generation the next snapshot carries (the MoveTo count).
     std::uint64_t Generation() const noexcept;
 
+    /// \returns The number of driver runs performed so far (diagnostics).
+    std::size_t RunCount() const noexcept;
+
     /// \returns The atom count.
     std::size_t AtomCount() const noexcept;
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The refusal-id migration's ratchet: unconverted kUnimplemented sites may only fall.
 
-A kUnimplemented error is debt (owner ruling R5), so every one must become a
+A kUnimplemented error is debt, so every one must become a
 named refusal with an owning phase: a row in its module's refusals.def and a
 `qcx::Refuse(refusal::kName, ...)` at the site. The migration is mechanical and
 runs one module per maintenance PR in DAG order (tools/refusal_codemod.py writes

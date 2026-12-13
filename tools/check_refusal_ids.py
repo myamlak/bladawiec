@@ -41,7 +41,7 @@ Migration order (the order the PRs land in):
   2. One PR per module, in DAG order (core ... driver): add the module's
      refusals.def and refusals.hpp, convert its sites, convert the assertions the
      dry-run worklist (tools/refusal_codemod.py) maps to them with confidence
-     high/medium, kUnimplemented rows first (they are the phase debt R5 wants
+     high/medium, kUnimplemented rows first (they are the phase debt wanted
      catalogued). The check is green at every step by construction.
   3. The worklist's ambiguous rows, by the module owner's decision (which of the
      candidate sites the test meant). Value-echo assertions stay as they are,
