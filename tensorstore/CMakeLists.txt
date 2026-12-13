@@ -36,6 +36,7 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
         tests/eviction_test.cpp
         tests/accounting_test.cpp
         tests/ri_mp2_consumer_test.cpp
+        tests/refusal_paths_test.cpp
     )
     target_link_libraries(qcx-tensorstore-tests PRIVATE ${QCX_LINK_tensorstore} gtest gtest_main)
     # The disk-full simulation arms the module's internal write-fault hook.
