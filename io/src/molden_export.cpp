@@ -8,6 +8,7 @@
 #include "qcx/io/molden_export.hpp"
 
 #include "qcx/basisset/basis_set.hpp"
+#include "qcx/io/refusals.hpp"
 #include "qcx/molecule/molecule.hpp"
 
 #include <array>
@@ -92,9 +93,9 @@ qcx::Result<void> WriteMoldenFile(const qcx::molecule::Molecule& molecule,
         {
             if (!shell.isSpherical)
             {
-                return std::unexpected(qcx::Error{qcx::ErrorCode::kUnimplemented,
-                                                  "cartesian shells cannot be exported "
-                                                  "(spherical only)"});
+                return std::unexpected(qcx::Refuse(refusal::kMoldenCartesianShells,
+                                                   "cartesian shells cannot be exported "
+                                                   "(spherical only)"));
             }
 
             for (int slot = 1; slot <= 2 * shell.angularMomentum + 1; ++slot)

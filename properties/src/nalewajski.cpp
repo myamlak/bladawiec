@@ -37,6 +37,7 @@
 #include "qcx/integrals/eri_dense.hpp"
 #include "qcx/integrals/one_electron.hpp"
 #include "qcx/properties/populations.hpp"
+#include "qcx/properties/refusals.hpp"
 #include "qcx/scf/uhf.hpp"
 
 #include <Eigen/Dense>
@@ -79,8 +80,8 @@ struct FragmentStates {
 qcx::Result<FragmentStates> ClassifyFragmentStates(int atomicNumber) {
     if (atomicNumber < 1 || atomicNumber > 19)
     {
-        return std::unexpected(qcx::Error{qcx::ErrorCode::kUnimplemented,
-                                          "the Nalewajski-Mrozek Aufbau table covers Z = 1..19"});
+        return std::unexpected(qcx::Refuse(refusal::kAufbauTableRange,
+                                           "the Nalewajski-Mrozek Aufbau table covers Z = 1..19"));
     }
 
     int electrons = atomicNumber;

@@ -1,6 +1,7 @@
 #include "qcx/grid/xc_kernel_action.hpp"
 
 #include "internal/xc_point_assembly.hpp"
+#include "qcx/grid/refusals.hpp"
 
 #include <algorithm>
 #include <array>
@@ -240,8 +241,7 @@ qcx::Result<XcKernelAction> XcKernelAction::Create(std::span<const excgrid::Bloc
 
     if (const std::string refusal = TierRefusal(functional); !refusal.empty())
     {
-        return std::unexpected(
-            qcx::Error{qcx::ErrorCode::kUnimplemented, "XcKernelAction: " + refusal});
+        return std::unexpected(qcx::Refuse(refusal::kXcTierRefused, "XcKernelAction: " + refusal));
     }
 
     const excgrid::ComponentMask required = functional.RequiredMask();

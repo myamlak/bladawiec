@@ -12,19 +12,24 @@
 // calculation_seam_test.cpp; the S14 export rule is checked by
 // tools/check_export_surface.py on the shared build.
 
+#include "qcx/dispersion/refusals.hpp"
 #include "qcx/driver/calculation.hpp"
 #include "qcx/driver/calculation_surface.hpp"
 #include "qcx/driver/refusals.hpp"
+#include "qcx/grid/refusals.hpp"
 #include "qcx/integrals/jk_many.hpp"
 #include "qcx/integrals/point_charges.hpp"
 #include "qcx/integrals/two_electron_kernel.hpp"
+#include "qcx/io/refusals.hpp"
 #include "qcx/memory/dense_view.hpp"
 #include "qcx/molecule/harmonic.hpp"
 #include "qcx/properties/refusals.hpp"
 #include "qcx/refusal.hpp"
+#include "qcx/response/refusals.hpp"
 #include "qcx/response/response_state.hpp"
 #include "qcx/scf/gradient_densities.hpp"
 #include "qcx/scf/one_body_term.hpp"
+#include "qcx/storage/refusals.hpp"
 #include "qcx/tensorstore/refusals.hpp"
 
 #include <algorithm>
@@ -110,8 +115,13 @@ struct ModuleTable {
 };
 
 const std::array kModuleTables{
-    ModuleTable{"tensorstore", qcx::tensorstore::refusal::kAll},
+    ModuleTable{"dispersion", qcx::dispersion::refusal::kAll},
+    ModuleTable{"grid", qcx::grid::refusal::kAll},
+    ModuleTable{"io", qcx::io::refusal::kAll},
     ModuleTable{"properties", qcx::properties::refusal::kAll},
+    ModuleTable{"response", qcx::response::refusal::kAll},
+    ModuleTable{"storage", qcx::storage::refusal::kAll},
+    ModuleTable{"tensorstore", qcx::tensorstore::refusal::kAll},
     ModuleTable{"driver", qcx::driver::refusal::kAll},
 };
 

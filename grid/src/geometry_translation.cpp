@@ -1,5 +1,6 @@
 #include "qcx/grid/geometry_translation.hpp"
 
+#include "qcx/grid/refusals.hpp"
 #include "qcx/grid/xc_grid_engine.hpp"
 
 #include <array>
@@ -13,8 +14,8 @@ qcx::Error TranslateExcgridError(excgrid::ErrorCode code, std::string_view conte
     switch (code)
     {
     case excgrid::ErrorCode::kUnsupported:
-        return qcx::Error{qcx::ErrorCode::kUnimplemented,
-                          std::string(context) + ": unsupported by excgrid"};
+        return qcx::Refuse(refusal::kExcgridUnsupported,
+                           std::string(context) + ": unsupported by excgrid");
 
     case excgrid::ErrorCode::kInvalidArgument:
         return qcx::Error{qcx::ErrorCode::kInvalidArgument,
