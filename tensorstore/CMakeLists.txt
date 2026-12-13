@@ -39,6 +39,10 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
         tests/refusal_paths_test.cpp
     )
     target_link_libraries(qcx-tensorstore-tests PRIVATE ${QCX_LINK_tensorstore} gtest gtest_main)
+    # The module's own include directory explicitly: in the shared build the
+    # test links the composed library, whose interface does not carry it, and
+    # the precompiled header below names the module header.
+    target_include_directories(qcx-tensorstore-tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
     # The disk-full simulation arms the module's internal write-fault hook.
     target_include_directories(qcx-tensorstore-tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     target_precompile_headers(qcx-tensorstore-tests PRIVATE

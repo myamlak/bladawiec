@@ -34,6 +34,7 @@ TEST(IndexSpaceTest, SymmetryAllowedKeepsExactlyTheIrrepProductBlocks) {
     // D2h-like labels 0..7 on three spaces; the brute-force count of label
     // triples with XOR == target is what the store must keep.
     std::vector<IndexSegment> segments;
+    segments.reserve(8);
 
     for (std::uint8_t irrep = 0; irrep < 8; ++irrep)
     {

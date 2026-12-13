@@ -39,7 +39,7 @@ public:
 /// Raw block files in a scratch directory.
 std::unique_ptr<DiskBackend> MakeRawBackend(ScratchDirectory& scratch, const TensorId& id);
 
-/// Datasets /tensorstore/<id>/<key> in an HDF5 file; refuses without IO.
+/// Datasets `/tensorstore/<id>/<key>` in an HDF5 file; refuses without IO.
 qcx::Result<std::unique_ptr<DiskBackend>> MakeHdf5Backend(const std::filesystem::path& file,
                                                           const TensorId& id);
 

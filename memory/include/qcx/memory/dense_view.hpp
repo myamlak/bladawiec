@@ -5,7 +5,7 @@
 ///
 /// It has std::mdspan's vocabulary - extents, strides, a layout_right default,
 /// operator() over Rank indices - and it is not std::mdspan, because every
-/// Linux leg builds against the image's libstdc++ 13, which has no <mdspan>
+/// Linux leg builds against the image's libstdc++ 13, which has no `<mdspan>`
 /// (libstdc++ ships it from GCC 15). Where the configure probe found the header
 /// (QcxHasStdMdspan, set PUBLIC on qcx-memory), ToMdspan() hands out the
 /// std::mdspan with the same mapping, so code written against the view today
@@ -197,7 +197,7 @@ public:
 
 #if defined(QcxHasStdMdspan)
     /// The std::mdspan with the same mapping (layout_stride, dynamic extents).
-    /// Present only where the configure probe found <mdspan>.
+    /// Present only where the configure probe found `<mdspan>`.
     /// \returns The mdspan.
     std::mdspan<T, std::dextents<std::size_t, Rank>, std::layout_stride> ToMdspan() const noexcept {
         using Extents = std::dextents<std::size_t, Rank>;

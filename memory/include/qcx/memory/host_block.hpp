@@ -5,7 +5,7 @@
 ///
 /// WHY THIS IS NOT DeviceBuffer<T, CpuTag>. A CPU DeviceBuffer holds two
 /// copies of its elements: the "device" side is ::operator new(count) through
-/// AllocatorTraits<CpuTag>, and the host side is a std::vector<T>(count). Both
+/// `AllocatorTraits<CpuTag>`, and the host side is a std::vector<T>(count). Both
 /// are untagged, so a CPU Tensor costs twice its bytes and the instrument sees
 /// none of them. A tensorstore block is host memory only, it is the largest
 /// thing a correlation run allocates, and its bytes are the ones a memory
