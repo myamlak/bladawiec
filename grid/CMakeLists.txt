@@ -91,7 +91,16 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
     # xc_screening_test.cpp carries 9 cases of which only these 2 are long;
     # splitting the file is the follow-up, naming them here is what takes the
     # Debug leg down today.
+    #
+    # The kernel-action finite difference joined the manifest on 2026-12-04:
+    # it costs 1352 s in Debug alone and timed out at the 2400 s routine
+    # budget when three ctest sweeps ran concurrently (it passes clean on an
+    # unloaded machine, so this is a category error, not a defect). The file's
+    # other three cases are synthetic refusal checks and stay routine; a
+    # split of xc_kernel_action_test.cpp is the follow-up, the same way it is
+    # for xc_screening_test.cpp.
     qcx_mark_large_cases(grid
         XcScreeningTest.ScreenedPairTermsScaleWithTheKeptCountNotTheBasisSize
-        XcScreeningTest.ZeroToleranceReproducesTheDensePathForEveryAngularMomentum)
+        XcScreeningTest.ZeroToleranceReproducesTheDensePathForEveryAngularMomentum
+        XcKernelActionTest.TheActionMatchesTheSecondDifferenceOfTheXcEnergy)
 endif()

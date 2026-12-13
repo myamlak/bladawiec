@@ -80,6 +80,10 @@ SANCTIONED_MACROS = frozenset({
     # local memory per thread); the keyword is nvcc's, the wrapper is this
     # tree's one place to spell it.
     "QCX_ERI_CUDA_GRID_CONSTANT",
+    # The refusal registry's X-macro (the refusals.def include seam): the
+    # macro is defined and undefined around each include by design, in both
+    # the driver's and the properties' refusal headers.
+    "QcxRefusal",
 })
 
 # The eri_cuda.cu dual-inclusion seam (see the module docstring).
@@ -93,6 +97,11 @@ ALLOWED_TOKENS = frozenset({
     # The boys library's compile definitions (boys/isa_tiers.hpp), read by the
     # build record: library tokens, not project naming.
     "BOYS_ISA_AVX2_FMA", "BOYS_ISA_DISPATCH",
+    # C++ standard-library trait functions used in static_asserts (std::, not ours).
+    "is_abstract_v",
+    "is_base_of_v",
+    "is_final_v",
+    "is_same_v",
     "HOST_VM_INFO64",
     "HOST_VM_INFO64_COUNT",
     # macOS/POSIX API names in the platform memory probe (Apple's, not ours)

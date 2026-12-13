@@ -969,8 +969,7 @@ qcx::Result<BasisSet> ParseNwchemFile(std::string_view path) {
 
     if (!parsed.has_value())
     {
-        return std::unexpected(
-            qcx::Error{parsed.error().code, std::string(path) + ": " + parsed.error().message});
+        return std::unexpected(qcx::WithContext(parsed.error(), std::string(path) + ": "));
     }
 
     return parsed;

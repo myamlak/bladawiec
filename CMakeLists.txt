@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.27)
-project(qcx VERSION 0.19.0 LANGUAGES CXX)
+project(qcx VERSION 0.20.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -84,12 +84,19 @@ if (QCX_BUILD_SHARED)
     set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
     if (NOT MSVC)
-        # ELF: default visibility is the choice, not an omission. The public
-        # API is C++ headers with inline and template content and no promised
-        # ABI; a version script would need a hand-maintained list of every
-        # public name and would hide internals the tests and benchmark probes
-        # reach through public headers. It buys nothing in a phase that does
-        # not ship a stable ABI.
+        # ELF: default visibility at COMPILE time, and the export rule at LINK
+        # time, on the one composed image (tools/qcx_exports.map, applied to
+        # the qcx target below). Compile-time hiding would need an annotation
+        # on every public name, and the module tests and benchmark probes reach
+        # internals through public headers, so every qcx:: symbol stays
+        # exported. What the link-time rule hides is what must not cross the
+        # image boundary: the boys kernels' instantiations, which carry the
+        # library's instruction-set tier and would interpose on (or be
+        # interposed by) a consumer's own instantiation at another tier, and
+        # the vendored header libraries' instantiations. The boys tier guard's
+        # registry stays exported, because one registry is how a consumer at
+        # another tier is refused at start-up. tools/check_export_surface.py
+        # checks the image (the seams target runs it).
         set(CMAKE_CXX_VISIBILITY_PRESET default)
         set(CMAKE_VISIBILITY_INLINES_HIDDEN OFF)
     endif()
@@ -1040,6 +1047,29 @@ if (QCX_BUILD_SHARED)
     foreach(_module IN LISTS _qcxComposedModules)
         target_sources(qcx PRIVATE "$<TARGET_OBJECTS:${_module}>")
     endforeach()
+
+    # The ELF export rule (seam S14): see tools/qcx_exports.map and the
+    # visibility note at the top of this file. GNU ld, gold, lld and mold read
+    # a version script; Apple's ld64 does not, and is not a CI shared leg.
+    if (NOT MSVC AND NOT APPLE)
+        # The configure probe: a linker that ignored or rejected the script
+        # would ship the default surface (every boys kernel exported) without
+        # a word, so a linker that cannot take it refuses the configuration.
+        include(CheckLinkerFlag)
+        check_linker_flag(CXX
+            "LINKER:--version-script=${CMAKE_CURRENT_SOURCE_DIR}/tools/qcx_exports.map"
+            QCX_LINKER_TAKES_VERSION_SCRIPT)
+        if (NOT QCX_LINKER_TAKES_VERSION_SCRIPT)
+            message(FATAL_ERROR
+                "QCX_BUILD_SHARED: the linker does not accept "
+                "--version-script=tools/qcx_exports.map, so the composed library's "
+                "export rule (seam S14) cannot be applied. Use GNU ld, gold, lld or mold.")
+        endif()
+        target_link_options(qcx PRIVATE
+            "LINKER:--version-script=${CMAKE_CURRENT_SOURCE_DIR}/tools/qcx_exports.map")
+        set_property(TARGET qcx APPEND PROPERTY
+            LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tools/qcx_exports.map")
+    endif()
     foreach(_objectLibrary IN LISTS _qcxNestedObjectLibraries)
         target_sources(qcx PRIVATE "$<TARGET_OBJECTS:${_objectLibrary}>")
     endforeach()

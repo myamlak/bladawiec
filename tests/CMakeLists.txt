@@ -144,3 +144,8 @@ endif()
 # with that attempt's remnants per user directive (2026-08-28); the psi4
 # verification runner (tools/psi4_validate.py + tools/psi4_compare.py) takes
 # its slot.
+
+# The seams target (tests/seams): the Phase 2 contracts later phases bind to.
+if (QCX_BUILD_TESTS AND TARGET gtest)
+    add_subdirectory(seams)
+endif()

@@ -17,6 +17,7 @@
 #include "qcx/integrals/point_charges.hpp"
 #include "qcx/molecule/molecule.hpp"
 #include "qcx/properties/gradient.hpp"
+#include "qcx/properties/refusals.hpp"
 #include "qcx/scf/gradient_reference.hpp"
 #include "qcx/scf/one_body_term.hpp"
 #include "qcx/scf/rhf.hpp"
@@ -440,7 +441,7 @@ TEST(EmbeddingGradientTest, ATermOmittedFromEitherSideIsRefusedByName) {
     ASSERT_TRUE(forged.has_value());
     auto notStationary = Gradient(*forged, *molecule, *basis, &terms);
     ASSERT_FALSE(notStationary.has_value());
-    EXPECT_NE(notStationary.error().message.find("not stationary"), std::string::npos)
+    EXPECT_EQ(notStationary.error().id, qcx::properties::refusal::kGradientNotStationary.id)
         << notStationary.error().message;
 }
 

@@ -9,8 +9,10 @@
 # are the same kind of instantiation from the other vendored headers; the
 # import library then exceeds MSVC's 65,535-member limit and the link dies with
 # LNK1189. Those instantiations are not a consumer's API - a consumer compiles
-# its own copy from the headers - so the export list carries the `qcx::` API and
-# the `boys::` kernel symbols its public header exposes, and nothing else. The
+# its own copy from the headers - so the export list carries the `qcx::` API,
+# the boys entry points its shared consumers call and the boys tier guard, and
+# nothing else (the boys kernels are compiled at the library's instruction-set
+# tier and are not exported; see tools/qcx_exports.map). The
 # Boys carried tiers are excluded by their token (@isa_...): they are the
 # dispatcher's bodies, not its surface. The list is regenerated from the
 # target's own objects on every build, so it cannot drift from the code.
@@ -58,10 +60,37 @@ foreach(_qcxObject IN LISTS _qcxObjects)
 
     set(_qcxName "${CMAKE_MATCH_1}")
 
-    # The qcx API and the boys kernel its public header carries: the mangled
-    # form carries the namespace token. The vendored template instantiations
-    # and the other external libraries stay out.
-    if (NOT _qcxName MATCHES "qcx@|@boys@")
+    # The qcx API, the boys public C++ API functions, the boys C entry points
+    # and the tier guard. The public C++ API is the out-of-line free functions
+    # the boys sources define - a decorated name of the form
+    # ?Name@ns...@boys@@Y... (a free function; Y is the cdecl marker) in
+    # namespace boys and its API sub-namespaces (seam_committed, backend,
+    # dispatch) - which a consumer cannot instantiate and the module tests
+    # call. Class-template specialisations, constructors and std members whose
+    # template arguments name boys types do not take this form and stay out,
+    # as do boys::detail and the carried tiers' bodies (@isa_...): the kernels
+    # are compiled at the library's instruction-set tier, and exporting them
+    # would let a consumer's own instantiation interpose on the library's
+    # calls (the ELF rule, tools/qcx_exports.map, hides the same set). The tier
+    # guard's registry is exported so a consumer at another tier meets the same
+    # registry and is refused at start-up.
+    set(_qcxExport FALSE)
+    if (_qcxName MATCHES "qcx@")
+      set(_qcxExport TRUE)
+    elseif (_qcxName MATCHES "@tier_guard@detail@boys@")
+      set(_qcxExport TRUE)
+    elseif (_qcxName MATCHES "BoysDouble|BoysFloat")
+      set(_qcxExport TRUE)
+    elseif (_qcxName MATCHES "^\\?[A-Za-z_][A-Za-z0-9_]*@([A-Za-z0-9_]+@)*boys@@[YS]" AND
+            NOT _qcxName MATCHES "@detail@")
+      # An out-of-line boys free function (any API sub-namespace included).
+      # The name form is tested, not a token: a class-template specialisation
+      # or a constructor encodes differently and must not pass. Data in
+      # namespace boys stays out - the table definitions cross the boundary
+      # through qcx-boys-table-definitions instead.
+      set(_qcxExport TRUE)
+    endif()
+    if (NOT _qcxExport)
       continue()
     endif()
 

@@ -54,6 +54,7 @@
 #include "qcx/integrals/one_electron.hpp"
 #include "qcx/properties/nocv.hpp"
 #include "qcx/properties/populations.hpp"
+#include "qcx/properties/refusals.hpp"
 #include "qcx/scf/density_energy.hpp"
 #include "qcx/scf/rhf.hpp"
 #include "tensor_conversions.hpp"
@@ -1513,7 +1514,7 @@ TEST(NocvEtsTest, RefusesUnservedReferences) {
 
     ASSERT_FALSE(rohfUnrestricted.has_value());
     EXPECT_EQ(rohfUnrestricted.error().code, qcx::ErrorCode::kUnimplemented);
-    EXPECT_NE(rohfUnrestricted.error().message.find("restricted open-shell"), std::string::npos);
+    EXPECT_EQ(rohfUnrestricted.error().id, qcx::properties::refusal::kNocvRestrictedOpenShell.id);
     EXPECT_NE(rohfUnrestricted.error().message.find("Fock"), std::string::npos);
 
     auto rohfKohnSham = qcx::properties::AnalyzeNocvEtsKohnSham(*molecule,
@@ -1578,8 +1579,8 @@ TEST(NocvEtsTest, RefusesUnservedReferences) {
 
     ASSERT_FALSE(rohfUnrestrictedKohnSham.has_value());
     EXPECT_EQ(rohfUnrestrictedKohnSham.error().code, qcx::ErrorCode::kUnimplemented);
-    EXPECT_NE(rohfUnrestrictedKohnSham.error().message.find("restricted open-shell"),
-              std::string::npos);
+    EXPECT_EQ(rohfUnrestrictedKohnSham.error().id,
+              qcx::properties::refusal::kNocvRestrictedOpenShell.id);
 
     auto closedShellUnrestrictedKohnSham =
         qcx::properties::AnalyzeNocvEtsUnrestrictedKohnSham(*molecule,

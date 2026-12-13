@@ -28,6 +28,7 @@
 #include "qcx/io/run_input.hpp"
 #include "qcx/io/validate_input.hpp"
 #include "qcx/molecule/molecule.hpp"
+#include "qcx/properties/refusals.hpp"
 
 #include <array>
 #include <cmath>

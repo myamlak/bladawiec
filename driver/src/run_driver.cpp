@@ -77,6 +77,7 @@
 // The Kohn-Sham grid: the engine, its derivative provider's geometry and
 // parameters, and the thresholds both walks read.
 #include "internal/ks_grid.hpp"
+#include "internal/scf_state_capture.hpp"
 
 #include <Eigen/Dense>
 #include <algorithm>
@@ -98,6 +99,30 @@
 #include <vector>
 
 namespace qcx::driver {
+
+namespace internal {
+
+namespace {
+
+// One run at a time per thread; see scf_state_capture.hpp.
+thread_local ScfStateSink* tScfStateSink = nullptr;
+
+} // namespace
+
+ScfStateSink* CurrentScfStateSink() noexcept {
+    return tScfStateSink;
+}
+
+ScopedScfStateCapture::ScopedScfStateCapture(ScfStateSink& sink) noexcept :
+    _previous(tScfStateSink) {
+    tScfStateSink = &sink;
+}
+
+ScopedScfStateCapture::~ScopedScfStateCapture() {
+    tScfStateSink = _previous;
+}
+
+} // namespace internal
 
 // The refusal-clause composers and the NOCV dense-tensor seam the driver
 // composes onto the engine's own Create-time refusal texts. Their
@@ -5300,8 +5325,7 @@ qcx::Result<UhfRun> RunDirectUhfScf(
         if (workspaceBudget != nullptr)
         {
             return std::unexpected(
-                Err(coulomb.error().code,
-                    coulomb.error().message + qcx::driver::DirectReinstatementClause()));
+                qcx::WithContext(coulomb.error(), "", qcx::driver::DirectReinstatementClause()));
         }
 
         return std::unexpected(coulomb.error());
@@ -5324,9 +5348,8 @@ qcx::Result<UhfRun> RunDirectUhfScf(
         {
             if (workspaceBudget != nullptr)
             {
-                return std::unexpected(
-                    Err(created.error().code,
-                        created.error().message + qcx::driver::DirectReinstatementClause()));
+                return std::unexpected(qcx::WithContext(
+                    created.error(), "", qcx::driver::DirectReinstatementClause()));
             }
 
             return std::unexpected(created.error());
@@ -5526,8 +5549,7 @@ qcx::Result<UhfRun> RunQfmmUhfScf(
         if (workspaceBudget != nullptr)
         {
             return std::unexpected(
-                Err(builder.error().code,
-                    builder.error().message + qcx::driver::DirectReinstatementClause()));
+                qcx::WithContext(builder.error(), "", qcx::driver::DirectReinstatementClause()));
         }
 
         return std::unexpected(builder.error());
@@ -5891,8 +5913,7 @@ qcx::Result<UhfRun> RunRiJLinkUhfScf(
         // diagnostic carries the full ladder (the RHF arm's shape).
         if (workspaceBudget != nullptr)
         {
-            return std::unexpected(
-                Err(builder.error().code, builder.error().message + RiJReinstatementClause()));
+            return std::unexpected(qcx::WithContext(builder.error(), "", RiJReinstatementClause()));
         }
 
         return std::unexpected(builder.error());
@@ -6730,9 +6751,8 @@ qcx::Result<std::optional<qcx::io::RunNocv>> BuildNocvBlock(
         // out-of-memory codes propagate verbatim.
         if (eri.error().code == qcx::ErrorCode::kInvalidArgument)
         {
-            return std::unexpected(
-                Err(eri.error().code,
-                    eri.error().message + qcx::driver::NocvDenseTensorReinstatementClause()));
+            return std::unexpected(qcx::WithContext(
+                eri.error(), "", qcx::driver::NocvDenseTensorReinstatementClause()));
         }
 
         return std::unexpected(eri.error());
@@ -7085,8 +7105,7 @@ qcx::Result<std::optional<qcx::io::RunTotalGradient>> BuildTotalGradientBlock(
 
     if (!reference.has_value())
     {
-        return std::unexpected(
-            Err(reference.error().code, "properties.total_gradient: " + reference.error().message));
+        return std::unexpected(qcx::WithContext(reference.error(), "properties.total_gradient: "));
     }
 
     qcx::properties::TotalGradientOptions options;
@@ -7152,8 +7171,8 @@ qcx::Result<std::optional<qcx::io::RunTotalGradient>> BuildTotalGradientBlock(
 
         if (!resolved.has_value())
         {
-            return std::unexpected(Err(resolved.error().code,
-                                       "properties.total_gradient: " + resolved.error().message));
+            return std::unexpected(
+                qcx::WithContext(resolved.error(), "properties.total_gradient: "));
         }
 
         options.dispersion = std::move(*resolved);
@@ -7163,8 +7182,7 @@ qcx::Result<std::optional<qcx::io::RunTotalGradient>> BuildTotalGradientBlock(
 
     if (!total.has_value())
     {
-        return std::unexpected(
-            Err(total.error().code, "properties.total_gradient: " + total.error().message));
+        return std::unexpected(qcx::WithContext(total.error(), "properties.total_gradient: "));
     }
 
     qcx::io::RunTotalGradient block;
@@ -7298,8 +7316,7 @@ qcx::Result<std::optional<qcx::io::RunTotalGradient>> BuildSpinTotalGradientBloc
 
     if (!reference.has_value())
     {
-        return std::unexpected(
-            Err(reference.error().code, "properties.total_gradient: " + reference.error().message));
+        return std::unexpected(qcx::WithContext(reference.error(), "properties.total_gradient: "));
     }
 
     // The same option resolution as the closed-shell entry: the run's one
@@ -7342,8 +7359,8 @@ qcx::Result<std::optional<qcx::io::RunTotalGradient>> BuildSpinTotalGradientBloc
 
         if (!resolved.has_value())
         {
-            return std::unexpected(Err(resolved.error().code,
-                                       "properties.total_gradient: " + resolved.error().message));
+            return std::unexpected(
+                qcx::WithContext(resolved.error(), "properties.total_gradient: "));
         }
 
         options.dispersion = std::move(*resolved);
@@ -7353,8 +7370,7 @@ qcx::Result<std::optional<qcx::io::RunTotalGradient>> BuildSpinTotalGradientBloc
 
     if (!total.has_value())
     {
-        return std::unexpected(
-            Err(total.error().code, "properties.total_gradient: " + total.error().message));
+        return std::unexpected(qcx::WithContext(total.error(), "properties.total_gradient: "));
     }
 
     qcx::io::RunTotalGradient block;
@@ -9231,9 +9247,8 @@ qcx::Result<WiredFockBuilder> WireMixedHalfRestrictedFockBuilder(
         {
             if (workspaceBudget != nullptr)
             {
-                return std::unexpected(
-                    Err(builder.error().code,
-                        builder.error().message + qcx::driver::DirectReinstatementClause()));
+                return std::unexpected(qcx::WithContext(
+                    builder.error(), "", qcx::driver::DirectReinstatementClause()));
             }
 
             return std::unexpected(builder.error());
@@ -9886,9 +9901,8 @@ qcx::Result<WiredFockBuilder> WireRhfFockBuilder(
             // shape).
             if (workspaceBudget != nullptr)
             {
-                return std::unexpected(
-                    Err(builder.error().code,
-                        builder.error().message + qcx::driver::DirectReinstatementClause()));
+                return std::unexpected(qcx::WithContext(
+                    builder.error(), "", qcx::driver::DirectReinstatementClause()));
             }
 
             return std::unexpected(builder.error());
@@ -10454,8 +10468,8 @@ qcx::Result<WiredFockBuilder> WireRhfFockBuilder(
                                 refusalWhy;
                 }
 
-                return std::unexpected(Err(diskBuilder.error().code,
-                                           diskBuilder.error().message + " (" + admission + ")"));
+                return std::unexpected(
+                    qcx::WithContext(diskBuilder.error(), "", " (" + admission + ")"));
             }
 
             // The disk rung's mode record is synthesized driver-side - no
@@ -10594,7 +10608,7 @@ qcx::Result<WiredFockBuilder> WireRhfFockBuilder(
             if (workspaceBudget != nullptr)
             {
                 return std::unexpected(
-                    Err(builder.error().code, builder.error().message + RiJReinstatementClause()));
+                    qcx::WithContext(builder.error(), "", RiJReinstatementClause()));
             }
 
             return std::unexpected(builder.error());
@@ -10808,9 +10822,8 @@ qcx::Result<WiredFockBuilder> WireRhfFockBuilder(
         {
             if (workspaceBudget != nullptr)
             {
-                return std::unexpected(
-                    Err(coulombBuilder.error().code,
-                        coulombBuilder.error().message + qcx::driver::DirectReinstatementClause()));
+                return std::unexpected(qcx::WithContext(
+                    coulombBuilder.error(), "", qcx::driver::DirectReinstatementClause()));
             }
 
             return std::unexpected(coulombBuilder.error());
@@ -10833,9 +10846,8 @@ qcx::Result<WiredFockBuilder> WireRhfFockBuilder(
             {
                 if (workspaceBudget != nullptr)
                 {
-                    return std::unexpected(Err(exchangeBuilder.error().code,
-                                               exchangeBuilder.error().message +
-                                                   qcx::driver::DirectReinstatementClause()));
+                    return std::unexpected(qcx::WithContext(
+                        exchangeBuilder.error(), "", qcx::driver::DirectReinstatementClause()));
                 }
 
                 return std::unexpected(exchangeBuilder.error());
@@ -10878,8 +10890,7 @@ qcx::Result<WiredFockBuilder> WireRhfFockBuilder(
         if (workspaceBudget != nullptr)
         {
             return std::unexpected(
-                Err(builder.error().code,
-                    builder.error().message + qcx::driver::DirectReinstatementClause()));
+                qcx::WithContext(builder.error(), "", qcx::driver::DirectReinstatementClause()));
         }
 
         return std::unexpected(builder.error());
@@ -10907,6 +10918,99 @@ qcx::Result<WiredFockBuilder> WireRhfFockBuilder(
 // budget records are NOT part of this tail - each branch records its own
 // runner's artifacts (the direct branch's two builder records, the
 // composed branch's absent ones).
+// The converged state's hand-off to a Calculation in scope (scf_state_capture.hpp).
+// The first publish of a run is kept; the count lets the caller refuse a run
+// that published more than once.
+Eigen::MatrixXd CanonicalCoordinates(const qcx::molecule::Molecule& molecule) {
+    const auto& coordinates = molecule.CoordinatesBohr();
+    const std::size_t atoms = molecule.Atoms().size();
+    Eigen::MatrixXd out(static_cast<Eigen::Index>(atoms), 3);
+
+    for (std::size_t a = 0; a < atoms; ++a)
+    {
+        for (std::size_t k = 0; k < 3; ++k)
+        {
+            out(static_cast<Eigen::Index>(a), static_cast<Eigen::Index>(k)) = coordinates(a, k);
+        }
+    }
+
+    return out;
+}
+
+void PublishRestrictedState(const qcx::molecule::Molecule& molecule,
+                            const qcx::scf::HfResult& scf,
+                            qcx::io::MethodType method) {
+    internal::ScfStateSink* sink = internal::CurrentScfStateSink();
+
+    if (sink == nullptr)
+    {
+        return;
+    }
+
+    ++sink->publishCount;
+
+    if (sink->publishCount != 1)
+    {
+        return;
+    }
+
+    const auto occupied = static_cast<std::size_t>(molecule.ElectronCount() / 2);
+    internal::CapturedScfState& state = sink->state;
+    state.restricted = true;
+    state.polished = method != qcx::io::MethodType::kRks;
+    state.converged = scf.converged;
+    state.iterations = scf.iterations;
+    state.numAlpha = occupied;
+    state.numBeta = occupied;
+    state.totalEnergy = scf.totalEnergy;
+    state.fixedPointResidual = scf.stateFixedPointResidual;
+    state.coordinatesBohr = CanonicalCoordinates(molecule);
+    state.coefficientsAlpha = scf.coefficients;
+    state.coefficientsBeta = scf.coefficients;
+    state.orbitalEnergiesAlpha = scf.orbitalEnergies;
+    state.orbitalEnergiesBeta = scf.orbitalEnergies;
+    state.densityAlpha = 0.5 * scf.density;
+    state.densityBeta = state.densityAlpha;
+}
+
+void PublishUnrestrictedState(const qcx::molecule::Molecule& molecule,
+                              const qcx::scf::UhfResult& scf,
+                              qcx::io::MethodType method) {
+    internal::ScfStateSink* sink = internal::CurrentScfStateSink();
+
+    if (sink == nullptr)
+    {
+        return;
+    }
+
+    ++sink->publishCount;
+
+    if (sink->publishCount != 1)
+    {
+        return;
+    }
+
+    const int electrons = molecule.ElectronCount();
+    const int alpha = (electrons + molecule.Multiplicity() - 1) / 2;
+    internal::CapturedScfState& state = sink->state;
+    state.restricted = false;
+    state.polished = method != qcx::io::MethodType::kUks && method != qcx::io::MethodType::kRoks;
+    state.converged = scf.converged;
+    state.iterations = scf.iterations;
+    state.numAlpha = static_cast<std::size_t>(alpha);
+    state.numBeta = static_cast<std::size_t>(electrons - alpha);
+    state.totalEnergy = scf.totalEnergy;
+    state.fixedPointResidual =
+        std::max(scf.stateFixedPointResidualAlpha, scf.stateFixedPointResidualBeta);
+    state.coordinatesBohr = CanonicalCoordinates(molecule);
+    state.coefficientsAlpha = scf.coefficientsAlpha;
+    state.coefficientsBeta = scf.coefficientsBeta;
+    state.orbitalEnergiesAlpha = scf.orbitalEnergiesAlpha;
+    state.orbitalEnergiesBeta = scf.orbitalEnergiesBeta;
+    state.densityAlpha = scf.densityAlpha;
+    state.densityBeta = scf.densityBeta;
+}
+
 qcx::Result<void> FillUhfRunOutcome(
     qcx::io::RunResult& result,
     const qcx::molecule::Molecule& molecule,
@@ -10932,6 +11036,8 @@ qcx::Result<void> FillUhfRunOutcome(
     // The run's resolved member choice, forwarded to the properties block
     // (the Fukui charged species run through the direct-UHF runner).
     bool leanMember) {
+    PublishUnrestrictedState(molecule, scf, input.method.method);
+
     FillScfResult(result,
                   scf.converged,
                   scf.iterations,
@@ -12702,8 +12808,7 @@ qcx::Result<RunOutcome> RunDriverOutcome(const qcx::io::RunInput& input) {
                 // The storage error's own code travels (kIOError for an
                 // unreadable/corrupt file, kInvalidArgument for a foreign
                 // store); the prefix names the schema key at fault.
-                return refuse(
-                    Err(state.error().code, "guess.restart_path: " + state.error().message));
+                return refuse(qcx::WithContext(state.error(), "guess.restart_path: "));
             }
 
             if (state->density.size() == 0)
@@ -12836,6 +12941,8 @@ qcx::Result<RunOutcome> RunDriverOutcome(const qcx::io::RunInput& input) {
         // the empty .stats file must never be the only evidence that no
         // timing limb came out of the run.
         WarnOnEmptyTrace(input, statsStream, selection->kind);
+
+        PublishRestrictedState(*molecule, *scf, input.method.method);
 
         FillScfResult(result,
                       scf->converged,

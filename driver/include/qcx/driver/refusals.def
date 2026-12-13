@@ -1,0 +1,22 @@
+// The driver module's named refusals. One row per refusal:
+//   QcxRefusal(Name, "driver.slug", kCode, kPhaseN | kContract | kOutOfScope, "summary")
+// See properties/include/qcx/properties/refusals.def for the row rules; the
+// expansion in refusals.hpp static_asserts every row.
+// No include guard: this file is an X-macro table, included once per expansion.
+
+QcxRefusal(CalculationMoveAtomCount, "driver.calculation.move-atom-count", kInvalidArgument, kContract,
+           "MoveTo must give one coordinate row per atom of the calculation")
+QcxRefusal(CalculationGuessProjection, "driver.calculation.guess-projection", kUnimplemented, kPhase2,
+           "projecting the previous density onto a moved basis is the geometry optimiser's warm start, not served yet")
+QcxRefusal(CalculationDensityNotProjector, "driver.calculation.density-not-projector", kInvalidArgument, kContract,
+           "a snapshot's density must be the projector of its occupied orbitals")
+QcxRefusal(CalculationStateNotCaptured, "driver.calculation.state-not-captured", kUnimplemented, kPhase2,
+           "the run's reference path did not hand its SCF state to the calculation exactly once")
+QcxRefusal(CalculationNoReference, "driver.calculation.no-reference", kInvalidArgument, kContract,
+           "derived state cannot be admitted before the generation has a reference")
+QcxRefusal(CalculationStaleResponseState, "driver.calculation.stale-response-state", kInvalidArgument, kContract,
+           "a response state from another geometry or density is refused by its identity")
+QcxRefusal(CalculationSurfaceHessian, "driver.calculation-surface.hessian", kUnimplemented, kPhase2,
+           "the analytic Hessian behind CalculationSurface is the Phase 2 frequencies item")
+QcxRefusal(CalculationSurfaceAtomOrder, "driver.calculation-surface.atom-order", kInvalidArgument, kContract,
+           "a surface geometry must list the calculation's atoms in the same order and elements")

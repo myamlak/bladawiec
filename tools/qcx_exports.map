@@ -1,0 +1,54 @@
+/* The composed qcx shared library's ELF export rule (QCX_BUILD_SHARED, GCC
+   and Clang; MSVC filters the same way in tools/gen_qcx_def.cmake). Patterns
+   are Itanium-mangled prefixes, so they hold whatever a function returns and
+   however a template is spelt.
+
+   Exported: everything the image defines in namespace qcx (internals too:
+   the module tests and benchmark probes are consumers that reach them through
+   public headers); the standard library's instantiations; spdlog and its
+   bundled fmt, whose logger registry is process-wide state that must stay one
+   copy (the reason the shared mode composes one image); the boys C entry
+   points and the boys C++ API functions (demangled `boys::Name(...)` or a
+   function in the API sub-namespaces `boys::seam_committed::`,
+   `boys::backend::` and `boys::dispatch::`: out-of-line free functions the
+   boys sources define, which a consumer cannot instantiate and module tests
+   call - DivisionFormName, QueryCombination, the default entries, the backend
+   table and the active-ISA query; the patterns cannot match a
+   function-template instantiation, whose demangled form starts with its
+   return type, nor boys::detail);
+   and the one boys
+   object that MUST be shared across the image boundary - the instruction-set tier guard (boys::detail::tier_guard),
+   whose single registry is how a consumer compiled at another tier than the
+   library is refused at start-up.
+
+   Hidden: every other boys symbol. The boys kernels are header templates
+   whose instantiations are compiled at the library's instruction-set tier. Exported,
+   a consumer's instantiation of the same template at another tier would
+   interpose on the library's own calls through the PLT (or the reverse), and
+   one tier's code would run inside the other's program with nothing to say
+   so. And the vendored header libraries' instantiations (Eigen, nlohmann,
+   toml++), which a consumer compiles from the same headers itself; the one
+   piece of Eigen state this splits, its blocking cache sizes, is computed
+   identically by both copies.
+   tools/check_export_surface.py fails an image that exports any of them. */
+{
+  global:
+    _ZN3qcx*;   _ZNK3qcx*;  _ZZN3qcx*;  _ZZNK3qcx*; _ZGVZN3qcx*; _ZGVZNK3qcx*;
+    _ZTVN3qcx*; _ZTIN3qcx*; _ZTSN3qcx*; _ZThn*N3qcx*;
+    _ZN4boys6detail10tier_guard*; _ZZN4boys6detail10tier_guard*;
+    _ZGVZN4boys6detail10tier_guard*;
+    _ZNSt*; _ZNKSt*; _ZSt*; _ZTVSt*; _ZTISt*; _ZTSSt*; _ZTVNSt*; _ZTINSt*; _ZTSNSt*;
+    _ZNSa*; _ZNSs*; _ZNKSs*;
+    _ZN6spdlog*; _ZNK6spdlog*; _ZZN6spdlog*; _ZGVZN6spdlog*;
+    _ZTVN6spdlog*; _ZTIN6spdlog*; _ZTSN6spdlog*;
+    _ZN3fmt*; _ZNK3fmt*; _ZZN3fmt*; _ZGVZN3fmt*; _ZTVN3fmt*; _ZTIN3fmt*; _ZTSN3fmt*;
+    BoysDouble*; BoysFloat*;
+    extern "C++" {
+      boys::[A-Z]*;
+      boys::seam_committed::[A-Z]*;
+      boys::backend::[A-Z]*;
+      boys::dispatch::[A-Z]*;
+    };
+  local:
+    *;
+};
