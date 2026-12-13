@@ -913,7 +913,7 @@ endif()
 # composed target itself is added after the last module below; CMake resolves
 # a target name at generate time, so these earlier references are not errors.
 set(QCX_FIRST_PARTY_MODULES
-    core backend memory linalg molecule symmetry basisset grid dispersion
+    core backend memory linalg tensorstore molecule symmetry basisset grid dispersion
     integrals scf response storage io properties driver)
 foreach(_qcxModule IN LISTS QCX_FIRST_PARTY_MODULES)
     if (QCX_BUILD_SHARED)
@@ -959,6 +959,7 @@ add_subdirectory(core)
 add_subdirectory(backend)
 add_subdirectory(memory)
 add_subdirectory(linalg)
+add_subdirectory(tensorstore)
 add_subdirectory(molecule)
 add_subdirectory(symmetry)
 add_subdirectory(basisset)

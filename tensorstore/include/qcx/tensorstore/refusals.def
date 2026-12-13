@@ -1,0 +1,59 @@
+// The tensorstore module's refusals, one row each:
+//   QcxRefusal(Name, "tensorstore.slug", ErrorCode, phase, "summary")
+// A row nothing lifts is a contract: invalid input, a failed gate, a stale
+// state. Every row here is one, including the build-configuration refusal:
+// this build without QCX_ENABLE_IO cannot serve the HDF5 class, so the
+// request is invalid for it (kInvalidArgument), not debt. A kUnimplemented
+// refusal is debt and would have to name a phase here rather than kContract.
+QcxRefusal(InvalidTensorId, "tensorstore.invalid-tensor-id", kInvalidArgument, kContract,
+           "a tensor id is 1-48 characters of [a-z0-9-], starting with a letter or digit")
+QcxRefusal(DuplicateTensorId, "tensorstore.duplicate-tensor-id", kInvalidArgument, kContract,
+           "a tensor id names at most one live store in a scratch directory")
+QcxRefusal(InvalidIndexSpace, "tensorstore.invalid-index-space", kInvalidArgument, kContract,
+           "an index space is a non-empty ordered tiling with non-zero blocks")
+QcxRefusal(InvalidSpec, "tensorstore.invalid-spec", kInvalidArgument, kContract,
+           "the store specification is inconsistent")
+QcxRefusal(Hdf5WithoutIo, "tensorstore.hdf5-class-without-io", kInvalidArgument, kContract,
+           "the HDF5 storage class needs a build with QCX_ENABLE_IO=ON")
+QcxRefusal(BudgetRefused, "tensorstore.budget-refused", kOutOfMemory, kContract,
+           "the workspace budget cannot grant the host pool")
+QcxRefusal(PoolExhausted, "tensorstore.host-pool-exhausted", kOutOfMemory, kContract,
+           "the host pool cannot hold the store's host bytes")
+QcxRefusal(CacheTooSmall, "tensorstore.cache-too-small", kInvalidArgument, kContract,
+           "a disk-class store needs a cache of at least two of its largest blocks")
+QcxRefusal(CachePinned, "tensorstore.cache-exhausted-by-pins", kOutOfMemory, kContract,
+           "every cached block is pinned, so no block can be brought in")
+QcxRefusal(NoScratch, "tensorstore.no-scratch-directory", kInvalidArgument, kContract,
+           "a disk-class store needs a scratch directory")
+QcxRefusal(TooManyBlockFiles, "tensorstore.too-many-block-files", kInvalidArgument, kContract,
+           "the blocking would create more block files than one tensor may own")
+QcxRefusal(ScratchInsufficientSpace, "tensorstore.scratch-insufficient-space", kIOError, kContract,
+           "the scratch volume or quota cannot hold the store; refused before any block is written")
+QcxRefusal(ScratchQuotaExceeded, "tensorstore.scratch-quota-exceeded", kIOError, kContract,
+           "the write would exceed the scratch quota")
+QcxRefusal(ScratchWriteFailed, "tensorstore.scratch-write-failed", kIOError, kContract,
+           "a block file could not be written (disk full or I/O error)")
+QcxRefusal(ScratchDirectoryFailed, "tensorstore.scratch-directory-failed", kIOError, kContract,
+           "the scratch run directory could not be created or locked")
+QcxRefusal(BlockFileCorrupt, "tensorstore.block-file-corrupt", kIOError, kContract,
+           "a block file's header or checksum does not match the block it should hold")
+QcxRefusal(ScratchLeak, "tensorstore.scratch-leak", kInternalError, kContract,
+           "files remained in the scratch run directory at close")
+QcxRefusal(StoresAlive, "tensorstore.scratch-stores-alive", kInvalidArgument, kContract,
+           "a scratch directory cannot close while a store still uses it")
+QcxRefusal(BlockAbsent, "tensorstore.block-absent", kInvalidArgument, kContract,
+           "the block is outside the store's sparsity")
+QcxRefusal(BlockNeverWritten, "tensorstore.block-never-written", kInvalidArgument, kContract,
+           "a store created without zero content was read at a block never written")
+QcxRefusal(ShapeMismatch, "tensorstore.shape-mismatch", kInvalidArgument, kContract,
+           "the buffer or region does not match the block or tensor shape")
+QcxRefusal(RegionNotAligned, "tensorstore.region-not-block-aligned", kInvalidArgument, kContract,
+           "a written region must start and end on block boundaries")
+QcxRefusal(NonZeroIntoAbsent, "tensorstore.nonzero-into-absent-block", kInvalidArgument, kContract,
+           "a region write put a non-zero value where the sparsity says zero")
+QcxRefusal(ViewNeedsHostClass, "tensorstore.view-needs-host-class", kInvalidArgument, kContract,
+           "a direct view exists only for the host classes; acquire a pin instead")
+QcxRefusal(StoreFrozen, "tensorstore.store-frozen", kInvalidArgument, kContract,
+           "the store was frozen for sharing and is read-only")
+QcxRefusal(PinConflict, "tensorstore.pin-conflict", kInvalidArgument, kContract,
+           "a block pinned for writing cannot be pinned again")

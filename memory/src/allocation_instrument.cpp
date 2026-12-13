@@ -316,6 +316,8 @@ const char* AllocationTagName(AllocationTag tag) noexcept {
         return "far_field_pair_vector";
     case AllocationTag::kStartsTable:
         return "starts_table";
+    case AllocationTag::kTensorBlock:
+        return "tensor_block";
     case AllocationTag::kUnclassified:
         return "unclassified";
     }

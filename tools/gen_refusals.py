@@ -38,7 +38,7 @@ import sys
 from pathlib import Path
 
 MODULES = [
-    "core", "backend", "memory", "linalg", "molecule", "symmetry", "basisset", "grid",
+    "core", "backend", "memory", "linalg", "tensorstore", "molecule", "symmetry", "basisset", "grid",
     "dispersion", "integrals", "scf", "response", "storage", "io", "properties", "driver",
 ]
 CODES = {"kInvalidArgument", "kConvergenceFailure", "kIOError", "kUnimplemented",
