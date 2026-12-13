@@ -9,12 +9,13 @@
    bundled fmt, whose logger registry is process-wide state that must stay one
    copy (the reason the shared mode composes one image); the boys C entry
    points and the boys C++ API functions (demangled `boys::Name(...)` or a
-   function in the API sub-namespaces `boys::seam_committed::` and
-   `boys::backend::`: strong functions the boys sources define, which a
-   consumer cannot instantiate and module tests call - DivisionFormName,
-   QueryCombination, the default entries and the backend table; the patterns
-   cannot match a function-template instantiation, whose demangled form starts
-   with its return type, nor boys::detail);
+   function in the API sub-namespaces `boys::seam_committed::`,
+   `boys::backend::` and `boys::dispatch::`: out-of-line free functions the
+   boys sources define, which a consumer cannot instantiate and module tests
+   call - DivisionFormName, QueryCombination, the default entries, the backend
+   table and the active-ISA query; the patterns cannot match a
+   function-template instantiation, whose demangled form starts with its
+   return type, nor boys::detail);
    and the one boys
    object that MUST be shared across the image boundary - the instruction-set tier guard (boys::detail::tier_guard),
    whose single registry is how a consumer compiled at another tier than the
@@ -46,6 +47,7 @@
       boys::[A-Z]*;
       boys::seam_committed::[A-Z]*;
       boys::backend::[A-Z]*;
+      boys::dispatch::[A-Z]*;
     };
   local:
     *;

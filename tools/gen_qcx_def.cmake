@@ -61,16 +61,19 @@ foreach(_qcxObject IN LISTS _qcxObjects)
     set(_qcxName "${CMAKE_MATCH_1}")
 
     # The qcx API, the boys public C++ API functions, the boys C entry points
-    # and the tier guard. The public C++ API is the strong functions the boys
-    # sources define - plain functions in namespace boys and its API
-    # sub-namespaces (seam_committed, backend) - which a consumer cannot
-    # instantiate and the module tests call. A function-template instantiation
-    # (^??$) and boys::detail stay out, as do the carried tiers' bodies
-    # (@isa_...): the kernels are compiled at the library's instruction-set
-    # tier, and exporting them would let a consumer's own instantiation
-    # interpose on the library's calls (the ELF rule, tools/qcx_exports.map,
-    # hides the same set). The tier guard's registry is exported so a consumer
-    # at another tier meets the same registry and is refused at start-up.
+    # and the tier guard. The public C++ API is the out-of-line free functions
+    # the boys sources define - a decorated name of the form
+    # ?Name@ns...@boys@@Y... (a free function; Y is the cdecl marker) in
+    # namespace boys and its API sub-namespaces (seam_committed, backend,
+    # dispatch) - which a consumer cannot instantiate and the module tests
+    # call. Class-template specialisations, constructors and std members whose
+    # template arguments name boys types do not take this form and stay out,
+    # as do boys::detail and the carried tiers' bodies (@isa_...): the kernels
+    # are compiled at the library's instruction-set tier, and exporting them
+    # would let a consumer's own instantiation interpose on the library's
+    # calls (the ELF rule, tools/qcx_exports.map, hides the same set). The tier
+    # guard's registry is exported so a consumer at another tier meets the same
+    # registry and is refused at start-up.
     set(_qcxExport FALSE)
     if (_qcxName MATCHES "qcx@")
       set(_qcxExport TRUE)
@@ -78,11 +81,13 @@ foreach(_qcxObject IN LISTS _qcxObjects)
       set(_qcxExport TRUE)
     elseif (_qcxName MATCHES "BoysDouble|BoysFloat")
       set(_qcxExport TRUE)
-    elseif (_qcxName MATCHES "@boys@@" AND NOT _qcxName MATCHES "@detail@" AND
-            NOT _qcxName MATCHES "^[?][?][$]" AND _qcxLine MATCHES "notype +\\(")
-      # A plain function in namespace boys (any API sub-namespace included);
-      # data in namespace boys stays out - the table definitions cross the
-      # boundary through qcx-boys-table-definitions instead.
+    elseif (_qcxName MATCHES "^\\?[A-Za-z_][A-Za-z0-9_]*@([A-Za-z0-9_]+@)*boys@@[YS]" AND
+            NOT _qcxName MATCHES "@detail@")
+      # An out-of-line boys free function (any API sub-namespace included).
+      # The name form is tested, not a token: a class-template specialisation
+      # or a constructor encodes differently and must not pass. Data in
+      # namespace boys stays out - the table definitions cross the boundary
+      # through qcx-boys-table-definitions instead.
       set(_qcxExport TRUE)
     endif()
     if (NOT _qcxExport)
