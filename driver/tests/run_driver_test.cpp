@@ -4521,7 +4521,7 @@ hirshfeld = true
         hirshfeldCalcium.error().message.find("the SAD atomic-multiplicity table (v1, Z <= 19)"),
         std::string::npos)
         << hirshfeldCalcium.error().message;
-    EXPECT_NE(hirshfeldCalcium.error().message.find("element Z = 20"), std::string::npos)
+    EXPECT_NE(hirshfeldCalcium.error().message.find("Z = 20"), std::string::npos)
         << hirshfeldCalcium.error().message;
 }
 
@@ -4551,8 +4551,7 @@ nalewajski = true
 )");
     ASSERT_FALSE(calcium.has_value());
     EXPECT_EQ(calcium.error().code, qcx::ErrorCode::kUnimplemented);
-    EXPECT_NE(calcium.error().message.find("the Nalewajski-Mrozek Aufbau table covers Z = 1..19"),
-              std::string::npos)
+    EXPECT_EQ(calcium.error().id, qcx::properties::refusal::kAufbauTableRange.id)
         << calcium.error().message;
 }
 

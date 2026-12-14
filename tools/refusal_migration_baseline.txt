@@ -18,9 +18,9 @@ basisset 0
 grid 0
 dispersion 0
 integrals 49
-scf 22
+scf 0
 response 0
 storage 0
 io 0
 properties 0
-driver 53
+driver 46

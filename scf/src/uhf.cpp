@@ -18,6 +18,7 @@
 #include "qcx/molecule/elements.hpp"
 #include "qcx/molecule/mass_properties.hpp"
 #include "qcx/scf/diis.hpp"
+#include "qcx/scf/refusals.hpp"
 #include "qcx/symmetry/detection.hpp"
 
 #include <algorithm>
@@ -912,7 +913,7 @@ qcx::Result<UhfLoopResult> RunUhfLoop(const qcx::molecule::Molecule& molecule,
         analysis = qcx::symmetry::DetectPointGroup(molecule);
         auto built = internal::BuildSymmetryBlocks(molecule, *basisSet, *analysis);
 
-        if (!built.has_value() && built.error().code != qcx::ErrorCode::kUnimplemented)
+        if (!built.has_value() && !internal::IsSymmetryUnavailable(built.error()))
         {
             return std::unexpected(built.error());
         }
@@ -1063,7 +1064,7 @@ qcx::Result<UhfLoopResult> RunUhfLoop(const qcx::molecule::Molecule& molecule,
 
             if (!labeled.has_value())
             {
-                if (labeled.error().code == qcx::ErrorCode::kUnimplemented)
+                if (internal::IsSymmetryUnavailable(labeled.error()))
                 {
                     return std::nullopt; // Unrealizable group: pass through unlabeled.
                 }
@@ -1935,8 +1936,8 @@ qcx::Result<DegenerateShell> FindDegenerateShell(int electronCount) {
                                betaElectrons / degeneracy};
     }
 
-    return std::unexpected(qcx::Error{qcx::ErrorCode::kUnimplemented,
-                                      "atoms beyond the last aufbau shell (7p) are not supported"});
+    return std::unexpected(qcx::Refuse(
+        refusal::kAufbauShellRange, "atoms beyond the last aufbau shell (7p) are not supported"));
 }
 
 // The converged atomic fragment of one element: its average-occupation

@@ -1,0 +1,57 @@
+// The scf module's named refusals. One row per refusal:
+//   QcxRefusal(Name, "scf.slug", kCode, kPhaseN | kContract | kOutOfScope, "summary")
+// Name is the constant's suffix (kName); the id is stable across releases;
+// the phase is a qcx::OwningPhase enumerator - the phase that lifts the
+// refusal (every debt row names one), kContract for a
+// refusal that is correct behaviour, kOutOfScope for one the owner ruled out.
+// The expansion static_asserts every row (qcx::IsWellFormedRefusal), and
+// tools/gen_refusals.py renders the rows into docs/refusals.md.
+// No include guard: this file is an X-macro table, included once per expansion.
+
+QcxRefusal(OneBodyTermDensityDependent, "scf.one-body-term-density-dependent", kUnimplemented,
+           kPhase8,
+           "a density-dependent one-body term in the SCF static assembly; the per-iteration call is owned by Phase 8")
+QcxRefusal(OneBodyTermResponseUnstated, "scf.one-body-term-response-unstated", kInvalidArgument,
+           kContract,
+           "a one-body term that does not state its response operator cannot enter a response")
+QcxRefusal(OneBodyTermDuplicate, "scf.one-body-term-duplicate", kInvalidArgument, kContract,
+           "the same one-body term added to one list twice would count it twice")
+QcxRefusal(OneBodyTermShape, "scf.one-body-term-shape", kInvalidArgument, kContract,
+           "a one-body term called without its context or with a span of the wrong length")
+QcxRefusal(RhfClosedShellOnly, "scf.rhf.closed-shell-only", kInvalidArgument, kContract,
+           "the RHF entry point solves closed-shell RHF; an odd electron count belongs to the ROHF or UHF entry")
+QcxRefusal(AufbauShellRange, "scf.aufbau.shell-range", kInvalidArgument, kContract,
+           "the atomic fragment's aufbau filling ends at the 7p shell, Z = 118, the periodic table's last element")
+QcxRefusal(SymmetryBlocksGroupNotRealizable, "scf.symmetry-blocks.group-not-realizable",
+           kUnimplemented, kPhase2,
+           "the computational group cannot be realized from the detected symmetry elements; the symmetry-blocked path falls back to the plain diagonalisation")
+QcxRefusal(SymmetryBlocksGeneratorsDoNotClose, "scf.symmetry-blocks.generators-do-not-close",
+           kInvalidArgument, kContract,
+           "a consistency gate of the symmetry analysis: the generators do not close into the computational group")
+QcxRefusal(SymmetryBlocksSignPatternsNotRealized, "scf.symmetry-blocks.sign-patterns-not-realized",
+           kInvalidArgument, kContract,
+           "a consistency gate of the symmetry analysis: the generator sign patterns do not realize the group's irreps")
+QcxRefusal(SymmetryBlocksActionNotRepresentation, "scf.symmetry-blocks.action-not-representation",
+           kInvalidArgument, kContract,
+           "a consistency gate of the symmetry analysis: the group action is not a representation of the computational group")
+QcxRefusal(SymmetryBlocksProjectorRanks, "scf.symmetry-blocks.projector-ranks", kInvalidArgument,
+           kContract,
+           "a consistency gate of the symmetry analysis: the projector ranks do not sum to the basis size")
+QcxRefusal(SymmetryBlocksGeneratorNotSignedIdentity,
+           "scf.symmetry-blocks.generator-not-signed-identity", kInvalidArgument, kContract,
+           "a consistency gate of the symmetry analysis: a generator is not a signed identity on the symmetrized basis")
+QcxRefusal(SymmetryBlocksAoActionNotSignedPermutation,
+           "scf.symmetry-blocks.ao-action-not-signed-permutation", kUnimplemented, kPhase2,
+           "the AO action is not a signed permutation in the global function basis: the molecule's symmetry frame must be the global coordinate frame")
+QcxRefusal(SymmetryBlocksAoActionRowZero, "scf.symmetry-blocks.ao-action-row-zero",
+           kInvalidArgument, kContract,
+           "a consistency gate of the symmetry analysis: an AO action row is zero")
+QcxRefusal(SymmetryBlocksPermutationsNotRepresentation,
+           "scf.symmetry-blocks.permutations-not-representation", kInvalidArgument, kContract,
+           "a consistency gate of the symmetry analysis: the extracted signed permutations do not form a representation of the computational group")
+QcxRefusal(SymmetryBlocksNoCharacterTable, "scf.symmetry-blocks.no-character-table",
+           kUnimplemented, kPhase2, "no full-group character table for the detected group")
+QcxRefusal(SymmetryLabelsLinearGroup, "scf.symmetry-labels.linear-group", kUnimplemented, kPhase2,
+           "the scored label rule is not defined for a linear full group; its labels are read off the |lambda| operator")
+QcxRefusal(SymmetryLabelsNoCharacterTable, "scf.symmetry-labels.no-character-table", kUnimplemented,
+           kPhase2, "no full-group character table for the detected group in LabelVectors")

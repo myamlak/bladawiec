@@ -29,6 +29,7 @@
 #include "qcx/response/response_state.hpp"
 #include "qcx/scf/gradient_densities.hpp"
 #include "qcx/scf/one_body_term.hpp"
+#include "qcx/scf/refusals.hpp"
 #include "qcx/storage/refusals.hpp"
 #include "qcx/tensorstore/refusals.hpp"
 
@@ -120,6 +121,7 @@ const std::array kModuleTables{
     ModuleTable{"io", qcx::io::refusal::kAll},
     ModuleTable{"properties", qcx::properties::refusal::kAll},
     ModuleTable{"response", qcx::response::refusal::kAll},
+    ModuleTable{"scf", qcx::scf::refusal::kAll},
     ModuleTable{"storage", qcx::storage::refusal::kAll},
     ModuleTable{"tensorstore", qcx::tensorstore::refusal::kAll},
     ModuleTable{"driver", qcx::driver::refusal::kAll},

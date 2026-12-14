@@ -32,24 +32,6 @@
 
 namespace qcx::scf {
 
-/// Refused: a density-dependent term in the Phase 2 SCF, which assembles
-/// static terms only. Owned by Phase 8 (the continuum models).
-inline constexpr std::string_view kRefusalOneBodyDensityDependent =
-    "scf.one-body-term-density-dependent";
-
-/// Refused: a response consumer given a term that does not state its
-/// response operator.
-inline constexpr std::string_view kRefusalOneBodyResponseUnstated =
-    "scf.one-body-term-response-unstated";
-
-/// Refused: the same term (name and digest) added to one list twice, which
-/// would count it twice.
-inline constexpr std::string_view kRefusalOneBodyDuplicate = "scf.one-body-term-duplicate";
-
-/// Refused: a term call whose arguments do not fit the term (a matrix or a
-/// gradient span of the wrong length).
-inline constexpr std::string_view kRefusalOneBodyShape = "scf.one-body-term-shape";
-
 /// How a term's operator depends on the density.
 /// \ingroup qcx-scf
 enum class OneBodyDependence : std::uint8_t {
@@ -172,7 +154,8 @@ class OneBodyTermList {
 public:
     /// Appends a term.
     /// \param term The term (not null).
-    /// \returns Nothing, or kRefusalOneBodyDuplicate for a term already present.
+    /// \returns Nothing, or the refusal qcx::scf::refusal::kOneBodyTermDuplicate for a
+    /// term already present.
     qcx::Result<void> Add(std::shared_ptr<OneBodyTerm> term);
 
     /// \returns The terms, in list order.
@@ -216,7 +199,7 @@ struct OneBodyAssembly {
 /// \param basisSet Its basis.
 /// \param coreHamiltonian H = T + V_nuc (n x n).
 /// \param terms The terms.
-/// \returns The assembly, or an Error: kRefusalOneBodyDensityDependent for a
+/// \returns The assembly, or an Error: qcx::scf::refusal::kOneBodyTermDensityDependent for a
 /// density-dependent term (owned by Phase 8).
 /// \ingroup qcx-scf
 qcx::Result<OneBodyAssembly> AssembleCoreHamiltonian(const qcx::molecule::Molecule& molecule,
@@ -227,7 +210,8 @@ qcx::Result<OneBodyAssembly> AssembleCoreHamiltonian(const qcx::molecule::Molecu
 /// The admission check of a response consumer: every term states its
 /// response operator.
 /// \param terms The terms.
-/// \returns Nothing, or kRefusalOneBodyResponseUnstated naming the term.
+/// \returns Nothing, or the refusal qcx::scf::refusal::kOneBodyTermResponseUnstated naming the
+/// term.
 /// \ingroup qcx-scf
 qcx::Result<void> CheckOneBodyResponseAdmission(const OneBodyTermList& terms);
 

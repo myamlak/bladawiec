@@ -5054,8 +5054,7 @@ qcx::Result<UhfRun> RunDirectUhfScf(
 
         auto leanReduction = qcx::scf::BuildSymmetryReduction(molecule, basis);
 
-        if (!leanReduction.has_value() &&
-            leanReduction.error().code != qcx::ErrorCode::kUnimplemented)
+        if (!leanReduction.has_value() && !qcx::scf::IsSymmetryUnavailable(leanReduction.error()))
         {
             return std::unexpected(leanReduction.error());
         }
@@ -5299,7 +5298,7 @@ qcx::Result<UhfRun> RunDirectUhfScf(
     // path runs - never the 0xC0000409 death).
     auto reduction = qcx::scf::BuildSymmetryReduction(molecule, basis);
 
-    if (!reduction.has_value() && reduction.error().code != qcx::ErrorCode::kUnimplemented)
+    if (!reduction.has_value() && !qcx::scf::IsSymmetryUnavailable(reduction.error()))
     {
         return std::unexpected(reduction.error());
     }
@@ -8964,8 +8963,7 @@ qcx::Result<double> CheckPreGateSetupAdmission(const qcx::io::RunInput& input,
 
         auto leanReduction = qcx::scf::BuildSymmetryReduction(molecule, basisSet);
 
-        if (!leanReduction.has_value() &&
-            leanReduction.error().code != qcx::ErrorCode::kUnimplemented)
+        if (!leanReduction.has_value() && !qcx::scf::IsSymmetryUnavailable(leanReduction.error()))
         {
             return std::unexpected(leanReduction.error());
         }
@@ -9190,7 +9188,7 @@ qcx::Result<WiredFockBuilder> WireMixedHalfRestrictedFockBuilder(
 
         auto reduction = qcx::scf::BuildSymmetryReduction(molecule, basis);
 
-        if (!reduction.has_value() && reduction.error().code != qcx::ErrorCode::kUnimplemented)
+        if (!reduction.has_value() && !qcx::scf::IsSymmetryUnavailable(reduction.error()))
         {
             return std::unexpected(reduction.error());
         }
@@ -9227,7 +9225,7 @@ qcx::Result<WiredFockBuilder> WireMixedHalfRestrictedFockBuilder(
 
         auto reduction = qcx::scf::BuildSymmetryReduction(molecule, basis);
 
-        if (!reduction.has_value() && reduction.error().code != qcx::ErrorCode::kUnimplemented)
+        if (!reduction.has_value() && !qcx::scf::IsSymmetryUnavailable(reduction.error()))
         {
             return std::unexpected(reduction.error());
         }
@@ -9732,8 +9730,7 @@ qcx::Result<WiredFockBuilder> WireRhfFockBuilder(
 
         auto leanReduction = qcx::scf::BuildSymmetryReduction(molecule, basis);
 
-        if (!leanReduction.has_value() &&
-            leanReduction.error().code != qcx::ErrorCode::kUnimplemented)
+        if (!leanReduction.has_value() && !qcx::scf::IsSymmetryUnavailable(leanReduction.error()))
         {
             return std::unexpected(leanReduction.error());
         }
@@ -10775,7 +10772,7 @@ qcx::Result<WiredFockBuilder> WireRhfFockBuilder(
     // the class path, which also keeps the ERI cache disengaged .
     auto reduction = qcx::scf::BuildSymmetryReduction(molecule, basis);
 
-    if (!reduction.has_value() && reduction.error().code != qcx::ErrorCode::kUnimplemented)
+    if (!reduction.has_value() && !qcx::scf::IsSymmetryUnavailable(reduction.error()))
     {
         return std::unexpected(reduction.error());
     }
