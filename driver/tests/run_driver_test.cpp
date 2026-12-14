@@ -10073,7 +10073,7 @@ TEST(DriverMemoryInstrumentTest, InstrumentedH2RunStaysOnThePinAndKeepsUnclassif
     const std::string trace = ReadFileText(tracePath);
     std::filesystem::remove(tracePath);
 
-    EXPECT_NE(trace.find("# qcx allocation attribution trace v1"), std::string::npos);
+    EXPECT_NE(trace.find("# qcx allocation attribution trace v2"), std::string::npos);
     EXPECT_NE(trace.find("#meta cap_bytes = 17179869184"), std::string::npos);
     EXPECT_NE(trace.find(",final,"), std::string::npos);
 }
@@ -10154,7 +10154,7 @@ enforce_certified_bound = true
 
     // The window did open: the versioned header is there, which is what made
     // the pre-fix trace a plausible-looking record.
-    EXPECT_NE(trace.find("# qcx allocation attribution trace v1"), std::string::npos);
+    EXPECT_NE(trace.find("# qcx allocation attribution trace v2"), std::string::npos);
 
     // The refusal record. The token is a line opening with `#refused ` (the
     // trailing space included); the reason is the driver's own refusal text,

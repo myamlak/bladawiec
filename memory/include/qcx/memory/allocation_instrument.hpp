@@ -72,12 +72,12 @@
 /// cannot be tagged at all - no qcx scope or container change reaches
 /// Eigen's allocator.
 ///
-/// The 18 family tags (the verbatim tokens of the trace):
+/// The 19 family tags (the verbatim tokens of the trace):
 /// base, pair_store, pattern, scratch, structural, cache,
 /// exchange_f64_bound_f32_live, class_table, screened_quartet,
 /// rij_fast_tensor, rij_transpose, light_rung_slice, light_rung_values,
 /// qfmm_outer, blocked_metric_strip, far_field_pair_vector, starts_table,
-/// unclassified. Their allocation-site map (integrals/src/internal/
+/// tensor_block, unclassified. Their allocation-site map (integrals/src/internal/
 /// footprint.hpp is the ground truth for the model families) lives in the
 /// AllocationTag enum docs below; unattributed traffic (wrapper calls with no
 /// tag scope active) lands in unclassified.
@@ -139,7 +139,9 @@ namespace qcx::memory {
 /// per-strip arena (BuildBlockedAuxMetric); \li far_field_pair_vector - the
 /// retained far-field pair vector (16 B per well-separated node pair, the
 /// documented unmodeled family); \li starts_table - the k > 1 rung's
-/// per-half batchStarts tables; \li unclassified -
+/// per-half batchStarts tables; \li tensor_block - the single-copy host
+/// blocks of HostBlock (host_block.hpp), which is every host byte a
+/// tensorstore block owns; \li unclassified -
 /// wrapper traffic with no scope active. It is NOT a coverage check and never
 /// evidence that the run's memory was accounted for: it counts only what
 /// REACHED A WRAPPER without a scope, so it reads zero however large the blind
@@ -165,11 +167,12 @@ enum class AllocationTag : std::uint8_t {
     kBlockedMetricStrip = 14,
     kFarFieldPairVector = 15,
     kStartsTable = 16,
-    kUnclassified = 17,
+    kTensorBlock = 17,
+    kUnclassified = 18,
 };
 
 /// The number of allocation tags (kUnclassified included).
-inline constexpr std::size_t kAllocationTagCount = 18;
+inline constexpr std::size_t kAllocationTagCount = 19;
 
 /// The default alignment of the plain tagged paths: the alignment of the
 /// real allocator the sites call today (::operator new on the CRT), which
@@ -184,7 +187,7 @@ inline constexpr std::size_t kAttributionDefaultAlignment = alignof(std::max_ali
 inline constexpr std::uint64_t kTermRefutationToleranceBytes = 1024u * 1024u;
 
 /// The trace-file format version written by the watchdog.
-inline constexpr const char* kAttributionTraceVersion = "1";
+inline constexpr const char* kAttributionTraceVersion = "2";
 
 /// The tag's trace token ("base", "pair_store", ...).
 /// \param tag The tag.

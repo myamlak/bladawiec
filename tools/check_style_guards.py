@@ -100,6 +100,7 @@ ALLOWED_TOKENS = frozenset({
     # C++ standard-library trait functions used in static_asserts (std::, not ours).
     "is_abstract_v",
     "is_base_of_v",
+    "is_const_v",
     "is_final_v",
     "is_same_v",
     "HOST_VM_INFO64",
@@ -124,6 +125,9 @@ ALLOWED_TOKENS = frozenset({
     "EXPECT_EQ", "EXPECT_FALSE", "EXPECT_FLOAT_EQ", "EXPECT_GE",
     "EXPECT_GT", "EXPECT_LE", "EXPECT_LT", "EXPECT_NE", "EXPECT_NEAR",
     "EXPECT_STREQ", "EXPECT_TRUE", "GTEST_SKIP", "SCOPED_TRACE", "and_then", "as_array", "initializer_list",
+    # GTest's per-test accessors, called by the tensorstore tests' scratch
+    # fixtures (UnitTest::current_test_info, TestInfo::test_suite_name).
+    "current_test_info", "test_suite_name",
     "is_table", "lock_guard", "node_view", "none_of",
     # The OpenMP runtime's entry points (omp.h). ABI names, not project
     # naming: the backend pins the runtime's thread maximum through
@@ -151,6 +155,10 @@ ALLOWED_TOKENS = frozenset({
     # The POSIX half of the same harness: fork and waitpid return a pid_t
     # (sys/types.h). A library ABI type, like int32_t or hsize_t above.
     "pid_t",
+    # The scratch directory's Win32 and POSIX file APIs (windows.h, fcntl.h,
+    # sys/file.h): library names, not project naming.
+    "GENERIC_READ", "GENERIC_WRITE", "OPEN_ALWAYS", "FILE_ATTRIBUTE_NORMAL",
+    "INVALID_HANDLE_VALUE", "O_RDWR", "O_CREAT", "O_CLOEXEC", "LOCK_EX", "LOCK_NB",
     "istreambuf_iterator",
     "JOBOBJECT_EXTENDED_LIMIT_INFORMATION", "JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE",
     "JOB_OBJECT_LIMIT_PROCESS_MEMORY", "MAX_PATH",
@@ -166,6 +174,12 @@ ALLOWED_TOKENS = frozenset({
     "duration_cast", "emplace_back", "error_code", "fetch_add", "fetch_sub",
     "file_size",
     "filesystem_error",
+    # std names the tensorstore module uses for its scratch directory and
+    # views (filesystem, chrono, string, mdspan, algorithm, mutex), not
+    # project naming.
+    "adjacent_find", "create_directories", "create_directory", "ends_with",
+    "layout_stride", "recursive_mutex", "remove_all", "size_bytes",
+    "time_since_epoch", "upper_bound",
     "find_first_not_of", "find_first_of", "find_last_not_of",
     "FmEval_Chebyshev7",
     "find_if", "float16_t", "format_string_t", "from_chars", "get_if", "get_scheduler",

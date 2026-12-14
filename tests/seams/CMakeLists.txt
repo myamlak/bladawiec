@@ -11,7 +11,7 @@ target_compile_features(qcx-seams-test PRIVATE cxx_std_23)
 # each such module is named; all are upstream of driver, so the DAG allows it.
 target_link_libraries(qcx-seams-test PRIVATE
     ${QCX_LINK_driver} ${QCX_LINK_properties} ${QCX_LINK_response} ${QCX_LINK_io}
-    GTest::gtest_main)
+    ${QCX_LINK_tensorstore} GTest::gtest_main)
 qcx_apply_asan_runtime(qcx-seams-test)
 qcx_apply_blas_runtime(qcx-seams-test)
 qcx_apply_fast_test_mode(qcx-seams-test)

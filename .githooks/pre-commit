@@ -129,11 +129,14 @@ fi
 
 # Module DAG (tools/check_dag.py): a module may not reference one that comes
 # after it in the dependency order, and every module's public headers must be
-# inside the API-documentation gate's INPUT list.
+# inside the API-documentation gate's INPUT list. The header DAG
+# (tools/check_header_dag.py) is the same edge on #include lines, which the
+# CMake scan cannot see.
 if [ -z "$PY" ]; then
-    echo "pre-commit: python not found, skipping the DAG and docs-gate checks" >&2
+    echo "pre-commit: python not found, skipping the DAG, header-DAG and docs-gate checks" >&2
 else
     "$PY" tools/check_dag.py || { echo "pre-commit: DAG check failed"; exit 1; }
+    "$PY" tools/check_header_dag.py || { echo "pre-commit: header DAG check failed"; exit 1; }
     "$PY" tools/check_docs_gate.py || { echo "pre-commit: docs-gate check failed"; exit 1; }
 fi
 

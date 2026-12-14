@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.27)
-project(qcx VERSION 0.20.0 LANGUAGES CXX)
+project(qcx VERSION 0.21.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -913,7 +913,7 @@ endif()
 # composed target itself is added after the last module below; CMake resolves
 # a target name at generate time, so these earlier references are not errors.
 set(QCX_FIRST_PARTY_MODULES
-    core backend memory linalg molecule symmetry basisset grid dispersion
+    core backend memory linalg tensorstore molecule symmetry basisset grid dispersion
     integrals scf response storage io properties driver)
 foreach(_qcxModule IN LISTS QCX_FIRST_PARTY_MODULES)
     if (QCX_BUILD_SHARED)
@@ -959,6 +959,7 @@ add_subdirectory(core)
 add_subdirectory(backend)
 add_subdirectory(memory)
 add_subdirectory(linalg)
+add_subdirectory(tensorstore)
 add_subdirectory(molecule)
 add_subdirectory(symmetry)
 add_subdirectory(basisset)
@@ -1030,7 +1031,7 @@ add_subdirectory(driver)
 # if that combination is wanted.
 if (QCX_BUILD_SHARED)
     set(_qcxComposedModules
-        qcx-core qcx-backend qcx-memory qcx-linalg qcx-molecule
+        qcx-core qcx-backend qcx-memory qcx-linalg qcx-tensorstore qcx-molecule
         qcx-symmetry qcx-basisset qcx-grid qcx-dispersion qcx-integrals
         qcx-scf qcx-response)
     if (TARGET qcx-storage)

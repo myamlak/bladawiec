@@ -18,12 +18,14 @@
 #include "qcx/integrals/jk_many.hpp"
 #include "qcx/integrals/point_charges.hpp"
 #include "qcx/integrals/two_electron_kernel.hpp"
+#include "qcx/memory/dense_view.hpp"
 #include "qcx/molecule/harmonic.hpp"
 #include "qcx/properties/refusals.hpp"
 #include "qcx/refusal.hpp"
 #include "qcx/response/response_state.hpp"
 #include "qcx/scf/gradient_densities.hpp"
 #include "qcx/scf/one_body_term.hpp"
+#include "qcx/tensorstore/refusals.hpp"
 
 #include <algorithm>
 #include <array>
@@ -108,6 +110,7 @@ struct ModuleTable {
 };
 
 const std::array kModuleTables{
+    ModuleTable{"tensorstore", qcx::tensorstore::refusal::kAll},
     ModuleTable{"properties", qcx::properties::refusal::kAll},
     ModuleTable{"driver", qcx::driver::refusal::kAll},
 };
@@ -272,6 +275,16 @@ static_assert(static_cast<int>(qcx::integrals::PointChargeKernel::kCoulomb) == 0
 static_assert(static_cast<int>(qcx::integrals::PointChargeKernel::kErfcAttenuated) == 1);
 
 // ---------------------------------------------------------------------------
+// S10 DenseView, "engines take views"                              memory/dense_view.hpp
+// ---------------------------------------------------------------------------
+//
+// The boundary view is a trivial value type: copying one copies a pointer, the
+// extents and the strides, never the elements. The device entry points take
+// views of this shape; the run-time checks live in the memory tests.
+
+static_assert(std::is_trivially_copyable_v<qcx::memory::DenseView<const double, 2>>);
+
+// ---------------------------------------------------------------------------
 // PENDING seams: their Phase 2 items have not landed. Each guard fails the
 // build when the item's header appears, naming the row to convert (the
 // static_asserts each row becomes are written out in the planned rows, from
@@ -286,9 +299,6 @@ static_assert(static_cast<int>(qcx::integrals::PointChargeKernel::kErfcAttenuate
 #endif
 #if __has_include("qcx/integrals/core_hamiltonian.hpp")
 #error "S9 landed (CoreHamiltonianProvider): convert its pending row to static_asserts here"
-#endif
-#if __has_include("qcx/memory/dense_view.hpp")
-#error "S10 landed (DenseView): convert its pending row to static_asserts here"
 #endif
 #if __has_include("qcx/driver/hybrid_recipe.hpp")
 #error "S12 landed (hybrid metadata): convert its pending row to static_asserts here"
@@ -312,7 +322,7 @@ constexpr std::array kSeams{
     SeamStatus{"S7", true},
     SeamStatus{"S8", true},
     SeamStatus{"S9", false},
-    SeamStatus{"S10", false},
+    SeamStatus{"S10", true},
     SeamStatus{"S11", true},
     SeamStatus{"S12", false},
     SeamStatus{"S13", true},
@@ -320,14 +330,13 @@ constexpr std::array kSeams{
     SeamStatus{"S15", false},
 };
 
-TEST(SeamInventoryTest, FifteenSeamsAreListedAndTheBuiltOnesAreTheExpectedNine) {
+TEST(SeamInventoryTest, FifteenSeamsAreListedAndTheBuiltOnesAreTheExpectedTen) {
     ASSERT_EQ(kSeams.size(), 15U);
     const auto built =
         std::count_if(kSeams.begin(), kSeams.end(), [](const SeamStatus& s) { return s.built; });
-    // S1, S3, S5, S6, S7, S8, S11, S13 and S14 are built; every other row is
-    // pending, and
-    // its guard above flips it.
-    EXPECT_EQ(built, 9);
+    // S1, S3, S5, S6, S7, S8, S10, S11, S13 and S14 are built; every other
+    // row is pending, and its guard above flips it.
+    EXPECT_EQ(built, 10);
 }
 
 } // namespace
