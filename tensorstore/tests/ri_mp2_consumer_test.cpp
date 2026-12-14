@@ -14,8 +14,9 @@
 #include "test_support.hpp"
 
 #include <Eigen/Dense>
+#include <bit>
 #include <cmath>
-#include <cstring>
+#include <cstdint>
 #include <gtest/gtest.h>
 
 using namespace qcx::tensorstore;
@@ -67,8 +68,10 @@ Energy Reference(const Problem& problem) {
             {
                 for (std::size_t c = 0; c < kVirt; ++c)
                 {
-                    const double iajb = v(i * kVirt + a, j * kVirt + c);
-                    const double ibja = v(i * kVirt + c, j * kVirt + a);
+                    const double iajb = v(static_cast<Eigen::Index>(i * kVirt + a),
+                                          static_cast<Eigen::Index>(j * kVirt + c));
+                    const double ibja = v(static_cast<Eigen::Index>(i * kVirt + c),
+                                          static_cast<Eigen::Index>(j * kVirt + a));
                     const double d = problem.eps[kOcc + a] + problem.eps[kOcc + c] -
                                      problem.eps[i] - problem.eps[j];
                     energy.os -= iajb * iajb / d;
@@ -176,8 +179,10 @@ Energy ThroughTheStore(const Problem& problem,
                     {
                         for (std::size_t c = 0; c < kVirt; ++c)
                         {
-                            const double iajb = v(i * kVirt + a, j * kVirt + c);
-                            const double ibja = v(i * kVirt + c, j * kVirt + a);
+                            const double iajb = v(static_cast<Eigen::Index>(i * kVirt + a),
+                                                  static_cast<Eigen::Index>(j * kVirt + c));
+                            const double ibja = v(static_cast<Eigen::Index>(i * kVirt + c),
+                                                  static_cast<Eigen::Index>(j * kVirt + a));
                             const double d = problem.eps[kOcc + a] + problem.eps[kOcc + c] -
                                              problem.eps[i0 + i] - problem.eps[j0 + j];
                             energy.os -= weight * iajb * iajb / d;
@@ -223,7 +228,10 @@ TEST(RiMp2ConsumerTest, TheTenCallsCarryTheEnergyOnEveryClassAndBatch) {
             }
 
             // Same batch, any class: the same bits.
-            EXPECT_EQ(std::memcmp(&energy, &first, sizeof(Energy)), 0);
+            EXPECT_EQ(std::bit_cast<std::uint64_t>(energy.os),
+                      std::bit_cast<std::uint64_t>(first.os));
+            EXPECT_EQ(std::bit_cast<std::uint64_t>(energy.ss),
+                      std::bit_cast<std::uint64_t>(first.ss));
             // B is written once per block; each I-slab is read once as I and once per J <= it.
             const std::size_t batches = (kOcc + batch - 1) / batch;
             EXPECT_EQ(account.blocksWritten, batches * 3);

@@ -89,6 +89,12 @@ std::string BlockFileName(const TensorId& id, std::uint64_t blockKey) {
 /// The run-lifetime OS lock on owner.lock. Released by the OS on any exit.
 class OwnerLock {
 public:
+    OwnerLock() = default;
+    OwnerLock(const OwnerLock&) = delete;
+    OwnerLock& operator=(const OwnerLock&) = delete;
+    OwnerLock(OwnerLock&&) = delete;
+    OwnerLock& operator=(OwnerLock&&) = delete;
+
     static bool TryAcquire(const std::filesystem::path& path, OwnerLock& lock) {
 #ifdef _WIN32
         HANDLE handle = CreateFileW(path.c_str(),
@@ -242,6 +248,9 @@ qcx::Result<std::unique_ptr<ScratchDirectory>> ScratchDirectory::Create(
 
     if (options.sweepStale)
     {
+        // Best effort by contract: the sweep removes other runs' stale files
+        // and a failure here must not stop this run from creating its root.
+        // NOLINTNEXTLINE(bugprone-unused-return-value)
         (void)SweepStale(options.root);
     }
 
@@ -421,6 +430,11 @@ qcx::Result<void> ScratchDirectory::ReadBlockFile(const TensorId& id,
     return {};
 }
 
+// (blockKey, payloadBytes) are both counts and are not interchangeable: the
+// key names the block, the payload size uncharges the quota. BEGIN/END
+// because the diagnostic lands on a later parameter line of the multi-line
+// definition.
+// NOLINTBEGIN(bugprone-easily-swappable-parameters)
 void ScratchDirectory::RemoveBlockFile(const TensorId& id,
                                        std::uint64_t blockKey,
                                        std::uint64_t payloadBytes) noexcept {
@@ -433,6 +447,8 @@ void ScratchDirectory::RemoveBlockFile(const TensorId& id,
         --_state->fileCount;
     }
 }
+
+// NOLINTEND(bugprone-easily-swappable-parameters)
 
 qcx::Result<void> ScratchDirectory::RegisterStore(const TensorId& id) {
     std::lock_guard guard(_state->mutex);

@@ -182,7 +182,10 @@ TEST(ScratchDirectoryTest, ACrashedRunsDirectoryIsSweptAndALiveOneIsKept) {
         StoreContext context{pool.get(), scratch->get(), 0, {}};
         auto store = BlockStore<2>::Create(
             *TensorId::Create("orphan"), Spec<2>({8, 8}, {4, 4}), StorageClass::kRawDisk, context);
+        // The child crashes on purpose; the Results are deliberately dropped.
+        // NOLINTNEXTLINE(bugprone-unused-return-value)
         (void)store->Write({0, 0}, Values(16, 1));
+        // NOLINTNEXTLINE(bugprone-unused-return-value)
         (void)store->Flush();
         _exit(0); // no destructor runs: the crash
     }

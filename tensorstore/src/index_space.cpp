@@ -45,12 +45,18 @@ qcx::Result<IndexSpace> IndexSpace::Create(std::string name,
     return space;
 }
 
+// (extent, blockSize) are both sizes and are not interchangeable: extent is
+// the index range, blockSize the largest block. BEGIN/END because the
+// diagnostic lands on a later parameter line of the multi-line definition.
+// NOLINTBEGIN(bugprone-easily-swappable-parameters)
 qcx::Result<IndexSpace> IndexSpace::Uniform(std::string name,
                                             std::size_t extent,
                                             std::size_t blockSize) {
     const IndexSegment segment{0, extent, 0, 0};
     return Create(std::move(name), std::span<const IndexSegment>{&segment, 1}, blockSize);
 }
+
+// NOLINTEND(bugprone-easily-swappable-parameters)
 
 qcx::Result<IndexSpace> IndexSpace::FromBoundaries(std::string name,
                                                    std::span<const std::size_t> boundaries) {

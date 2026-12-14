@@ -1031,7 +1031,7 @@ add_subdirectory(driver)
 # if that combination is wanted.
 if (QCX_BUILD_SHARED)
     set(_qcxComposedModules
-        qcx-core qcx-backend qcx-memory qcx-linalg qcx-molecule
+        qcx-core qcx-backend qcx-memory qcx-linalg qcx-tensorstore qcx-molecule
         qcx-symmetry qcx-basisset qcx-grid qcx-dispersion qcx-integrals
         qcx-scf qcx-response)
     if (TARGET qcx-storage)

@@ -692,6 +692,9 @@ template <std::size_t Rank> BlockStore<Rank>::~BlockStore() {
     {
         if (_state->disk->Persists())
         {
+            // A destructor cannot propagate the Result; the flush error is
+            // the disk's and nothing can act on it here.
+            // NOLINTNEXTLINE(bugprone-unused-return-value)
             (void)Flush();
         } else
         {
@@ -918,8 +921,16 @@ qcx::Result<void> BlockStore<Rank>::Accumulate(const BlockIndex& block,
         view->At(index) += scale * source.At(index);
         std::size_t d = Rank;
 
-        while (d-- > 0 && ++index[d] == source.Extent(d))
+        while (d > 0)
         {
+            --d;
+            ++index[d];
+
+            if (index[d] != source.Extent(d))
+            {
+                break;
+            }
+
             index[d] = 0;
         }
     }

@@ -38,7 +38,8 @@ TEST(IndexSpaceTest, SymmetryAllowedKeepsExactlyTheIrrepProductBlocks) {
 
     for (std::uint8_t irrep = 0; irrep < 8; ++irrep)
     {
-        segments.push_back({irrep * 2u, irrep * 2u + 2u, irrep, 0});
+        const std::size_t begin = static_cast<std::size_t>(irrep) * 2;
+        segments.push_back({begin, begin + 2, irrep, 0});
     }
 
     StoreSpec<3> spec{};

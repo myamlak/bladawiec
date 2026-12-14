@@ -4,7 +4,8 @@
 #include "qcx/tensorstore/block_store.hpp"
 #include "test_support.hpp"
 
-#include <cstring>
+#include <bit>
+#include <cstdint>
 #include <gtest/gtest.h>
 
 using namespace qcx::tensorstore;
@@ -12,6 +13,26 @@ using namespace qcx::tensorstore::testing;
 using qcx::memory::DenseView;
 
 namespace {
+
+/// Element-by-element bit equality: the storage contract is the exact bits,
+/// and comparing the doubles' representations says so without the padding
+/// questions of a raw memcmp.
+bool SameBits(const std::vector<double>& left, const std::vector<double>& right) {
+    if (left.size() != right.size())
+    {
+        return false;
+    }
+
+    for (std::size_t i = 0; i < left.size(); ++i)
+    {
+        if (std::bit_cast<std::uint64_t>(left[i]) != std::bit_cast<std::uint64_t>(right[i]))
+        {
+            return false;
+        }
+    }
+
+    return true;
+}
 
 template <std::size_t Rank>
 void RoundTrip(StorageClass storageClass,
@@ -55,8 +76,7 @@ void RoundTrip(StorageClass storageClass,
         const auto expected = Values(count, seed++);
         std::vector<double> out(count, -7.0);
         ASSERT_TRUE(store->Read(block, out).has_value());
-        EXPECT_EQ(std::memcmp(out.data(), expected.data(), count * sizeof(double)), 0)
-            << StorageClassName(storageClass);
+        EXPECT_TRUE(SameBits(out, expected)) << StorageClassName(storageClass);
     }
 }
 
@@ -82,13 +102,13 @@ TEST(RoundTripTest, WholeTensorRegionIsTheSameBitsOnEveryClass) {
         auto store = BlockStore<3>::Create(
             Id("region"), Spec<3>(extents, {4, 2, 3}), storageClass, workspace.Context());
         ASSERT_TRUE(store.has_value());
-        const auto values = Values(6 * 5 * 7, 99);
+        const auto values = Values(std::size_t{6} * 5 * 7, 99);
         ASSERT_TRUE(store
                         ->WriteRegion({0, 0, 0},
                                       DenseView<const double, 3>::RowMajor(values.data(), extents))
                         .has_value());
         // Accumulate twice into one block: the sum's bits must not depend on the class.
-        const auto extra = Values(4 * 2 * 3, 5);
+        const auto extra = Values(std::size_t{4} * 2 * 3, 5);
         ASSERT_TRUE(store->Accumulate({0, 0, 0}, extra, 0.3).has_value());
         ASSERT_TRUE(store->Accumulate({0, 0, 0}, extra, -1.7).has_value());
         std::vector<double> out(values.size());
@@ -101,8 +121,7 @@ TEST(RoundTripTest, WholeTensorRegionIsTheSameBitsOnEveryClass) {
             reference = out;
         }
 
-        EXPECT_EQ(std::memcmp(out.data(), reference.data(), out.size() * sizeof(double)), 0)
-            << StorageClassName(storageClass);
+        EXPECT_TRUE(SameBits(out, reference)) << StorageClassName(storageClass);
     }
 }
 
@@ -126,7 +145,7 @@ TEST(RoundTripTest, Hdf5BlocksPersistAcrossStores) {
     std::vector<double> out(30);
     ASSERT_TRUE(reopened->ReadRegion({0, 0}, DenseView<double, 2>::RowMajor(out.data(), {5, 6}))
                     .has_value());
-    EXPECT_EQ(std::memcmp(out.data(), values.data(), sizeof(double) * 30), 0);
+    EXPECT_TRUE(SameBits(out, values));
 }
 #else
 TEST(RoundTripTest, Hdf5IsRefusedByNameWithoutIo) {

@@ -23,8 +23,8 @@ TEST(AccountingTest, PredictionEqualsTheChargeOnEveryClass) {
         ASSERT_TRUE(footprint.has_value());
         auto store = BlockStore<3>::Create(Id("acct"), spec, storageClass, workspace.Context());
         ASSERT_TRUE(store.has_value());
-        EXPECT_EQ(footprint->denseBytes, 5u * 7u * 9u * sizeof(double));
-        EXPECT_EQ(footprint->largestBlockBytes, 2u * 3u * 4u * sizeof(double));
+        EXPECT_EQ(footprint->denseBytes, std::size_t{5} * 7 * 9 * sizeof(double));
+        EXPECT_EQ(footprint->largestBlockBytes, std::size_t{2} * 3 * 4 * sizeof(double));
         EXPECT_EQ(workspace.pool->Current(), footprint->hostBytes);
         EXPECT_EQ(store->Account().hostBytesCharged, footprint->hostBytes);
     }
