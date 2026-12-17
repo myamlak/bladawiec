@@ -18,6 +18,10 @@ namespace qcx::basisset {
 class BasisSet;
 }
 
+namespace qcx::grid {
+class XcKernelMany;
+}
+
 namespace qcx::molecule {
 class Molecule;
 }
@@ -48,11 +52,15 @@ struct DirectPairedResponseOptions {
 /// Hessian at the reference the class is created for:
 ///
 ///     P = C_occ X C_vir^T,   Q = P + P^T,
-///     sigma = C_occ^T [ 2 J(Q) - c_x K(Q) ] C_vir + X F_vv^T - F_oo X,
+///     sigma = C_occ^T [ 2 J(Q) - c_x K(Q) + 1/2 V_xc(Q) ] C_vir
+///             + X F_vv^T - F_oo X,
 ///
 /// with one many-density two-electron build per batch of at most 32 trial
-/// densities (the builder's request cap), and the Fock blocks taken from the
-/// reference rather than from orbital energies.
+/// densities (the builder's request cap), the Fock blocks taken from the
+/// reference rather than from orbital energies, and, when a kernel is given,
+/// the singlet response potential V_xc(Q) from the batched XC kernel action in
+/// one grid walk per batch (the kernel action's 1/2 V is the orbital-Hessian
+/// operator's XC term of the same (A + B) convention).
 ///
 /// Only the `(A + B)` combination of the closed-shell singlet coupling is
 /// served here; every other combination, a beta reference, a frozen core, an
@@ -66,16 +74,21 @@ public:
     /// its full Fock blocks (o x o and v x v), plus the exact-exchange split.
     /// \param space The rotation space; its occupied and virtual counts must
     /// match the reference's blocks.
+    /// \param kernel The batched XC kernel action built at the reference's
+    /// spin densities, or null for a two-electron-only action. Not owned; it
+    /// must outlive the operator, and its AO count must match the basis.
     /// \param options The builder's screening and batch settings.
     /// \returns The operator, or an Error: a named refusal for an unserved
     /// combination, beta reference, frozen core, irrep restriction or
-    /// long-range exchange; kInvalidArgument for a shape mismatch or a
-    /// fraction outside [0, 1]; the Fock builder's own error otherwise.
+    /// long-range exchange; kInvalidArgument for a shape mismatch, a kernel
+    /// of another AO count or a fraction outside [0, 1]; the Fock builder's
+    /// own error otherwise.
     static qcx::Result<DirectPairedResponse> Create(
         const qcx::molecule::Molecule& molecule,
         const qcx::basisset::BasisSet& basisSet,
         const ResponseReference& reference,
         RotationSpace space,
+        const qcx::grid::XcKernelMany* kernel = nullptr,
         const DirectPairedResponseOptions& options = {});
 
     /// \returns The rotation space the operator acts in.

@@ -1,5 +1,6 @@
 #include "qcx/response/direct_paired_response.hpp"
 
+#include "qcx/grid/xc_kernel_many.hpp"
 #include "qcx/integrals/fock_build.hpp"
 #include "qcx/integrals/jk_many.hpp"
 #include "qcx/memory/tensor.hpp"
@@ -51,6 +52,7 @@ struct DirectPairedResponse::State {
     Eigen::MatrixXd fockOcc; ///< F_oo, o x o.
     Eigen::MatrixXd fockVir; ///< F_vv, v x v.
     std::optional<integrals::DirectJkFockBuilder> builder;
+    const qcx::grid::XcKernelMany* kernel = nullptr; ///< Optional XC kernel action.
 };
 
 qcx::Result<DirectPairedResponse> DirectPairedResponse::Create(
@@ -58,6 +60,7 @@ qcx::Result<DirectPairedResponse> DirectPairedResponse::Create(
     const qcx::basisset::BasisSet& basisSet,
     const ResponseReference& reference,
     RotationSpace space,
+    const qcx::grid::XcKernelMany* kernel,
     const DirectPairedResponseOptions& options) {
     if (space.coupling != SpinCoupling::kSinglet)
     {
@@ -138,6 +141,13 @@ qcx::Result<DirectPairedResponse> DirectPairedResponse::Create(
                                           "basis function count"});
     }
 
+    if (kernel != nullptr && kernel->AOCount() != static_cast<std::size_t>(numBasis))
+    {
+        return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                                          "direct paired response: the XC kernel's AO count does "
+                                          "not match the basis"});
+    }
+
     // The builders carry a zero core: the action contracts the two-electron
     // part alone, and the Fock blocks enter through the reference.
     auto zeroCore = CpuTensor2::Create(
@@ -186,6 +196,7 @@ qcx::Result<DirectPairedResponse> DirectPairedResponse::Create(
     state->fockOcc = reference.alpha.fockOcc;
     state->fockVir = reference.alpha.fockVir;
     state->builder.emplace(std::move(*builder));
+    state->kernel = kernel;
     return DirectPairedResponse(std::move(state));
 }
 
@@ -266,6 +277,36 @@ qcx::Result<PairedApplyStats> DirectPairedResponse::ApplyMany(
         const Eigen::MatrixXd product =
             _state->occupied * amplitudes * _state->virtuals.transpose();
         symmetricDensities.push_back(product + product.transpose());
+    }
+
+    // The XC response potential of every trial, when a kernel was given: one
+    // grid walk serves the whole batch.
+    std::vector<Eigen::MatrixXd> xcPotential;
+
+    if (_state->kernel != nullptr)
+    {
+        std::vector<grid::KernelTrial> kernelTrials;
+        kernelTrials.reserve(symmetricDensities.size());
+
+        for (const Eigen::MatrixXd& density : symmetricDensities)
+        {
+            kernelTrials.push_back(grid::KernelTrial{&density, nullptr});
+        }
+
+        xcPotential.assign(symmetricDensities.size(),
+                           Eigen::MatrixXd::Zero(static_cast<Eigen::Index>(numBasis),
+                                                 static_cast<Eigen::Index>(numBasis)));
+        std::vector<Eigen::MatrixXd> noBeta;
+        auto appliedKernel = _state->kernel->ApplyMany(
+            grid::KernelSpinPattern::kSinglet, kernelTrials, xcPotential, noBeta);
+
+        if (!appliedKernel.has_value())
+        {
+            return std::unexpected(appliedKernel.error());
+        }
+
+        ++stats.kernelCalls;
+        stats.gridPasses += appliedKernel->gridPasses;
     }
 
     for (std::size_t start = 0; start < trial.size(); start += kMaxRequestsPerBuild)
@@ -356,6 +397,11 @@ qcx::Result<PairedApplyStats> DirectPairedResponse::ApplyMany(
                 }
 
                 potential -= exchangeFraction * MatrixOf(*matrices.exchange, numBasis);
+            }
+
+            if (_state->kernel != nullptr)
+            {
+                potential += 0.5 * xcPotential[index];
             }
 
             const Eigen::Map<

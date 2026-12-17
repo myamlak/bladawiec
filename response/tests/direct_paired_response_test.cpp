@@ -5,11 +5,15 @@
 
 #include "h2_sto3g.hpp"
 #include "qcx/basisset/basis_set.hpp"
+#include "qcx/grid/xc_grid_engine.hpp"
+#include "qcx/grid/xc_kernel_action.hpp"
+#include "qcx/grid/xc_kernel_many.hpp"
 #include "qcx/integrals/one_electron.hpp"
 #include "qcx/integrals/two_electron.hpp"
 #include "qcx/memory/tensor.hpp"
 #include "qcx/response/direct_paired_response.hpp"
 #include "qcx/response/refusals.hpp"
+#include "qcx/response/response_operator.hpp"
 #include "qcx/scf/rhf.hpp"
 #include "tensor_conversions.hpp"
 
@@ -19,6 +23,7 @@
 #include <cmath>
 #include <cstddef>
 #include <gtest/gtest.h>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -272,6 +277,71 @@ TEST(DirectPairedResponseTest, TheUnservedCombinationsAreRefusedByName) {
     auto withTriplet = DirectPairedResponse::Create(*molecule, *basis, fixture.reference, triplet);
     ASSERT_FALSE(withTriplet.has_value());
     EXPECT_EQ(withTriplet.error().id, refusal::kCombinationUnserved.id);
+}
+
+TEST(DirectPairedResponseTest, TheKernelTermMatchesTheKohnShamOrbitalHessian) {
+    const Fixture fixture = MakeFixture();
+    ASSERT_TRUE(fixture.ok);
+    const auto basis = qcx::testing::MakeSto3gBasis();
+    const auto molecule = qcx::testing::MakeH2Sto3g();
+    ASSERT_TRUE(basis.has_value() && molecule.has_value());
+
+    grid::XcGridSettings settings;
+    settings.radialPoints = 20;
+    settings.angularPoints = 50;
+    settings.blockTarget = 256;
+    auto engine = grid::XcGridEngine::Create(*molecule, *basis, "pbe", settings);
+    ASSERT_TRUE(engine.has_value()) << engine.error().message;
+    const double fraction = engine->Functional().ExchangeFraction();
+
+    ResponseReference reference = fixture.reference;
+    reference.exchange.fullRange = fraction;
+    auto kernel = grid::XcKernelMany::Create(
+        *engine, 0.5 * fixture.density, 0.5 * fixture.density, grid::XcKernelSettings{-1.0});
+    ASSERT_TRUE(kernel.has_value()) << kernel.error().message;
+    auto paired =
+        DirectPairedResponse::Create(*molecule, *basis, reference, fixture.space, &(*kernel));
+    ASSERT_TRUE(paired.has_value()) << paired.error().message;
+
+    Eigen::MatrixXd coefficients(2, 2);
+    coefficients << fixture.occupied, fixture.virtuals;
+    auto moAction = grid::XcKernelAction::Create(engine->Grid().Blocks(),
+                                                 engine->Evaluator(),
+                                                 engine->Functional(),
+                                                 engine->ShellEnvelopes(),
+                                                 coefficients,
+                                                 fixture.density,
+                                                 1,
+                                                 1,
+                                                 grid::XcKernelSettings{-1.0});
+    ASSERT_TRUE(moAction.has_value()) << moAction.error().message;
+    auto sharedAction = std::make_shared<grid::XcKernelAction>(std::move(*moAction));
+
+    const ResponseLayout layout{1, 1};
+    const std::vector<double> energies = {fixture.fockOcc(0, 0), fixture.fockVir(0, 0)};
+    const OrbitalEnergies orbitalEnergies{energies};
+    const MoTwoElectronTensor moTwoElectron{fixture.moEri};
+    auto oldOperator = OrbitalHessianOperator::Create(
+        layout,
+        orbitalEnergies,
+        moTwoElectron,
+        fraction,
+        [sharedAction](std::span<const double> trial, std::span<double> result) {
+            return sharedAction->Apply(trial, result);
+        });
+    ASSERT_TRUE(oldOperator.has_value()) << oldOperator.error().message;
+
+    const std::vector<double> x = {1.0};
+    std::vector<double> oldResult(1, 0.0);
+    ASSERT_TRUE(oldOperator->Apply(x, oldResult).has_value());
+
+    const std::vector<std::vector<double>> trials = {{1.0}};
+    std::vector<std::vector<double>> sigma(1);
+    auto stats = paired->ApplyMany(ResponseSymmetry::kPlus, trials, sigma);
+    ASSERT_TRUE(stats.has_value()) << stats.error().message;
+    EXPECT_EQ(stats->kernelCalls, 1u);
+    EXPECT_GE(stats->gridPasses, 1u);
+    EXPECT_NEAR(sigma[0][0], oldResult[0], 1e-10);
 }
 
 } // namespace
