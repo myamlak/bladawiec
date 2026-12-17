@@ -719,7 +719,12 @@ jobs:
       - name: Install the tools the CUDA image does not carry
         run: |
           apt-get update -qq
-          apt-get install -y -qq --no-install-recommends cmake ninja-build g++ git python3 libboost-dev libboost-graph-dev
+          apt-get install -y -qq --no-install-recommends ninja-build g++ git python3 python3-pip ca-certificates libboost-dev libboost-graph-dev
+          # Ubuntu 24.04's apt cmake is 3.28.3; molecule/CMakeLists.txt calls
+          # cmake_policy(SET CMP0167 NEW) (CMake >= 3.30). Install the pinned
+          # CMake the other legs run, ahead of /usr/bin on PATH.
+          python3 -m pip install --break-system-packages --no-cache-dir cmake==4.4.2
+          echo "/usr/local/bin" >> "$GITHUB_PATH"
       - uses: actions/checkout@v7.0.1
         with:
           submodules: true
@@ -727,6 +732,8 @@ jobs:
         run: |
           nvcc --version
           nvcc --version | grep -q 'release 13.3' || { echo "the image's toolkit is not 13.3.x"; exit 1; }
+          cmake --version
+          cmake --version | grep -q 'cmake version 4\.4\.2' || { echo "the job's CMake is not the pinned 4.4.2"; exit 1; }
           g++ --version | head -1
       - name: Configure (CUDA on, compile and device-link only)
         run: |
