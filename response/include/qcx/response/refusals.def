@@ -1,0 +1,13 @@
+// The response module's named refusals. One row per refusal:
+//   QcxRefusal(Name, "response.slug", kCode, kPhaseN | kContract | kOutOfScope, "summary")
+// No include guard: this file is an X-macro table, included once per expansion.
+
+QcxRefusal(CombinationUnserved, "response.combination-unserved", kUnimplemented, kPhase2,
+           "the paired operator does not serve this response symmetry and spin coupling")
+QcxRefusal(RangeSeparatedExchangeUnserved, "response.range-separated-exchange-unserved",
+           kUnimplemented, kPhase2,
+           "the response does not build the long-range exchange kernel K_omega")
+QcxRefusal(FrozenCoreInCphf, "response.frozen-core-in-cphf", kInvalidArgument, kContract,
+           "a frozen core is not a stationary constraint of the SCF energy; CPHF rotates every occupied orbital")
+QcxRefusal(IrrepBlocking, "response.irrep-blocking", kUnimplemented, kPhase4,
+           "irrep-restricted rotation spaces are not served")

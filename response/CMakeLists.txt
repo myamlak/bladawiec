@@ -6,6 +6,7 @@ add_library(qcx-response ${QCX_MODULE_LIBRARY_TYPE}
   src/response_band.cpp
   src/response_state.cpp
   src/matrix_free_eri_derivative.cpp
+  src/direct_paired_response.cpp
 )
 target_include_directories(qcx-response PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_features(qcx-response PUBLIC cxx_std_23)
@@ -32,6 +33,7 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
       tests/response_band_test.cpp
       tests/response_state_test.cpp
       tests/paired_response_test.cpp
+      tests/direct_paired_response_test.cpp
     )
     # The C1 anchor runs the real H2/STO-3G SCF at three field strengths, so the
     # test target pulls scf, integrals, basisset and the shared H2/STO-3G
