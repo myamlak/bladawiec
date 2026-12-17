@@ -26,6 +26,7 @@
 #include "qcx/integrals/fock_build.hpp"
 #include "qcx/integrals/one_electron.hpp"
 #include "qcx/integrals/precision_policy.hpp"
+#include "qcx/integrals/refusals.hpp"
 #include "qcx/integrals/symmetry_reduction.hpp"
 #include "tensor_conversions.hpp"
 
@@ -578,6 +579,7 @@ TEST(DistributedFockTest, LightPathRefusesByNameUnderDistribution) {
         builder->BuildFock(*densityTensor, nullptr, nullptr, nullptr, nullptr, context.get());
     ASSERT_FALSE(distributed.has_value());
     EXPECT_EQ(distributed.error().code, qcx::ErrorCode::kUnimplemented);
+    EXPECT_EQ(distributed.error().id, qcx::integrals::refusal::kDistributedLightPath.id);
     EXPECT_NE(distributed.error().message.find("LightPath"), std::string::npos);
 }
 
@@ -620,5 +622,5 @@ TEST(DistributedFockTest, PrecisionLadderRefusesByNameUnderDistribution) {
         builder->BuildFock(*densityTensor, nullptr, nullptr, &ladder, nullptr, context.get());
     ASSERT_FALSE(distributed.has_value());
     EXPECT_EQ(distributed.error().code, qcx::ErrorCode::kUnimplemented);
-    EXPECT_NE(distributed.error().message.find("precision ladder"), std::string::npos);
+    EXPECT_EQ(distributed.error().id, qcx::integrals::refusal::kDistributedPrecisionLadder.id);
 }

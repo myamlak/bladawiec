@@ -20,6 +20,7 @@
 #include "internal/tensor_eigen_bridge.hpp"
 #include "qcx/backend/cpu_backend.hpp"
 #include "qcx/integrals/fock_build.hpp"
+#include "qcx/integrals/refusals.hpp"
 #include "qcx/integrals/screening.hpp"
 #include "qcx/integrals/shell_pairs.hpp"
 
@@ -126,15 +127,15 @@ qcx::Result<QfmmJBuilder> QfmmJBuilder::Create(
     // "almost nothing to serve" is now false and is not claimed here.
     if (options.symmetryReduction != nullptr)
     {
-        return std::unexpected(qcx::Error{
-            qcx::ErrorCode::kUnimplemented,
+        return std::unexpected(qcx::Refuse(
+            refusal::kQfmmSymmetryReduction,
             "QfmmJBuilder does not implement the point-group reduction, so a non-null "
             "symmetryReduction cannot be honoured: the near field that carries the work is the "
             "nested DirectJkFockBuilder, whose own options are where a reduction would have to "
             "be requested - clear the field for this builder. The far field this family would "
             "otherwise serve is NOT negligible under the corrected default (37.72% of the CSR "
             "classes, 41.7% of the function quartets at C24H50/def2-SVP), so this refusal denies "
-            "a real reduction rather than an empty one"});
+            "a real reduction rather than an empty one"));
     }
 
     // The far field does carry one reuse that is NOT this reduction and does
@@ -406,8 +407,8 @@ qcx::Result<QfmmJBuilder> QfmmJBuilder::Create(
             info.patternExcluded = true;
             info.mode = FockBuildMode::kLightPath;
             return std::unexpected(
-                qcx::Error{qcx::ErrorCode::kUnimplemented,
-                           internal::FastPathRefusal("QFMM", 0, remaining, true, false)});
+                qcx::Refuse(refusal::kFastPathBudgetFit,
+                            internal::FastPathRefusal("QFMM", 0, remaining, true, false)));
         }
 
         // The counted pattern is the outer's validation of the stack; the
@@ -447,8 +448,8 @@ qcx::Result<QfmmJBuilder> QfmmJBuilder::Create(
         {
             info.mode = FockBuildMode::kLightPath;
             return std::unexpected(
-                qcx::Error{qcx::ErrorCode::kUnimplemented,
-                           internal::FastPathRefusal("QFMM", predicted, remaining, false, false)});
+                qcx::Refuse(refusal::kFastPathBudgetFit,
+                            internal::FastPathRefusal("QFMM", predicted, remaining, false, false)));
         }
 
         // Re-estimate with the clamped batch - the fired terms (same
@@ -487,10 +488,10 @@ qcx::Result<QfmmJBuilder> QfmmJBuilder::Create(
             // reserve charges nothing) - the decision is stale, refuse.
             info.mode = FockBuildMode::kLightPath;
             info.reservedBytes = 0;
-            return std::unexpected(qcx::Error{
-                qcx::ErrorCode::kUnimplemented,
+            return std::unexpected(qcx::Refuse(
+                refusal::kBudgetMoved,
                 internal::FastPathRefusal("QFMM", info.predictedBytes, remaining, false, false) +
-                    " (the budget moved between the decision and the reservation)"});
+                    " (the budget moved between the decision and the reservation)"));
         }
 
         info.reservedBytes = outerReservation;

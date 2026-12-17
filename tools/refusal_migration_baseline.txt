@@ -17,7 +17,7 @@ symmetry 0
 basisset 0
 grid 0
 dispersion 0
-integrals 49
+integrals 0
 scf 0
 response 0
 storage 0

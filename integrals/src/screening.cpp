@@ -31,6 +31,7 @@
 #include "internal/shells_flat.hpp"
 #include "qcx/integrals/eri_batch.hpp"
 #include "qcx/integrals/limits.hpp"
+#include "qcx/integrals/refusals.hpp"
 
 #include <algorithm>
 #include <array>
@@ -57,8 +58,8 @@ qcx::Result<std::vector<double>> ComputeSchwarzBounds(const qcx::molecule::Molec
         if (!SupportsL(shell.angularMomentum))
         {
             return std::unexpected(
-                qcx::Error{qcx::ErrorCode::kUnimplemented,
-                           "shell angular momentum exceeds kMaxEngineL of this build"});
+                qcx::Refuse(refusal::kShellAngularMomentumCap,
+                            "shell angular momentum exceeds kMaxEngineL of this build"));
         }
     }
 
@@ -251,8 +252,8 @@ qcx::Result<std::vector<PairDerivativeBounds>> ComputeDerivativeAwareBounds(
         if (!SupportsL(shell.angularMomentum))
         {
             return std::unexpected(
-                qcx::Error{qcx::ErrorCode::kUnimplemented,
-                           "shell angular momentum exceeds kMaxEngineL of this build"});
+                qcx::Refuse(refusal::kShellAngularMomentumCap,
+                            "shell angular momentum exceeds kMaxEngineL of this build"));
         }
     }
 
@@ -502,8 +503,8 @@ qcx::Result<std::vector<TwoElectronPairBound>> ComputeTwoElectronPairBounds(
         if (!SupportsL(shell.angularMomentum))
         {
             return std::unexpected(
-                qcx::Error{qcx::ErrorCode::kUnimplemented,
-                           "shell angular momentum exceeds kMaxEngineL of this build"});
+                qcx::Refuse(refusal::kShellAngularMomentumCap,
+                            "shell angular momentum exceeds kMaxEngineL of this build"));
         }
     }
 

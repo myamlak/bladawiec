@@ -51,6 +51,7 @@
 #include "qcx/integrals/fock_build.hpp"
 #include "qcx/integrals/lean_fock_build.hpp"
 #include "qcx/integrals/one_electron.hpp"
+#include "qcx/integrals/refusals.hpp"
 #include "qcx/integrals/screening.hpp"
 #include "qcx/integrals/shell_pairs.hpp"
 #include "qcx/integrals/symmetry_reduction.hpp"
@@ -1929,7 +1930,8 @@ TEST(LeanPointGroupTest, OrbitExpansionInertsAndRefusals) {
     shellSplit.permutation[1][4] = 2;
     auto splitAction = qcx::integrals::internal::LeanOrbitAction::Create(shellSplit, *pairList);
     EXPECT_FALSE(splitAction.has_value());
-    EXPECT_EQ(splitAction.error().code, qcx::ErrorCode::kUnimplemented);
+    EXPECT_EQ(splitAction.error().code, qcx::ErrorCode::kInvalidArgument);
+    EXPECT_EQ(splitAction.error().id, qcx::integrals::refusal::kOrbitShellSplit.id);
 
     qcx::integrals::LeanFockBuildOptions splitMaskOptions = LeanSerialOptions();
     splitMaskOptions.symmetryReduction = &shellSplit;

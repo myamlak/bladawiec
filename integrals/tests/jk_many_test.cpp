@@ -21,6 +21,7 @@
 #include "qcx/integrals/fock_build.hpp"
 #include "qcx/integrals/jk_many.hpp"
 #include "qcx/integrals/one_electron.hpp"
+#include "qcx/integrals/refusals.hpp"
 #include "qcx/integrals/two_electron_kernel.hpp"
 #include "qcx/memory/tensor.hpp"
 #include "tensor_conversions.hpp"
@@ -427,7 +428,7 @@ TEST(JkManyTest, TheRefusalsAreByName) {
     auto unserved = builder->BuildJkMany(std::span<const JkRequest>(&kOnly, 1), &*attenuated);
     ASSERT_FALSE(unserved.has_value());
     EXPECT_EQ(unserved.error().code, qcx::ErrorCode::kUnimplemented);
-    EXPECT_NE(unserved.error().message.find("[integrals.kernel-kind-unserved]"), std::string::npos);
+    EXPECT_EQ(unserved.error().id, qcx::integrals::refusal::kKernelKindUnserved.id);
 
     // The pure Coulomb kernel is served, and is the null kernel's build.
     const qcx::integrals::TwoElectronKernel coulomb = qcx::integrals::TwoElectronKernel::Coulomb();

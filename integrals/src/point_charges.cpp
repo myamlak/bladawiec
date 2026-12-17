@@ -17,6 +17,7 @@
 #include "internal/shells_flat.hpp"
 #include "qcx/backend/cpu_backend.hpp"
 #include "qcx/integrals/one_electron.hpp"
+#include "qcx/integrals/refusals.hpp"
 #include "qcx/integrals/shell_pairs.hpp"
 
 #include <algorithm>
@@ -38,11 +39,11 @@ qcx::Error Refusal(std::string_view id, const std::string& message) {
 qcx::Result<void> CheckKernel(const PointChargeOptions& options) {
     if (options.kernel == PointChargeKernel::kErfcAttenuated)
     {
-        return std::unexpected(qcx::Error{
-            qcx::ErrorCode::kUnimplemented,
-            std::string(kRefusalPointChargeKernelErfc) +
+        return std::unexpected(qcx::Refuse(
+            refusal::kPointChargeKernelErfc,
+            std::string(refusal::kPointChargeKernelErfc.id) +
                 ": the erfc-attenuated (Ewald real-space) kernel is named but not built; it is "
-                "owned by the Phase 8 cluster embedding"});
+                "owned by the Phase 8 cluster embedding"));
     }
 
     if (options.chargeBatch == 0)

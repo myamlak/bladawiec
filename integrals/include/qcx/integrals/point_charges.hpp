@@ -3,6 +3,7 @@
 #include "qcx/backend/tags.hpp"
 #include "qcx/basisset/basis_set.hpp"
 #include "qcx/error.hpp"
+#include "qcx/integrals/refusals.hpp"
 #include "qcx/memory/tensor.hpp"
 #include "qcx/molecule/molecule.hpp"
 
@@ -44,9 +45,9 @@ enum class PointChargeKernel : std::uint8_t {
 };
 
 /// The refusal id an unbuilt kernel earns, owned by the Phase 8 cluster
-/// embedding (Ewald real space).
+/// embedding (Ewald real space); the named row is refusal::kPointChargeKernelErfc.
 inline constexpr std::string_view kRefusalPointChargeKernelErfc =
-    "integrals.point-charge-kernel-erfc";
+    refusal::kPointChargeKernelErfc.id;
 
 /// The refusal id of a source set that fails its own contract (lengths,
 /// non-finite values, negative exponents).
@@ -133,8 +134,8 @@ struct PointChargeCounters {
 /// \param charges The external charges.
 /// \param options Kernel and batch.
 /// \param countersOut Null, or receives the counted work.
-/// \returns The n x n matrix, or an Error: kRefusalPointChargeKernelErfc for the
-/// named but unbuilt kernel, kInvalidArgument for a zero batch.
+/// \returns The n x n matrix, or an Error: qcx::integrals::refusal::kPointChargeKernelErfc
+/// for the named but unbuilt kernel, kInvalidArgument for a zero batch.
 /// \ingroup qcx-integrals
 qcx::Result<qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>> BuildPointChargeMatrix(
     const qcx::molecule::Molecule& molecule,

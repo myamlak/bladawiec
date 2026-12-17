@@ -371,7 +371,7 @@ TEST(GpuModeSelectionTest, TinyBudgetRefusesWithKInvalidArgument) {
     EXPECT_NE(builder.error().message.find("device " + std::to_string(deviceOrdinal)),
               std::string::npos)
         << builder.error().message;
-    EXPECT_NE(builder.error().message.find("light rung"), std::string::npos)
+    EXPECT_NE(builder.error().message.find("light rung needs"), std::string::npos)
         << builder.error().message;
     EXPECT_NE(builder.error().message.find("direct screened"), std::string::npos)
         << builder.error().message;
@@ -423,7 +423,7 @@ TEST(GpuModeSelectionTest, ForcedKnobStillRefusesWhenTheLightRungCannotFit) {
         qcx::integrals::GpuJkFockBuilder::Create(*molecule, *basisSet, *coreHamiltonian, refused);
     ASSERT_FALSE(builder.has_value());
     EXPECT_EQ(builder.error().code, qcx::ErrorCode::kInvalidArgument);
-    EXPECT_NE(builder.error().message.find("light rung"), std::string::npos)
+    EXPECT_NE(builder.error().message.find("light rung needs"), std::string::npos)
         << builder.error().message;
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }

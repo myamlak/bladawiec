@@ -19,6 +19,7 @@
 #include "qcx/grid/refusals.hpp"
 #include "qcx/integrals/jk_many.hpp"
 #include "qcx/integrals/point_charges.hpp"
+#include "qcx/integrals/refusals.hpp"
 #include "qcx/integrals/two_electron_kernel.hpp"
 #include "qcx/io/refusals.hpp"
 #include "qcx/memory/dense_view.hpp"
@@ -118,6 +119,7 @@ struct ModuleTable {
 const std::array kModuleTables{
     ModuleTable{"dispersion", qcx::dispersion::refusal::kAll},
     ModuleTable{"grid", qcx::grid::refusal::kAll},
+    ModuleTable{"integrals", qcx::integrals::refusal::kAll},
     ModuleTable{"io", qcx::io::refusal::kAll},
     ModuleTable{"properties", qcx::properties::refusal::kAll},
     ModuleTable{"response", qcx::response::refusal::kAll},

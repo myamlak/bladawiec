@@ -26,6 +26,7 @@
 #include "qcx/backend/static_dispatcher.hpp"
 #include "qcx/integrals/eri_batch.hpp"
 #include "qcx/integrals/limits.hpp"
+#include "qcx/integrals/refusals.hpp"
 #include "qcx/integrals/screening.hpp"
 #include "qcx/integrals/symmetry_reduction.hpp"
 
@@ -2505,8 +2506,8 @@ qcx::Result<DirectJkFockBuilder> DirectJkFockBuilder::Create(
         if (!SupportsL(shell.angularMomentum))
         {
             return std::unexpected(
-                qcx::Error{qcx::ErrorCode::kUnimplemented,
-                           "shell angular momentum exceeds kMaxEngineL of this build"});
+                qcx::Refuse(refusal::kShellAngularMomentumCap,
+                            "shell angular momentum exceeds kMaxEngineL of this build"));
         }
     }
 
@@ -2922,11 +2923,11 @@ qcx::Result<DirectJkFockBuilder> DirectJkFockBuilder::Create(
                     // stale, refuse.
                     info.mode = FockBuildMode::kLightPath;
                     info.reservedBytes = 0;
-                    return std::unexpected(qcx::Error{
-                        qcx::ErrorCode::kUnimplemented,
+                    return std::unexpected(qcx::Refuse(
+                        refusal::kBudgetMoved,
                         internal::FastPathRefusal(
                             "direct", info.predictedBytes, remaining, false, false) +
-                            " (the budget moved between the decision and the reservation)"});
+                            " (the budget moved between the decision and the reservation)"));
                 }
 
                 info.reservedBytes = info.predictedBytes;
@@ -3067,9 +3068,9 @@ qcx::Result<DirectJkFockBuilder> DirectJkFockBuilder::Create(
             if (fastEstimateBytes != 0 && light.Total() > fastEstimateBytes)
             {
                 return std::unexpected(
-                    qcx::Error{qcx::ErrorCode::kUnimplemented,
-                               internal::FastPathRefusal(
-                                   "direct", fastEstimateBytes, remaining, false, false)});
+                    qcx::Refuse(refusal::kFastPathBudgetFit,
+                                internal::FastPathRefusal(
+                                    "direct", fastEstimateBytes, remaining, false, false)));
             }
 
             // Clamp the batch arena like the fast path; a light rung that
@@ -3079,10 +3080,10 @@ qcx::Result<DirectJkFockBuilder> DirectJkFockBuilder::Create(
 
             if (clamped == 0)
             {
-                return std::unexpected(qcx::Error{
-                    qcx::ErrorCode::kUnimplemented,
+                return std::unexpected(qcx::Refuse(
+                    refusal::kFastPathBudgetFit,
                     internal::FastPathRefusal(
-                        "direct", light.Total(), remaining, info.patternExcluded, false)});
+                        "direct", light.Total(), remaining, info.patternExcluded, false)));
             }
 
             // The fired terms at the clamped batch (the chunk terms are
@@ -3096,11 +3097,11 @@ qcx::Result<DirectJkFockBuilder> DirectJkFockBuilder::Create(
             {
                 // The race-refusal of the fast path, unchanged in shape.
                 info.reservedBytes = 0;
-                return std::unexpected(qcx::Error{
-                    qcx::ErrorCode::kUnimplemented,
+                return std::unexpected(qcx::Refuse(
+                    refusal::kBudgetMoved,
                     internal::FastPathRefusal(
                         "direct", info.predictedBytes, remaining, info.patternExcluded, false) +
-                        " (the budget moved between the decision and the reservation)"});
+                        " (the budget moved between the decision and the reservation)"));
             }
 
             info.reservedBytes = info.predictedBytes;
@@ -3438,8 +3439,8 @@ qcx::Result<DirectJkFockBuilder> DirectJkFockBuilder::Create(
                 const std::vector<ShellQuartet>& quartets) -> qcx::Result<CertifiedBatch> {
 #if !QcxIntegralsF32
             return std::unexpected(
-                qcx::Error{qcx::ErrorCode::kUnimplemented,
-                           "this build has no fp32 pipeline (QCX_INTEGRALS_F32=OFF)"});
+                qcx::Refuse(refusal::kF32PipelineAbsent,
+                            "this build has no fp32 pipeline (QCX_INTEGRALS_F32=OFF)"));
 #else
             std::vector<ShellQuartet> computed;
             const auto layout = [](CertifiedBatch& result,
@@ -3629,36 +3630,36 @@ qcx::Result<qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>> DirectJkFockBu
     if (distributed && lightMode)
     {
         return std::unexpected(
-            qcx::Error{qcx::ErrorCode::kUnimplemented,
-                       "the LightPath chunk loop does not compose with a distributed build yet: "
-                       "its chunk pair data is built per rank in full, so distributing only the "
-                       "contraction would not lower the per-process memory peak that gives the "
-                       "path its purpose, and the chunk count is a memory choice that cannot "
-                       "fill the ranks; a chunk-owned distribution is the documented follow-on"});
+            qcx::Refuse(refusal::kDistributedLightPath,
+                        "the LightPath chunk loop does not compose with a distributed build yet: "
+                        "its chunk pair data is built per rank in full, so distributing only the "
+                        "contraction would not lower the per-process memory peak that gives the "
+                        "path its purpose, and the chunk count is a memory choice that cannot "
+                        "fill the ranks; a chunk-owned distribution is the documented follow-on"));
     }
 
     if (distributed && ladderEngaged)
     {
         return std::unexpected(
-            qcx::Error{qcx::ErrorCode::kUnimplemented,
-                       "the precision ladder does not compose with a distributed build yet: its "
-                       "bands carry per-band certified sums and a committed coarse sum as a "
-                       "per-call contract, and their distributed composition is the documented "
-                       "follow-on"});
+            qcx::Refuse(refusal::kDistributedPrecisionLadder,
+                        "the precision ladder does not compose with a distributed build yet: its "
+                        "bands carry per-band certified sums and a committed coarse sum as a "
+                        "per-call contract, and their distributed composition is the documented "
+                        "follow-on"));
     }
 
     if (ladderEngaged && lightMode)
     {
         return std::unexpected(
-            qcx::Error{qcx::ErrorCode::kUnimplemented,
-                       "the precision ladder does not compose with the LightPath chunk loop yet"});
+            qcx::Refuse(refusal::kPrecisionLadderLightPath,
+                        "the precision ladder does not compose with the LightPath chunk loop yet"));
     }
 
     if (ladderEngaged && state._classTable != nullptr)
     {
-        return std::unexpected(
-            qcx::Error{qcx::ErrorCode::kUnimplemented,
-                       "the precision ladder does not compose with the class-aware reduction yet"});
+        return std::unexpected(qcx::Refuse(
+            refusal::kPrecisionLadderClassPath,
+            "the precision ladder does not compose with the class-aware reduction yet"));
     }
 
     // The enforcement's own route handling: an option that cannot be
@@ -4815,19 +4816,20 @@ qcx::Result<JkManyResult> DirectJkFockBuilder::BuildJkMany(
 
     if (exchangeKernel != nullptr && !exchangeKernel->IsPureCoulomb())
     {
-        return std::unexpected(qcx::Error{
-            qcx::ErrorCode::kUnimplemented,
-            "[integrals.kernel-kind-unserved] BuildJkMany serves the Coulomb exchange kernel "
-            "only; the attenuated kinds wait for the attenuated engine and the Gaussian kinds "
-            "are owned by phase 5"});
+        return std::unexpected(qcx::Refuse(
+            refusal::kKernelKindUnserved,
+            std::string(refusal::kKernelKindUnserved.id) +
+                ": BuildJkMany serves the Coulomb exchange kernel only; the attenuated kinds "
+                "wait for the attenuated engine and the Gaussian kinds are owned by phase 5"));
     }
 
     if (state._classTable != nullptr || state._lightPathChunkPairs != 0)
     {
-        return std::unexpected(qcx::Error{
-            qcx::ErrorCode::kUnimplemented,
-            "[integrals.jk-many-route-unserved] BuildJkMany runs the plain FastPath; the "
-            "symmetry class path and the LightPath chunk loop are not composed with it"});
+        return std::unexpected(qcx::Refuse(
+            refusal::kJkManyRouteUnserved,
+            std::string(refusal::kJkManyRouteUnserved.id) +
+                ": BuildJkMany runs the plain FastPath; the symmetry class path and the "
+                "LightPath chunk loop are not composed with it"));
     }
 
     JkManyResult result;

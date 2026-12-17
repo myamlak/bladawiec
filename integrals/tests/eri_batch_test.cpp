@@ -19,6 +19,7 @@
 #include "qcx/integrals/eri_dense.hpp"
 #include "qcx/integrals/limits.hpp"
 #include "qcx/integrals/one_electron.hpp"
+#include "qcx/integrals/refusals.hpp"
 #include "qcx/integrals/ri_engine.hpp"
 #include "qcx/integrals/shell_pairs.hpp"
 #include "shellset_fixture.hpp"
@@ -288,6 +289,7 @@ TEST(EriBatchTest, CanonicalizeQuartetOrderRejectsEngineCapExcess) {
     auto ordered = qcx::integrals::CanonicalizeQuartetOrder(pairList, {{0, 0, 0, 0}});
     EXPECT_FALSE(ordered.has_value());
     EXPECT_EQ(ordered.error().code, qcx::ErrorCode::kUnimplemented);
+    EXPECT_EQ(ordered.error().id, qcx::integrals::refusal::kQuartetAngularMomentumCap.id);
 }
 
 // The shared-canonicalization contract: CanonicalizeQuartetOrder is

@@ -452,7 +452,7 @@ public:
     /// nothing for it (the width is a function of numbers it already has), and
     /// the choice and what then ran are reported by `ModeInfo()` and per call
     /// by `RiContractionStats`. **A non-zero target beside an engaged screen
-    /// (a non-zero \p screenOptions threshold) is REFUSED with kUnimplemented
+    /// (a non-zero \p screenOptions threshold) is REFUSED with kInvalidArgument
     /// and both options named**: the batched traversal takes the auxiliary
     /// index as its block partition and does not carry the screen's surviving
     /// (pair, aux shell) structure, so the two treatments are alternatives

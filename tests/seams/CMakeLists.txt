@@ -12,7 +12,7 @@ target_compile_features(qcx-seams-test PRIVATE cxx_std_23)
 target_link_libraries(qcx-seams-test PRIVATE
     ${QCX_LINK_driver} ${QCX_LINK_properties} ${QCX_LINK_response} ${QCX_LINK_io}
     ${QCX_LINK_tensorstore} ${QCX_LINK_storage} ${QCX_LINK_grid} ${QCX_LINK_dispersion}
-    GTest::gtest_main)
+    ${QCX_LINK_integrals} GTest::gtest_main)
 qcx_apply_asan_runtime(qcx-seams-test)
 qcx_apply_blas_runtime(qcx-seams-test)
 qcx_apply_fast_test_mode(qcx-seams-test)
