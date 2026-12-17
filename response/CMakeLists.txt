@@ -31,6 +31,7 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
       tests/response_kernel_test.cpp
       tests/response_band_test.cpp
       tests/response_state_test.cpp
+      tests/paired_response_test.cpp
     )
     # The C1 anchor runs the real H2/STO-3G SCF at three field strengths, so the
     # test target pulls scf, integrals, basisset and the shared H2/STO-3G
