@@ -21,6 +21,7 @@
 #include "qcx/driver/basis_counts.hpp"
 #include "qcx/driver/fock_planner.hpp"
 #include "qcx/driver/process_caps.hpp"
+#include "qcx/driver/refusals.hpp"
 #include "qcx/driver/selection_heuristic.hpp"
 #include "qcx/driver/selection_resolution.hpp"
 #include "qcx/grid/molecular_grid.hpp"
@@ -53,6 +54,7 @@
 #include "qcx/properties/nocv.hpp"
 #include "qcx/properties/populations.hpp"
 #include "qcx/properties/qtaim.hpp"
+#include "qcx/properties/refusals.hpp"
 #include "qcx/scf/gradient_reference.hpp"
 #include "qcx/scf/rhf.hpp"
 #include "qcx/scf/rohf.hpp"
@@ -1944,11 +1946,12 @@ qcx::Result<void> ValidateCombination(const qcx::io::RunInput& input) {
     if (input.method.builder.has_value() &&
         *input.method.builder == qcx::io::BuilderKind::kGpuSplit)
     {
-        return std::unexpected(Err(qcx::ErrorCode::kUnimplemented,
-                                   "fock_builder = \"gpu_split\" has no run path in v1 (the kind "
-                                   "names the candidate the selection vocabulary reports, and "
-                                   "execution stays on the wired kinds); use \"direct\", \"qfmm\", "
-                                   "\"gpu\" or \"ri_j_link\", or leave fock_builder absent"));
+        return std::unexpected(
+            qcx::Refuse(refusal::kGpuSplitNoRunPath,
+                        "fock_builder = \"gpu_split\" has no run path in v1 (the kind "
+                        "names the candidate the selection vocabulary reports, and "
+                        "execution stays on the wired kinds); use \"direct\", \"qfmm\", "
+                        "\"gpu\" or \"ri_j_link\", or leave fock_builder absent"));
     }
 
     // The method word resolves through the run path's own classifier: this
@@ -2082,17 +2085,17 @@ qcx::Result<void> ValidateCombination(const qcx::io::RunInput& input) {
         *input.method.builder != qcx::io::BuilderKind::kRiJLink &&
         *input.method.builder != qcx::io::BuilderKind::kRiJk)
     {
-        return std::unexpected(
-            Err(qcx::ErrorCode::kUnimplemented,
-                "a Kohn-Sham run (method.type = \"rks\", \"uks\" or \"roks\") is wired with "
-                "fock_builder = \"direct\", \"qfmm\", \"ri_j_link\" and \"ri_jk\" in v1 (those "
-                "are the families whose builders expose the J[D] the Kohn-Sham energy seam "
-                "contracts separately); "
-                "fock_builder = \"" +
-                    std::string(qcx::io::ToString(*input.method.builder)) + "\" " +
-                    FusedKsRefusalReasonText() +
-                    " - drop the key, or use \"direct\" (or \"lean\"), \"qfmm\", "
-                    "\"ri_j_link\" or \"ri_jk\""));
+        return std::unexpected(qcx::Refuse(
+            refusal::kKohnShamFusedBuilder,
+            "a Kohn-Sham run (method.type = \"rks\", \"uks\" or \"roks\") is wired with "
+            "fock_builder = \"direct\", \"qfmm\", \"ri_j_link\" and \"ri_jk\" in v1 (those "
+            "are the families whose builders expose the J[D] the Kohn-Sham energy seam "
+            "contracts separately); "
+            "fock_builder = \"" +
+                std::string(qcx::io::ToString(*input.method.builder)) + "\" " +
+                FusedKsRefusalReasonText() +
+                " - drop the key, or use \"direct\" (or \"lean\"), \"qfmm\", "
+                "\"ri_j_link\" or \"ri_jk\""));
     }
 
     // The ri_j_link family's disk rungs on the Kohn-Sham lanes: the
@@ -2107,7 +2110,8 @@ qcx::Result<void> ValidateCombination(const qcx::io::RunInput& input) {
         (input.method.riTensorMode == qcx::io::RiTensorMode::kDisk ||
          input.diagnostics.forceDiskRi))
     {
-        return std::unexpected(Err(qcx::ErrorCode::kUnimplemented, RiJLinkKsDiskRungRefusalText()));
+        return std::unexpected(
+            qcx::Refuse(refusal::kRiJLinkKsDiskRung, RiJLinkKsDiskRungRefusalText()));
     }
 
     // The unrestricted leg's builder whitelist. It named direct and qfmm
@@ -2148,12 +2152,13 @@ qcx::Result<void> ValidateCombination(const qcx::io::RunInput& input) {
         *input.method.builder != qcx::io::BuilderKind::kRiJLink &&
         *input.method.builder != qcx::io::BuilderKind::kRiJk)
     {
-        return std::unexpected(Err(qcx::ErrorCode::kUnimplemented,
-                                   "a " + std::string(qcx::io::ToString(input.method.method)) +
-                                       " run is wired with fock_builder = \"direct\", \"qfmm\", "
-                                       "\"ri_j_link\" and \"ri_jk\" in v1 (gpu and gpu_split have "
-                                       "no per-spin adapter; the ri_j_link disk rungs are refused "
-                                       "separately, by name)"));
+        return std::unexpected(
+            qcx::Refuse(refusal::kPerSpinBuilderUnserved,
+                        "a " + std::string(qcx::io::ToString(input.method.method)) +
+                            " run is wired with fock_builder = \"direct\", \"qfmm\", "
+                            "\"ri_j_link\" and \"ri_jk\" in v1 (gpu and gpu_split have "
+                            "no per-spin adapter; the ri_j_link disk rungs are refused "
+                            "separately, by name)"));
     }
 
     // The ri_j_link family's disk rungs on the unrestricted leg: the
@@ -2168,7 +2173,8 @@ qcx::Result<void> ValidateCombination(const qcx::io::RunInput& input) {
         (input.method.riTensorMode == qcx::io::RiTensorMode::kDisk ||
          input.diagnostics.forceDiskRi))
     {
-        return std::unexpected(Err(qcx::ErrorCode::kUnimplemented, RiJLinkDiskRungRefusalText()));
+        return std::unexpected(
+            qcx::Refuse(refusal::kRiJLinkPerSpinDiskRung, RiJLinkDiskRungRefusalText()));
     }
 
     // The per-family MECHANISM keys, refused by name on a family that has no
@@ -2249,21 +2255,21 @@ qcx::Result<void> ValidateCombination(const qcx::io::RunInput& input) {
         const std::string verb = qfmmKnobs.size() == 1 ? " is set on a run" : " are set on a run";
         const std::string keyWord = qfmmKnobs.size() == 1 ? "the key" : "the keys";
 
-        return std::unexpected(
-            Err(qcx::ErrorCode::kUnimplemented,
-                JoinKeyNames(qfmmKnobs) + verb +
-                    " whose fock_builder is not \"qfmm\": this run "
-                    "is on " +
-                    FamilyNameForRefusal(input) +
-                    ". The five QFMM knobs (theta, l_mult, max_leaf_size, "
-                    "crossover_basis_function_count, qfmm_near_field_certified_lane) are "
-                    "consumed by fock_builder = \"qfmm\" "
-                    "alone, and no other family in this build reads them, so the request is "
-                    "refused rather than run as if the key had not been written - theta is an "
-                    "accuracy control (it decides which pairs the near/far split computes "
-                    "exactly), and a run that dropped it silently would compute at a screening "
-                    "the document does not ask for. Use fock_builder = \"qfmm\", or remove " +
-                    keyWord));
+        return std::unexpected(qcx::Refuse(
+            refusal::kQfmmKnobOnNonQfmmRun,
+            JoinKeyNames(qfmmKnobs) + verb +
+                " whose fock_builder is not \"qfmm\": this run "
+                "is on " +
+                FamilyNameForRefusal(input) +
+                ". The five QFMM knobs (theta, l_mult, max_leaf_size, "
+                "crossover_basis_function_count, qfmm_near_field_certified_lane) are "
+                "consumed by fock_builder = \"qfmm\" "
+                "alone, and no other family in this build reads them, so the request is "
+                "refused rather than run as if the key had not been written - theta is an "
+                "accuracy control (it decides which pairs the near/far split computes "
+                "exactly), and a run that dropped it silently would compute at a screening "
+                "the document does not ask for. Use fock_builder = \"qfmm\", or remove " +
+                keyWord));
     }
 
     // The guess RESOLUTION POINT, and it is the pair's ONE home.
@@ -2286,11 +2292,11 @@ qcx::Result<void> ValidateCombination(const qcx::io::RunInput& input) {
 
     if (!isPerSpin && input.guess == qcx::io::GuessKind::kSad)
     {
-        return std::unexpected(Err(qcx::ErrorCode::kUnimplemented,
-                                   "the SAD guess needs the per-element atomic fragment "
-                                   "inputs the per-spin legs build (uhf, uks, rohf, roks); "
-                                   "the closed-shell legs support guess core, gwh and "
-                                   "restart (gwh is also the RHF loop's default start)"));
+        return std::unexpected(qcx::Refuse(refusal::kClosedShellSadGuess,
+                                           "the SAD guess needs the per-element atomic fragment "
+                                           "inputs the per-spin legs build (uhf, uks, rohf, roks); "
+                                           "the closed-shell legs support guess core, gwh and "
+                                           "restart (gwh is also the RHF loop's default start)"));
     }
 
     // The restart read (guess restart) and write (checkpoint_file)
@@ -2302,20 +2308,21 @@ qcx::Result<void> ValidateCombination(const qcx::io::RunInput& input) {
     // member of the leg: the refusal fires on all four per-spin words.
     if (isPerSpin && input.guess == qcx::io::GuessKind::kRestart)
     {
-        return std::unexpected(Err(qcx::ErrorCode::kUnimplemented,
-                                   "guess restart seeds the RHF solver in v1 (the only "
-                                   "solver with a restart-state option); " +
-                                       std::string(qcx::io::ToString(input.method.method)) +
-                                       " supports guess core, gwh and sad"));
+        return std::unexpected(qcx::Refuse(refusal::kPerSpinGuessRestart,
+                                           "guess restart seeds the RHF solver in v1 (the only "
+                                           "solver with a restart-state option); " +
+                                               std::string(qcx::io::ToString(input.method.method)) +
+                                               " supports guess core, gwh and sad"));
     }
 
     if (isPerSpin && !input.scf.checkpointFile.empty())
     {
-        return std::unexpected(Err(qcx::ErrorCode::kUnimplemented,
-                                   "scf.checkpoint_file saves the RHF last-iterate state in "
-                                   "v1 (the restart read path is RHF-only); a " +
-                                       std::string(qcx::io::ToString(input.method.method)) +
-                                       " run cannot write a checkpoint nothing could consume"));
+        return std::unexpected(
+            qcx::Refuse(refusal::kPerSpinCheckpointWrite,
+                        "scf.checkpoint_file saves the RHF last-iterate state in "
+                        "v1 (the restart read path is RHF-only); a " +
+                            std::string(qcx::io::ToString(input.method.method)) +
+                            " run cannot write a checkpoint nothing could consume"));
     }
 
     // ETS-NOCV admission is the properties module's reference gate
@@ -4429,10 +4436,11 @@ qcx::Result<std::map<int, qcx::scf::AtomicUhfInputs>> BuildAtomicInputs(
 
         if (multiplicity == 0)
         {
-            return std::unexpected(Err(qcx::ErrorCode::kUnimplemented,
-                                       "the SAD atomic-multiplicity table (v1, Z <= 19) does "
-                                       "not cover element Z = " +
-                                           std::to_string(atom.atomicNumber)));
+            return std::unexpected(
+                qcx::Refuse(refusal::kSadMultiplicityTableRange,
+                            "the SAD atomic-multiplicity table (v1, Z <= 19) does "
+                            "not cover element Z = " +
+                                std::to_string(atom.atomicNumber)));
         }
 
         auto coordinates = CpuTensor2::Create({1, 3});
@@ -5801,9 +5809,14 @@ qcx::Result<UhfRun> RunRiJLinkUhfScf(
     // would send its reader after a mechanism the run never reached.
     if (input.method.riTensorMode == qcx::io::RiTensorMode::kDisk || input.diagnostics.forceDiskRi)
     {
+        if (isKs)
+        {
+            return std::unexpected(
+                qcx::Refuse(refusal::kRiJLinkKsDiskRung, RiJLinkKsDiskRungRefusalText()));
+        }
+
         return std::unexpected(
-            Err(qcx::ErrorCode::kUnimplemented,
-                isKs ? RiJLinkKsDiskRungRefusalText() : RiJLinkDiskRungRefusalText()));
+            qcx::Refuse(refusal::kRiJLinkPerSpinDiskRung, RiJLinkDiskRungRefusalText()));
     }
 
     // The auxiliary basis IN EFFECT (the RHF ri_j_link arm's rule, verbatim):
@@ -6456,7 +6469,8 @@ qcx::Result<std::optional<qcx::io::RunEspFit>> BuildEspBlock(
         scheme = qcx::properties::EspFitScheme::kMerzKollman;
         break;
     default:
-        return std::unexpected(Err(qcx::ErrorCode::kUnimplemented, "unknown ESP fit scheme"));
+        return std::unexpected(
+            qcx::Refuse(refusal::kUnknownEspFitScheme, "unknown ESP fit scheme"));
     }
 
     auto fit = qcx::properties::AnalyzeEspCharges(molecule, basis, spinSummed, scheme);
@@ -6850,14 +6864,14 @@ qcx::Result<std::optional<qcx::io::RunNocv>> BuildNocvBlock(
                 return std::unexpected(refusal.error());
             }
 
-            return std::unexpected(Err(qcx::ErrorCode::kUnimplemented,
-                                       "ETS-NOCV: the restricted open-shell reference is not "
-                                       "served"));
+            return std::unexpected(
+                qcx::Refuse(qcx::properties::refusal::kNocvRestrictedOpenShell,
+                            "ETS-NOCV: the restricted open-shell reference is not served"));
         }
         }
 
         return std::unexpected(
-            Err(qcx::ErrorCode::kUnimplemented, "ETS-NOCV: the run path is unclassified"));
+            qcx::Refuse(refusal::kNocvPathUnclassified, "ETS-NOCV: the run path is unclassified"));
     }();
 
     if (!nocv.has_value())
@@ -7058,23 +7072,23 @@ qcx::Result<std::optional<qcx::io::RunTotalGradient>> BuildTotalGradientBlock(
         route = qcx::properties::TwoElectronGradientRoute::kRiJk;
         break;
     case qcx::io::BuilderKind::kQfmm:
-        return std::unexpected(
-            Err(qcx::ErrorCode::kUnimplemented,
-                "properties.total_gradient [properties.gradient-builder-unserved]: the SCF ran "
-                "fock_builder = \"qfmm\", whose multipole Coulomb energy has no gradient route yet "
-                "(owning phase 2, the QFMM gradient item); differentiating the four-index energy "
-                "instead would be the gradient of another energy. Run the gradient with "
-                "fock_builder = \"direct\", \"ri_j_link\" or \"ri_jk\""));
+        return std::unexpected(qcx::Refuse(
+            refusal::kQfmmGradientBuilderUnserved,
+            "properties.total_gradient [properties.gradient-builder-unserved]: the SCF ran "
+            "fock_builder = \"qfmm\", whose multipole Coulomb energy has no gradient route yet "
+            "(owning phase 2, the QFMM gradient item); differentiating the four-index energy "
+            "instead would be the gradient of another energy. Run the gradient with "
+            "fock_builder = \"direct\", \"ri_j_link\" or \"ri_jk\""));
     case qcx::io::BuilderKind::kGpu:
     case qcx::io::BuilderKind::kGpuSplit:
-        return std::unexpected(
-            Err(qcx::ErrorCode::kUnimplemented,
-                "properties.total_gradient [properties.gradient-builder-unserved]: the SCF ran "
-                "fock_builder = \"" +
-                    std::string(qcx::io::ToString(builderKind)) +
-                    "\", a device builder with no gradient route yet (owning phase 5, beside the "
-                    "device lane); run the gradient with fock_builder = \"direct\", \"ri_j_link\" "
-                    "or \"ri_jk\""));
+        return std::unexpected(qcx::Refuse(
+            refusal::kDeviceGradientBuilderUnserved,
+            "properties.total_gradient [properties.gradient-builder-unserved]: the SCF ran "
+            "fock_builder = \"" +
+                std::string(qcx::io::ToString(builderKind)) +
+                "\", a device builder with no gradient route yet (owning phase 5, beside the "
+                "device lane); run the gradient with fock_builder = \"direct\", \"ri_j_link\" "
+                "or \"ri_jk\""));
     }
 
     std::optional<qcx::basisset::BasisSet> auxBasis;
@@ -7294,21 +7308,21 @@ qcx::Result<std::optional<qcx::io::RunTotalGradient>> BuildSpinTotalGradientBloc
         route = qcx::properties::TwoElectronGradientRoute::kRiJk;
         break;
     case qcx::io::BuilderKind::kQfmm:
-        return std::unexpected(
-            Err(qcx::ErrorCode::kUnimplemented,
-                "properties.total_gradient [properties.gradient-builder-unserved]: the SCF ran "
-                "fock_builder = \"qfmm\", whose multipole Coulomb energy has no open-shell "
-                "gradient route yet (owning phase 2, the QFMM gradient item); run the gradient "
-                "with fock_builder = \"direct\""));
+        return std::unexpected(qcx::Refuse(
+            refusal::kQfmmGradientBuilderUnserved,
+            "properties.total_gradient [properties.gradient-builder-unserved]: the SCF ran "
+            "fock_builder = \"qfmm\", whose multipole Coulomb energy has no open-shell "
+            "gradient route yet (owning phase 2, the QFMM gradient item); run the gradient "
+            "with fock_builder = \"direct\""));
     case qcx::io::BuilderKind::kGpu:
     case qcx::io::BuilderKind::kGpuSplit:
-        return std::unexpected(
-            Err(qcx::ErrorCode::kUnimplemented,
-                "properties.total_gradient [properties.gradient-builder-unserved]: the SCF ran "
-                "fock_builder = \"" +
-                    std::string(qcx::io::ToString(builderKind)) +
-                    "\", a device builder with no open-shell gradient route yet (owning phase 5, "
-                    "beside the device lane); run the gradient with fock_builder = \"direct\""));
+        return std::unexpected(qcx::Refuse(
+            refusal::kDeviceGradientBuilderUnserved,
+            "properties.total_gradient [properties.gradient-builder-unserved]: the SCF ran "
+            "fock_builder = \"" +
+                std::string(qcx::io::ToString(builderKind)) +
+                "\", a device builder with no open-shell gradient route yet (owning phase 5, "
+                "beside the device lane); run the gradient with fock_builder = \"direct\""));
     }
 
     auto reference = qcx::scf::ExtractSpinGradientReference(scf, kind, numAlpha, numBeta);
@@ -9133,11 +9147,11 @@ qcx::Result<WiredFockBuilder> WireMixedHalfRestrictedFockBuilder(
         (plan.exchange->provider != "ri_j_link" && plan.exchange->provider != "ri_jk"))
     {
         return std::unexpected(
-            Err(qcx::ErrorCode::kUnimplemented,
-                "the mixed-half composition is wired for a direct Coulomb half against an "
-                "ri_j_link or ri_jk exchange half: this plan joins \"" +
-                    plan.coulomb.provider + "\" and \"" + plan.exchange->provider +
-                    "\", so it is refused rather than built by the wrong adapters"));
+            qcx::Refuse(refusal::kMixedHalfCompositionUnserved,
+                        "the mixed-half composition is wired for a direct Coulomb half against an "
+                        "ri_j_link or ri_jk exchange half: this plan joins \"" +
+                            plan.coulomb.provider + "\" and \"" + plan.exchange->provider +
+                            "\", so it is refused rather than built by the wrong adapters"));
     }
 
     const auto scfPath = ResolveScfPath(input.method.method);
@@ -9614,14 +9628,14 @@ qcx::Result<WiredFockBuilder> WireRhfFockBuilder(
     if (isKs && kind != qcx::io::BuilderKind::kDirect && kind != qcx::io::BuilderKind::kQfmm &&
         kind != qcx::io::BuilderKind::kRiJLink && kind != qcx::io::BuilderKind::kRiJk)
     {
-        return std::unexpected(
-            Err(qcx::ErrorCode::kUnimplemented,
-                "a Kohn-Sham run is wired on the direct family, the composed QFMM builder, the "
-                "RI-J link and the composed full-RI pair (ri_jk), and fock_builder = \"" +
-                    std::string(qcx::io::ToString(kind)) +
-                    "\" was resolved for it: the composition needs the J[D] half the Kohn-Sham "
-                    "energy seam contracts separately, and this builder adds its Coulomb and "
-                    "exchange halves together inside one BuildFock"));
+        return std::unexpected(qcx::Refuse(
+            refusal::kKohnShamFusedBuilder,
+            "a Kohn-Sham run is wired on the direct family, the composed QFMM builder, the "
+            "RI-J link and the composed full-RI pair (ri_jk), and fock_builder = \"" +
+                std::string(qcx::io::ToString(kind)) +
+                "\" was resolved for it: the composition needs the J[D] half the Kohn-Sham "
+                "energy seam contracts separately, and this builder adds its Coulomb and "
+                "exchange halves together inside one BuildFock"));
     }
 
     // The lean wiring, TWO spellings of one within-family member
@@ -10020,9 +10034,9 @@ qcx::Result<WiredFockBuilder> WireRhfFockBuilder(
     // mode the schema rejects by design).
     else if (kind == qcx::io::BuilderKind::kGpu)
     {
-        return std::unexpected(Err(qcx::ErrorCode::kUnimplemented,
-                                   "fock_builder = \"gpu\" requires the CUDA build "
-                                   "(windows-msvc-cuda preset)"));
+        return std::unexpected(qcx::Refuse(refusal::kGpuBuilderCudaBuildAbsent,
+                                           "fock_builder = \"gpu\" requires the CUDA build "
+                                           "(windows-msvc-cuda preset)"));
     }
 #endif
     else if (kind == qcx::io::BuilderKind::kRiJk)
@@ -10365,7 +10379,7 @@ qcx::Result<WiredFockBuilder> WireRhfFockBuilder(
                      input.diagnostics.forceDiskRi))
         {
             return std::unexpected(
-                Err(qcx::ErrorCode::kUnimplemented, RiJLinkKsDiskRungRefusalText()));
+                qcx::Refuse(refusal::kRiJLinkKsDiskRung, RiJLinkKsDiskRungRefusalText()));
         }
 
         // The disk route's one construction site (the disk-rung knob), shared
@@ -10392,7 +10406,7 @@ qcx::Result<WiredFockBuilder> WireRhfFockBuilder(
             (void)forced;
             (void)refusalWhy;
             return std::unexpected(
-                Err(qcx::ErrorCode::kUnimplemented, StorageModuleAbsentRefusalText()));
+                qcx::Refuse(refusal::kStorageModuleAbsent, StorageModuleAbsentRefusalText()));
 #else
             qcx::storage::DiskRiFockOptions diskOptions;
             diskOptions.accuracy = input.method.accuracy;
@@ -10717,13 +10731,14 @@ qcx::Result<WiredFockBuilder> WireRhfFockBuilder(
     // falling through to here.
     if (!MachineryFamily(kind))
     {
-        return std::unexpected(Err(qcx::ErrorCode::kUnimplemented,
-                                   "fock_builder = \"" + std::string(qcx::io::ToString(kind)) +
-                                       "\" (value " + std::to_string(static_cast<int>(kind)) +
-                                       ") has no run path in v1: this build's wiring names "
-                                       "\"direct\", \"qfmm\", \"gpu\" and \"ri_j_link\", so a "
-                                       "request named here would otherwise be built by the "
-                                       "direct family's machinery under its own label"));
+        return std::unexpected(
+            qcx::Refuse(refusal::kBuilderValueUnclassified,
+                        "fock_builder = \"" + std::string(qcx::io::ToString(kind)) + "\" (value " +
+                            std::to_string(static_cast<int>(kind)) +
+                            ") has no run path in v1: this build's wiring names "
+                            "\"direct\", \"qfmm\", \"gpu\" and \"ri_j_link\", so a "
+                            "request named here would otherwise be built by the "
+                            "direct family's machinery under its own label"));
     }
 
     // The adaptive seam (the budget path), wired like the ri_j branch: the cap is the
@@ -11479,8 +11494,8 @@ qcx::Result<RunOutcome> RunDriverOutcome(const qcx::io::RunInput& input) {
 
         if (deviceRequired && !routedToDevice)
         {
-            return refuse(Err(
-                qcx::ErrorCode::kUnimplemented,
+            return refuse(qcx::Refuse(
+                refusal::kDeviceRequirementConflict,
                 "builder.device = \"" + selector +
                     "\" requires the device path, and this run resolved to fock_builder = \"" +
                     std::string(qcx::io::ToString(selection->kind)) +
@@ -11492,8 +11507,8 @@ qcx::Result<RunOutcome> RunDriverOutcome(const qcx::io::RunInput& input) {
 
         if (!deviceRequired && routedToDevice)
         {
-            return refuse(Err(
-                qcx::ErrorCode::kUnimplemented,
+            return refuse(qcx::Refuse(
+                refusal::kDeviceRequirementConflict,
                 "builder.device = \"" + selector +
                     "\" requires the host path, and this run resolved to the device builder: one "
                     "run cannot require both, so the pair is refused. Drop the key, or state a "
@@ -11633,29 +11648,29 @@ qcx::Result<RunOutcome> RunDriverOutcome(const qcx::io::RunInput& input) {
             // else is a named limitation of the wiring, never a substitution.
             if (perSpinLegs)
             {
-                return refuse(
-                    Err(qcx::ErrorCode::kUnimplemented,
-                        "builder.coulomb_half = \"" + fockPlan->coulomb.provider +
-                            "\" with builder.exchange_half = \"" +
-                            (fockPlan->exchange.has_value() ? fockPlan->exchange->provider
-                                                            : std::string("none")) +
-                            "\" is a mixed-half plan, and the mixed composition is wired on the "
-                            "restricted lanes (rhf, rks) only: the per-spin assembly has no mixed "
-                            "half adapter. Run one family for both halves, or use rhf/rks"));
+                return refuse(qcx::Refuse(
+                    refusal::kMixedHalfPerSpinUnserved,
+                    "builder.coulomb_half = \"" + fockPlan->coulomb.provider +
+                        "\" with builder.exchange_half = \"" +
+                        (fockPlan->exchange.has_value() ? fockPlan->exchange->provider
+                                                        : std::string("none")) +
+                        "\" is a mixed-half plan, and the mixed composition is wired on the "
+                        "restricted lanes (rhf, rks) only: the per-spin assembly has no mixed "
+                        "half adapter. Run one family for both halves, or use rhf/rks"));
             }
 
             if (fockPlan->coulomb.provider != "direct" || !fockPlan->exchange.has_value() ||
                 (fockPlan->exchange->provider != "ri_j_link" &&
                  fockPlan->exchange->provider != "ri_jk"))
             {
-                return refuse(
-                    Err(qcx::ErrorCode::kUnimplemented,
-                        "the mixed-half composition is wired for a direct Coulomb half against an "
-                        "ri_j_link or ri_jk exchange half: this plan joins \"" +
-                            fockPlan->coulomb.provider + "\" and \"" +
-                            (fockPlan->exchange.has_value() ? fockPlan->exchange->provider
-                                                            : std::string("none")) +
-                            "\", so the run is refused rather than built by the wrong adapters"));
+                return refuse(qcx::Refuse(
+                    refusal::kMixedHalfCompositionUnserved,
+                    "the mixed-half composition is wired for a direct Coulomb half against an "
+                    "ri_j_link or ri_jk exchange half: this plan joins \"" +
+                        fockPlan->coulomb.provider + "\" and \"" +
+                        (fockPlan->exchange.has_value() ? fockPlan->exchange->provider
+                                                        : std::string("none")) +
+                        "\", so the run is refused rather than built by the wrong adapters"));
             }
 
             // The wiring kind is the Coulomb provider; the record's plan block
@@ -11834,15 +11849,15 @@ qcx::Result<RunOutcome> RunDriverOutcome(const qcx::io::RunInput& input) {
                                   std::string(qcx::io::ToString(ScfPathMethodWord(*scfPath))) +
                                   " run (the per-spin direct wiring carries no enforcement)";
 
-        return refuse(
-            Err(qcx::ErrorCode::kUnimplemented,
-                "method.enforce_certified_bound = true resolves to " + route +
-                    ", which drops the request instead of enforcing it: the certified-bound "
-                    "budget enforcement is implemented by the restricted direct family's "
-                    "machinery member alone (RHF and RKS), and the per-spin wiring never "
-                    "assigns its option. The run is refused rather than computing as if the "
-                    "key were absent. Drop the key, or run the claim on the restricted path "
-                    "(rhf or rks), where the machinery member enforces it"));
+        return refuse(qcx::Refuse(
+            refusal::kEnforceCertifiedBoundPerSpin,
+            "method.enforce_certified_bound = true resolves to " + route +
+                ", which drops the request instead of enforcing it: the certified-bound "
+                "budget enforcement is implemented by the restricted direct family's "
+                "machinery member alone (RHF and RKS), and the per-spin wiring never "
+                "assigns its option. The run is refused rather than computing as if the "
+                "key were absent. Drop the key, or run the claim on the restricted path "
+                "(rhf or rks), where the machinery member enforces it"));
     }
 
     // The disk-tier ERI store (`method.eri_cache_store`) on the
@@ -11871,9 +11886,10 @@ qcx::Result<RunOutcome> RunDriverOutcome(const qcx::io::RunInput& input) {
     if (!input.method.eriCacheStore.empty() && isPerSpin &&
         selection->kind != qcx::io::BuilderKind::kDirect)
     {
-        return refuse(Err(qcx::ErrorCode::kUnimplemented,
-                          UnrestrictedEriStoreRefusalText(
-                              input.method.eriCacheStore, selection->kind, input.method.method)));
+        return refuse(qcx::Refuse(refusal::kEriStoreUnrestrictedFamily,
+                                  UnrestrictedEriStoreRefusalText(input.method.eriCacheStore,
+                                                                  selection->kind,
+                                                                  input.method.method)));
     }
 
     // The in-memory ERI cache budget (`method.eri_cache_bytes`) and this is
@@ -11909,8 +11925,8 @@ qcx::Result<RunOutcome> RunDriverOutcome(const qcx::io::RunInput& input) {
                     ? std::string{"the direct family's LEAN member"}
                     : "fock_builder = \"" + std::string(qcx::io::ToString(selection->kind)) + "\"";
 
-            return refuse(Err(
-                qcx::ErrorCode::kUnimplemented,
+            return refuse(qcx::Refuse(
+                refusal::kEriCacheBudgetRouteAbsent,
                 "method.eri_cache_bytes resolves to " + route +
                     ", which carries no in-memory ERI cache budget "
                     "(FockBuildOptions::maxCacheBytes): the direct family's machinery member is "
@@ -11979,32 +11995,32 @@ qcx::Result<RunOutcome> RunDriverOutcome(const qcx::io::RunInput& input) {
                 ? std::string{"the direct family's LEAN member"}
                 : "fock_builder = \"" + std::string(qcx::io::ToString(selection->kind)) + "\"";
 
-        return refuse(
-            Err(qcx::ErrorCode::kUnimplemented,
-                "method.force_certified_lane = true resolves to " + route +
-                    ", which runs no fp32 lane the request can reach: the certified lane's "
-                    "request travels in FockBuildOptions::useCertifiedMixedPrecision, and this "
-                    "route assembles a different options struct (the direct family's lean "
-                    "member runs the lean builder, which has no fp32 lane at all) or one whose "
-                    "lane is derived elsewhere (ri_j_link's exchange half reads the accuracy "
-                    "preset directly, and the qfmm and gpu families do not seed the field). The "
-                    "run is refused rather than computing as if the key were absent. Drop the "
-                    "key, or run it on the direct family's machinery member - the direct family "
-                    "above the lean ceiling, or an explicit fock_builder = \"direct\" at any "
-                    "size"));
+        return refuse(qcx::Refuse(
+            refusal::kCertifiedLaneRouteAbsent,
+            "method.force_certified_lane = true resolves to " + route +
+                ", which runs no fp32 lane the request can reach: the certified lane's "
+                "request travels in FockBuildOptions::useCertifiedMixedPrecision, and this "
+                "route assembles a different options struct (the direct family's lean "
+                "member runs the lean builder, which has no fp32 lane at all) or one whose "
+                "lane is derived elsewhere (ri_j_link's exchange half reads the accuracy "
+                "preset directly, and the qfmm and gpu families do not seed the field). The "
+                "run is refused rather than computing as if the key were absent. Drop the "
+                "key, or run it on the direct family's machinery member - the direct family "
+                "above the lean ceiling, or an explicit fock_builder = \"direct\" at any "
+                "size"));
     }
 
     if (certifiedLaneRequest.has_value() &&
         input.method.accuracy == qcx::integrals::AccuracyPreset::kTight)
     {
-        return refuse(
-            Err(qcx::ErrorCode::kUnimplemented,
-                "method.force_certified_lane = true resolves to accuracy = \"kTight\", whose "
-                "mixed-precision gate admits no quartet at all (MixedPrecisionThreshold(kTight) "
-                "is 0.0 by construction, so the fp32 lane is off at this preset whatever the "
-                "request says - the strict-pins contract). The run is refused rather than "
-                "computing with the lane off as if the key were absent. Drop the key, or run at "
-                "accuracy = \"kNormal\" or \"kLoose\""));
+        return refuse(qcx::Refuse(
+            refusal::kCertifiedLaneTightPreset,
+            "method.force_certified_lane = true resolves to accuracy = \"kTight\", whose "
+            "mixed-precision gate admits no quartet at all (MixedPrecisionThreshold(kTight) "
+            "is 0.0 by construction, so the fp32 lane is off at this preset whatever the "
+            "request says - the strict-pins contract). The run is refused rather than "
+            "computing with the lane off as if the key were absent. Drop the key, or run at "
+            "accuracy = \"kNormal\" or \"kLoose\""));
     }
 
     // The per-element SAD fragment inputs (BuildAtomicInputs) are shared
@@ -12821,7 +12837,8 @@ qcx::Result<RunOutcome> RunDriverOutcome(const qcx::io::RunInput& input) {
             // is the module's, and the run cannot fall back to a default start
             // here - "restart" that silently begins from GWH is exactly the
             // substitution this refusal prevents. The file is left untouched.
-            return refuse(Err(qcx::ErrorCode::kUnimplemented, StorageModuleAbsentRefusalText()));
+            return refuse(
+                qcx::Refuse(refusal::kStorageModuleAbsent, StorageModuleAbsentRefusalText()));
 #endif
         }
 
@@ -13019,7 +13036,8 @@ qcx::Result<RunOutcome> RunDriverOutcome(const qcx::io::RunInput& input) {
             // the module's, and the refusal stands AHEAD of the stale-file
             // removal above on purpose - a run that cannot write the checkpoint
             // must not delete the one already at the path on its way to failing.
-            return refuse(Err(qcx::ErrorCode::kUnimplemented, StorageModuleAbsentRefusalText()));
+            return refuse(
+                qcx::Refuse(refusal::kStorageModuleAbsent, StorageModuleAbsentRefusalText()));
 #endif
         }
 

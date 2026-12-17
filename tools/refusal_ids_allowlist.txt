@@ -1,0 +1,9 @@
+# Assertions in other modules' suites that match a driver refusal phrase only because
+# they name the same generic words; each asserts its own module's error, not a driver site.
+io/tests/parse_input_test.cpp|[diagnostics] force_disk_ri = true|unrelated io parse refusal naming the replacement key; shares the phrase with the driver disk-rung prose
+io/tests/parse_input_test.cpp|no run path|unrelated io parse refusal for execution_backend = gpu_split; shares the phrase with the driver builder prose
+io/tests/parse_input_test.cpp|builder.device = "cuda:0"|unrelated io parse refusal naming the contradictory device key pair; shares the phrase with the driver device-requirement prose
+io/tests/parse_input_test.cpp|builder.device = "host"|unrelated io parse refusal naming the contradictory device key pair; shares the phrase with the driver device-requirement prose
+properties/tests/fitted_gradient_test.cpp|auxiliary basis|unrelated properties gradient refusal; shares the generic phrase with the driver fitted-half prose
+response/tests/response_state_test.cpp|carries none|unrelated response-state refusal; matches the driver prose only through the checker's fuzzy covers rule
+response/tests/response_state_test.cpp|exact-exchange fraction|unrelated response parameter gate; shares the phrase with the driver pure-Kohn-Sham prose

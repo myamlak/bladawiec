@@ -20,3 +20,84 @@ QcxRefusal(CalculationSurfaceHessian, "driver.calculation-surface.hessian", kUni
            "the analytic Hessian behind CalculationSurface is the Phase 2 frequencies item")
 QcxRefusal(CalculationSurfaceAtomOrder, "driver.calculation-surface.atom-order", kInvalidArgument, kContract,
            "a surface geometry must list the calculation's atoms in the same order and elements")
+QcxRefusal(ExchangeHalfOnPureKohnSham, "driver.fock-plan.exchange-half-on-pure-kohn-sham", kInvalidArgument,
+           kContract,
+           "a pure Kohn-Sham functional builds no exchange term, so an exchange-half request is invalid")
+QcxRefusal(ExchangeHalfProviderAbsent, "driver.fock-plan.exchange-half-provider-absent", kInvalidArgument,
+           kContract,
+           "the plan requires an exchange half and the named or resolved family supplies none")
+QcxRefusal(KohnShamCoulombHalfUnserved, "driver.fock-plan.kohn-sham-coulomb-half-unserved",
+           kUnimplemented, kPhase2,
+           "the Kohn-Sham seam needs J[D] separately and the Coulomb provider exposes no half")
+QcxRefusal(PerSpinHalfAdapterAbsent, "driver.fock-plan.per-spin-half-adapter-absent", kUnimplemented,
+           kPhase2,
+           "a half's provider has no per-spin adapter for the per-spin Fock assembly")
+QcxRefusal(FittedHalfAuxiliaryBasisAbsent, "driver.fock-plan.fitted-half-aux-basis-absent",
+           kInvalidArgument, kContract,
+           "a fitted half requires an auxiliary basis and none could be resolved for it")
+QcxRefusal(DiskRungRiJLinkHalf, "driver.fock-plan.disk-rung-ri-j-link-half", kUnimplemented, kPhase2,
+           "the RI disk rung's route exposes no per-iteration half for an RI-J link half")
+QcxRefusal(DiskRungMixedPlan, "driver.fock-plan.disk-rung-mixed-plan", kInvalidArgument, kContract,
+           "the disk rung is one whole-family builder's route and a mixed-half plan has no single builder")
+QcxRefusal(DeviceHalfRequestUnserved, "driver.fock-plan.device-half-unserved", kUnimplemented, kPhase5,
+           "the device builder exposes no Fock half for a half request")
+QcxRefusal(MixedPlanOrbitExpansion, "driver.fock-plan.mixed-plan-orbit-expansion",
+           kInvalidArgument, kContract,
+           "method.ri_orbit_expansion configures one whole RI family builder and cannot attach to a mixed-half plan")
+QcxRefusal(MixedPlanEriStore, "driver.fock-plan.mixed-plan-eri-store", kInvalidArgument, kContract,
+           "method.eri_cache_store decorates one family's engine pair and cannot attach to a mixed-half plan")
+QcxRefusal(GpuSplitNoRunPath, "driver.builder.gpu-split-no-run-path", kUnimplemented, kPhase5,
+           "the gpu_split batch-partition candidate has no run path in v1")
+QcxRefusal(KohnShamFusedBuilder, "driver.builder.kohn-sham-fused-builder", kUnimplemented, kPhase5,
+           "the Kohn-Sham energy seam needs a builder exposing J[D] separately; this builder fuses J and K")
+QcxRefusal(RiJLinkKsDiskRung, "driver.disk-rung.ri-j-link-kohn-sham", kUnimplemented, kPhase2,
+           "the RI-J link disk rung exposes no half for the Kohn-Sham energy seam")
+QcxRefusal(PerSpinBuilderUnserved, "driver.builder.per-spin-builder-unserved", kUnimplemented, kPhase5,
+           "gpu and gpu_split have no per-spin adapter")
+QcxRefusal(RiJLinkPerSpinDiskRung, "driver.disk-rung.ri-j-link-per-spin", kUnimplemented, kPhase2,
+           "the RI-J link disk rung has no per-spin adapter")
+QcxRefusal(QfmmKnobOnNonQfmmRun, "driver.method.qfmm-knob-on-non-qfmm", kInvalidArgument, kContract,
+           "the QFMM tuning keys are consumed by fock_builder = qfmm alone")
+QcxRefusal(ClosedShellSadGuess, "driver.guess.closed-shell-sad", kUnimplemented, kPhase2,
+           "the SAD guess needs the per-spin legs' atomic fragment inputs and is not wired on closed-shell legs")
+QcxRefusal(PerSpinGuessRestart, "driver.guess.per-spin-restart", kUnimplemented, kPhase2,
+           "guess restart seeds the RHF solver in v1")
+QcxRefusal(PerSpinCheckpointWrite, "driver.checkpoint.per-spin-write", kUnimplemented, kPhase2,
+           "scf.checkpoint_file writes the RHF last-iterate state in v1")
+QcxRefusal(SadMultiplicityTableRange, "driver.sad.multiplicity-table-range", kUnimplemented, kPhase7,
+           "the SAD atomic-multiplicity table covers Z <= 19")
+QcxRefusal(UnknownEspFitScheme, "driver.esp.unknown-fit-scheme", kInvalidArgument, kContract,
+           "the ESP fit scheme is outside the driver's mapped vocabulary")
+QcxRefusal(NocvPathUnclassified, "driver.nocv.path-unclassified", kInvalidArgument, kContract,
+           "the ETS-NOCV run path is outside the classified reference paths")
+QcxRefusal(QfmmGradientBuilderUnserved, "driver.gradient.qfmm-builder-unserved", kUnimplemented, kPhase2,
+           "the multipole QFMM builder has no total-gradient route yet")
+QcxRefusal(DeviceGradientBuilderUnserved, "driver.gradient.device-builder-unserved", kUnimplemented,
+           kPhase5,
+           "the device builder has no total-gradient route yet")
+QcxRefusal(MixedHalfCompositionUnserved, "driver.mixed-half.composition-unserved", kUnimplemented,
+           kPhase2,
+           "the mixed-half wiring serves a direct Coulomb half against an ri_j_link or ri_jk exchange half only")
+QcxRefusal(MixedHalfPerSpinUnserved, "driver.mixed-half.per-spin-unserved", kUnimplemented, kPhase2,
+           "the mixed-half composition is wired on the restricted lanes only")
+QcxRefusal(GpuBuilderCudaBuildAbsent, "driver.builder.gpu-cuda-build-absent", kUnimplemented, kPhase5,
+           "fock_builder = gpu requires a build with the CUDA implementation")
+QcxRefusal(StorageModuleAbsent, "driver.storage.module-absent", kUnimplemented, kPhase2,
+           "this build has no storage module (QCX_ENABLE_IO=OFF), so the storage-backed route cannot be honoured")
+QcxRefusal(BuilderValueUnclassified, "driver.builder.value-unclassified", kInvalidArgument, kContract,
+           "the builder value is outside the wired builder vocabulary")
+QcxRefusal(DeviceRequirementConflict, "driver.builder.device-requirement-conflict", kInvalidArgument,
+           kContract,
+           "the [builder] device requirement disagrees with the builder path the run resolved")
+QcxRefusal(EnforceCertifiedBoundPerSpin, "driver.certified-bound.per-spin-unenforced", kUnimplemented,
+           kPhase2,
+           "the certified-bound budget enforcement is wired on the restricted direct machinery member only")
+QcxRefusal(EriStoreUnrestrictedFamily, "driver.eri-store.unrestricted-family-unserved", kUnimplemented,
+           kPhase2,
+           "the disk-tier ERI store is wired on the direct family's per-spin halves only")
+QcxRefusal(EriCacheBudgetRouteAbsent, "driver.eri-cache.route-without-budget", kUnimplemented, kPhase2,
+           "the in-memory ERI cache budget is assembled by the direct family's machinery member only")
+QcxRefusal(CertifiedLaneRouteAbsent, "driver.certified-lane.route-unserved", kUnimplemented, kPhase2,
+           "the certified fp32 lane request reaches the direct family's machinery member only")
+QcxRefusal(CertifiedLaneTightPreset, "driver.certified-lane.k-tight-preset", kInvalidArgument, kContract,
+           "force_certified_lane is refused at accuracy = kTight, whose mixed-precision gate admits no quartet")

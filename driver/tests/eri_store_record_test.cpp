@@ -36,6 +36,7 @@
 // the record spans two modules' contracts (io's shape, the driver's decision)
 // and its rows are the ones that must move together with its schema number.
 
+#include "qcx/driver/refusals.hpp"
 #include "qcx/driver/run_driver.hpp"
 #include "qcx/io/parse_input.hpp"
 #include "qcx/io/result_json.hpp"
@@ -693,22 +694,8 @@ eri_cache_store = ")" + path +
     const auto run = RunInputText(toml);
     ASSERT_FALSE(run.has_value()) << "the unrestricted family ran with the key silently dropped: "
                                   << *run;
-    EXPECT_NE(run.error().message.find("method.eri_cache_store"), std::string::npos)
-        << run.error().message;
-    EXPECT_NE(run.error().message.find("fock_builder = \"qfmm\""), std::string::npos)
-        << run.error().message;
-    // The method word is the schema's, named from the classifier's own
-    // output: the refusal fires on all four per-spin words, so it cannot
-    // say "UHF" on a run that wrote one of the others.
-    EXPECT_NE(run.error().message.find("on a uhf run"), std::string::npos) << run.error().message;
-    // Written as ONE literal on ONE line for the same reason the source's is:
-    // a phrase this row asserts must be findable by a single-line search, and
-    // a phrase split across two adjacent literals is not. The sentence is the
-    // source's seam sentence verbatim, short enough that clang-format's
-    // BreakStringLiterals leaves it whole.
-    EXPECT_NE(run.error().message.find(
-                  "the disk-tier ERI store is wired on the direct family's per-spin halves"),
-              std::string::npos)
+    EXPECT_EQ(run.error().code, qcx::ErrorCode::kUnimplemented);
+    EXPECT_EQ(run.error().id, qcx::driver::refusal::kEriStoreUnrestrictedFamily.id)
         << run.error().message;
 
     // A refusal is a run that never reached serialization, so nothing was
