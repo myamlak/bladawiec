@@ -141,11 +141,9 @@ struct PlannedRefusal {
 
 constexpr std::array kPlannedRefusals{
     PlannedRefusal{"scf.double-hybrid-provider-absent", OwningPhase::kPhase3, "S2"},
-    PlannedRefusal{"properties.gradient-ri-two-particle", OwningPhase::kPhase3, "S3"},
     PlannedRefusal{"response.minus-not-served", OwningPhase::kPhase4, "S4"},
     PlannedRefusal{"integrals.jk-antisymmetric-density", OwningPhase::kPhase4, "S5"},
     PlannedRefusal{"properties.rohf-total-hessian", OwningPhase::kPhase4, "the rotation space"},
-    PlannedRefusal{"integrals.kernel-kind-unserved", OwningPhase::kPhase5, "S6"},
     PlannedRefusal{"integrals.qfmm-device", OwningPhase::kPhase5, "the device QFMM path"},
     PlannedRefusal{"integrals.scalar-relativity-x2c", OwningPhase::kPhase8, "S9"},
     PlannedRefusal{"integrals.nuclear-model-gaussian", OwningPhase::kPhase8, "S9"},

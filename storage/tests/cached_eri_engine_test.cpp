@@ -7,6 +7,7 @@
 #include "h2o_sto3g.hpp"
 #include "qcx/integrals/eri_batch.hpp"
 #include "qcx/storage/cached_eri_batch_engine.hpp"
+#include "qcx/storage/refusals.hpp"
 #include "temp_store.hpp"
 
 #include <algorithm>
@@ -529,7 +530,7 @@ TEST(CachedEriEngineTest, CertifiedWithoutEngineIsRefused) {
     const auto result = cached->ComputeEriBatchCertified(quartets);
     ASSERT_FALSE(result.has_value());
     EXPECT_EQ(result.error().code, qcx::ErrorCode::kInvalidArgument);
-    EXPECT_EQ(result.error().id, "storage.cached-eri-batch.no-certified-engine");
+    EXPECT_EQ(result.error().id, qcx::storage::refusal::kCachedEriBatchNoCertifiedEngine.id);
 }
 
 #endif // QcxIntegralsF32

@@ -4,6 +4,7 @@
 #include "qcx/error.hpp"
 #include "qcx/integrals/point_charges.hpp"
 #include "qcx/molecule/molecule.hpp"
+#include "qcx/scf/refusals.hpp"
 
 #include <Eigen/Core>
 #include <cstddef>
@@ -31,6 +32,28 @@
 /// n * n doubles; for a symmetric matrix row- and column-major coincide.
 
 namespace qcx::scf {
+
+/// Refused: a density-dependent term in the Phase 2 SCF, which assembles
+/// static terms only. Owned by Phase 8 (the continuum models). The id of
+/// refusal::kOneBodyTermDensityDependent; kept as a source-compatible alias.
+inline constexpr std::string_view kRefusalOneBodyDensityDependent =
+    refusal::kOneBodyTermDensityDependent.id;
+
+/// Refused: a response consumer given a term that does not state its
+/// response operator. The id of refusal::kOneBodyTermResponseUnstated; kept as
+/// a source-compatible alias.
+inline constexpr std::string_view kRefusalOneBodyResponseUnstated =
+    refusal::kOneBodyTermResponseUnstated.id;
+
+/// Refused: the same term (name and digest) added to one list twice, which
+/// would count it twice. The id of refusal::kOneBodyTermDuplicate; kept as a
+/// source-compatible alias.
+inline constexpr std::string_view kRefusalOneBodyDuplicate = refusal::kOneBodyTermDuplicate.id;
+
+/// Refused: a term call whose arguments do not fit the term (a matrix or a
+/// gradient span of the wrong length). The id of
+/// refusal::kOneBodyTermShape; kept as a source-compatible alias.
+inline constexpr std::string_view kRefusalOneBodyShape = refusal::kOneBodyTermShape.id;
 
 /// How a term's operator depends on the density.
 /// \ingroup qcx-scf

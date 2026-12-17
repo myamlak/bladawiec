@@ -9,9 +9,14 @@ add_executable(qcx-seams-test
 target_compile_features(qcx-seams-test PRIVATE cxx_std_23)
 # The refusal tables of every module that declares one are read directly, so
 # each such module is named; all are upstream of driver, so the DAG allows it.
+# storage is the one module added only under QCX_ENABLE_IO: its refusals
+# header is header-only (qcx/refusal.hpp from core), so the seams target reads
+# the storage table from its include directory rather than linking a target
+# that does not exist in an IO-off tree. The catalogue stays complete.
+target_include_directories(qcx-seams-test PRIVATE ${CMAKE_SOURCE_DIR}/storage/include)
 target_link_libraries(qcx-seams-test PRIVATE
     ${QCX_LINK_driver} ${QCX_LINK_properties} ${QCX_LINK_response} ${QCX_LINK_io}
-    ${QCX_LINK_tensorstore} ${QCX_LINK_storage} ${QCX_LINK_grid} ${QCX_LINK_dispersion}
+    ${QCX_LINK_tensorstore} ${QCX_LINK_grid} ${QCX_LINK_dispersion}
     ${QCX_LINK_integrals} GTest::gtest_main)
 qcx_apply_asan_runtime(qcx-seams-test)
 qcx_apply_blas_runtime(qcx-seams-test)

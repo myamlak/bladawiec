@@ -4818,8 +4818,8 @@ qcx::Result<JkManyResult> DirectJkFockBuilder::BuildJkMany(
     {
         return std::unexpected(qcx::Refuse(
             refusal::kKernelKindUnserved,
-            std::string(refusal::kKernelKindUnserved.id) +
-                ": BuildJkMany serves the Coulomb exchange kernel only; the attenuated kinds "
+            "[" + std::string(refusal::kKernelKindUnserved.id) +
+                "] BuildJkMany serves the Coulomb exchange kernel only; the attenuated kinds "
                 "wait for the attenuated engine and the Gaussian kinds are owned by phase 5"));
     }
 
@@ -4827,8 +4827,8 @@ qcx::Result<JkManyResult> DirectJkFockBuilder::BuildJkMany(
     {
         return std::unexpected(qcx::Refuse(
             refusal::kJkManyRouteUnserved,
-            std::string(refusal::kJkManyRouteUnserved.id) +
-                ": BuildJkMany runs the plain FastPath; the symmetry class path and the "
+            "[" + std::string(refusal::kJkManyRouteUnserved.id) +
+                "] BuildJkMany runs the plain FastPath; the symmetry class path and the "
                 "LightPath chunk loop are not composed with it"));
     }
 
