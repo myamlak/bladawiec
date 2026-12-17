@@ -49,7 +49,7 @@ add_executable(qcx-driver-run
   src/main.cpp
 )
 target_compile_features(qcx-driver-run PRIVATE cxx_std_23)
-target_link_libraries(qcx-driver-run PRIVATE ${QCX_LINK_driver} ${QCX_LINK_io})
+target_link_libraries(qcx-driver-run PRIVATE ${QCX_LINK_driver} ${QCX_LINK_io} qcx-backend)
 target_precompile_headers(qcx-driver-run PRIVATE
     <qcx/driver/run_driver.hpp>
     <qcx/io/parse_input.hpp>)
@@ -101,7 +101,8 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
         tests/run_input_help_test.cpp
         tests/dispersion_input_test.cpp
         tests/total_gradient_test.cpp
-        tests/ecp_run_test.cpp)
+        tests/ecp_run_test.cpp
+        tests/distributed_driver_test.cpp)
     # src PRIVATE: ks_composition_test.cpp includes the driver-internal
     # composition header (src/internal/ks_composition.hpp) to pin its
     # arithmetic against halves whose numbers are written down in the test.
@@ -120,7 +121,7 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
     # claim is about the JSON TEXT a consumer reads, not only the C++ record,
     # and qcx-io keeps nlohmann PRIVATE, so the target is named here.
     target_link_libraries(qcx-driver-tests PRIVATE
-        ${QCX_LINK_driver} ${QCX_LINK_grid} qcx-test-fixtures json gtest gtest_main)
+        ${QCX_LINK_driver} ${QCX_LINK_grid} qcx-test-fixtures json gtest gtest_main qcx-backend)
     # A driver test asserts a refusal by its id, and the id constants of a
     # properties-owned refusal live in qcx/properties/refusals.hpp: the driver
     # links properties PRIVATE, so its tests name the module themselves
@@ -174,6 +175,23 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
             TIMEOUT ${QCX_TEST_TIMEOUT_SECONDS})
     else()
         gtest_discover_tests(qcx-driver-tests DISCOVERY_TIMEOUT ${QCX_TEST_DISCOVERY_TIMEOUT_SECONDS} PROPERTIES TIMEOUT ${QCX_TEST_TIMEOUT_SECONDS})
+    endif()
+
+    # The distributed driver run: the same binary under mpiexec at two and
+    # four ranks, where the DistributedDriverTest cases actually distribute
+    # (a plain ctest run is one process, and the distributed cases skip
+    # there). The launcher's exit code is the verdict; a rank that diverged
+    # shows up as a hang and the timeout.
+    if (QCX_ENABLE_MPI)
+        foreach(_qcxMpiRanks 2 4)
+            add_test(NAME qcx-driver-distributed-${_qcxMpiRanks}ranks
+                COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${_qcxMpiRanks}
+                        ${MPIEXEC_PREFLAGS}
+                        $<TARGET_FILE:qcx-driver-tests> --gtest_filter=DistributedDriverTest.*
+                        ${MPIEXEC_POSTFLAGS})
+            set_tests_properties(qcx-driver-distributed-${_qcxMpiRanks}ranks
+                PROPERTIES TIMEOUT ${QCX_TEST_TIMEOUT_SECONDS})
+        endforeach()
     endif()
 
     # THE LARGE CATEGORY (owner ruling 2026-09-18; see the root CMakeLists for
