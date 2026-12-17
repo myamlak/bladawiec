@@ -112,21 +112,75 @@ if (QCX_ENABLE_CUDA)
     # cuda_backend.cpp defines the symbol.
     target_compile_definitions(qcx-backend PUBLIC QcxHasCuda=1)
 
-    # STATIC in both link modes: the CUDA backend is a local-only lane that CI
-    # never builds, its nvcc/device link is not part of the shared mode's CPU
-    # contract, and QCX_BUILD_SHARED promises the CPU path only. An explicit
-    # type keeps the static default's linkage exactly.
+    # STATIC in both link modes: the CUDA backend's nvcc/device link is not
+    # part of the shared mode's CPU contract, and QCX_BUILD_SHARED promises the
+    # CPU path only. An explicit type keeps the static default's linkage
+    # exactly.
     add_library(qcx-backend-cuda STATIC
       src/cuda_backend.cpp
       src/cuda_backend.cu
       src/gpu_compute_profile.cu
     )
     target_include_directories(qcx-backend-cuda PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    # The CUDA-safe PCH (<cuda_runtime.h>) is also compiled by the host
+    # compiler for the target's C++ source; nvcc finds the toolkit headers on
+    # its own, g++ does not.
+    target_include_directories(qcx-backend-cuda PRIVATE ${CUDAToolkit_INCLUDE_DIRS})
     target_link_libraries(qcx-backend-cuda PUBLIC qcx-backend)
+    # qcx-backend's CUDA build calls the device probe defined in
+    # qcx-backend-cuda (topology_profile.cpp -> DetectDevices), so the
+    # dependency is mutual; the static-library cycle is what makes every
+    # link line resolve it in archive order.
+    target_link_libraries(qcx-backend PUBLIC qcx-backend-cuda)
     target_compile_definitions(qcx-backend-cuda PUBLIC QcxHasCuda=1)
     # CUDA-safe list only (C++20): qcx C++23 headers would poison the nvcc TUs.
     target_precompile_headers(qcx-backend-cuda PRIVATE
         <cuda_runtime.h>)
+
+    # The planted host-only-call control: a positive control TU and a planted
+    # TU that differs by one __host__ call from device code, compiled with the
+    # CUDA targets' include environment and flags. The planted build must fail
+    # with the host/device diagnostic naming the planted symbol and no other
+    # error line, so a broken environment or an unrelated syntax error cannot
+    # pass for the expected rejection. A CTest rather than WILL_FAIL, which
+    # passes on any failure. Registered whether or not tests are built: the
+    # compile-only configuration runs it with QCX_BUILD_TESTS=OFF.
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    if (Python3_Interpreter_FOUND)
+        set(_qcxCudaNegativeFlags "")
+        if (QCX_ARCH_X86_64 AND QCX_ISA STREQUAL "avx2")
+            if (MSVC)
+                set(_qcxCudaNegativeFlags "--compile-flag=-Xcompiler=/arch:AVX2")
+            else()
+                set(_qcxCudaNegativeFlags
+                    "--compile-flag=-Xcompiler=-mavx2,-mfma,-mf16c,-ffp-contract=off")
+            endif()
+        elseif (QCX_ARCH_X86_64 AND NOT MSVC)
+            set(_qcxCudaNegativeFlags
+                "--compile-flag=-Xcompiler=-ffp-contract=off,-march=x86-64,-mtune=generic")
+        endif()
+        # The compile-only leg turns separable compilation on for the device
+        # link; the control then compiles with the same relocatable-device
+        # flag as the targets it guards.
+        if (CMAKE_CUDA_SEPARABLE_COMPILATION)
+            list(APPEND _qcxCudaNegativeFlags "--compile-flag=-rdc=true")
+        endif()
+        string(REPLACE ";" "," _qcxCudaNegativeArch "${CMAKE_CUDA_ARCHITECTURES}")
+        add_test(NAME cuda-negative-control
+            COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_SOURCE_DIR}/tools/check_cuda_negative_control.py
+                --nvcc ${CMAKE_CUDA_COMPILER}
+                --work-dir ${CMAKE_CURRENT_BINARY_DIR}/cuda-negative-control
+                --arch ${_qcxCudaNegativeArch}
+                --include ${CMAKE_SOURCE_DIR}/backend/include
+                --include ${CMAKE_SOURCE_DIR}/external/boys/include
+                ${_qcxCudaNegativeFlags})
+        set_tests_properties(cuda-negative-control PROPERTIES
+            WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    else()
+        message(STATUS
+            "Python3 not found: the cuda-negative-control CTest is not registered")
+    endif()
 endif()
 
 if (QCX_BUILD_TESTS AND TARGET gtest)

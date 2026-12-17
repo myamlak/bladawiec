@@ -122,6 +122,9 @@ if (QCX_ENABLE_CUDA AND TARGET qcx-integrals-cuda-md)
     target_compile_definitions(qcx-cuda-md-tests PRIVATE
         QcxIntegralsDataDir="${CMAKE_SOURCE_DIR}/integrals/tests/data"
         QcxBasisDataDir="${CMAKE_SOURCE_DIR}/data/basis")
+    # tests/cuda/eri_cuda_test.cpp includes the integrals fixture header that
+    # still lives beside the integrals tests (h2_sto3g_fixture.hpp).
+    target_include_directories(qcx-cuda-md-tests PRIVATE ${CMAKE_SOURCE_DIR}/integrals/tests)
 
     qcx_apply_asan_runtime(qcx-cuda-md-tests)
     qcx_apply_fast_test_mode(qcx-cuda-md-tests)
