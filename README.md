@@ -130,6 +130,7 @@ build\windows-msvc\driver\Release\qcx.exe run water.toml > water.json
 - `docs/maintainer-guide.md` — build presets, tests, the commit hook, the release process.
 - `docs/refusals.md` — the catalogue of named refusals and the phase that owns each.
 - `docs/qcx-run-schema.md` — the input schema reference.
+- `docs/internal/` — internal planning documents: current status, working protocol and phase plans.
 
 The API reference is generated with Doxygen, with this README as its front page:
 
