@@ -11,3 +11,7 @@ QcxRefusal(FrozenCoreInCphf, "response.frozen-core-in-cphf", kInvalidArgument, k
            "a frozen core is not a stationary constraint of the SCF energy; CPHF rotates every occupied orbital")
 QcxRefusal(IrrepBlocking, "response.irrep-blocking", kUnimplemented, kPhase4,
            "irrep-restricted rotation spaces are not served")
+QcxRefusal(ReferenceUnstable, "response.reference-unstable", kInvalidArgument, kContract,
+           "the reference has an unstable orbital-rotation direction; no response is solved on it")
+QcxRefusal(CphfStagnated, "response.cphf-stagnated", kConvergenceFailure, kContract,
+           "the block CPHF solve stagnated or did not converge")
