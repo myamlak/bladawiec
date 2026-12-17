@@ -102,15 +102,14 @@ add_test(NAME vendor-smoke COMMAND qcx-vendor-smoke-test)
 # self-skips without a CUDA device (the engine's Create probes the device
 # count), so CUDA builds without a GPU stay green.
 #
-# DECLARED LIMITATION - NO CI LANE COMPILES THIS BLOCK (2026-09-17). QCX_ENABLE_CUDA
-# defaults OFF (CMakeLists.txt:34) and the only tree that turns it ON is the local
-# windows-msvc-cuda preset (CMakePresets.json:30); the hosted runners ship no CUDA
-# toolkit, so no job in .github/workflows reaches this guard. These five TUs, and the
-# qcx-integrals-cuda-md sources they link, are therefore compiled by a local
-# QCX_ENABLE_CUDA=ON tree only - a drift that breaks one of them fails no gate.
-# integrals/src/eri_cuda.cpp carries the same hole: it is compiled only by that
-# local-only target. Closing it needs a GPU-backed runner or an explicit toolkit
-# install, both outside the CI minute budget.
+# DECLARED LIMITATION - NO CI LANE EXECUTES THIS BLOCK (2026-12-17). QCX_ENABLE_CUDA
+# defaults OFF (CMakeLists.txt) and the local windows-msvc-cuda preset
+# (CMakePresets.json) is where development enables it. The hosted linux-cuda leg
+# (.github/workflows/ci.yml) turns it ON to compile and device-link this target and
+# the qcx-integrals-cuda-md sources it links (including integrals/src/eri_cuda.cpp),
+# with no GPU and nothing executed: these five TUs compile and link there, but no
+# test of this target runs in CI. A behavioural drift that still compiles and links
+# fails no gate until a GPU-backed runner exists.
 if (QCX_ENABLE_CUDA AND TARGET qcx-integrals-cuda-md)
     add_executable(qcx-cuda-md-tests ${CMAKE_SOURCE_DIR}/tests/cuda/eri_cuda_test.cpp
         ${CMAKE_SOURCE_DIR}/tests/cuda/gpu_fock_build_test.cpp

@@ -69,7 +69,7 @@ cmake --build build/windows-msvc-asan
 ctest --test-dir build/windows-msvc-asan --output-on-failure
 ```
 
-CUDA backend (`QCX_ENABLE_CUDA`; local-only — CI never builds it):
+CUDA backend (`QCX_ENABLE_CUDA`; the Windows preset is local-only; CI's `linux-cuda` leg compiles and device-links it with no GPU):
 
 ```powershell
 cmake --preset windows-msvc-cuda
