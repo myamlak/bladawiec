@@ -7,7 +7,7 @@
 # none. The refusal migration then converted six modules (grid, dispersion,
 # io, properties, response, storage) to none. From this commit the counts may
 # only fall.
-core 1
+core 0
 backend 0
 memory 0
 linalg 0

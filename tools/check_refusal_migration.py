@@ -9,6 +9,10 @@ the worklist). Until it is finished, this check holds the line: it counts the
 `ErrorCode::kUnimplemented` tokens left in each module's src/ and include/
 (tests excluded; the refusals.def tables name the code without the prefix) and
 fails when a module's count rises above tools/refusal_migration_baseline.txt.
+The registry's own IsWellFormedRefusal predicate compares refusal.code ==
+ErrorCode::kUnimplemented to reject a malformed kUnimplemented+contract row;
+that comparison in core/include/qcx/refusal.hpp is not an unconverted site and
+is excluded from the count.
 
   python tools/check_refusal_migration.py --root .            # check
   python tools/check_refusal_migration.py --root . --update   # lower the baseline after a migration PR
@@ -35,6 +39,10 @@ BASELINE = Path("tools/refusal_migration_baseline.txt")
 
 def count(root: Path) -> dict[str, int]:
     counts = {}
+    # The registry's own predicate compares refusal.code == ErrorCode::kUnimplemented
+    # to reject a malformed kUnimplemented+kContract row. That comparison is the
+    # registry's machinery, not an unconverted refusal site, so the count skips it.
+    registry_predicate = (root / "core" / "include" / "qcx" / "refusal.hpp").resolve()
     for module in MODULES:
         total = 0
         for sub in ("src", "include"):
@@ -43,6 +51,8 @@ def count(root: Path) -> dict[str, int]:
                 continue
             for path in base.rglob("*"):
                 if path.suffix in {".cpp", ".hpp", ".cu", ".cuh", ".h"}:
+                    if path.resolve() == registry_predicate:
+                        continue
                     text = COMMENT.sub("", path.read_text(encoding="utf-8", errors="replace"))
                     total += len(TOKEN.findall(text))
         counts[module] = total
