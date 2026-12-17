@@ -12,6 +12,10 @@ QcxRefusal(GradientOpenShell, "properties.gradient.open-shell", kUnimplemented, 
            "the total gradient differentiates a closed-shell reference; the open-shell gradients are a Phase 2 item")
 QcxRefusal(GradientNotStationary, "properties.gradient.not-stationary", kInvalidArgument, kContract,
            "the reference's max|2 F_ai| exceeds the stationarity gate")
+QcxRefusal(ResponseReferenceNotStationary, "properties.response-reference-not-stationary", kInvalidArgument, kContract,
+           "the reference's max|2 F_ai| exceeds the stationarity gate of the paired response reference")
+QcxRefusal(ResponseReferenceRouteUnserved, "properties.response-reference-route-unserved", kUnimplemented, kPhase2,
+           "the paired response reference is built from the exact two-electron route; the fitted builders are not served")
 QcxRefusal(NocvRestrictedOpenShell, "properties.nocv.restricted-open-shell", kUnimplemented, kPhase4,
            "ETS-NOCV on a restricted open-shell determinant is not served")
 QcxRefusal(AufbauTableRange, "properties.aufbau.table-range", kUnimplemented, kPhase7,
