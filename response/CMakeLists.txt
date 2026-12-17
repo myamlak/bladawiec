@@ -12,14 +12,15 @@ add_library(qcx-response ${QCX_MODULE_LIBRARY_TYPE}
 target_include_directories(qcx-response PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_features(qcx-response PUBLIC cxx_std_23)
 # The operator seam itself is spans and qcx::Result. The matrix-free derivative
-# is the one place a physical type appears: it consumes the molecule and the
-# basis set and runs the direct Fock engine, so qcx-integrals is a public
-# dependency (its AccuracyPreset is in the options struct the header exposes)
-# and molecule/basis enter through forward declarations in the header and the
-# engine's headers in the implementation. The DAG permits all three - they sit
-# to the left of response. Eigen is still absent: the seam's signatures are
-# spans, so a consumer that has never heard of Eigen can use the operator.
-target_link_libraries(qcx-response PUBLIC qcx-core qcx-linalg qcx-integrals)
+# and the direct paired response consume the molecule and the basis set and run
+# the direct Fock engine, so qcx-integrals is a public dependency (its
+# AccuracyPreset is in the options structs the headers expose) and
+# molecule/basis enter through forward declarations in the headers and the
+# engine's headers in the implementation. qcx-grid is the batched XC kernel
+# action's module; the paired response header exposes its reference blocks as
+# Eigen matrices (eigen reaches this module publicly through qcx-linalg). The
+# DAG permits all four - they sit to the left of response.
+target_link_libraries(qcx-response PUBLIC qcx-core qcx-linalg qcx-integrals qcx-grid)
 
 # PCH is mandatory on every target; response_solver.hpp carries the operator
 # header, so this one entry covers both translation units.
