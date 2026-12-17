@@ -66,6 +66,7 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
         tests/gradient_test.cpp
         tests/fitted_gradient_test.cpp
         tests/spin_gradient_test.cpp
+        tests/response_reference_test.cpp
         tests/embedding_gradient_test.cpp
         tests/wavefunction_view_test.cpp
         tests/property_registry_test.cpp)
