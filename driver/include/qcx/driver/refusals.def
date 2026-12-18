@@ -20,3 +20,7 @@ QcxRefusal(CalculationSurfaceHessian, "driver.calculation-surface.hessian", kUni
            "the analytic Hessian behind CalculationSurface is the Phase 2 frequencies item")
 QcxRefusal(CalculationSurfaceAtomOrder, "driver.calculation-surface.atom-order", kInvalidArgument, kContract,
            "a surface geometry must list the calculation's atoms in the same order and elements")
+QcxRefusal(PlanExplicitInadmissible, "driver.plan.explicit-inadmissible", kInvalidArgument, kContract,
+           "an explicit plan choice that cannot serve the requested property, accuracy or budget is refused, never demoted")
+QcxRefusal(PlanBudgetExceeded, "driver.plan.budget-exceeded", kInvalidArgument, kContract,
+           "the plan's counted bytes exceed the run's memory or disk budget")

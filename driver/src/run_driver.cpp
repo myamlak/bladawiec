@@ -18,6 +18,7 @@
 #include "qcx/backend/isa_tier.hpp"
 #include "qcx/backend/topology_profile.hpp"
 #include "qcx/basisset/basis_set.hpp"
+#include "qcx/driver/algorithm_plan.hpp"
 #include "qcx/driver/basis_counts.hpp"
 #include "qcx/driver/fock_planner.hpp"
 #include "qcx/driver/process_caps.hpp"
@@ -11444,12 +11445,59 @@ qcx::Result<RunOutcome> RunDriverOutcome(const qcx::io::RunInput& input) {
                                                                 nPairs,
                                                                 qcx::backend::DefaultOmpTeamSize(),
                                                                 perSpinLegs};
-    auto selection = qcx::driver::ResolveBuilderSelection(resolutionInput);
+    // The plan resolution: the fallback ladder (the same policy the selection
+    // used) plus the planning pass's counted work and the admissibility
+    // checks. The plan's wiring resolution is the selection the rest of the
+    // driver consumes, so the plan and the builders that run cannot disagree.
+    qcx::driver::PlanRequest planRequest;
+    planRequest.resolution = resolutionInput;
+    planRequest.molecule = &*molecule;
+    planRequest.basisSet = &*basis;
+    planRequest.accuracy = input.method.accuracy;
+    planRequest.gradientRequested = input.properties.totalGradient || input.properties.xcGradient;
 
-    if (!selection.has_value())
+    if (input.resources.memoryCapGiB > 0.0)
     {
-        return refuse(selection.error());
+        planRequest.memoryBudgetBytes =
+            static_cast<std::uint64_t>(input.resources.memoryCapGiB * 1073741824.0);
     }
+
+    auto plan = qcx::driver::ResolvePlan(planRequest);
+
+    if (!plan.has_value())
+    {
+        return refuse(plan.error());
+    }
+
+    // The planning counts of a fitted plan read the auxiliary basis; parse it
+    // opportunistically for the counts only (the wiring parses its own and
+    // owns the refusals), so a plan whose aux name cannot resolve here keeps
+    // its zero fitted counts and the wiring reports the failure in its terms.
+    if (plan->coulomb.value == qcx::driver::CoulombBuilder::kRiJ)
+    {
+        auto auxName = AuxNameInEffect(input, plan->resolved.kind);
+
+        if (auxName.has_value())
+        {
+            auto auxBasis = qcx::basisset::ParseNwchemDirectoryFiltered(
+                (root / *auxName).string(), UniqueAtomicNumbers(*molecule));
+
+            if (auxBasis.has_value())
+            {
+                planRequest.auxBasisSet = &*auxBasis;
+                auto replanned = qcx::driver::ResolvePlan(planRequest);
+
+                if (replanned.has_value())
+                {
+                    plan = std::move(*replanned);
+                }
+
+                planRequest.auxBasisSet = nullptr;
+            }
+        }
+    }
+
+    std::optional<qcx::driver::ResolvedBuilderSelection> selection = plan->resolved;
 
     if (!selection->warning.empty())
     {
@@ -12326,6 +12374,86 @@ qcx::Result<RunOutcome> RunDriverOutcome(const qcx::io::RunInput& input) {
     }
 
     result.resourcesResolved.selection = std::move(runSelection);
+    // The algorithm plan block (schema 57): the axes and sources, the
+    // planning pass's counted work and the log line. The axes are re-read
+    // from the FINAL selection (a mixed half plan or a disclosed demotion may
+    // have refined it after the plan resolution), so they name what runs.
+    // The fallback source is explicit and its prediction keys are absent.
+    {
+        qcx::driver::SyncPlanAxesWithSelection(*plan, *selection, input);
+        qcx::io::RunPlan planRecord;
+        planRecord.version = plan->version;
+        planRecord.source = std::string(qcx::driver::PlanSourceWord(*plan));
+
+        if (plan->calibration.has_value())
+        {
+            qcx::io::RunPlanCalibration calibration;
+            calibration.id = *plan->calibration;
+            planRecord.calibration = std::move(calibration);
+        }
+
+        const auto addAxis = [&planRecord](std::string name,
+                                           std::string value,
+                                           qcx::driver::PlanSource source,
+                                           const std::optional<double>& predictedSeconds) {
+            qcx::io::RunPlanAxis axis;
+            axis.name = std::move(name);
+            axis.value = std::move(value);
+            axis.source = std::string(qcx::driver::ToString(source));
+            axis.predictedSeconds = predictedSeconds;
+            planRecord.axes.push_back(std::move(axis));
+        };
+
+        addAxis("coulomb",
+                std::string(qcx::driver::ToString(plan->coulomb.value)),
+                plan->coulomb.source,
+                plan->coulomb.predictedSeconds);
+        addAxis("exchange",
+                std::string(qcx::driver::ToString(plan->exchange.value)),
+                plan->exchange.source,
+                plan->exchange.predictedSeconds);
+        addAxis("exchangeScreen",
+                std::string(qcx::driver::ToString(plan->exchangeScreen.value)),
+                plan->exchangeScreen.source,
+                plan->exchangeScreen.predictedSeconds);
+        addAxis("integralStore",
+                std::string(qcx::io::ToString(plan->integralStore.value)),
+                plan->integralStore.source,
+                plan->integralStore.predictedSeconds);
+        addAxis("responseStore",
+                std::string(qcx::io::ToString(plan->responseStore.value)),
+                plan->responseStore.source,
+                plan->responseStore.predictedSeconds);
+        addAxis("device",
+                std::string(qcx::io::ToString(plan->device.value)),
+                plan->device.source,
+                plan->device.predictedSeconds);
+        addAxis("responseBatch",
+                std::to_string(plan->responseBatch.value),
+                plan->responseBatch.source,
+                plan->responseBatch.predictedSeconds);
+
+        planRecord.estimatedSeconds = plan->estimatedSeconds;
+        planRecord.nIter = plan->nIter;
+        planRecord.crossoverIterations = plan->crossoverIterations;
+        planRecord.counts.pairs = plan->counts.pairs;
+        planRecord.counts.wQ = plan->counts.wQ;
+        planRecord.counts.visits = plan->counts.visits;
+        planRecord.counts.w3c = plan->counts.w3c;
+        planRecord.counts.farPairs = plan->counts.farPairs;
+        planRecord.counts.m2l = plan->counts.m2l;
+        planRecord.counts.storeBytes = plan->counts.storeBytes;
+
+        for (const std::string& label : plan->admissiblePlans)
+        {
+            qcx::io::RunPlanAdmissible entry;
+            entry.plan = label;
+            planRecord.admissible.push_back(std::move(entry));
+        }
+
+        planRecord.log = plan->log;
+        result.plan = std::move(planRecord);
+    }
 
     // The certified fp32 lane's DECIDED record: the
     // numbers its default was read off, the verdict those numbers resolved to,

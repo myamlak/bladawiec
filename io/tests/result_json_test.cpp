@@ -258,7 +258,10 @@ TEST(ResultJsonTest, SchemaVersionIsFiftyOne) {
     // from a spin reference (UHF/UKS/ROHF/ROKS).
     // v55 -> v56: `total_gradient` gains `terms.one_body` and `embedding`,
     // present exactly when the run carried an electrostatic embedding.
-    EXPECT_EQ(qcx::io::RunResult::kSchemaVersion, 56);
+    // v56 -> v57: the top-level `plan` block (RunPlan): the resolved
+    // algorithm plan's axes and sources, the counted work, and one log line;
+    // prediction keys are omitted when no calibration is installed.
+    EXPECT_EQ(qcx::io::RunResult::kSchemaVersion, 57);
 }
 
 TEST(ResultJsonTest, TheBuildBlockStatesTheImagesIsaIdentity) {

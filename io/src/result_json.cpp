@@ -1114,6 +1114,78 @@ std::string SerializeRunResultJson(const RunResult& result) {
         document["fock_plan"] = std::move(planBlock);
     }
 
+    // The algorithm plan (schema 57): the resolved axes and their sources,
+    // the planning pass's counted work and the human log line. Prediction
+    // keys (per-axis predictedSeconds and estimatedSeconds) are written only
+    // when a calibration predicted them; the fallback claims no prediction.
+    if (result.plan.has_value())
+    {
+        const auto& plan = *result.plan;
+        nlohmann::json planBlock{{"version", plan.version}, {"source", plan.source}};
+
+        if (plan.calibration.has_value())
+        {
+            planBlock["calibration"] =
+                nlohmann::json{{"id", plan.calibration->id}, {"sha256", plan.calibration->sha256}};
+        } else
+        {
+            planBlock["calibration"] = nullptr;
+        }
+
+        nlohmann::json axes = nlohmann::json::array();
+
+        for (const auto& axis : plan.axes)
+        {
+            nlohmann::json entry{
+                {"name", axis.name}, {"value", axis.value}, {"source", axis.source}};
+
+            if (axis.predictedSeconds.has_value())
+            {
+                entry["predictedSeconds"] = *axis.predictedSeconds;
+            }
+
+            axes.push_back(std::move(entry));
+        }
+
+        planBlock["axes"] = std::move(axes);
+
+        if (plan.estimatedSeconds.has_value())
+        {
+            planBlock["estimatedSeconds"] = *plan.estimatedSeconds;
+        }
+
+        planBlock["nIter"] =
+            plan.nIter.has_value() ? nlohmann::json(*plan.nIter) : nlohmann::json(nullptr);
+        planBlock["crossoverIterations"] = plan.crossoverIterations.has_value()
+                                               ? nlohmann::json(*plan.crossoverIterations)
+                                               : nlohmann::json(nullptr);
+        planBlock["counts"] = nlohmann::json{{"pairs", plan.counts.pairs},
+                                             {"w_q", plan.counts.wQ},
+                                             {"visits", plan.counts.visits},
+                                             {"w_3c", plan.counts.w3c},
+                                             {"farPairs", plan.counts.farPairs},
+                                             {"m2l", plan.counts.m2l},
+                                             {"storeBytes", plan.counts.storeBytes}};
+
+        nlohmann::json admissible = nlohmann::json::array();
+
+        for (const auto& entry : plan.admissible)
+        {
+            nlohmann::json item{{"plan", entry.plan}};
+
+            if (entry.predictedSeconds.has_value())
+            {
+                item["predictedSeconds"] = *entry.predictedSeconds;
+            }
+
+            admissible.push_back(std::move(item));
+        }
+
+        planBlock["admissible"] = std::move(admissible);
+        planBlock["log"] = plan.log;
+        document["plan"] = std::move(planBlock);
+    }
+
     MarkNonFiniteNumbers(document);
     return document.dump(2);
 }

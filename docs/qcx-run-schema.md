@@ -492,7 +492,7 @@ bumped whenever a consumer must notice a change (§7).
 
 | Key | Type | Meaning |
 |---|---|---|
-| `schema_version` | int | The schema version; currently 55 (`RunResult::kSchemaVersion`) |
+| `schema_version` | int | The schema version; currently 57 (`RunResult::kSchemaVersion`) |
 | `build` | object | Schema 52. The image's instruction-set identity: `isa_tiers_carried` — the tiers the binary carries, baseline first (`["baseline"]`, `["avx2"]`, or both in a dispatch image) — and `isa_selected` — the tier this host selected (`"avx2"` or `"baseline"`). **Always present**: every run is produced by an image that can answer both, so a consumer never has to tell an absent block from a baseline one. It is the record's own evidence of which instruction-set lane produced the numbers, which is what the cross-tier claim is checked against |
 | `molecule_units` | string | Schema 28. The unit the run's geometry was **read under** — the RESOLVED `[molecule] units` value, `"angstrom"` or `"bohr"`, never a request left for a consumer to apply. **Always present**, and `"angstrom"` is the value an absent key resolves to (the parser's default is a judgement, and the disclosure rule makes a judgement stateable). It exists so a record is self-describing on the one convention that has produced a wasted hunt twice in this project (2026-08-26, pyscf's Ångström default; 2026-09-15, Bohr numbers in an Ångström input file): a reader holding the JSON alone can now tell at what scale the geometry was read without consulting the input file. It describes the INPUT, not the numbers — the internal geometry is Bohr under either value |
 | `converged` | bool | True when a convergence criterion fired |
@@ -1323,6 +1323,54 @@ first-iterate integrations, the second a single iterate.
 - The block is the run's own account of the grid term's cost: it exists
   because the screening's saving was measurable only in-process, and a record
   that named the grid it built could not say what that grid did.
+
+### 3.13 `plan` (schema 57)
+
+The resolved algorithm plan: the SCF axes the run chose, where each value came
+from, the deterministic planning pass's counted work, and one human log line.
+Present on every run that reached the plan resolution.
+
+```json
+"plan": {
+  "version": 1,
+  "source": "fallback",
+  "calibration": null,
+  "axes": [
+    {"name": "coulomb", "value": "direct", "source": "fallback"},
+    {"name": "exchange", "value": "direct", "source": "fallback"},
+    {"name": "exchangeScreen", "value": "quartet", "source": "fallback"},
+    {"name": "integralStore", "value": "lean", "source": "fallback"},
+    {"name": "responseStore", "value": "in_memory", "source": "fallback"},
+    {"name": "device", "value": "cpu", "source": "fallback"},
+    {"name": "responseBatch", "value": 32, "source": "fallback"}
+  ],
+  "nIter": null,
+  "crossoverIterations": null,
+  "counts": {"pairs": 0, "w_q": [0, 0, 0, 0, 0, 0, 0, 0, 0], "visits": 0,
+             "w_3c": [0, 0, 0, 0, 0, 0, 0, 0, 0], "farPairs": 0, "m2l": 0, "storeBytes": 0},
+  "admissible": [],
+  "log": "plan: direct/direct/quartet integralStore=lean device=cpu by the size ladder (no calibration installed); no time prediction"
+}
+```
+
+- `source` is `"model"`, `"mixed"` or `"fallback"`. Without an installed
+  calibration it is `"fallback"`, `calibration` is null, and no prediction key
+  (`estimatedSeconds` on the block, `predictedSeconds` on an axis or an
+  admissible entry) is emitted - the fallback claims no prediction rather than
+  reporting a zero.
+- `axes` lists every v1 axis in the fixed order: `coulomb` (`direct` | `ri_j`
+  | `qfmm`), `exchange` (`direct` | `ri_jk`), `exchangeScreen` (`quartet` |
+  `link`), `integralStore` and `responseStore` (`lean` | `in_memory` |
+  `blocked` | `disk`), `device` (`cpu` | `gpu` | `gpu_split`) and
+  `responseBatch` (integer). Each axis's `source` is `user`, `preset`, `model`
+  or `fallback`.
+- `counts` is the deterministic planning pass's integer work count (no
+  timing): `pairs` canonical shell pairs, `w_q` the quartet work unit summed
+  per L bucket, `visits` the candidate visits, `w_3c` the 3-index work unit
+  summed per L bucket, `farPairs` and `m2l` the QFMM far-field interaction and
+  M2L term counts, and `storeBytes` the counted integral-store bytes.
+- `admissible` lists the admissible plans the model considered; empty in the
+  fallback.
 
 ## 4. Units
 

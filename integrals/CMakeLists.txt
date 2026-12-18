@@ -172,6 +172,7 @@ add_library(qcx-integrals ${QCX_MODULE_LIBRARY_TYPE}
   src/fock_contract_simd.cpp
   src/lean_fock_build.cpp
   src/incremental_fock.cpp
+  src/plan_counts.cpp
   src/precision_policy.cpp
   src/ri_engine.cpp
   src/ri_engine_chunk.cpp
