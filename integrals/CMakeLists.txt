@@ -161,6 +161,7 @@ add_library(qcx-integrals ${QCX_MODULE_LIBRARY_TYPE}
   src/boys_build_record.cpp
   src/one_electron.cpp
   src/one_electron_gradient.cpp
+  src/dipole_derivative.cpp
   src/point_charges.cpp
   src/two_electron.cpp
   src/two_electron_kernel.cpp
@@ -598,6 +599,7 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
         tests/ri_engine_chunk_test.cpp
         tests/ri_coulomb_gradient_test.cpp
         tests/ri_exchange_gradient_test.cpp
+        tests/dipole_derivative_test.cpp
         tests/one_electron_fock_derivative_test.cpp
         tests/two_electron_fock_derivative_test.cpp
         tests/ri_orbit_test.cpp
