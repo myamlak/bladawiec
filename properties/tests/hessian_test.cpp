@@ -603,27 +603,28 @@ TEST(TotalHessianTest, TheSymmetryAdaptedPathMatchesTheCartesianPath) {
 
     const Eigen::MatrixXd& salc = symmetric->hessianSalc;
     double offBlock = 0.0;
+    std::vector<int> blockOf(static_cast<std::size_t>(salc.rows()), -1);
     std::size_t offset = 0;
 
-    for (const std::size_t block : symmetric->irrepBlockSizes)
+    for (std::size_t b = 0; b < symmetric->irrepBlockSizes.size(); ++b)
     {
-        const Eigen::Index start = static_cast<Eigen::Index>(offset);
-        const Eigen::Index stop = static_cast<Eigen::Index>(offset + block);
-
-        for (Eigen::Index row = 0; row < salc.rows(); ++row)
+        for (std::size_t k = offset; k < offset + symmetric->irrepBlockSizes[b]; ++k)
         {
-            for (Eigen::Index column = 0; column < salc.cols(); ++column)
-            {
-                if (row >= start && row < stop && column >= start && column < stop)
-                {
-                    continue;
-                }
+            blockOf[k] = static_cast<int>(b);
+        }
 
+        offset += symmetric->irrepBlockSizes[b];
+    }
+
+    for (Eigen::Index row = 0; row < salc.rows(); ++row)
+    {
+        for (Eigen::Index column = 0; column < salc.cols(); ++column)
+        {
+            if (blockOf[static_cast<std::size_t>(row)] != blockOf[static_cast<std::size_t>(column)])
+            {
                 offBlock = std::max(offBlock, std::abs(salc(row, column)));
             }
         }
-
-        offset += block;
     }
 
     RecordProperty("y4_off_block", Scientific(offBlock));

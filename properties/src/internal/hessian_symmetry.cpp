@@ -29,6 +29,8 @@ constexpr double kAxisAlignmentTolerance = 1e-6;
 constexpr double kAxisPerpendicularTolerance = 1e-6;
 constexpr double kClosureTolerance = 1e-8;
 constexpr double kRankTolerance = 1e-8;
+constexpr double kAxisCanonicalizationTolerance = 1e-8;
+constexpr double kParallelTolerance = 1e-6;
 
 struct MatchEntry {
     Eigen::Vector3d position;
@@ -418,6 +420,329 @@ qcx::Result<std::vector<ConcreteOp>> RealizeOperations(
     return ops;
 }
 
+// Axis canonicalization matching the symmetry module's full-group runtime
+// stage: snap sub-tolerance components, normalize, first nonzero component
+// positive.
+Eigen::Vector3d CanonicalAxis(const Eigen::Vector3d& a) {
+    Eigen::Vector3d out = a;
+
+    for (int k = 0; k < 3; ++k)
+    {
+        if (std::abs(out(k)) <= kAxisCanonicalizationTolerance)
+        {
+            out(k) = 0.0;
+        }
+    }
+
+    int first = -1;
+
+    for (int k = 0; k < 3; ++k)
+    {
+        if (std::abs(out(k)) > kAxisCanonicalizationTolerance)
+        {
+            first = k;
+            break;
+        }
+    }
+
+    if (first < 0)
+    {
+        return Eigen::Vector3d::Zero();
+    }
+
+    out /= out.norm();
+
+    if (out(first) < 0.0)
+    {
+        out = -out;
+    }
+
+    return out;
+}
+
+bool SameAxis(const Eigen::Vector3d& a, const Eigen::Vector3d& b) {
+    return a.norm() > 0.0 && b.norm() > 0.0 && std::abs(a.dot(b)) > 1.0 - kParallelTolerance;
+}
+
+bool AxisKeyLess(const Eigen::Vector3d& a, const Eigen::Vector3d& b) {
+    if (a.x() != b.x())
+    {
+        return a.x() < b.x();
+    }
+
+    if (a.y() != b.y())
+    {
+        return a.y() < b.y();
+    }
+
+    return a.z() < b.z();
+}
+
+// Reorders a concrete realization into the canonical class order of the
+// full-group runtime stage that scf::LabelVectors labels orbitals in: the
+// principal axis and standard frame follow the module's ComputeStandardFrame
+// and class-slot rules, so the table row index of every SALC column names the
+// same irrep the orbital labels carry.
+qcx::Result<std::vector<ConcreteOp>> OrderOperationsCanonically(
+    std::vector<ConcreteOp> ops, const qcx::symmetry::CharacterTable& table) {
+    if (table.order <= 1)
+    {
+        return ops;
+    }
+
+    const std::size_t count = ops.size();
+    std::vector<Eigen::Vector3d> axes(count, Eigen::Vector3d::Zero());
+    std::vector<int> fixedAtoms(count, 0);
+
+    for (std::size_t g = 0; g < count; ++g)
+    {
+        axes[g] = CanonicalAxis(ops[g].element.axis);
+        int fixed = 0;
+
+        for (std::size_t atom = 0; atom < ops[g].permutation.size(); ++atom)
+        {
+            if (ops[g].permutation[atom] == atom)
+            {
+                ++fixed;
+            }
+        }
+
+        fixedAtoms[g] = fixed;
+    }
+
+    std::vector<std::size_t> rotations;
+    std::vector<std::size_t> sigmas;
+
+    for (std::size_t g = 0; g < count; ++g)
+    {
+        if (ops[g].element.kind == qcx::symmetry::OperationKind::kRotation)
+        {
+            rotations.push_back(g);
+        } else if (ops[g].element.kind == qcx::symmetry::OperationKind::kSigma)
+        { sigmas.push_back(g); }
+    }
+
+    Eigen::Vector3d principal = Eigen::Vector3d::Zero();
+    bool havePrincipal = false;
+
+    if (!rotations.empty())
+    {
+        std::size_t best = rotations.front();
+
+        if (rotations.size() > 1)
+        {
+            auto tieKey = [&](std::size_t g) {
+                int mirrorBest = 0;
+                int allBest = 0;
+
+                for (std::size_t other = 0; other < count; ++other)
+                {
+                    if (!SameAxis(axes[other], axes[g]))
+                    {
+                        continue;
+                    }
+
+                    allBest = std::max(allBest, fixedAtoms[other]);
+
+                    if (ops[other].element.kind == qcx::symmetry::OperationKind::kSigma)
+                    {
+                        mirrorBest = std::max(mirrorBest, fixedAtoms[other]);
+                    }
+                }
+
+                return std::pair<int, int>{-mirrorBest, -allBest};
+            };
+
+            for (const std::size_t candidate : rotations)
+            {
+                if (candidate == best)
+                {
+                    continue;
+                }
+
+                const auto candidateKey = tieKey(candidate);
+                const auto bestKey = tieKey(best);
+
+                if (candidateKey < bestKey ||
+                    (candidateKey == bestKey && AxisKeyLess(axes[candidate], axes[best])))
+                {
+                    best = candidate;
+                }
+            }
+        }
+
+        principal = axes[best];
+        havePrincipal = principal.norm() > 0.0;
+    } else if (!sigmas.empty())
+    {
+        principal = axes[sigmas.front()];
+        havePrincipal = principal.norm() > 0.0;
+    }
+
+    Eigen::Vector3d z = Eigen::Vector3d::Zero();
+    Eigen::Vector3d y = Eigen::Vector3d::Zero();
+    Eigen::Vector3d x = Eigen::Vector3d::Zero();
+
+    if (havePrincipal)
+    {
+        z = principal.normalized();
+        Eigen::Vector3d xBest = Eigen::Vector3d::Zero();
+        int bestCount = -1;
+        bool bestIsRotation = false;
+        bool haveCandidate = false;
+
+        for (std::size_t g = 0; g < count; ++g)
+        {
+            const auto kind = ops[g].element.kind;
+            const bool isRotation = kind == qcx::symmetry::OperationKind::kRotation;
+            const bool candidate = kind == qcx::symmetry::OperationKind::kSigma ||
+                                   (isRotation && ops[g].element.order == 2);
+
+            if (!candidate || axes[g].norm() == 0.0 ||
+                std::abs(axes[g].dot(z)) > kParallelTolerance)
+            {
+                continue;
+            }
+
+            if (!haveCandidate || fixedAtoms[g] > bestCount ||
+                (fixedAtoms[g] == bestCount &&
+                 ((isRotation && !bestIsRotation) ||
+                  (isRotation == bestIsRotation && AxisKeyLess(axes[g], xBest)))))
+            {
+                haveCandidate = true;
+                bestCount = fixedAtoms[g];
+                xBest = axes[g];
+                bestIsRotation = isRotation;
+            }
+        }
+
+        if (!haveCandidate)
+        {
+            Eigen::Vector3d fallback(1.0, 0.0, 0.0);
+
+            if (std::abs(fallback.dot(z)) > kParallelTolerance)
+            {
+                fallback = Eigen::Vector3d(0.0, 1.0, 0.0);
+            }
+
+            xBest = (fallback - z * fallback.dot(z)).normalized();
+        }
+
+        x = (xBest - z * xBest.dot(z)).normalized();
+        y = z.cross(x);
+    }
+
+    std::vector<ConcreteOp> ordered;
+    ordered.reserve(count);
+    std::vector<bool> used(count, false);
+
+    for (int column = 0; column < table.order; ++column)
+    {
+        const auto& operation = table.operations[static_cast<std::size_t>(column)];
+        Eigen::Matrix3d target = Eigen::Matrix3d::Identity();
+        Eigen::Vector3d targetAxis = Eigen::Vector3d::Zero();
+
+        if (operation.kind == qcx::symmetry::OperationKind::kInversion)
+        {
+            target = -Eigen::Matrix3d::Identity();
+        } else if (operation.kind == qcx::symmetry::OperationKind::kIdentity)
+        {
+            target = Eigen::Matrix3d::Identity();
+        } else
+        {
+            if (!havePrincipal)
+            {
+                return std::unexpected(
+                    qcx::Error{qcx::ErrorCode::kInternalError,
+                               "hessian symmetry: the table's axis-bearing operations have no "
+                               "principal axis to orient against"});
+            }
+
+            if (operation.axis == 'z')
+            {
+                targetAxis = z;
+            } else if (operation.axis == 'y')
+            {
+                targetAxis = y;
+            } else if (operation.axis == 'x')
+            {
+                targetAxis = x;
+            } else
+            {
+                return std::unexpected(
+                    qcx::Error{qcx::ErrorCode::kInternalError,
+                               "hessian symmetry: the table names an unknown axis letter"});
+            }
+
+            if (operation.kind == qcx::symmetry::OperationKind::kRotation)
+            {
+                target =
+                    Eigen::AngleAxisd(2.0 * std::numbers::pi / static_cast<double>(operation.order),
+                                      targetAxis.normalized())
+                        .toRotationMatrix();
+            } else if (operation.kind == qcx::symmetry::OperationKind::kSigma)
+            {
+                const Eigen::Vector3d normal = targetAxis.normalized();
+                target = Eigen::Matrix3d::Identity() - 2.0 * normal * normal.transpose();
+            } else
+            {
+                return std::unexpected(
+                    qcx::Error{qcx::ErrorCode::kInternalError,
+                               "hessian symmetry: the Abelian table carries an improper "
+                               "operation the canonical ordering does not serve"});
+            }
+        }
+
+        int match = -1;
+        double bestDistance = 0.0;
+
+        for (std::size_t g = 0; g < count; ++g)
+        {
+            if (used[g])
+            {
+                continue;
+            }
+
+            const double distance = (ops[g].matrix - target).norm();
+
+            if (distance < kAxisAlignmentTolerance && (match < 0 || distance < bestDistance))
+            {
+                match = static_cast<int>(g);
+                bestDistance = distance;
+            }
+        }
+
+        if (match < 0)
+        {
+            return std::unexpected(
+                qcx::Error{qcx::ErrorCode::kInternalError,
+                           "hessian symmetry: the canonical operation order finds no concrete "
+                           "operation for a table column"});
+        }
+
+        used[static_cast<std::size_t>(match)] = true;
+        ConcreteOp chosen = ops[static_cast<std::size_t>(match)];
+        chosen.element.kind = operation.kind;
+        chosen.element.order = operation.order;
+        chosen.element.axis =
+            targetAxis.norm() > 0.0 ? CanonicalAxis(targetAxis) : Eigen::Vector3d::Zero();
+        ordered.push_back(std::move(chosen));
+    }
+
+    for (const bool flag : used)
+    {
+        if (!flag)
+        {
+            return std::unexpected(
+                qcx::Error{qcx::ErrorCode::kInternalError,
+                           "hessian symmetry: the canonical operation order leaves a concrete "
+                           "operation unused"});
+        }
+    }
+
+    return ordered;
+}
+
 } // namespace
 
 qcx::Result<HessianSymmetry> BuildHessianSymmetry(const qcx::molecule::Molecule& molecule,
@@ -438,12 +763,21 @@ qcx::Result<HessianSymmetry> BuildHessianSymmetry(const qcx::molecule::Molecule&
         return result;
     }
 
-    auto ops = RealizeOperations(molecule, analysis, table, 1e-4);
+    auto realized = RealizeOperations(molecule, analysis, table, 1e-4);
 
-    if (!ops.has_value())
+    if (!realized.has_value())
     {
-        return std::unexpected(ops.error());
+        return std::unexpected(realized.error());
     }
+
+    auto canonical = OrderOperationsCanonically(std::move(*realized), table);
+
+    if (!canonical.has_value())
+    {
+        return std::unexpected(canonical.error());
+    }
+
+    auto ops = std::move(*canonical);
 
     result.salcBasis = Eigen::MatrixXd::Zero(coordinates, coordinates);
     result.columnIrrep.clear();
@@ -461,17 +795,17 @@ qcx::Result<HessianSymmetry> BuildHessianSymmetry(const qcx::molecule::Molecule&
             const std::size_t direction = static_cast<std::size_t>(seed) % 3;
             Eigen::VectorXd projected = Eigen::VectorXd::Zero(coordinates);
 
-            for (std::size_t g = 0; g < ops->size(); ++g)
+            for (std::size_t g = 0; g < ops.size(); ++g)
             {
-                const std::size_t image = (*ops)[g].permutation[atom];
+                const std::size_t image = ops[g].permutation[atom];
                 const double chi =
                     static_cast<double>(table.characters[static_cast<std::size_t>(irrep)][g]);
 
                 for (std::size_t component = 0; component < 3; ++component)
                 {
                     projected(static_cast<Eigen::Index>(3 * image + component)) +=
-                        chi * (*ops)[g].matrix(static_cast<Eigen::Index>(component),
-                                               static_cast<Eigen::Index>(direction));
+                        chi * ops[g].matrix(static_cast<Eigen::Index>(component),
+                                            static_cast<Eigen::Index>(direction));
                 }
             }
 
@@ -492,7 +826,7 @@ qcx::Result<HessianSymmetry> BuildHessianSymmetry(const qcx::molecule::Molecule&
 
         double expectedCharacter = 0.0;
 
-        for (std::size_t g = 0; g < ops->size(); ++g)
+        for (std::size_t g = 0; g < ops.size(); ++g)
         {
             const double chi =
                 static_cast<double>(table.characters[static_cast<std::size_t>(irrep)][g]);
@@ -500,13 +834,13 @@ qcx::Result<HessianSymmetry> BuildHessianSymmetry(const qcx::molecule::Molecule&
 
             for (std::size_t atom = 0; atom < atoms; ++atom)
             {
-                if ((*ops)[g].permutation[atom] == atom)
+                if (ops[g].permutation[atom] == atom)
                 {
                     ++fixedAtoms;
                 }
             }
 
-            expectedCharacter += chi * static_cast<double>(fixedAtoms) * (*ops)[g].matrix.trace();
+            expectedCharacter += chi * static_cast<double>(fixedAtoms) * ops[g].matrix.trace();
         }
 
         const double expected = expectedCharacter / static_cast<double>(table.order);
@@ -542,9 +876,9 @@ qcx::Result<HessianSymmetry> BuildHessianSymmetry(const qcx::molecule::Molecule&
     qcx::symmetry::SymmetryAnalysis orbital;
     orbital.group = ComputationalName(analysis.computational);
     orbital.computational = analysis.computational;
-    orbital.elements.reserve(ops->size());
+    orbital.elements.reserve(ops.size());
 
-    for (const auto& op : *ops)
+    for (const auto& op : ops)
     {
         if (op.element.kind != qcx::symmetry::OperationKind::kIdentity)
         {
