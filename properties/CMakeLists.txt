@@ -20,6 +20,10 @@ add_library(qcx-properties ${QCX_MODULE_LIBRARY_TYPE}
   src/density_at_nuclei.cpp
   src/qtaim.cpp
   src/gradient.cpp
+  src/hessian.cpp
+  src/internal/fock_response.cpp
+  src/internal/hessian_symmetry.cpp
+  src/internal/hessian_terms.cpp
   src/property_registry.cpp
 )
 target_include_directories(qcx-properties PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -69,7 +73,11 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
         tests/response_reference_test.cpp
         tests/embedding_gradient_test.cpp
         tests/wavefunction_view_test.cpp
-        tests/property_registry_test.cpp)
+        tests/property_registry_test.cpp
+        tests/hessian_test.cpp
+        tests/hessian_density_derivative_test.cpp
+        tests/nuclear_repulsion_hessian_test.cpp)
+    target_include_directories(qcx-properties-tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     target_link_libraries(qcx-properties-tests PRIVATE ${QCX_LINK_properties} ${QCX_LINK_integrals} ${QCX_LINK_scf} ${QCX_LINK_response} ${QCX_LINK_dispersion} ${QCX_LINK_grid} qcx-test-fixtures gtest gtest_main)
 
     qcx_apply_asan_runtime(qcx-properties-tests)
@@ -119,5 +127,7 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
     # the large label with the FD row.
     qcx_mark_large_cases(properties
         SpinGradientTest.EachOpenShellGradientIsItsEnergysDerivative
-        SpinGradientTest.ADiisSeamReferenceIsStationary)
+        SpinGradientTest.ADiisSeamReferenceIsStationary
+        TotalHessianTest.TheSymmetryAdaptedPathMatchesTheCartesianPathOnD2hEthene
+        TotalHessianTest.TheSymmetryAdaptedHessianIsTheFiniteDifferenceOfTheGradientOnWater)
 endif()
