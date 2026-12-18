@@ -39,6 +39,10 @@ struct BlockSolveResult {
     std::vector<std::vector<double>> solutions;
     /// The iterations each column took, in right-hand-side order.
     std::vector<std::size_t> iterations;
+    /// The two-norm of each column's final residual of `A x = b`, in
+    /// right-hand-side order; at most the tolerance that stopped the solve
+    /// (zero for an already-satisfied right-hand side).
+    std::vector<double> residuals;
     /// The counted work summed over the chunks.
     PairedApplyStats work;
 };
@@ -64,10 +68,12 @@ struct BlockSolveResult {
 /// coupled-perturbed solve the caller passes the negated right-hand side
 /// `-B`, so the solution is the response to it.
 /// \param options The solver settings.
-/// \returns The solutions, the per-column iteration counts and the counted
-/// work, or an Error: kInvalidArgument for a shape mismatch or non-positive
-/// option, a named refusal for an unstable or stagnated solve, or the
-/// operator's own error.
+/// \returns The solutions, the per-column iteration counts, the final
+/// residuals and the counted work, or an Error: kInvalidArgument for a shape
+/// mismatch or non-positive option, a named refusal for an unstable or
+/// stagnated solve, or the operator's own error. A right-hand side whose
+/// two-norm is already within the tolerance is answered with the zero
+/// solution, zero iterations and its initial residual.
 /// \ingroup qcx-response
 [[nodiscard]] qcx::Result<BlockSolveResult> SolveBlock(const PairedResponseOperator& op,
                                                        ResponseSymmetry symmetry,
