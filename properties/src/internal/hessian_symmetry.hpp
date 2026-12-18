@@ -38,6 +38,10 @@ struct HessianSymmetry {
     /// (Abelian) group as a finite full-group table, with the realized
     /// generator elements of that group.
     qcx::symmetry::SymmetryAnalysis orbitalAnalysis;
+    /// Whether every concrete operation is a signed coordinate permutation of
+    /// the lab frame, the condition under which the Lebedev angular grid is
+    /// invariant under the group without a symmetry frame.
+    bool operationsAxisAligned = false;
 };
 
 /// Builds the Cartesian SALCs for the detected computational group.

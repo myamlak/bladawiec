@@ -17,6 +17,8 @@ QcxRefusal(HessianOpenShell, "properties.hessian-open-shell", kUnimplemented, kP
            "the closed-shell Hessian serves RHF and RKS references; an open-shell Hessian is a Phase 2 item")
 QcxRefusal(HessianOrbitalIrrepUnknown, "properties.hessian-orbital-irrep-unknown", kUnimplemented, kPhase2,
            "the symmetry-adapted Hessian path needs a determined irrep label for every occupied and virtual orbital")
+QcxRefusal(HessianGridNotSymmetric, "properties.hessian-grid-not-symmetric", kInvalidArgument, kContract,
+           "the symmetry-adapted RKS Hessian needs a grid invariant under the computational group; the molecule's operations are not aligned with the lab grid axes")
 QcxRefusal(ResponseReferenceNotStationary, "properties.response-reference-not-stationary", kInvalidArgument, kContract,
            "the reference's max|2 F_ai| exceeds the stationarity gate of the paired response reference")
 QcxRefusal(ResponseReferenceRouteUnserved, "properties.response-reference-route-unserved", kUnimplemented, kPhase2,

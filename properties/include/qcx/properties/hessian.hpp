@@ -112,6 +112,10 @@ struct TotalHessian {
     /// The path taken: "c1" for the Cartesian path, "irrep" for the
     /// symmetry-adapted one.
     std::string path = "c1";
+    /// Whether the symmetry-adapted path's grid is invariant under the
+    /// computational group: true for Hartree-Fock (no grid) and for an
+    /// axis-aligned Lebedev grid; false on the Cartesian path.
+    bool gridSymmetric = false;
     /// The SALC-basis Hessian on the symmetry-adapted path (columns grouped by
     /// irrep); empty on the Cartesian path.
     Eigen::MatrixXd hessianSalc;

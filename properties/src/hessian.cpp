@@ -483,6 +483,16 @@ qcx::Result<TotalHessian> ComputeTotalHessianCore(
                 return std::unexpected(symmetry.error());
             }
 
+            if (options.xc.has_value() && !symmetry->operationsAxisAligned)
+            {
+                return std::unexpected(qcx::Refuse(
+                    refusal::kHessianGridNotSymmetric,
+                    "total hessian: the symmetry-adapted path needs a grid invariant under the "
+                    "computational group; this molecule's symmetry elements are not aligned with "
+                    "the lab grid axes, so the grid-motion Hessian breaks the symmetry; use the "
+                    "Cartesian path (symmetryAdapted = false)"));
+            }
+
             auto labels =
                 qcx::scf::LabelVectors(coefficients, molecule, basisSet, symmetry->orbitalAnalysis);
 
@@ -818,6 +828,7 @@ qcx::Result<TotalHessian> ComputeTotalHessianCore(
             result.responseContraction = std::move(responseCartesian);
             result.responseAsymmetry = asymmetry;
             result.path = "irrep";
+            result.gridSymmetric = !options.xc.has_value() || symmetry->operationsAxisAligned;
             result.hessianSalc = std::move(hessianSalc);
             result.irrepLabels.reserve(static_cast<std::size_t>(order));
             result.irrepBlockSizes.reserve(static_cast<std::size_t>(order));

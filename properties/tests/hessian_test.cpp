@@ -2,6 +2,7 @@
 // finite difference of the analytic gradient on a C1 water/STO-3G geometry,
 // the symmetry of the matrix, and the translational sum rule.
 
+#include "corpus.hpp"
 #include "h2o_sto3g.hpp"
 #include "qcx/basisset/basis_set.hpp"
 #include "qcx/grid/xc_grid_engine.hpp"
@@ -18,6 +19,7 @@
 
 #include <Eigen/Core>
 #include <Eigen/Eigenvalues>
+#include <Eigen/Geometry>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -147,6 +149,68 @@ struct DenseGeometry {
     std::unique_ptr<Tensor4> eri;
 };
 
+qcx::Result<qcx::basisset::BasisSet> LoadSto3gBasis(const std::vector<std::string>& symbols) {
+    if (symbols.empty())
+    {
+        return std::unexpected(
+            qcx::Error{qcx::ErrorCode::kInvalidArgument, "the STO-3G loader needs an element"});
+    }
+
+    auto merged = qcx::basisset::ParseNwchemFile(std::string(QcxBasisDataDir) + "/sto-3g/" +
+                                                 symbols.front() + ".nwchem");
+
+    if (!merged.has_value())
+    {
+        return std::unexpected(merged.error());
+    }
+
+    for (std::size_t index = 1; index < symbols.size(); ++index)
+    {
+        auto element = qcx::basisset::ParseNwchemFile(std::string(QcxBasisDataDir) + "/sto-3g/" +
+                                                      symbols[index] + ".nwchem");
+
+        if (!element.has_value())
+        {
+            return std::unexpected(element.error());
+        }
+
+        auto mergeResult = merged->Merge(*element);
+
+        if (!mergeResult.has_value())
+        {
+            return std::unexpected(mergeResult.error());
+        }
+    }
+
+    return std::move(*merged);
+}
+
+qcx::Result<Molecule> RotateMolecule(const Molecule& molecule, const Eigen::Matrix3d& rotation) {
+    auto coordinates = Tensor2::Create({molecule.AtomCount(), std::size_t{3}});
+
+    if (!coordinates.has_value())
+    {
+        return std::unexpected(coordinates.error());
+    }
+
+    const auto& positions = molecule.CoordinatesBohr();
+
+    for (std::size_t atom = 0; atom < molecule.AtomCount(); ++atom)
+    {
+        const Eigen::Vector3d position(positions(atom, 0), positions(atom, 1), positions(atom, 2));
+        const Eigen::Vector3d image = rotation * position;
+
+        for (std::size_t axis = 0; axis < 3; ++axis)
+        {
+            (*coordinates)(atom, axis) = image(static_cast<Eigen::Index>(axis));
+        }
+    }
+
+    coordinates->MarkHostDirty();
+    return Molecule::Create(
+        molecule.Atoms(), std::move(*coordinates), molecule.Charge(), molecule.Multiplicity());
+}
+
 qcx::Result<DenseGeometry> DenseIntegrals(const Molecule& molecule,
                                           const qcx::basisset::BasisSet& basis) {
     auto s = qcx::integrals::BuildOverlapMatrix(molecule, basis);
@@ -162,6 +226,100 @@ qcx::Result<DenseGeometry> DenseIntegrals(const Molecule& molecule,
 
     return DenseGeometry{
         ToMatrix(*s), ToMatrix(*t) + ToMatrix(*v), std::make_unique<Tensor4>(std::move(*eri))};
+}
+
+qcx::Result<ScfGradientReference> MakeDenseReference(const Molecule& molecule,
+                                                     const qcx::basisset::BasisSet& basis) {
+    auto geometry = DenseIntegrals(molecule, basis);
+
+    if (!geometry.has_value())
+    {
+        return std::unexpected(geometry.error());
+    }
+
+    qcx::scf::RhfOptions options;
+    options.maxIterations = 300;
+    options.energyTolerance = 1e-10;
+    options.densityTolerance = 1e-8;
+    const auto result =
+        qcx::scf::RunRhfScf(molecule, geometry->overlap, geometry->core, *geometry->eri, options);
+
+    if (!result.has_value())
+    {
+        return std::unexpected(result.error());
+    }
+
+    if (!result->converged)
+    {
+        return std::unexpected(
+            qcx::Error{qcx::ErrorCode::kInternalError, "the fixture's SCF did not converge"});
+    }
+
+    const std::size_t occupied = static_cast<std::size_t>(molecule.ElectronCount()) / 2;
+    return qcx::scf::ExtractGradientReference(*result, occupied);
+}
+
+double MaxOffBlock(const Eigen::MatrixXd& salc, const std::vector<std::size_t>& blockSizes) {
+    double offBlock = 0.0;
+    std::vector<int> blockOf(static_cast<std::size_t>(salc.rows()), -1);
+    std::size_t offset = 0;
+
+    for (std::size_t b = 0; b < blockSizes.size(); ++b)
+    {
+        for (std::size_t k = offset; k < offset + blockSizes[b]; ++k)
+        {
+            blockOf[k] = static_cast<int>(b);
+        }
+
+        offset += blockSizes[b];
+    }
+
+    for (Eigen::Index row = 0; row < salc.rows(); ++row)
+    {
+        for (Eigen::Index column = 0; column < salc.cols(); ++column)
+        {
+            if (blockOf[static_cast<std::size_t>(row)] != blockOf[static_cast<std::size_t>(column)])
+            {
+                offBlock = std::max(offBlock, std::abs(salc(row, column)));
+            }
+        }
+    }
+
+    return offBlock;
+}
+
+void CheckSymmetryAdaptedMatches(const Molecule& molecule,
+                                 const qcx::basisset::BasisSet& basis,
+                                 const ScfGradientReference& reference,
+                                 const TotalHessianOptions& baseOptions) {
+    const std::size_t coordinates = 3 * molecule.AtomCount();
+    TotalHessianOptions options = baseOptions;
+    options.symmetryAdapted = false;
+    auto cartesian = ComputeTotalHessian(molecule, basis, reference, options);
+    ASSERT_TRUE(cartesian.has_value()) << cartesian.error().message;
+    EXPECT_EQ(cartesian->path, "c1");
+
+    options.symmetryAdapted = true;
+    auto symmetric = ComputeTotalHessian(molecule, basis, reference, options);
+    ASSERT_TRUE(symmetric.has_value()) << symmetric.error().message;
+    EXPECT_EQ(symmetric->path, "irrep");
+    EXPECT_TRUE(symmetric->gridSymmetric);
+    EXPECT_GT(symmetric->hessianSalc.size(), 0);
+    EXPECT_FALSE(symmetric->irrepBlockSizes.empty());
+
+    const double difference = (cartesian->hessian - symmetric->hessian).cwiseAbs().maxCoeff();
+    EXPECT_LE(difference, 1e-10);
+    const double offBlock = MaxOffBlock(symmetric->hessianSalc, symmetric->irrepBlockSizes);
+    EXPECT_LE(offBlock, 1e-10);
+
+    std::size_t offset = 0;
+
+    for (const std::size_t block : symmetric->irrepBlockSizes)
+    {
+        offset += block;
+    }
+
+    EXPECT_EQ(offset, coordinates);
 }
 
 Eigen::MatrixXd DenseFock(const DenseGeometry& geometry,
@@ -630,6 +788,66 @@ TEST(TotalHessianTest, TheSymmetryAdaptedPathMatchesTheCartesianPath) {
     RecordProperty("y4_off_block", Scientific(offBlock));
     EXPECT_LE(offBlock, 1e-10);
     EXPECT_EQ(offset, static_cast<std::size_t>(salc.rows()));
+}
+
+TEST(TotalHessianTest, TheSymmetryAdaptedPathMatchesTheCartesianPathOnCsAmmonia) {
+    auto basis = LoadSto3gBasis({"N", "H"});
+    ASSERT_TRUE(basis.has_value()) << basis.error().message;
+    auto molecule = qcx::symmetry::testing::MakeAmmonia();
+    ASSERT_TRUE(molecule.has_value());
+    auto reference = MakeDenseReference(*molecule, *basis);
+    ASSERT_TRUE(reference.has_value()) << reference.error().message;
+
+    TotalHessianOptions options;
+    options.eri.accuracy = qcx::integrals::AccuracyPreset::kTight;
+    options.eri.screen = false;
+    options.useDensityScreening = false;
+    CheckSymmetryAdaptedMatches(*molecule, *basis, *reference, options);
+}
+
+TEST(TotalHessianTest, TheSymmetryAdaptedPathMatchesTheCartesianPathOnD2hEthene) {
+    auto basis = LoadSto3gBasis({"C", "H"});
+    ASSERT_TRUE(basis.has_value()) << basis.error().message;
+    auto molecule = qcx::symmetry::testing::MakeEthene();
+    ASSERT_TRUE(molecule.has_value());
+    auto reference = MakeDenseReference(*molecule, *basis);
+    ASSERT_TRUE(reference.has_value()) << reference.error().message;
+
+    TotalHessianOptions options;
+    options.eri.accuracy = qcx::integrals::AccuracyPreset::kTight;
+    options.eri.screen = false;
+    options.useDensityScreening = false;
+    CheckSymmetryAdaptedMatches(*molecule, *basis, *reference, options);
+}
+
+TEST(TotalHessianTest, TheDftSymmetryPathRefusesANonAxisAlignedGrid) {
+    auto basis = qcx::testing::MakeH2oSto3gBasis();
+    ASSERT_TRUE(basis.has_value());
+    auto flatMolecule = qcx::testing::MakeH2oSto3g();
+    ASSERT_TRUE(flatMolecule.has_value());
+    const Eigen::Matrix3d rotation =
+        Eigen::AngleAxisd(0.5, Eigen::Vector3d::UnitZ()).toRotationMatrix();
+    auto rotated = RotateMolecule(*flatMolecule, rotation);
+    ASSERT_TRUE(rotated.has_value()) << rotated.error().message;
+    auto rhf = MakeDenseReference(*rotated, *basis);
+    ASSERT_TRUE(rhf.has_value()) << rhf.error().message;
+    auto reference = RunKsReference(*rotated, *basis, rhf->density);
+    ASSERT_TRUE(reference.has_value()) << reference.error().message;
+
+    TotalHessianOptions options;
+    options.eri.accuracy = qcx::integrals::AccuracyPreset::kTight;
+    options.eri.screen = false;
+    options.useDensityScreening = false;
+    options.xc = TotalGradientXcOptions{"pbe", HessianGridSettings(), 0.0, {}};
+    options.symmetryAdapted = true;
+    const auto refused = ComputeTotalHessian(*rotated, *basis, *reference, options);
+    ASSERT_FALSE(refused.has_value());
+    EXPECT_EQ(refused.error().id, qcx::properties::refusal::kHessianGridNotSymmetric.id);
+
+    options.symmetryAdapted = false;
+    const auto cartesian = ComputeTotalHessian(*rotated, *basis, *reference, options);
+    ASSERT_TRUE(cartesian.has_value()) << cartesian.error().message;
+    EXPECT_EQ(cartesian->path, "c1");
 }
 
 } // namespace

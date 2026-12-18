@@ -760,6 +760,7 @@ qcx::Result<HessianSymmetry> BuildHessianSymmetry(const qcx::molecule::Molecule&
         result.columnIrrep.assign(static_cast<std::size_t>(coordinates), 0);
         result.blockStart = {0, static_cast<std::size_t>(coordinates)};
         result.orbitalAnalysis = analysis;
+        result.operationsAxisAligned = true;
         return result;
     }
 
@@ -778,7 +779,61 @@ qcx::Result<HessianSymmetry> BuildHessianSymmetry(const qcx::molecule::Molecule&
     }
 
     auto ops = std::move(*canonical);
+    bool axisAligned = true;
 
+    for (const ConcreteOp& op : ops)
+    {
+        bool signedPermutation = true;
+
+        for (int row = 0; row < 3; ++row)
+        {
+            int nonzero = 0;
+            double magnitude = 0.0;
+
+            for (int column = 0; column < 3; ++column)
+            {
+                const double value = op.matrix(row, column);
+
+                if (std::abs(value) > kAxisCanonicalizationTolerance)
+                {
+                    ++nonzero;
+                    magnitude = std::abs(value);
+                }
+            }
+
+            if (nonzero != 1 || std::abs(magnitude - 1.0) > kAxisCanonicalizationTolerance)
+            {
+                signedPermutation = false;
+                break;
+            }
+        }
+
+        for (int column = 0; signedPermutation && column < 3; ++column)
+        {
+            int nonzero = 0;
+
+            for (int row = 0; row < 3; ++row)
+            {
+                if (std::abs(op.matrix(row, column)) > kAxisCanonicalizationTolerance)
+                {
+                    ++nonzero;
+                }
+            }
+
+            if (nonzero != 1)
+            {
+                signedPermutation = false;
+            }
+        }
+
+        if (!signedPermutation)
+        {
+            axisAligned = false;
+            break;
+        }
+    }
+
+    result.operationsAxisAligned = axisAligned;
     result.salcBasis = Eigen::MatrixXd::Zero(coordinates, coordinates);
     result.columnIrrep.clear();
     result.blockStart.resize(static_cast<std::size_t>(table.order) + 1, 0);
