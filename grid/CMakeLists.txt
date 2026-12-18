@@ -41,7 +41,9 @@ target_precompile_headers(qcx-grid PRIVATE
 if (QCX_ENABLE_CUDA)
     add_library(qcx-grid-cuda STATIC
         src/ao_evaluator_cuda.cpp
-        src/ao_evaluator_cuda.cu)
+        src/ao_evaluator_cuda.cu
+        src/xc_device_kernels.cpp
+        src/xc_device_kernels.cu)
     target_include_directories(qcx-grid-cuda PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
     target_include_directories(qcx-grid-cuda PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src
@@ -89,7 +91,9 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
     if (QCX_ENABLE_CUDA AND TARGET qcx-grid-cuda)
         # Host-side C++23 test of the device AO evaluator; self-skips without
         # a CUDA device (Create answers kDeviceError).
-        add_executable(qcx-grid-cuda-tests tests/ao_evaluator_cuda_test.cpp)
+        add_executable(qcx-grid-cuda-tests
+            tests/ao_evaluator_cuda_test.cpp
+            tests/xc_device_kernels_test.cpp)
         target_include_directories(qcx-grid-cuda-tests PRIVATE ${CUDAToolkit_INCLUDE_DIRS})
         target_link_libraries(qcx-grid-cuda-tests PRIVATE
             qcx-grid-cuda qcx-test-fixtures CUDA::cudart gtest gtest_main)
