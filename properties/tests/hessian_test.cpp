@@ -381,6 +381,72 @@ TEST(TotalHessianTest, TheHessianIsTheFiniteDifferenceOfTheAnalyticGradientOnWat
 
     RecordProperty("translation_sum", Scientific(translationSum));
     EXPECT_LT(translationSum, 1e-8);
+
+    // The dipole derivatives in the record against the central difference of
+    // the molecular dipole at displaced geometries (nuclear charges plus the
+    // electronic dipole of the converged density).
+    const auto dipoleAt = [&](const Geometry& movedGeometry) -> std::array<double, 3> {
+        std::array<double, 3> dipole{0.0, 0.0, 0.0};
+        auto movedMolecule = MakeMolecule(movedGeometry);
+
+        if (!movedMolecule.has_value())
+        {
+            return dipole;
+        }
+
+        auto movedReference = MakeReference(*movedMolecule, *basis);
+
+        if (!movedReference.has_value())
+        {
+            return dipole;
+        }
+
+        auto dipoleMatrices =
+            qcx::integrals::BuildDipoleMatrix(*movedMolecule, *basis, {0.0, 0.0, 0.0});
+
+        if (!dipoleMatrices.has_value())
+        {
+            return dipole;
+        }
+
+        for (std::size_t axis = 0; axis < 3; ++axis)
+        {
+            const Eigen::MatrixXd electronic = ToMatrix((*dipoleMatrices)[axis]);
+            double value = -(movedReference->density.cwiseProduct(electronic)).sum();
+
+            for (std::size_t atom = 0; atom < kAtoms; ++atom)
+            {
+                value += static_cast<double>(movedMolecule->Atoms()[atom].atomicNumber) *
+                         movedMolecule->CoordinatesBohr()(atom, axis);
+            }
+
+            dipole[axis] = value;
+        }
+
+        return dipole;
+    };
+
+    double dipoleDeviation = 0.0;
+
+    for (std::size_t coordinate = 0; coordinate < kCoordinates; ++coordinate)
+    {
+        const std::array<double, 3> plus = dipoleAt(DisplacedGeometry(geometry, coordinate, kStep));
+        const std::array<double, 3> minus =
+            dipoleAt(DisplacedGeometry(geometry, coordinate, -kStep));
+
+        for (std::size_t axis = 0; axis < 3; ++axis)
+        {
+            const double numerical = (plus[axis] - minus[axis]) / (2.0 * kStep);
+            dipoleDeviation =
+                std::max(dipoleDeviation,
+                         std::abs(hessian->dipoleDerivative(static_cast<Eigen::Index>(axis),
+                                                            static_cast<Eigen::Index>(coordinate)) -
+                                  numerical));
+        }
+    }
+
+    RecordProperty("dipole_derivative_max_deviation", Scientific(dipoleDeviation));
+    EXPECT_LT(dipoleDeviation, 1e-6);
 }
 
 TEST(TotalHessianTest, TheHessianIsTheFiniteDifferenceOfTheAnalyticGradientOnPbeWater) {
