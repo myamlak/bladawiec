@@ -209,12 +209,14 @@ std::optional<GradientFixture> MakeGradientFixture(std::string_view functionalNa
                            numVirtual};
 }
 
-// The occupied-virtual potential block at one displaced geometry, at the fixed
-// density and against the reference orbitals.
+// One MO block of the potential at one displaced geometry, at the fixed
+// density and against the reference orbitals: the occupied-virtual block, or
+// the occupied-occupied block when `occupiedOccupied` is set.
 std::optional<Eigen::MatrixXd> DisplacedBlock(const GradientFixture& fixture,
                                               std::size_t atom,
                                               std::size_t axis,
-                                              double delta) {
+                                              double delta,
+                                              bool occupiedOccupied = false) {
     auto displaced = DisplacedMolecule(fixture.molecule, atom, axis, delta);
 
     if (!displaced.has_value())
@@ -245,6 +247,12 @@ std::optional<Eigen::MatrixXd> DisplacedBlock(const GradientFixture& fixture,
     const Eigen::MatrixXd potential = 0.5 * (evaluated->potentialAlpha + evaluated->potentialBeta);
     const Eigen::MatrixXd moPotential = fixture.orbitals.transpose() * potential * fixture.orbitals;
 
+    if (occupiedOccupied)
+    {
+        return moPotential.topLeftCorner(static_cast<Eigen::Index>(fixture.numOccupied),
+                                         static_cast<Eigen::Index>(fixture.numOccupied));
+    }
+
     Eigen::MatrixXd block(static_cast<Eigen::Index>(fixture.numOccupied),
                           static_cast<Eigen::Index>(fixture.numVirtual));
 
@@ -264,12 +272,13 @@ std::optional<Eigen::MatrixXd> DisplacedBlock(const GradientFixture& fixture,
 // The block's derivative by a Richardson-extrapolated central difference.
 std::optional<Eigen::MatrixXd> NumericalBlock(const GradientFixture& fixture,
                                               std::size_t atom,
-                                              std::size_t axis) {
+                                              std::size_t axis,
+                                              bool occupiedOccupied = false) {
     const double step = kFiniteDifferenceStep;
-    const auto plus = DisplacedBlock(fixture, atom, axis, step);
-    const auto minus = DisplacedBlock(fixture, atom, axis, -step);
-    const auto halfPlus = DisplacedBlock(fixture, atom, axis, 0.5 * step);
-    const auto halfMinus = DisplacedBlock(fixture, atom, axis, -0.5 * step);
+    const auto plus = DisplacedBlock(fixture, atom, axis, step, occupiedOccupied);
+    const auto minus = DisplacedBlock(fixture, atom, axis, -step, occupiedOccupied);
+    const auto halfPlus = DisplacedBlock(fixture, atom, axis, 0.5 * step, occupiedOccupied);
+    const auto halfMinus = DisplacedBlock(fixture, atom, axis, -0.5 * step, occupiedOccupied);
 
     if (!plus.has_value() || !minus.has_value() || !halfPlus.has_value() || !halfMinus.has_value())
     {
@@ -298,8 +307,11 @@ void CheckFunctional(std::string_view name) {
     ASSERT_TRUE(block.has_value()) << name << ": " << block.error().message;
     ASSERT_EQ(block->values.size(),
               3 * fixture->molecule.AtomCount() * fixture->numOccupied * fixture->numVirtual);
+    ASSERT_EQ(block->occupiedOccupied.size(),
+              3 * fixture->molecule.AtomCount() * fixture->numOccupied * fixture->numOccupied);
 
     double maxDeviation = 0.0;
+    double maxOccupiedDeviation = 0.0;
 
     for (std::size_t atom = 0; atom < fixture->molecule.AtomCount(); ++atom)
     {
@@ -308,6 +320,8 @@ void CheckFunctional(std::string_view name) {
             const std::size_t coordinate = 3 * atom + axis;
             const auto numerical = NumericalBlock(*fixture, atom, axis);
             ASSERT_TRUE(numerical.has_value()) << name << ": displacement " << coordinate;
+            const auto numericalOccupied = NumericalBlock(*fixture, atom, axis, true);
+            ASSERT_TRUE(numericalOccupied.has_value()) << name << ": displacement " << coordinate;
 
             for (std::size_t occupied = 0; occupied < fixture->numOccupied; ++occupied)
             {
@@ -320,6 +334,15 @@ void CheckFunctional(std::string_view name) {
                     const double analytic = block->At(coordinate, occupied, virtualOrbital);
                     maxDeviation = std::max(maxDeviation, std::abs(difference - analytic));
                 }
+
+                for (std::size_t column = 0; column < fixture->numOccupied; ++column)
+                {
+                    const double difference = (*numericalOccupied)(
+                        static_cast<Eigen::Index>(occupied), static_cast<Eigen::Index>(column));
+                    const double analytic = block->OccupiedOccupiedAt(coordinate, occupied, column);
+                    maxOccupiedDeviation =
+                        std::max(maxOccupiedDeviation, std::abs(difference - analytic));
+                }
             }
         }
     }
@@ -327,7 +350,12 @@ void CheckFunctional(std::string_view name) {
     ::testing::Test::RecordProperty(std::string(name) + " agreement (max deviation, Hartree/Bohr)",
                                     Scientific(maxDeviation));
     EXPECT_LT(maxDeviation, kFiniteDifferenceTolerance)
-        << name << ": the block and the displaced-geometry potential disagree";
+        << name << ": the occupied-virtual block and the displaced-geometry potential disagree";
+    ::testing::Test::RecordProperty(
+        std::string(name) + " occupied-occupied agreement (max deviation, Hartree/Bohr)",
+        Scientific(maxOccupiedDeviation));
+    EXPECT_LT(maxOccupiedDeviation, kFiniteDifferenceTolerance)
+        << name << ": the occupied-occupied block and the displaced-geometry potential disagree";
 }
 
 TEST(XcKernelGradientTest, TheBlockMatchesTheDisplacedPotentialForALda) {
