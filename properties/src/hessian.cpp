@@ -6,7 +6,9 @@
 
 #include "qcx/properties/hessian.hpp"
 
+#include "internal/fock_response.hpp"
 #include "internal/hessian_symmetry.hpp"
+#include "internal/hessian_terms.hpp"
 #include "qcx/grid/geometry_translation.hpp"
 #include "qcx/grid/xc_gradient.hpp"
 #include "qcx/grid/xc_grid_engine.hpp"
@@ -14,7 +16,6 @@
 #include "qcx/grid/xc_kernel_many.hpp"
 #include "qcx/integrals/dipole_derivative.hpp"
 #include "qcx/integrals/fock_build.hpp"
-#include "qcx/integrals/jk_many.hpp"
 #include "qcx/integrals/one_electron.hpp"
 #include "qcx/integrals/two_electron.hpp"
 #include "qcx/memory/tensor.hpp"
@@ -46,9 +47,6 @@ namespace qcx::properties {
 namespace {
 
 using CpuTensor2 = qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>;
-
-// The most requests one BuildJkMany call takes: the builder's request cap.
-inline constexpr std::size_t kMaxRequestsPerBuild = 32;
 
 qcx::Error Invalid(std::string message) {
     return qcx::Error{qcx::ErrorCode::kInvalidArgument, std::move(message)};
@@ -107,195 +105,6 @@ Eigen::MatrixXd MatrixOf(const CpuTensor2& tensor) {
 
     return matrix;
 }
-
-Eigen::MatrixXd NuclearRepulsionHessian(const qcx::molecule::Molecule& molecule) {
-    const std::size_t atoms = molecule.AtomCount();
-    const Eigen::Index coordinates = static_cast<Eigen::Index>(3 * atoms);
-    Eigen::MatrixXd hessian = Eigen::MatrixXd::Zero(coordinates, coordinates);
-    const auto& positions = molecule.CoordinatesBohr();
-
-    for (std::size_t atomA = 0; atomA < atoms; ++atomA)
-    {
-        for (std::size_t atomB = atomA + 1; atomB < atoms; ++atomB)
-        {
-            const double charge = static_cast<double>(molecule.Atoms()[atomA].atomicNumber) *
-                                  static_cast<double>(molecule.Atoms()[atomB].atomicNumber);
-
-            if (charge == 0.0)
-            {
-                continue;
-            }
-
-            Eigen::Vector3d separation;
-
-            for (int axis = 0; axis < 3; ++axis)
-            {
-                separation(axis) = positions(atomA, static_cast<std::size_t>(axis)) -
-                                   positions(atomB, static_cast<std::size_t>(axis));
-            }
-
-            const double distance = separation.norm();
-            const double inverse = 1.0 / distance;
-            const double inverseCubed = inverse * inverse * inverse;
-            const double inverseFifth = inverseCubed * inverse * inverse;
-
-            for (int row = 0; row < 3; ++row)
-            {
-                for (int column = 0; column < 3; ++column)
-                {
-                    const double value =
-                        charge * (3.0 * separation(row) * separation(column) * inverseFifth -
-                                  (row == column ? inverseCubed : 0.0));
-                    const Eigen::Index aRow = static_cast<Eigen::Index>(3 * atomA) + row;
-                    const Eigen::Index aColumn = static_cast<Eigen::Index>(3 * atomA) + column;
-                    const Eigen::Index bRow = static_cast<Eigen::Index>(3 * atomB) + row;
-                    const Eigen::Index bColumn = static_cast<Eigen::Index>(3 * atomB) + column;
-                    hessian(aRow, aColumn) += value;
-                    hessian(bRow, bColumn) += value;
-                    hessian(aRow, bColumn) -= value;
-                    hessian(bRow, aColumn) -= value;
-                }
-            }
-        }
-    }
-
-    return hessian;
-}
-
-// FockResponse: the only place a spin-summed AO density direction becomes a
-// Fock response: J(D) - 1/2 c_HF K(D) + kern(D), the kernel action reading the
-// spin-density trial D/2 and contributing the restricted potential 1/2 V.
-class FockResponse {
-public:
-    static qcx::Result<FockResponse> Create(const qcx::molecule::Molecule& molecule,
-                                            const qcx::basisset::BasisSet& basisSet,
-                                            std::size_t numBasis,
-                                            double exchangeFraction,
-                                            const qcx::grid::XcKernelMany* kernel,
-                                            const TotalHessianOptions& options) {
-        FockResponse response;
-        response._exchangeFraction = exchangeFraction;
-        response._kernel = kernel;
-        const Eigen::Index basis = static_cast<Eigen::Index>(numBasis);
-
-        auto zeroCore = MatrixTensor(Eigen::MatrixXd::Zero(basis, basis));
-
-        if (!zeroCore.has_value())
-        {
-            return std::unexpected(zeroCore.error());
-        }
-
-        qcx::integrals::FockBuildOptions buildOptions;
-        buildOptions.accuracy = options.eri.accuracy;
-        buildOptions.useDensityScreening = options.eri.screen;
-        buildOptions.usePerElementScreening = options.eri.screen;
-        buildOptions.useCertifiedMixedPrecision = false;
-        auto builder = qcx::integrals::DirectJkFockBuilder::Create(
-            molecule, basisSet, *zeroCore, buildOptions);
-
-        if (!builder.has_value())
-        {
-            return std::unexpected(builder.error());
-        }
-
-        response._builder =
-            std::make_unique<qcx::integrals::DirectJkFockBuilder>(std::move(*builder));
-        return response;
-    }
-
-    qcx::Result<std::vector<Eigen::MatrixXd>> Apply(
-        std::size_t basis, const std::vector<Eigen::MatrixXd>& directions) const {
-        std::vector<Eigen::MatrixXd> result(
-            directions.size(),
-            Eigen::MatrixXd::Zero(static_cast<Eigen::Index>(basis),
-                                  static_cast<Eigen::Index>(basis)));
-
-        for (std::size_t start = 0; start < directions.size(); start += kMaxRequestsPerBuild)
-        {
-            const std::size_t count = std::min(kMaxRequestsPerBuild, directions.size() - start);
-            std::vector<CpuTensor2> tensors;
-            std::vector<qcx::integrals::JkRequest> requests;
-            tensors.reserve(count);
-
-            for (std::size_t k = 0; k < count; ++k)
-            {
-                auto tensor = MatrixTensor(directions[start + k]);
-
-                if (!tensor.has_value())
-                {
-                    return std::unexpected(tensor.error());
-                }
-
-                tensors.push_back(std::move(*tensor));
-            }
-
-            for (std::size_t k = 0; k < count; ++k)
-            {
-                requests.push_back(
-                    qcx::integrals::JkRequest{&tensors[k],
-                                              qcx::integrals::DensitySymmetry::kSymmetric,
-                                              true,
-                                              _exchangeFraction != 0.0});
-            }
-
-            auto built = _builder->BuildJkMany(requests);
-
-            if (!built.has_value())
-            {
-                return std::unexpected(built.error());
-            }
-
-            for (std::size_t k = 0; k < count; ++k)
-            {
-                Eigen::MatrixXd response = MatrixOf(*built->matrices[k].coulomb);
-
-                if (_exchangeFraction != 0.0)
-                {
-                    response -= 0.5 * _exchangeFraction * MatrixOf(*built->matrices[k].exchange);
-                }
-
-                result[start + k] = std::move(response);
-            }
-        }
-
-        if (_kernel != nullptr)
-        {
-            std::vector<Eigen::MatrixXd> trialsData(directions.size());
-            std::vector<qcx::grid::KernelTrial> trials(directions.size());
-
-            for (std::size_t k = 0; k < directions.size(); ++k)
-            {
-                trialsData[k] = 0.5 * directions[k];
-                trials[k] = qcx::grid::KernelTrial{&trialsData[k], nullptr};
-            }
-
-            std::vector<Eigen::MatrixXd> kernelOutput(
-                directions.size(),
-                Eigen::MatrixXd::Zero(static_cast<Eigen::Index>(basis),
-                                      static_cast<Eigen::Index>(basis)));
-            std::vector<Eigen::MatrixXd> noBeta;
-            auto applied = _kernel->ApplyMany(
-                qcx::grid::KernelSpinPattern::kSinglet, trials, kernelOutput, noBeta);
-
-            if (!applied.has_value())
-            {
-                return std::unexpected(applied.error());
-            }
-
-            for (std::size_t k = 0; k < directions.size(); ++k)
-            {
-                result[k] += 0.5 * kernelOutput[k];
-            }
-        }
-
-        return result;
-    }
-
-private:
-    double _exchangeFraction = 1.0;
-    const qcx::grid::XcKernelMany* _kernel = nullptr;
-    std::unique_ptr<qcx::integrals::DirectJkFockBuilder> _builder;
-};
 
 } // namespace
 
@@ -466,7 +275,7 @@ qcx::Result<TotalHessian> ComputeTotalHessian(const qcx::molecule::Molecule& mol
     Eigen::MatrixXd explicitHessian = oneElectron->kineticHessian + oneElectron->nuclearHessian -
                                       oneElectron->overlapHessian + twoElectron->coulombHessian -
                                       exchangeFraction * twoElectron->exchangeHessian +
-                                      NuclearRepulsionHessian(molecule);
+                                      internal::NuclearRepulsionHessian(molecule);
 
     if (options.xc.has_value())
     {
@@ -623,8 +432,13 @@ qcx::Result<TotalHessian> ComputeTotalHessian(const qcx::molecule::Molecule& mol
             -2.0 * occupiedCoefficients * overlapOcc * occupiedCoefficients.transpose();
     }
 
-    auto fockResponse =
-        FockResponse::Create(molecule, basisSet, numBasis, exchangeFraction, kernel.get(), options);
+    qcx::integrals::FockBuildOptions fockBuildOptions;
+    fockBuildOptions.accuracy = options.eri.accuracy;
+    fockBuildOptions.useDensityScreening = options.eri.screen;
+    fockBuildOptions.usePerElementScreening = options.eri.screen;
+    fockBuildOptions.useCertifiedMixedPrecision = false;
+    auto fockResponse = internal::FockResponse::Create(
+        molecule, basisSet, numBasis, exchangeFraction, kernel.get(), fockBuildOptions);
 
     if (!fockResponse.has_value())
     {
