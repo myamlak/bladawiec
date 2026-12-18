@@ -62,7 +62,8 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
         tests/rhf_symmetry_constraint_test.cpp
         tests/rhf_2cycle_fallback_test.cpp
         tests/full_group_labels_test.cpp
-        tests/rks_convergence_probe_test.cpp)
+        tests/rks_convergence_probe_test.cpp
+        tests/device_transfer_budget_test.cpp)
     # qcx-grid is here for the RKS convergence probe ONLY: that test
     # composes a Kohn-Sham Fock (XcGridEngine's Vxc and Exc) to measure which
     # convergence-gate leg binds under DFT's numerical profile. It is NOT
