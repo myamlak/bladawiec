@@ -77,12 +77,25 @@ qcx::Result<DirectPairedResponse> DirectPairedResponse::Create(
             "energy, and the coupled-perturbed solve rotates every occupied orbital"));
     }
 
-    if (space.irrep.has_value())
+    if (space.irrep.has_value() && space.activeIndices.empty())
     {
         return std::unexpected(
             qcx::Refuse(refusal::kIrrepBlocking,
-                        "direct paired response: an irrep-restricted space is not "
-                        "served"));
+                        "direct paired response: an irrep-restricted space needs its static "
+                        "active-pair list"));
+    }
+
+    const std::size_t fullDimension = space.FullDimension();
+
+    for (const std::size_t index : space.activeIndices)
+    {
+        if (index >= fullDimension)
+        {
+            return std::unexpected(qcx::Error{
+                qcx::ErrorCode::kInvalidArgument,
+                "direct paired response: an active-pair index lies outside the full rotation "
+                "space"});
+        }
     }
 
     if (reference.beta.has_value())
@@ -271,9 +284,25 @@ qcx::Result<PairedApplyStats> DirectPairedResponse::ApplyMany(
 
     for (const std::vector<double>& vector : trial)
     {
-        const Eigen::Map<
-            const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>>
-            amplitudes(vector.data(), numOccupied, numVirtual);
+        Eigen::MatrixXd amplitudes = Eigen::MatrixXd::Zero(numOccupied, numVirtual);
+
+        if (_state->space.activeIndices.empty())
+        {
+            const Eigen::Map<
+                const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>>
+                full(vector.data(), numOccupied, numVirtual);
+            amplitudes = full;
+        } else
+        {
+            for (std::size_t entry = 0; entry < _state->space.activeIndices.size(); ++entry)
+            {
+                const std::size_t index = _state->space.activeIndices[entry];
+                amplitudes(static_cast<Eigen::Index>(index / _state->space.virtualAlpha),
+                           static_cast<Eigen::Index>(index % _state->space.virtualAlpha)) =
+                    vector[entry];
+            }
+        }
+
         const Eigen::MatrixXd product =
             _state->occupied * amplitudes * _state->virtuals.transpose();
         symmetricDensities.push_back(product + product.transpose());
@@ -404,21 +433,51 @@ qcx::Result<PairedApplyStats> DirectPairedResponse::ApplyMany(
                 potential += 0.5 * xcPotential[index];
             }
 
-            const Eigen::Map<
-                const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>>
-                amplitudes(trial[index].data(), numOccupied, numVirtual);
+            Eigen::MatrixXd amplitudes = Eigen::MatrixXd::Zero(numOccupied, numVirtual);
+
+            if (_state->space.activeIndices.empty())
+            {
+                const Eigen::Map<
+                    const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>>
+                    full(trial[index].data(), numOccupied, numVirtual);
+                amplitudes = full;
+            } else
+            {
+                for (std::size_t entry = 0; entry < _state->space.activeIndices.size(); ++entry)
+                {
+                    const std::size_t position = _state->space.activeIndices[entry];
+                    amplitudes(static_cast<Eigen::Index>(position / _state->space.virtualAlpha),
+                               static_cast<Eigen::Index>(position % _state->space.virtualAlpha)) =
+                        trial[index][entry];
+                }
+            }
+
             const Eigen::MatrixXd action =
                 _state->occupied.transpose() * potential * _state->virtuals +
                 amplitudes * _state->fockVir.transpose() - _state->fockOcc * amplitudes;
 
-            sigma[index].assign(static_cast<std::size_t>(action.size()), 0.0);
-
-            for (Eigen::Index row = 0; row < numOccupied; ++row)
+            if (_state->space.activeIndices.empty())
             {
-                for (Eigen::Index column = 0; column < numVirtual; ++column)
+                sigma[index].assign(static_cast<std::size_t>(action.size()), 0.0);
+
+                for (Eigen::Index row = 0; row < numOccupied; ++row)
                 {
-                    sigma[index][static_cast<std::size_t>(row * numVirtual + column)] =
-                        action(row, column);
+                    for (Eigen::Index column = 0; column < numVirtual; ++column)
+                    {
+                        sigma[index][static_cast<std::size_t>(row * numVirtual + column)] =
+                            action(row, column);
+                    }
+                }
+            } else
+            {
+                sigma[index].assign(_state->space.activeIndices.size(), 0.0);
+
+                for (std::size_t entry = 0; entry < _state->space.activeIndices.size(); ++entry)
+                {
+                    const std::size_t position = _state->space.activeIndices[entry];
+                    sigma[index][entry] =
+                        action(static_cast<Eigen::Index>(position / _state->space.virtualAlpha),
+                               static_cast<Eigen::Index>(position % _state->space.virtualAlpha));
                 }
             }
         }
@@ -444,15 +503,32 @@ qcx::Result<std::vector<double>> DirectPairedResponse::Diagonal(ResponseSymmetry
     const std::size_t dimension = _state->space.Dimension();
     std::vector<double> diagonal(dimension, 0.0);
 
-    for (std::size_t occupied = 0; occupied < _state->space.occupiedAlpha; ++occupied)
+    if (_state->space.activeIndices.empty())
     {
-        for (std::size_t virt = 0; virt < _state->space.virtualAlpha; ++virt)
+        for (std::size_t occupied = 0; occupied < _state->space.occupiedAlpha; ++occupied)
         {
-            diagonal[occupied * _state->space.virtualAlpha + virt] =
-                _state->fockVir(static_cast<Eigen::Index>(virt), static_cast<Eigen::Index>(virt)) -
-                _state->fockOcc(static_cast<Eigen::Index>(occupied),
-                                static_cast<Eigen::Index>(occupied));
+            for (std::size_t virt = 0; virt < _state->space.virtualAlpha; ++virt)
+            {
+                diagonal[occupied * _state->space.virtualAlpha + virt] =
+                    _state->fockVir(static_cast<Eigen::Index>(virt),
+                                    static_cast<Eigen::Index>(virt)) -
+                    _state->fockOcc(static_cast<Eigen::Index>(occupied),
+                                    static_cast<Eigen::Index>(occupied));
+            }
         }
+
+        return diagonal;
+    }
+
+    for (std::size_t entry = 0; entry < _state->space.activeIndices.size(); ++entry)
+    {
+        const std::size_t position = _state->space.activeIndices[entry];
+        const std::size_t occupied = position / _state->space.virtualAlpha;
+        const std::size_t virt = position % _state->space.virtualAlpha;
+        diagonal[entry] =
+            _state->fockVir(static_cast<Eigen::Index>(virt), static_cast<Eigen::Index>(virt)) -
+            _state->fockOcc(static_cast<Eigen::Index>(occupied),
+                            static_cast<Eigen::Index>(occupied));
     }
 
     return diagonal;

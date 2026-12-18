@@ -64,7 +64,10 @@ struct DirectPairedResponseOptions {
 ///
 /// Only the `(A + B)` combination of the closed-shell singlet coupling is
 /// served here; every other combination, a beta reference, a frozen core, an
-/// irrep-restricted space and a long-range exchange split are refused by name.
+/// irrep-restricted space without its active-index list and a long-range
+/// exchange split are refused by name. An irrep-restricted space is served
+/// when `RotationSpace::activeIndices` names its active pairs: the operator
+/// then acts on the entries of that list in order.
 class DirectPairedResponse final : public PairedResponseOperator {
 public:
     /// Builds the operator.
@@ -79,8 +82,8 @@ public:
     /// must outlive the operator, and its AO count must match the basis.
     /// \param options The builder's screening and batch settings.
     /// \returns The operator, or an Error: a named refusal for an unserved
-    /// combination, beta reference, frozen core, irrep restriction or
-    /// long-range exchange; kInvalidArgument for a shape mismatch, a kernel
+    /// combination, beta reference, frozen core, irrep restriction without an
+    /// active-index list or long-range exchange; kInvalidArgument for a shape mismatch, a kernel
     /// of another AO count or a fraction outside [0, 1]; the Fock builder's
     /// own error otherwise.
     static qcx::Result<DirectPairedResponse> Create(

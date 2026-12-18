@@ -279,6 +279,43 @@ TEST(DirectPairedResponseTest, TheUnservedCombinationsAreRefusedByName) {
     EXPECT_EQ(withTriplet.error().id, refusal::kCombinationUnserved.id);
 }
 
+TEST(DirectPairedResponseTest, AnIrrepRestrictedSpaceActsThroughItsActiveList) {
+    const Fixture fixture = MakeFixture();
+    ASSERT_TRUE(fixture.ok);
+    const auto basis = qcx::testing::MakeSto3gBasis();
+    const auto molecule = qcx::testing::MakeH2Sto3g();
+    ASSERT_TRUE(basis.has_value() && molecule.has_value());
+
+    auto full = DirectPairedResponse::Create(*molecule, *basis, fixture.reference, fixture.space);
+    ASSERT_TRUE(full.has_value()) << full.error().message;
+
+    RotationSpace restricted = fixture.space;
+    restricted.irrep = 0;
+    restricted.activeIndices = {0};
+    auto masked = DirectPairedResponse::Create(*molecule, *basis, fixture.reference, restricted);
+    ASSERT_TRUE(masked.has_value()) << masked.error().message;
+    EXPECT_EQ(masked->Space().Dimension(), 1u);
+
+    const std::vector<std::vector<double>> trials = {{1.0}};
+    std::vector<std::vector<double>> fullSigma(1);
+    std::vector<std::vector<double>> maskedSigma(1);
+    ASSERT_TRUE(full->ApplyMany(ResponseSymmetry::kPlus, trials, fullSigma).has_value());
+    ASSERT_TRUE(masked->ApplyMany(ResponseSymmetry::kPlus, trials, maskedSigma).has_value());
+    EXPECT_EQ(maskedSigma[0], fullSigma[0]);
+
+    auto fullDiagonal = full->Diagonal(ResponseSymmetry::kPlus);
+    auto maskedDiagonal = masked->Diagonal(ResponseSymmetry::kPlus);
+    ASSERT_TRUE(fullDiagonal.has_value() && maskedDiagonal.has_value());
+    EXPECT_EQ(*maskedDiagonal, *fullDiagonal);
+
+    RotationSpace outside = fixture.space;
+    outside.activeIndices = {7};
+    auto refusedOutside =
+        DirectPairedResponse::Create(*molecule, *basis, fixture.reference, outside);
+    ASSERT_FALSE(refusedOutside.has_value());
+    EXPECT_EQ(refusedOutside.error().code, qcx::ErrorCode::kInvalidArgument);
+}
+
 TEST(DirectPairedResponseTest, TheKernelTermMatchesTheKohnShamOrbitalHessian) {
     const Fixture fixture = MakeFixture();
     ASSERT_TRUE(fixture.ok);

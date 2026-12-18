@@ -106,9 +106,44 @@ struct RotationSpace {
     /// The irreducible representation the space is restricted to: a row of the
     /// computational (Abelian) group's character table. Unset for the full space.
     std::optional<int> irrep;
+    /// The active rotation indices into the full flattened layout, in
+    /// increasing order, when the space is restricted to one symmetry block;
+    /// empty means every pair is active. The full layout is `i * virtualAlpha
+    /// + a` for kSinglet/kTriplet/kSpinFlip (the spin blocks concatenated for
+    /// kUnrestricted). When present, a trial vector holds the listed entries
+    /// in this order and the dimension is the list's size. An irrep-restricted
+    /// space without the list is refused by the operator.
+    std::vector<std::size_t> activeIndices;
 
     /// \returns The flattened vector dimension of the space.
     [[nodiscard]] std::size_t Dimension() const noexcept {
+        const std::size_t activeAlpha = occupiedAlpha > frozenCore ? occupiedAlpha - frozenCore : 0;
+        std::size_t full = 0;
+
+        switch (coupling)
+        {
+        case SpinCoupling::kSinglet:
+        case SpinCoupling::kTriplet:
+            full = activeAlpha * virtualAlpha;
+            break;
+        case SpinCoupling::kUnrestricted: {
+            const std::size_t activeBeta =
+                occupiedBeta > frozenCore ? occupiedBeta - frozenCore : 0;
+            full = activeAlpha * virtualAlpha + activeBeta * virtualBeta;
+            break;
+        }
+
+        case SpinCoupling::kSpinFlip:
+            full = activeAlpha * virtualBeta;
+            break;
+        }
+
+        return activeIndices.empty() ? full : activeIndices.size();
+    }
+
+    /// \returns The full flattened dimension before any active-index
+    /// restriction.
+    [[nodiscard]] std::size_t FullDimension() const noexcept {
         const std::size_t activeAlpha = occupiedAlpha > frozenCore ? occupiedAlpha - frozenCore : 0;
 
         switch (coupling)
