@@ -84,7 +84,8 @@ ctest --test-dir build/windows-msvc-asan --output-on-failure
 ```
 
 CUDA backend (`QCX_ENABLE_CUDA`, off by default; requires the CUDA toolkit and is not part of
-the default CPU build):
+the default CPU build; the Windows preset is local-only, and CI's `linux-cuda` leg compiles and
+device-links it with no GPU):
 
 ```powershell
 cmake --preset windows-msvc-cuda
