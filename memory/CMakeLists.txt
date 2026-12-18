@@ -2,6 +2,7 @@ add_library(qcx-memory ${QCX_MODULE_LIBRARY_TYPE}
   src/allocation_instrument.cpp
   src/device_buffer.cpp
   src/first_touch.cpp
+  src/transfer_counter.cpp
 )
 target_include_directories(qcx-memory PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_features(qcx-memory PUBLIC cxx_std_23)
@@ -54,6 +55,7 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
       tests/first_touch_test.cpp
       tests/dense_view_test.cpp
       tests/host_block_test.cpp
+      tests/transfer_counter_test.cpp
     )
     target_link_libraries(qcx-memory-tests PRIVATE ${QCX_LINK_memory} ${QCX_LINK_backend} gtest gtest_main)
     target_compile_definitions(qcx-memory-tests PRIVATE
@@ -75,6 +77,7 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
         add_executable(qcx-memory-cuda-tests
           tests/device_buffer_cuda_test.cpp
           tests/tensor_cuda_test.cpp
+          tests/transfer_counter_cuda_test.cpp
         )
         target_include_directories(qcx-memory-cuda-tests PRIVATE ${CMAKE_CUDA_TOOLKIT_INCLUDE_DIR})
         target_link_libraries(qcx-memory-cuda-tests PRIVATE qcx-memory qcx-backend-cuda CUDA::cudart_static gtest gtest_main)

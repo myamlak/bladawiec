@@ -4,6 +4,7 @@
 #include "qcx/error.hpp"
 #include "qcx/logging.hpp"
 #include "qcx/memory/allocator_traits.hpp"
+#include "qcx/memory/transfer_counter.hpp"
 
 #include <cstddef>
 #include <cuda_runtime.h>
@@ -65,6 +66,7 @@ template <> struct AllocatorTraits<qcx::backend::CudaTag> {
                                                   cudaGetErrorString(err)});
         }
 
+        TransferCounter::AddDeviceToHost(bytes);
         return {};
     }
 
@@ -82,6 +84,7 @@ template <> struct AllocatorTraits<qcx::backend::CudaTag> {
                                                   cudaGetErrorString(err)});
         }
 
+        TransferCounter::AddHostToDevice(bytes);
         return {};
     }
 };
