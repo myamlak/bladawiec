@@ -493,6 +493,8 @@ qcx::Result<TotalHessian> ComputeTotalHessianCore(
                     "Cartesian path (symmetryAdapted = false)"));
             }
 
+            const auto& table = qcx::symmetry::CharacterTableFor(symmetry->group);
+            const int order = table.order;
             auto labels =
                 qcx::scf::LabelVectors(coefficients, molecule, basisSet, symmetry->orbitalAnalysis);
 
@@ -515,12 +517,26 @@ qcx::Result<TotalHessian> ComputeTotalHessianCore(
             {
                 const qcx::scf::VectorLabel& label = (*labels)[p];
 
-                if (label.outcome != qcx::scf::LabelOutcome::kDetermined || label.irrepIndex < 0)
+                int tableRow = -1;
+
+                if (label.outcome == qcx::scf::LabelOutcome::kDetermined && label.irrepIndex >= 0)
+                {
+                    for (int row = 0; row < order; ++row)
+                    {
+                        if (table.irrepLabels[static_cast<std::size_t>(row)] == label.label)
+                        {
+                            tableRow = row;
+                            break;
+                        }
+                    }
+                }
+
+                if (tableRow < 0)
                 {
                     unknownOrbitals.push_back(p);
                 } else
                 {
-                    orbitalIrrep[p] = label.irrepIndex;
+                    orbitalIrrep[p] = tableRow;
                 }
             }
 
@@ -540,8 +556,6 @@ qcx::Result<TotalHessian> ComputeTotalHessianCore(
                         named));
             }
 
-            const auto& table = qcx::symmetry::CharacterTableFor(symmetry->group);
-            const int order = table.order;
             std::vector<std::vector<int>> product(
                 static_cast<std::size_t>(order),
                 std::vector<int>(static_cast<std::size_t>(order), -1));

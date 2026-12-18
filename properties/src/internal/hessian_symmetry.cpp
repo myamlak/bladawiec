@@ -179,6 +179,34 @@ qcx::Result<std::vector<ConcreteOp>> RealizeOperations(
         { hasInversion = true; }
     }
 
+    const auto dedupDirections = [](const std::vector<Eigen::Vector3d>& directions) {
+        std::vector<Eigen::Vector3d> unique;
+
+        for (const auto& direction : directions)
+        {
+            const Eigen::Vector3d normalized = direction.normalized();
+            bool seen = false;
+
+            for (const auto& existing : unique)
+            {
+                if (std::abs(normalized.dot(existing)) > 1.0 - kAxisAlignmentTolerance)
+                {
+                    seen = true;
+                    break;
+                }
+            }
+
+            if (!seen)
+            {
+                unique.push_back(normalized);
+            }
+        }
+
+        return unique;
+    };
+    c2Axes = dedupDirections(c2Axes);
+    mirrorNormals = dedupDirections(mirrorNormals);
+
     std::vector<char> rotationLetters;
     std::vector<char> mirrorLetters;
 
@@ -230,16 +258,35 @@ qcx::Result<std::vector<ConcreteOp>> RealizeOperations(
 
     if (!rotationLetters.empty())
     {
-        const auto zBest = bestAligned(c2Axes, 0, nullptr);
-
-        if (!zBest.has_value())
+        if (rotationLetters.size() == 1 && mirrorLetters.size() == 2)
         {
-            return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
-                                              "group requires a C2 axis, not detected"});
+            if (mirrorNormals.size() < 2)
+            {
+                return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                                                  "group requires two mirrors, not detected"});
+            }
+
+            fixedNormals[1] = mirrorNormals[0];
+            fixedNormals[2] = mirrorNormals[1];
+            fixedAxes[0] = mirrorNormals[0].cross(mirrorNormals[1]).normalized();
+        } else
+        {
+            const auto zBest =
+                (rotationLetters.size() >= 2
+                     ? bestAligned(c2Axes, 0, nullptr)
+                     : std::optional<Eigen::Vector3d>{c2Axes.empty() ? Eigen::Vector3d::Zero()
+                                                                     : c2Axes.front()});
+
+            if (!zBest.has_value() || zBest->norm() == 0.0)
+            {
+                return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                                                  "group requires a C2 axis, not detected"});
+            }
+
+            fixedAxes[0] = *zBest;
         }
 
-        const Eigen::Vector3d zAxis = *zBest;
-        fixedAxes[0] = zAxis;
+        const Eigen::Vector3d zAxis = *fixedAxes[0];
 
         if (rotationLetters.size() >= 2)
         {
@@ -270,34 +317,18 @@ qcx::Result<std::vector<ConcreteOp>> RealizeOperations(
             fixedAxes[2] = xAxis;
         }
 
-        if (rotationLetters.size() == 1 && mirrorLetters.size() == 2)
-        {
-            const auto yNormalBest = bestAligned(mirrorNormals, 1, &zAxis);
-
-            if (!yNormalBest.has_value())
-            {
-                return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
-                                                  "group requires a mirror, not detected"});
-            }
-
-            const Eigen::Vector3d normalY = *yNormalBest;
-            fixedNormals[1] = normalY;
-            fixedNormals[2] = zAxis.cross(normalY).normalized();
-        }
     } else
     {
         for (const char letter : mirrorLetters)
         {
-            const int column = 'z' - letter;
-            const auto normalBest = bestAligned(mirrorNormals, column, nullptr);
-
-            if (!normalBest.has_value())
+            if (mirrorNormals.empty())
             {
                 return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
                                                   "group requires a mirror, not detected"});
             }
 
-            fixedNormals[static_cast<std::size_t>(column)] = *normalBest;
+            const int column = 'z' - letter;
+            fixedNormals[static_cast<std::size_t>(column)] = mirrorNormals.front();
         }
     }
 

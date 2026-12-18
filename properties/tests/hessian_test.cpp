@@ -228,6 +228,10 @@ qcx::Result<DenseGeometry> DenseIntegrals(const Molecule& molecule,
         ToMatrix(*s), ToMatrix(*t) + ToMatrix(*v), std::make_unique<Tensor4>(std::move(*eri))};
 }
 
+Eigen::MatrixXd DenseFock(const DenseGeometry& geometry,
+                          const Eigen::MatrixXd& density,
+                          double exchangeFraction);
+
 qcx::Result<ScfGradientReference> MakeDenseReference(const Molecule& molecule,
                                                      const qcx::basisset::BasisSet& basis) {
     auto geometry = DenseIntegrals(molecule, basis);
@@ -241,8 +245,12 @@ qcx::Result<ScfGradientReference> MakeDenseReference(const Molecule& molecule,
     options.maxIterations = 300;
     options.energyTolerance = 1e-10;
     options.densityTolerance = 1e-8;
-    const auto result =
-        qcx::scf::RunRhfScf(molecule, geometry->overlap, geometry->core, *geometry->eri, options);
+    const qcx::scf::FockBuilderFn fockBuilder =
+        [&geometry](const Eigen::MatrixXd& density) -> qcx::Result<Eigen::MatrixXd> {
+        return DenseFock(*geometry, density, 1.0);
+    };
+    const auto result = qcx::scf::RunRhfScf(
+        molecule, geometry->overlap, geometry->core, options, fockBuilder, &basis);
 
     if (!result.has_value())
     {
@@ -294,6 +302,7 @@ void CheckSymmetryAdaptedMatches(const Molecule& molecule,
                                  const TotalHessianOptions& baseOptions) {
     const std::size_t coordinates = 3 * molecule.AtomCount();
     TotalHessianOptions options = baseOptions;
+    options.responseTolerance = 1e-10;
     options.symmetryAdapted = false;
     auto cartesian = ComputeTotalHessian(molecule, basis, reference, options);
     ASSERT_TRUE(cartesian.has_value()) << cartesian.error().message;
