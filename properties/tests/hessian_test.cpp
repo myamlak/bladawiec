@@ -859,4 +859,22 @@ TEST(TotalHessianTest, TheDftSymmetryPathRefusesANonAxisAlignedGrid) {
     EXPECT_EQ(cartesian->path, "c1");
 }
 
+TEST(TotalHessianTest, ThePbeSymmetryAdaptedPathMatchesTheCartesianPathOnWater) {
+    auto basis = qcx::testing::MakeH2oSto3gBasis();
+    ASSERT_TRUE(basis.has_value());
+    auto molecule = qcx::testing::MakeH2oSto3g();
+    ASSERT_TRUE(molecule.has_value());
+    auto rhf = MakeDenseReference(*molecule, *basis);
+    ASSERT_TRUE(rhf.has_value()) << rhf.error().message;
+    auto reference = RunKsReference(*molecule, *basis, rhf->density);
+    ASSERT_TRUE(reference.has_value()) << reference.error().message;
+
+    TotalHessianOptions options;
+    options.eri.accuracy = qcx::integrals::AccuracyPreset::kTight;
+    options.eri.screen = false;
+    options.useDensityScreening = false;
+    options.xc = TotalGradientXcOptions{"pbe", HessianGridSettings(), 0.0, {}};
+    CheckSymmetryAdaptedMatches(*molecule, *basis, *reference, options);
+}
+
 } // namespace
