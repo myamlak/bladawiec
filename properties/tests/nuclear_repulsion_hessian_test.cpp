@@ -147,7 +147,7 @@ TEST(NuclearRepulsionHessianTest, TheHessianIsTheDerivativeOfTheNuclearGradientO
 }
 
 TEST(NuclearRepulsionHessianTest, TheHessianIsTheDerivativeOfTheNuclearGradientOnAmmonia) {
-    auto molecule = qcx::testing::MakeAmmonia();
+    auto molecule = qcx::symmetry::testing::MakeAmmonia();
     ASSERT_TRUE(molecule.has_value());
     CheckNuclearHessian(*molecule);
 }
