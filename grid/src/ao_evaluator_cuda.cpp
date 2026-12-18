@@ -300,4 +300,55 @@ qcx::Result<void> AoEvaluatorCuda::EvaluateGradientsDevice(const double* deviceP
     return {};
 }
 
+qcx::Result<void> AoEvaluatorCuda::EvaluateGradientsDeviceF32(const double* devicePointsBohr,
+                                                              std::size_t pointCount,
+                                                              float* deviceValues,
+                                                              float* deviceGradients,
+                                                              double* deviceValueBounds,
+                                                              double* deviceGradientBounds,
+                                                              void* stream) const {
+    if (_state == nullptr)
+    {
+        return std::unexpected(
+            Error{ErrorCode::kInvalidArgument, "AoEvaluatorCuda: the evaluator is not created"});
+    }
+
+    if (pointCount == 0 || _state->aoCount == 0 || _state->shellCount == 0)
+    {
+        return {};
+    }
+
+    if (devicePointsBohr == nullptr || deviceValues == nullptr || deviceGradients == nullptr ||
+        deviceValueBounds == nullptr || deviceGradientBounds == nullptr)
+    {
+        return std::unexpected(
+            Error{ErrorCode::kInvalidArgument,
+                  "AoEvaluatorCuda: a null device buffer was given for a non-empty batch"});
+    }
+
+    const int code = internal::cuda::LaunchEvaluateGradientsF32(
+        static_cast<const internal::cuda::AoShell*>(_state->shells->DeviceHandle().Raw()),
+        _state->shellCount,
+        static_cast<const internal::cuda::AoPrimitive*>(_state->primitives->DeviceHandle().Raw()),
+        static_cast<const internal::cuda::SolidRow*>(_state->rows->DeviceHandle().Raw()),
+        static_cast<const internal::cuda::SolidTerm*>(_state->terms->DeviceHandle().Raw()),
+        devicePointsBohr,
+        pointCount,
+        _state->aoCount,
+        deviceValues,
+        deviceGradients,
+        deviceValueBounds,
+        deviceGradientBounds,
+        stream);
+
+    if (code != static_cast<int>(cudaSuccess))
+    {
+        return std::unexpected(Error{ErrorCode::kDeviceError,
+                                     std::string{"AoEvaluatorCuda: kernel launch failed: "} +
+                                         cudaGetErrorString(static_cast<cudaError_t>(code))});
+    }
+
+    return {};
+}
+
 } // namespace qcx::grid

@@ -106,6 +106,43 @@ public:
                                               double* deviceGradients,
                                               void* stream = nullptr) const;
 
+    /// Evaluates every AO and its first derivatives in single precision and
+    /// returns a certified absolute error bound for every component.
+    ///
+    /// Same input layout and stream semantics as EvaluateGradientsDevice, over
+    /// the same double-precision points. The values and gradients are float
+    /// buffers of the same element counts; \p deviceValueBounds
+    /// (pointCount * AOCount() doubles) and \p deviceGradientBounds
+    /// (pointCount * AOCount() * 3 doubles) receive, per component, an
+    /// a-priori upper bound on |float result - exact value at the
+    /// double-precision point|. The bound follows binary32 round-to-nearest
+    /// arithmetic (unit roundoff 2^-24), a conservative expf error allowance
+    /// and the summed per-term magnitudes, with a factor-2 margin; it is
+    /// never a measured or guessed constant.
+    /// \param devicePointsBohr Device memory holding pointCount points, three
+    /// doubles each in Bohr.
+    /// \param pointCount Number of points; zero is a no-op.
+    /// \param deviceValues Device memory for pointCount * AOCount() floats.
+    /// \param deviceGradients Device memory for pointCount * AOCount() * 3
+    /// floats.
+    /// \param deviceValueBounds Device memory for pointCount * AOCount()
+    /// doubles.
+    /// \param deviceGradientBounds Device memory for pointCount * AOCount() *
+    /// 3 doubles.
+    /// \param stream Optional CUDA stream (nullptr = the default stream).
+    /// \returns Nothing, or kInvalidArgument for a null buffer with a
+    /// non-empty batch, kDeviceError for a launch failure.
+    /// \pre The evaluator was created successfully; the buffers hold at
+    /// least the stated number of elements on the current device.
+    /// \ingroup qcx-grid
+    qcx::Result<void> EvaluateGradientsDeviceF32(const double* devicePointsBohr,
+                                                 std::size_t pointCount,
+                                                 float* deviceValues,
+                                                 float* deviceGradients,
+                                                 double* deviceValueBounds,
+                                                 double* deviceGradientBounds,
+                                                 void* stream = nullptr) const;
+
 private:
     struct State;
 

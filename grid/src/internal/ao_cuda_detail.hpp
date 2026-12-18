@@ -75,4 +75,40 @@ int LaunchEvaluateGradients(const AoShell* shells,
                             double* gradients,
                             void* stream) noexcept;
 
+/// Launches the single-precision values-and-gradients kernel together with
+/// the certified per-component absolute error bounds.
+///
+/// Same tables and point layout as LaunchEvaluateGradients; \p values and
+/// \p gradients are float arrays of the same shapes as the double lane, and
+/// \p valueBounds (pointCount * aoCount doubles) and \p gradientBounds
+/// (pointCount * aoCount * 3 doubles) receive, per component, an upper bound
+/// on |computed float value - exact value at the double-precision point|.
+/// \param shells The flattened shell table.
+/// \param shellCount Number of shells.
+/// \param primitives The flattened primitive table.
+/// \param rows The solid-harmonic row table.
+/// \param terms The solid-harmonic term table.
+/// \param points pointCount points, three coordinates each (Bohr, double).
+/// \param pointCount Number of points in the batch.
+/// \param aoCount Number of AO functions.
+/// \param values Output values, pointCount * aoCount floats.
+/// \param gradients Output gradients, pointCount * aoCount * 3 floats.
+/// \param valueBounds Output value bounds, pointCount * aoCount doubles.
+/// \param gradientBounds Output gradient bounds, pointCount * aoCount * 3 doubles.
+/// \param stream The stream to launch on.
+/// \returns cudaSuccess as int, or the CUDA error code of the launch.
+int LaunchEvaluateGradientsF32(const AoShell* shells,
+                               int shellCount,
+                               const AoPrimitive* primitives,
+                               const SolidRow* rows,
+                               const SolidTerm* terms,
+                               const double* points,
+                               std::size_t pointCount,
+                               std::size_t aoCount,
+                               float* values,
+                               float* gradients,
+                               double* valueBounds,
+                               double* gradientBounds,
+                               void* stream) noexcept;
+
 } // namespace qcx::grid::internal::cuda
