@@ -75,7 +75,8 @@ after it, so the binaries from X onward are the ones that can move. The full
 `ctest` selection is what CI runs.
 
 The AddressSanitizer preset (`windows-msvc-asan`) and the CUDA preset
-(`windows-msvc-cuda`) are local-only; CI never builds the CUDA backend.
+(`windows-msvc-cuda`) are local-only. CI's `linux-cuda` leg compiles and
+device-links the CUDA targets with no GPU (compile only; nothing executes).
 
 ## Style rules
 

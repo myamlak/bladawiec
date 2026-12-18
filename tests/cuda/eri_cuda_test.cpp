@@ -806,8 +806,8 @@ TEST(EriCudaEngineTest, OutOfMatrixClassesAndEmptyLists) {
     // A class beyond the instantiated matrix needs shells with l beyond
     // what the parser can feed it when the matrix cap is 6 (the f-shell
     // pair class (6,6) fits lKet = 6 <= 2*Lmax), so this branch only runs
-    // on builds with a smaller cap (CI never configures CUDA, but the knob
-    // exists for the local matrix experiments).
+    // on builds with a smaller cap (the CI compile-only leg does not run
+    // tests, but the knob exists for the local matrix experiments).
     if (QcxIntegralsCudaLMax < 6)
     {
         auto fBasis = qcx::basisset::ParseNwchemText(kFShellBasis);

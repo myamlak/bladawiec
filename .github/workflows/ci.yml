@@ -231,7 +231,9 @@ name: CI
 #     manual dispatch), and no configuration in THIS file sets
 #     QCX_ENABLE_LARGE_TESTS, so the category's targets do not exist here at
 #     all.
-#   * CUDA: no GPU runner, and no configuration here enables it.
+#   * CUDA: no GPU runner. The `linux-cuda` leg compiles and device-links the
+#     CUDA targets with no GPU and executes nothing; no numerical CUDA test
+#     runs in CI.
 #   * the dev box's `-j` parallelism and its compiler versions, within the
 #     pins the presets state. `wsl-gcc`/`wsl-clang` are ordinary Linux presets
 #     (Ninja, g++/clang++-21), NOT WSL - CI reproduces the preset, not WSL.
@@ -679,6 +681,80 @@ jobs:
           ctest --test-dir build/wsl-mpi/backend -R 'qcx-mpi-smoke|ExecutionContextTest' --output-on-failure
           ctest --test-dir build/wsl-mpi/integrals -R '^qcx-integrals-distributed-fock-' --output-on-failure
           ctest --test-dir build/wsl-mpi/driver -R '^qcx-driver-distributed-' --output-on-failure
+
+  # -------------------------------------------------------------------------
+  # linux-cuda: the QCX_ENABLE_CUDA=ON build, compiled and device-linked with
+  # no GPU.
+  #
+  # WHAT IT PROVES: the CUDA front end accepts every CUDA translation unit of
+  # the tree (the backend and integrals libraries, the driver executable and
+  # the CUDA test executables that link them), the separable-compilation
+  # device link resolves the device code of those libraries, and a planted
+  # host-only call from device code is rejected with the expected diagnostic
+  # and no other error line.  WHAT IT DOES NOT PROVE: numerical parity, or
+  # that any device code runs - there is no GPU in the job and nothing is
+  # executed.  The test executables are built and linked, never run: gtest
+  # discovery is deferred to ctest time
+  # (CMAKE_GTEST_DISCOVER_TESTS_DISCOVERY_MODE=PRE_TEST), and the only ctest
+  # invoked is the negative control, which compiles two small translation
+  # units and runs neither.
+  #
+  # PINNED IMAGE.  The tag fixes the toolkit (13.3.1) and the host compiler
+  # (Ubuntu 24.04's GCC 13); the CUDA translation units compile as C++20
+  # because NVCC 13.3 does not accept C++23 with the MSVC host compiler, and
+  # one published configuration is better than two.  The architecture is the
+  # explicit sm_75, the compute capability of the development card.  The
+  # configure turns separable compilation on for this leg, so linking an
+  # executable is a device link (nvcc -dlink): an undefined device symbol
+  # becomes a link-time error.
+  #
+  # The tools step runs BEFORE checkout: the CUDA image is not guaranteed to
+  # carry git, and actions/checkout needs it in the container.  The job's name
+  # states what the job is - compile and device-link only, no GPU, nothing
+  # executed.
+  # -------------------------------------------------------------------------
+  linux-cuda:
+    name: linux-x86 cuda compile-only (compile and device-link only; no GPU, nothing executed)
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    container:
+      image: nvidia/cuda:13.3.1-devel-ubuntu24.04
+    steps:
+      - name: Install the tools the CUDA image does not carry
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends ninja-build g++ git python3 python3-pip ca-certificates libboost-dev libboost-graph-dev
+          # Ubuntu 24.04's apt cmake is 3.28.3; molecule/CMakeLists.txt calls
+          # cmake_policy(SET CMP0167 NEW) (CMake >= 3.30). Install the pinned
+          # CMake the other legs run, ahead of /usr/bin on PATH.
+          python3 -m pip install --break-system-packages --no-cache-dir cmake==4.4.2
+          echo "/usr/local/bin" >> "$GITHUB_PATH"
+      - uses: actions/checkout@v7.0.1
+        with:
+          submodules: true
+      - name: Record the toolkit (a tested pair, not a minimum claim)
+        run: |
+          nvcc --version
+          nvcc --version | grep -q 'release 13.3' || { echo "the image's toolkit is not 13.3.x"; exit 1; }
+          cmake --version
+          cmake --version | grep -q 'cmake version 4\.4\.2' || { echo "the job's CMake is not the pinned 4.4.2"; exit 1; }
+          g++ --version | head -1
+      - name: Configure (CUDA on, compile and device-link only)
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+                -DQCX_ENABLE_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=75 \
+                -DCMAKE_CUDA_SEPARABLE_COMPILATION=ON \
+                -DQCX_BUILD_TESTS=ON -DQCX_ENABLE_IO=OFF \
+                -DQCX_EXPECT_STD_MDSPAN=OFF \
+                -DCMAKE_GTEST_DISCOVER_TESTS_DISCOVERY_MODE=PRE_TEST
+      - name: Build and device-link the CUDA libraries and the executables that link them
+        run: |
+          cmake --build build -j"$(nproc)" --target \
+                qcx-backend-cuda qcx-integrals-cuda qcx-integrals-cuda-md \
+                qcx-backend-cuda-tests qcx-memory-cuda-tests qcx-integrals-cuda-tests \
+                qcx-cuda-md-tests qcx-driver-run
+      - name: Planted host-only-call control (compile only)
+        run: ctest --test-dir build/backend -R cuda-negative-control --output-on-failure
 
   # -------------------------------------------------------------------------
   # windows-latest, MSVC, Debug + Release: every TU compiled by the other
@@ -1594,10 +1670,10 @@ jobs:
         run: cmake --build build/wsl-clang -j"$(nproc)"
       - name: Run clang-tidy
         run: |
-          # Excluded: the CUDA host tests need the CUDA toolkit (local-only,
-          # QCX_ENABLE_CUDA) - not present on CI runners. No job here turns it
-          # on, so every QCX_ENABLE_CUDA branch compiles in no CI lane at all;
-          # the limitation is declared at its guard, tests/CMakeLists.txt:112.
+          # Excluded: the CUDA host tests need the CUDA toolkit (QCX_ENABLE_CUDA),
+          # which only the linux-cuda compile-only leg turns on; this job does
+          # not configure it, so these TUs are not tidied here. The limitation
+          # is declared at its guard, tests/CMakeLists.txt.
           # Also excluded: any nested copy of this tree (a scratch checkout
           # holds COPIES of these sources, so walking it re-reports them under
           # a scratch path) and external/ (the boys and excgrid submodules - a
