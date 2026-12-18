@@ -9,6 +9,7 @@
 #include "qcx/integrals/one_electron.hpp"
 #include "qcx/integrals/two_electron.hpp"
 #include "qcx/memory/tensor.hpp"
+#include "qcx/molecule/harmonic.hpp"
 #include "qcx/molecule/molecule.hpp"
 #include "qcx/properties/gradient.hpp"
 #include "qcx/properties/hessian.hpp"
@@ -226,6 +227,38 @@ qcx::Result<DenseGeometry> DenseIntegrals(const Molecule& molecule,
 
     return DenseGeometry{
         ToMatrix(*s), ToMatrix(*t) + ToMatrix(*v), std::make_unique<Tensor4>(std::move(*eri))};
+}
+
+qcx::Result<Molecule> DisplaceMolecule(const Molecule& molecule,
+                                       std::size_t coordinate,
+                                       double delta) {
+    auto coordinates = Tensor2::Create({molecule.AtomCount(), std::size_t{3}});
+
+    if (!coordinates.has_value())
+    {
+        return std::unexpected(coordinates.error());
+    }
+
+    const auto& positions = molecule.CoordinatesBohr();
+
+    for (std::size_t atom = 0; atom < molecule.AtomCount(); ++atom)
+    {
+        for (std::size_t axis = 0; axis < 3; ++axis)
+        {
+            double value = positions(atom, axis);
+
+            if (3 * atom + axis == coordinate)
+            {
+                value += delta;
+            }
+
+            (*coordinates)(atom, axis) = value;
+        }
+    }
+
+    coordinates->MarkHostDirty();
+    return Molecule::Create(
+        molecule.Atoms(), std::move(*coordinates), molecule.Charge(), molecule.Multiplicity());
 }
 
 Eigen::MatrixXd DenseFock(const DenseGeometry& geometry,
@@ -875,6 +908,128 @@ TEST(TotalHessianTest, ThePbeSymmetryAdaptedPathMatchesTheCartesianPathOnWater) 
     options.useDensityScreening = false;
     options.xc = TotalGradientXcOptions{"pbe", HessianGridSettings(), 0.0, {}};
     CheckSymmetryAdaptedMatches(*molecule, *basis, *reference, options);
+}
+
+TEST(TotalHessianTest, TheSymmetryAdaptedHessianIsTheFiniteDifferenceOfTheGradientOnWater) {
+    auto basis = qcx::testing::MakeH2oSto3gBasis();
+    ASSERT_TRUE(basis.has_value());
+    auto molecule = qcx::testing::MakeH2oSto3g();
+    ASSERT_TRUE(molecule.has_value());
+    auto reference = MakeDenseReference(*molecule, *basis);
+    ASSERT_TRUE(reference.has_value()) << reference.error().message;
+
+    TotalHessianOptions options;
+    options.eri.accuracy = qcx::integrals::AccuracyPreset::kTight;
+    options.eri.screen = false;
+    options.useDensityScreening = false;
+    options.responseTolerance = 1e-10;
+    options.symmetryAdapted = true;
+    const auto hessian = ComputeTotalHessian(*molecule, *basis, *reference, options);
+    ASSERT_TRUE(hessian.has_value()) << hessian.error().message;
+    EXPECT_EQ(hessian->path, "irrep");
+    EXPECT_TRUE(hessian->gridSymmetric);
+    EXPECT_LE(hessian->responseAsymmetry, 1e-6);
+
+    const std::size_t coordinates = 3 * molecule->AtomCount();
+    const auto gradientAt = [&](std::size_t coordinate, double delta) -> Eigen::VectorXd {
+        auto moved = DisplaceMolecule(*molecule, coordinate, delta);
+
+        if (!moved.has_value())
+        {
+            return Eigen::VectorXd::Constant(static_cast<Eigen::Index>(coordinates), 1e30);
+        }
+
+        auto movedReference = MakeReference(*moved, *basis);
+
+        if (!movedReference.has_value())
+        {
+            return Eigen::VectorXd::Constant(static_cast<Eigen::Index>(coordinates), 1e30);
+        }
+
+        auto gradient = ComputeTotalGradient(*moved, *basis, *movedReference, GradientOptions());
+
+        if (!gradient.has_value())
+        {
+            return Eigen::VectorXd::Constant(static_cast<Eigen::Index>(coordinates), 1e30);
+        }
+
+        return gradient->gradient;
+    };
+
+    constexpr double kStep = 1e-3;
+    Eigen::MatrixXd numerical(static_cast<Eigen::Index>(coordinates),
+                              static_cast<Eigen::Index>(coordinates));
+
+    for (std::size_t column = 0; column < coordinates; ++column)
+    {
+        const Eigen::VectorXd coarse =
+            (gradientAt(column, kStep) - gradientAt(column, -kStep)) / (2.0 * kStep);
+        const Eigen::VectorXd fine =
+            (gradientAt(column, 0.5 * kStep) - gradientAt(column, -0.5 * kStep)) / kStep;
+        numerical.col(static_cast<Eigen::Index>(column)) = (4.0 * fine - coarse) / 3.0;
+    }
+
+    const double deviation = (hessian->hessian - numerical).cwiseAbs().maxCoeff();
+    RecordProperty("h1_symmetric_max_deviation", Scientific(deviation));
+    EXPECT_LT(deviation, 1e-6);
+
+    double translationSum = 0.0;
+
+    for (std::size_t row = 0; row < coordinates; ++row)
+    {
+        for (std::size_t direction = 0; direction < 3; ++direction)
+        {
+            double sum = 0.0;
+
+            for (std::size_t atom = 0; atom < molecule->AtomCount(); ++atom)
+            {
+                sum += hessian->hessian(static_cast<Eigen::Index>(row),
+                                        static_cast<Eigen::Index>(3 * atom + direction));
+            }
+
+            translationSum = std::max(translationSum, std::abs(sum));
+        }
+    }
+
+    RecordProperty("translation_sum", Scientific(translationSum));
+    EXPECT_LT(translationSum, 1e-8);
+}
+
+TEST(TotalHessianTest, TheSymmetricWaterHessianAnalysesThroughHarmonicData) {
+    auto basis = qcx::testing::MakeH2oSto3gBasis();
+    ASSERT_TRUE(basis.has_value());
+    auto molecule = qcx::testing::MakeH2oSto3g();
+    ASSERT_TRUE(molecule.has_value());
+    auto reference = MakeDenseReference(*molecule, *basis);
+    ASSERT_TRUE(reference.has_value()) << reference.error().message;
+
+    TotalHessianOptions options;
+    options.eri.accuracy = qcx::integrals::AccuracyPreset::kTight;
+    options.eri.screen = false;
+    options.useDensityScreening = false;
+    options.responseTolerance = 1e-10;
+    const auto hessian = ComputeTotalHessian(*molecule, *basis, *reference, options);
+    ASSERT_TRUE(hessian.has_value()) << hessian.error().message;
+
+    auto geometry = qcx::molecule::ComputeMolecularGeometry(*molecule, 1e-6);
+    ASSERT_TRUE(geometry.has_value()) << geometry.error().message;
+    qcx::molecule::HarmonicPoint point;
+    point.hessian = hessian->hessian;
+    point.fulfilled = qcx::molecule::HarmonicRequest::kHessian;
+    auto data = qcx::molecule::ComputeHarmonicData(*geometry, point);
+    ASSERT_TRUE(data.has_value()) << data.error().message;
+    ASSERT_EQ(data->vibrationalModeCount, 3u);
+    ASSERT_EQ(data->frequencies.size(), 9);
+
+    for (std::size_t mode = 0; mode < data->vibrationalModeCount; ++mode)
+    {
+        EXPECT_FALSE(data->imaginary[mode]);
+        EXPECT_GT(data->frequencies(static_cast<Eigen::Index>(mode)), 500.0);
+    }
+
+    RecordProperty("symmetric_stretch", Scientific(data->frequencies(0)));
+    RecordProperty("bend", Scientific(data->frequencies(1)));
+    RecordProperty("asymmetric_stretch", Scientific(data->frequencies(2)));
 }
 
 } // namespace

@@ -3,24 +3,26 @@
 /// \file
 /// The closed-shell analytic nuclear Hessian for RHF and RKS references.
 ///
-/// The assembly follows the exact identity
-///     H_xy = E_xy|_D
-///          + Tr(F^x D^y) + Tr(F^y D^x)
-///          + Tr(D^x K D^y)
-///          + Tr(F D^xy),
+/// The assembly uses the first-order identity
+///     H_xy = E_xy|_D - Tr(W S^xy) + 1/2 (T_xy + T_yx),
+///     T_xy = Tr(F^x D^(y)) - Tr(W^(y) S^x),
 /// where E_xy|_D is the fixed-density second derivative of the electronic
-/// energy (the one- and two-electron second-derivative walks, the
-/// exchange-correlation grid-motion Hessian, nuclear repulsion and the
-/// dispersion Hessian), F^x is the fixed-density derivative Fock matrix, D^x
-/// the total AO density derivative from the coupled-perturbed equations and
-/// K the linearised Fock response (Coulomb, exchange and the XC kernel). The
-/// coupled-perturbed equations include the symmetric overlap-rotation terms
-/// of the moving AO basis:
-///     (A + B) X = -(B_x + G(D_sym) + G_xc(D_sym) + symOrb),
-/// with U_sym = -1/2 C^T S^x C, D_sym the density of U_sym, and
-/// symOrb = -1/2 (S_vo F_oo + F_vv S_vo). The reference Fock blocks are the
-/// rebuilt reference Fock's full occupied and virtual blocks, never orbital
-/// energies.
+/// energy (the one- and two-electron second-derivative walks with the overlap
+/// weight W = 1/2 D F D, the exchange-correlation grid-motion Hessian, nuclear
+/// repulsion and the dispersion Hessian), D^(y) is the first-order AO density
+/// response from the coupled-perturbed equations
+///     A U^y_vo = -(F^y_vo - S^y_vo F_oo + R^y_vo),
+///     R^y = FockResponse(-2 C_o S^y_oo C_o^T),
+/// and W^(y) is the occupied-occupied response block; no second-order density
+/// derivative is needed. FockResponse(D) = J(D) - 1/2 c_HF K(D) + kern(D)
+/// owns every density-to-Fock factor, including the restricted XC kernel
+/// convention. The response uses the symmetric occupied-occupied rotation
+/// U_oo = -1/2 S_oo and the reference's non-canonical F_oo/F_vv blocks, never
+/// orbital energies. The symmetry-adapted path runs the response per
+/// computational-group irrep block in a Cartesian SALC basis; it refuses an
+/// RKS grid whose operations are not axis-aligned with the Lebedev grid
+/// (`properties.hessian-grid-not-symmetric`) and an orbital whose irrep label
+/// is not determined (`properties.hessian-orbital-irrep-unknown`).
 
 #include "qcx/error.hpp"
 #include "qcx/properties/gradient.hpp"
@@ -65,7 +67,8 @@ struct TotalHessianOptions {
     std::size_t responseBatchSize = 16;
     /// Whether the symmetry-adapted per-irrep path is used when the molecule
     /// has a detected non-C1 computational group. False forces the Cartesian
-    /// path.
+    /// path. An RKS symmetry path additionally requires the group operations
+    /// to be axis-aligned with the Lebedev grid and refuses otherwise.
     bool symmetryAdapted = true;
 };
 
@@ -92,11 +95,11 @@ struct TotalHessian {
     /// (3*a + d, 3*b + e) differentiates the total energy with respect to
     /// Cartesian directions d of atom a and e of atom b.
     Eigen::MatrixXd hessian;
-    /// The response part of the Hessian: Tr(F^x D^y) + Tr(F^y D^x) +
-    /// Tr(D^x K D^y) + Tr(F D^xy), the density-response terms the coupled-
-    /// perturbed solve contributes. The explicit fixed-density walk terms are
-    /// `hessian - responseContraction`; a Hessian that drops the response is
-    /// this matrix's complement.
+    /// The response part of the Hessian: 1/2 (T + T^T) with
+    /// T_xy = Tr(F^x D^(y)) - Tr(W^(y) S^x), the density-response terms the
+    /// coupled-perturbed solve contributes. The explicit fixed-density walk
+    /// terms E_xy|_D are `hessian - responseContraction`; a Hessian that drops
+    /// the response is this matrix's complement.
     Eigen::MatrixXd responseContraction;
     /// The analytic derivatives of the molecular dipole moment with respect
     /// to the nuclear coordinates, 3 x 3N: entry (axis, 3*atom + direction)
@@ -145,7 +148,8 @@ struct TotalHessian {
 /// coefficients, density and orbital energies match the molecule and basis,
 /// and whose rebuilt Fock residual is below `options.stationarityTolerance`;
 /// a non-stationary reference is refused by name
-/// (`response-reference-not-stationary`).
+/// (`properties.hessian-reference-not-stationary`); an open-shell molecule is
+/// refused (`properties.hessian-open-shell`).
 /// \param molecule The reference molecule, coordinates in Bohr.
 /// \param basisSet The basis set the reference was run in.
 /// \param reference The converged closed-shell reference
