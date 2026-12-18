@@ -100,6 +100,10 @@ struct TotalHessian {
     /// density response. Its contraction with the normal modes gives the
     /// infrared intensities.
     Eigen::MatrixXd dipoleDerivative;
+    /// `max|T - T^T|` of the response matrix before symmetrisation: linear in
+    /// the CPHF residual and a free convergence diagnostic (about 1e-8 times
+    /// the right-hand-side scale at the default tolerance).
+    double responseAsymmetry = 0.0;
     /// The reference's `max|2 F_ai|` at the rebuilt reference Fock.
     double stationarityResidual = 0.0;
     /// Per column (3N), the coupled-perturbed iterations and final residual

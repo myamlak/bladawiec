@@ -348,7 +348,9 @@ TEST(TotalHessianTest, TheHessianIsTheFiniteDifferenceOfTheAnalyticGradientOnWat
     const double deviation = (hessian->hessian - numerical).cwiseAbs().maxCoeff();
     RecordProperty("h1_max_deviation", Scientific(deviation));
     RecordProperty("stationarity_residual", Scientific(hessian->stationarityResidual));
+    RecordProperty("response_asymmetry", Scientific(hessian->responseAsymmetry));
     EXPECT_LT(deviation, 1e-6);
+    EXPECT_LE(hessian->responseAsymmetry, 1e-6);
 
     // H6 control: dropping the response contraction must fail the same gate.
     const Eigen::MatrixXd withoutResponse = hessian->hessian - hessian->responseContraction;
@@ -519,6 +521,8 @@ TEST(TotalHessianTest, TheHessianIsTheFiniteDifferenceOfTheAnalyticGradientOnPbe
 
     const double deviation = (hessian->hessian - numerical).cwiseAbs().maxCoeff();
     RecordProperty("h1_pbe_max_deviation", Scientific(deviation));
+    RecordProperty("response_asymmetry_pbe", Scientific(hessian->responseAsymmetry));
+    EXPECT_LE(hessian->responseAsymmetry, 1e-6);
     RecordProperty(
         "h6_pbe_control_deviation",
         Scientific(

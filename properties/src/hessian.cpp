@@ -1,5 +1,8 @@
-// The closed-shell analytic nuclear Hessian: explicit second-derivative walks
-// plus the response terms of the exact density-derivative identity.
+// The closed-shell analytic nuclear Hessian in the first-order form
+//     H_xy = E_xy|_D - Tr(W S^xy) + 1/2 (T_xy + T_yx),
+//     T_xy = Tr(F^x D^(y)) - Tr(W^(y) S^x),
+// with E_xy|_D the fixed-density second derivative, W = 1/2 D F D, and the
+// coupled-perturbed density response from the corrected CPHF equation.
 
 #include "qcx/properties/hessian.hpp"
 
@@ -44,7 +47,6 @@ qcx::Error Invalid(std::string message) {
     return qcx::Error{qcx::ErrorCode::kInvalidArgument, std::move(message)};
 }
 
-// A matrix's entries, row-major.
 std::vector<double> RowMajor(const Eigen::MatrixXd& matrix) {
     std::vector<double> flat(static_cast<std::size_t>(matrix.size()), 0.0);
 
@@ -99,10 +101,6 @@ Eigen::MatrixXd MatrixOf(const CpuTensor2& tensor) {
     return matrix;
 }
 
-// The analytic nuclear-repulsion Hessian: for each pair A < B,
-//     Z_A Z_B (3 R_i R_j / R^5 - delta_ij / R^3)
-// on both diagonal blocks and its negative on both cross blocks, with
-// R = R_A - R_B.
 Eigen::MatrixXd NuclearRepulsionHessian(const qcx::molecule::Molecule& molecule) {
     const std::size_t atoms = molecule.AtomCount();
     const Eigen::Index coordinates = static_cast<Eigen::Index>(3 * atoms);
@@ -157,6 +155,141 @@ Eigen::MatrixXd NuclearRepulsionHessian(const qcx::molecule::Molecule& molecule)
     return hessian;
 }
 
+// FockResponse: the only place a spin-summed AO density direction becomes a
+// Fock response: J(D) - 1/2 c_HF K(D) + kern(D), the kernel action reading the
+// spin-density trial D/2 and contributing the restricted potential 1/2 V.
+class FockResponse {
+public:
+    static qcx::Result<FockResponse> Create(const qcx::molecule::Molecule& molecule,
+                                            const qcx::basisset::BasisSet& basisSet,
+                                            std::size_t numBasis,
+                                            double exchangeFraction,
+                                            const qcx::grid::XcKernelMany* kernel,
+                                            const TotalHessianOptions& options) {
+        FockResponse response;
+        response._exchangeFraction = exchangeFraction;
+        response._kernel = kernel;
+        const Eigen::Index basis = static_cast<Eigen::Index>(numBasis);
+
+        auto zeroCore = MatrixTensor(Eigen::MatrixXd::Zero(basis, basis));
+
+        if (!zeroCore.has_value())
+        {
+            return std::unexpected(zeroCore.error());
+        }
+
+        qcx::integrals::FockBuildOptions buildOptions;
+        buildOptions.accuracy = options.eri.accuracy;
+        buildOptions.useDensityScreening = options.eri.screen;
+        buildOptions.usePerElementScreening = options.eri.screen;
+        buildOptions.useCertifiedMixedPrecision = false;
+        auto builder = qcx::integrals::DirectJkFockBuilder::Create(
+            molecule, basisSet, *zeroCore, buildOptions);
+
+        if (!builder.has_value())
+        {
+            return std::unexpected(builder.error());
+        }
+
+        response._builder =
+            std::make_unique<qcx::integrals::DirectJkFockBuilder>(std::move(*builder));
+        return response;
+    }
+
+    qcx::Result<std::vector<Eigen::MatrixXd>> Apply(
+        std::size_t basis, const std::vector<Eigen::MatrixXd>& directions) const {
+        std::vector<Eigen::MatrixXd> result(
+            directions.size(),
+            Eigen::MatrixXd::Zero(static_cast<Eigen::Index>(basis),
+                                  static_cast<Eigen::Index>(basis)));
+
+        for (std::size_t start = 0; start < directions.size(); start += kMaxRequestsPerBuild)
+        {
+            const std::size_t count = std::min(kMaxRequestsPerBuild, directions.size() - start);
+            std::vector<CpuTensor2> tensors;
+            std::vector<qcx::integrals::JkRequest> requests;
+            tensors.reserve(count);
+
+            for (std::size_t k = 0; k < count; ++k)
+            {
+                auto tensor = MatrixTensor(directions[start + k]);
+
+                if (!tensor.has_value())
+                {
+                    return std::unexpected(tensor.error());
+                }
+
+                tensors.push_back(std::move(*tensor));
+            }
+
+            for (std::size_t k = 0; k < count; ++k)
+            {
+                requests.push_back(
+                    qcx::integrals::JkRequest{&tensors[k],
+                                              qcx::integrals::DensitySymmetry::kSymmetric,
+                                              true,
+                                              _exchangeFraction != 0.0});
+            }
+
+            auto built = _builder->BuildJkMany(requests);
+
+            if (!built.has_value())
+            {
+                return std::unexpected(built.error());
+            }
+
+            for (std::size_t k = 0; k < count; ++k)
+            {
+                Eigen::MatrixXd response = MatrixOf(*built->matrices[k].coulomb);
+
+                if (_exchangeFraction != 0.0)
+                {
+                    response -= 0.5 * _exchangeFraction * MatrixOf(*built->matrices[k].exchange);
+                }
+
+                result[start + k] = std::move(response);
+            }
+        }
+
+        if (_kernel != nullptr)
+        {
+            std::vector<Eigen::MatrixXd> trialsData(directions.size());
+            std::vector<qcx::grid::KernelTrial> trials(directions.size());
+
+            for (std::size_t k = 0; k < directions.size(); ++k)
+            {
+                trialsData[k] = 0.5 * directions[k];
+                trials[k] = qcx::grid::KernelTrial{&trialsData[k], nullptr};
+            }
+
+            std::vector<Eigen::MatrixXd> kernelOutput(
+                directions.size(),
+                Eigen::MatrixXd::Zero(static_cast<Eigen::Index>(basis),
+                                      static_cast<Eigen::Index>(basis)));
+            std::vector<Eigen::MatrixXd> noBeta;
+            auto applied = _kernel->ApplyMany(
+                qcx::grid::KernelSpinPattern::kSinglet, trials, kernelOutput, noBeta);
+
+            if (!applied.has_value())
+            {
+                return std::unexpected(applied.error());
+            }
+
+            for (std::size_t k = 0; k < directions.size(); ++k)
+            {
+                result[k] += 0.5 * kernelOutput[k];
+            }
+        }
+
+        return result;
+    }
+
+private:
+    double _exchangeFraction = 1.0;
+    const qcx::grid::XcKernelMany* _kernel = nullptr;
+    std::unique_ptr<qcx::integrals::DirectJkFockBuilder> _builder;
+};
+
 } // namespace
 
 qcx::Result<TotalHessian> ComputeTotalHessian(const qcx::molecule::Molecule& molecule,
@@ -189,9 +322,6 @@ qcx::Result<TotalHessian> ComputeTotalHessian(const qcx::molecule::Molecule& mol
         return std::unexpected(densityTensor.error());
     }
 
-    // The Kohn-Sham half: engine, potential, second-order provider, potential
-    // derivative block and the batched kernel action, declared before the
-    // reference and operator that borrow them.
     std::unique_ptr<qcx::grid::XcGridEngine> engine;
     std::unique_ptr<excgrid::GridDerivativeProvider> provider;
     std::unique_ptr<qcx::grid::XcKernelMany> kernel;
@@ -269,14 +399,9 @@ qcx::Result<TotalHessian> ComputeTotalHessian(const qcx::molecule::Molecule& mol
 
     const Eigen::MatrixXd& fockOcc = pairedReference->alpha.fockOcc;
     const Eigen::MatrixXd& fockVir = pairedReference->alpha.fockVir;
-
-    // The explicit fixed-density second derivatives. The two-argument
-    // one-electron walk contracts the kinetic and nuclear-attraction blocks
-    // with the density and the overlap blocks with X = C_occ F_oo C_occ^T,
-    // whose overlap Hessian is the S^{xy} contraction of Tr(F D^{xy}).
     const Eigen::MatrixXd occupiedCoefficients = coefficients.leftCols(occupied);
     const Eigen::MatrixXd overlapWeight =
-        occupiedCoefficients * fockOcc * occupiedCoefficients.transpose();
+        2.0 * occupiedCoefficients * fockOcc * occupiedCoefficients.transpose();
     auto overlapWeightTensor = MatrixTensor(overlapWeight);
 
     if (!overlapWeightTensor.has_value())
@@ -292,8 +417,7 @@ qcx::Result<TotalHessian> ComputeTotalHessian(const qcx::molecule::Molecule& mol
         return std::unexpected(oneElectron.error());
     }
 
-    const qcx::integrals::TwoElectronDensityPair pair{
-        &reference.density, nullptr, 1.0, -0.5 * exchangeFraction};
+    const qcx::integrals::TwoElectronDensityPair pair{&reference.density, nullptr, 1.0, 0.5};
     qcx::integrals::TwoElectronHessianOptions twoElectronOptions;
     twoElectronOptions.accuracy = options.eri.accuracy;
     twoElectronOptions.useDensityScreening = options.useDensityScreening;
@@ -311,8 +435,9 @@ qcx::Result<TotalHessian> ComputeTotalHessian(const qcx::molecule::Molecule& mol
         return std::unexpected(twoElectron.error());
     }
 
-    Eigen::MatrixXd explicitHessian = oneElectron->kineticHessian + oneElectron->nuclearHessian +
-                                      twoElectron->coulombHessian + twoElectron->exchangeHessian +
+    Eigen::MatrixXd explicitHessian = oneElectron->kineticHessian + oneElectron->nuclearHessian -
+                                      oneElectron->overlapHessian + twoElectron->coulombHessian -
+                                      exchangeFraction * twoElectron->exchangeHessian +
                                       NuclearRepulsionHessian(molecule);
 
     if (options.xc.has_value())
@@ -372,9 +497,6 @@ qcx::Result<TotalHessian> ComputeTotalHessian(const qcx::molecule::Molecule& mol
         explicitHessian += dispersion->hessian;
     }
 
-    // The derivative Fock blocks at all nuclear coordinates: the fixed-density
-    // derivative of the reference Fock in the occupied-virtual and
-    // occupied-occupied blocks.
     auto oneDerivative = qcx::integrals::ComputeOneElectronFockDerivative(
         molecule, basisSet, RowMajor(coefficients), numOccupied, numVirtual);
 
@@ -403,9 +525,10 @@ qcx::Result<TotalHessian> ComputeTotalHessian(const qcx::molecule::Molecule& mol
     std::vector<Eigen::MatrixXd> fockOccDerivative(displacements);
     std::vector<std::vector<double>> rawRightHandSide(displacements,
                                                       std::vector<double>(dimension, 0.0));
-    std::vector<Eigen::MatrixXd> symmetricDirection(displacements);
+    std::vector<Eigen::MatrixXd> symmetricOverlapDensity(displacements);
     const std::vector<double>& derivativeOverlap = oneDerivative->moOverlapDerivative;
     const std::size_t overlapBlock = numOrbitals * numOrbitals;
+    const Eigen::MatrixXd& referenceOcc = fockOcc;
 
     for (std::size_t coordinate = 0; coordinate < displacements; ++coordinate)
     {
@@ -466,154 +589,63 @@ qcx::Result<TotalHessian> ComputeTotalHessian(const qcx::molecule::Molecule& mol
             }
         }
 
-        // The symmetric overlap-rotation density direction.
-        const Eigen::MatrixXd symmetricRotation = -0.5 * overlapDerivative[coordinate];
-        Eigen::MatrixXd directionMono = Eigen::MatrixXd::Zero(orbitals, orbitals);
-
-        for (std::size_t p = 0; p < numOrbitals; ++p)
-        {
-            for (std::size_t q = 0; q < numOrbitals; ++q)
-            {
-                const double fromRow = q < numOccupied
-                                           ? symmetricRotation(static_cast<Eigen::Index>(p),
-                                                               static_cast<Eigen::Index>(q))
-                                           : 0.0;
-                const double fromColumn = p < numOccupied
-                                              ? symmetricRotation(static_cast<Eigen::Index>(q),
-                                                                  static_cast<Eigen::Index>(p))
-                                              : 0.0;
-                directionMono(static_cast<Eigen::Index>(p), static_cast<Eigen::Index>(q)) =
-                    2.0 * (fromRow + fromColumn);
-            }
-        }
-
-        symmetricDirection[coordinate] = coefficients * directionMono * coefficients.transpose();
+        const Eigen::MatrixXd overlapOcc = overlapDerivative[coordinate].block(
+            static_cast<Eigen::Index>(0), static_cast<Eigen::Index>(0), occupied, occupied);
+        symmetricOverlapDensity[coordinate] =
+            -2.0 * occupiedCoefficients * overlapOcc * occupiedCoefficients.transpose();
     }
 
-    // The two-electron response of a list of symmetric AO density directions,
-    // built by the same zero-core direct builder the operator uses.
-    auto zeroCore = MatrixTensor(Eigen::MatrixXd::Zero(basis, basis));
+    auto fockResponse =
+        FockResponse::Create(molecule, basisSet, numBasis, exchangeFraction, kernel.get(), options);
 
-    if (!zeroCore.has_value())
+    if (!fockResponse.has_value())
     {
-        return std::unexpected(zeroCore.error());
+        return std::unexpected(fockResponse.error());
     }
 
-    qcx::integrals::FockBuildOptions buildOptions;
-    buildOptions.accuracy = options.eri.accuracy;
-    buildOptions.useDensityScreening = options.eri.screen;
-    buildOptions.usePerElementScreening = options.eri.screen;
-    buildOptions.useCertifiedMixedPrecision = false;
-    auto jkBuilder =
-        qcx::integrals::DirectJkFockBuilder::Create(molecule, basisSet, *zeroCore, buildOptions);
+    // R^x = FockResponse(Dsym_oo^x), the response of the occupied-occupied
+    // symmetric overlap density, needed by the CPHF right-hand side and by
+    // Tr(W^(y) S^x).
+    auto responseOfOverlapDensity = fockResponse->Apply(numBasis, symmetricOverlapDensity);
 
-    if (!jkBuilder.has_value())
+    if (!responseOfOverlapDensity.has_value())
     {
-        return std::unexpected(jkBuilder.error());
+        return std::unexpected(responseOfOverlapDensity.error());
     }
 
-    const auto applyResponse = [&](const std::vector<Eigen::MatrixXd>& directions)
-        -> qcx::Result<std::vector<Eigen::MatrixXd>> {
-        std::vector<Eigen::MatrixXd> result(directions.size(), Eigen::MatrixXd::Zero(basis, basis));
+    std::vector<Eigen::MatrixXd> responseOverlapMono(displacements);
 
-        for (std::size_t start = 0; start < directions.size(); start += kMaxRequestsPerBuild)
-        {
-            const std::size_t count = std::min(kMaxRequestsPerBuild, directions.size() - start);
-            std::vector<CpuTensor2> tensors;
-            std::vector<qcx::integrals::JkRequest> requests;
-            tensors.reserve(count);
-
-            for (std::size_t k = 0; k < count; ++k)
-            {
-                auto tensor = MatrixTensor(directions[start + k]);
-
-                if (!tensor.has_value())
-                {
-                    return std::unexpected(tensor.error());
-                }
-
-                tensors.push_back(std::move(*tensor));
-            }
-
-            for (std::size_t k = 0; k < count; ++k)
-            {
-                requests.push_back(
-                    qcx::integrals::JkRequest{&tensors[k],
-                                              qcx::integrals::DensitySymmetry::kSymmetric,
-                                              true,
-                                              exchangeFraction != 0.0});
-            }
-
-            auto built = jkBuilder->BuildJkMany(requests);
-
-            if (!built.has_value())
-            {
-                return std::unexpected(built.error());
-            }
-
-            for (std::size_t k = 0; k < count; ++k)
-            {
-                Eigen::MatrixXd response = MatrixOf(*built->matrices[k].coulomb);
-
-                if (exchangeFraction != 0.0)
-                {
-                    response -= 0.5 * exchangeFraction * MatrixOf(*built->matrices[k].exchange);
-                }
-
-                result[start + k] = std::move(response);
-            }
-        }
-
-        return result;
-    };
-
-    const auto applyKernelResponse = [&](const std::vector<Eigen::MatrixXd>& directions)
-        -> qcx::Result<std::vector<Eigen::MatrixXd>> {
-        std::vector<Eigen::MatrixXd> result(directions.size(), Eigen::MatrixXd::Zero(basis, basis));
-
-        if (kernel == nullptr)
-        {
-            return result;
-        }
-
-        std::vector<Eigen::MatrixXd> trialsData(directions.size());
-        std::vector<qcx::grid::KernelTrial> trials(directions.size());
-
-        for (std::size_t k = 0; k < directions.size(); ++k)
-        {
-            trialsData[k] = 0.5 * directions[k];
-            trials[k] = qcx::grid::KernelTrial{&trialsData[k], nullptr};
-        }
-
-        std::vector<Eigen::MatrixXd> noBeta;
-        auto applied =
-            kernel->ApplyMany(qcx::grid::KernelSpinPattern::kSinglet, trials, result, noBeta);
-
-        if (!applied.has_value())
-        {
-            return std::unexpected(applied.error());
-        }
-
-        for (Eigen::MatrixXd& matrix : result)
-        {
-            matrix *= 0.5;
-        }
-
-        return result;
-    };
-
-    const auto symmetricResponse2e = applyResponse(symmetricDirection);
-
-    if (!symmetricResponse2e.has_value())
+    for (std::size_t coordinate = 0; coordinate < displacements; ++coordinate)
     {
-        return std::unexpected(symmetricResponse2e.error());
+        responseOverlapMono[coordinate] =
+            coefficients.transpose() * (*responseOfOverlapDensity)[coordinate] * coefficients;
     }
 
-    const auto symmetricResponseXc = applyKernelResponse(symmetricDirection);
+    // The corrected CPHF right-hand side:
+    //   -[F^y_vo - S^y_vo F_oo + R^y_vo],
+    // with the three contributions named for the record.
+    std::vector<std::vector<double>> rightHandSide(displacements,
+                                                   std::vector<double>(dimension, 0.0));
 
-    if (!symmetricResponseXc.has_value())
+    for (std::size_t coordinate = 0; coordinate < displacements; ++coordinate)
     {
-        return std::unexpected(symmetricResponseXc.error());
+        const Eigen::MatrixXd overlapVirtualOccupied =
+            overlapDerivative[coordinate].block(occupied, 0, virtuals, occupied);
+        const Eigen::MatrixXd orbitalTerm = overlapVirtualOccupied * referenceOcc;
+
+        for (std::size_t i = 0; i < numOccupied; ++i)
+        {
+            for (std::size_t a = 0; a < numVirtual; ++a)
+            {
+                const double skeleton = rawRightHandSide[coordinate][i * numVirtual + a];
+                const double overlapOrbital =
+                    -orbitalTerm(static_cast<Eigen::Index>(a), static_cast<Eigen::Index>(i));
+                const double overlapDensity = responseOverlapMono[coordinate](
+                    static_cast<Eigen::Index>(numOccupied + a), static_cast<Eigen::Index>(i));
+                rightHandSide[coordinate][i * numVirtual + a] =
+                    -(skeleton + overlapOrbital + overlapDensity);
+            }
+        }
     }
 
     qcx::response::RotationSpace space;
@@ -634,36 +666,6 @@ qcx::Result<TotalHessian> ComputeTotalHessian(const qcx::molecule::Molecule& mol
         return std::unexpected(operatorPair.error());
     }
 
-    // The corrected right-hand sides and the block solve.
-    std::vector<std::vector<double>> rightHandSide(displacements,
-                                                   std::vector<double>(dimension, 0.0));
-    const Eigen::MatrixXd fockOccVirtual = fockOcc;
-
-    for (std::size_t coordinate = 0; coordinate < displacements; ++coordinate)
-    {
-        const Eigen::MatrixXd responseMatrix =
-            (*symmetricResponse2e)[coordinate] + (*symmetricResponseXc)[coordinate];
-        const Eigen::MatrixXd responseMono =
-            coefficients.transpose() * responseMatrix * coefficients;
-        const Eigen::MatrixXd overlapVirtualOccupied =
-            overlapDerivative[coordinate].block(occupied, 0, virtuals, occupied);
-        const Eigen::MatrixXd symmetricOrbital =
-            -0.5 * (overlapVirtualOccupied * fockOccVirtual + fockVir * overlapVirtualOccupied);
-
-        for (std::size_t i = 0; i < numOccupied; ++i)
-        {
-            for (std::size_t a = 0; a < numVirtual; ++a)
-            {
-                const double correction =
-                    responseMono(static_cast<Eigen::Index>(numOccupied + a),
-                                 static_cast<Eigen::Index>(i)) +
-                    symmetricOrbital(static_cast<Eigen::Index>(a), static_cast<Eigen::Index>(i));
-                rightHandSide[coordinate][i * numVirtual + a] =
-                    -(rawRightHandSide[coordinate][i * numVirtual + a] + correction);
-            }
-        }
-    }
-
     qcx::response::BlockSolveOptions solveOptions;
     solveOptions.residualTolerance = options.responseTolerance;
     solveOptions.maxIterations = options.responseMaxIterations;
@@ -676,9 +678,9 @@ qcx::Result<TotalHessian> ComputeTotalHessian(const qcx::molecule::Molecule& mol
         return std::unexpected(solved.error());
     }
 
-    // The total rotations U, the MO density derivatives and their AO images.
+    // The response amplitudes U^y_ai (virtual row a, occupied column i) and
+    // the total density derivatives D^(y) = C D^(y)_MO C^T.
     std::vector<Eigen::MatrixXd> rotation(displacements);
-    std::vector<Eigen::MatrixXd> monoDensityDerivative(displacements);
     std::vector<Eigen::MatrixXd> densityDerivative(displacements);
 
     for (std::size_t coordinate = 0; coordinate < displacements; ++coordinate)
@@ -697,29 +699,15 @@ qcx::Result<TotalHessian> ComputeTotalHessian(const qcx::molecule::Molecule& mol
             }
         }
 
-        for (std::size_t a = 0; a < numVirtual; ++a)
-        {
-            for (std::size_t b = 0; b < numVirtual; ++b)
-            {
-                u(static_cast<Eigen::Index>(numOccupied + a),
-                  static_cast<Eigen::Index>(numOccupied + b)) =
-                    -0.5 * overlapMatrix(static_cast<Eigen::Index>(numOccupied + a),
-                                         static_cast<Eigen::Index>(numOccupied + b));
-            }
-        }
-
         for (std::size_t i = 0; i < numOccupied; ++i)
         {
             for (std::size_t a = 0; a < numVirtual; ++a)
             {
-                const double amplitudeValue = amplitude[i * numVirtual + a];
-                const double symmetric =
-                    -0.5 * overlapMatrix(static_cast<Eigen::Index>(numOccupied + a),
-                                         static_cast<Eigen::Index>(i));
-                u(static_cast<Eigen::Index>(numOccupied + a), static_cast<Eigen::Index>(i)) =
-                    amplitudeValue + symmetric;
+                const double value = amplitude[i * numVirtual + a];
+                u(static_cast<Eigen::Index>(numOccupied + a), static_cast<Eigen::Index>(i)) = value;
                 u(static_cast<Eigen::Index>(i), static_cast<Eigen::Index>(numOccupied + a)) =
-                    -amplitudeValue + symmetric;
+                    -value - overlapMatrix(static_cast<Eigen::Index>(numOccupied + a),
+                                           static_cast<Eigen::Index>(i));
             }
         }
 
@@ -741,13 +729,11 @@ qcx::Result<TotalHessian> ComputeTotalHessian(const qcx::molecule::Molecule& mol
             }
         }
 
-        monoDensityDerivative[coordinate] = mono;
         densityDerivative[coordinate] = coefficients * mono * coefficients.transpose();
     }
 
-    // The molecular dipole derivatives: the nuclear-charge term, the
-    // derivative dipole integrals contracted with the fixed density, and the
-    // derivative dipole integrals contracted with the density response.
+    // The molecular dipole derivatives (record field; IR intensities consume
+    // them in the harmonic transform).
     Eigen::MatrixXd dipoleDerivative =
         Eigen::MatrixXd::Zero(3, static_cast<Eigen::Index>(displacements));
     const std::array<double, 3> dipoleOrigin{0.0, 0.0, 0.0};
@@ -787,136 +773,77 @@ qcx::Result<TotalHessian> ComputeTotalHessian(const qcx::molecule::Molecule& mol
         }
     }
 
-    const auto response2e = applyResponse(densityDerivative);
-
-    if (!response2e.has_value())
-    {
-        return std::unexpected(response2e.error());
-    }
-
-    const auto responseXc = applyKernelResponse(densityDerivative);
-
-    if (!responseXc.has_value())
-    {
-        return std::unexpected(responseXc.error());
-    }
-
-    std::vector<Eigen::MatrixXd> totalResponse(displacements);
-
-    for (std::size_t coordinate = 0; coordinate < displacements; ++coordinate)
-    {
-        totalResponse[coordinate] = (*response2e)[coordinate] + (*responseXc)[coordinate];
-    }
-
-    // Tr(F^x D^y): the occupied-occupied block against the derivative Fock's
-    // occupied-occupied block and the symmetric occupied-virtual density
-    // against the derivative Fock's occupied-virtual block.
-    const auto contractionFxDy = [&](std::size_t x, std::size_t y) {
-        double value = 0.0;
-
-        for (std::size_t i = 0; i < numOccupied; ++i)
-        {
-            for (std::size_t j = 0; j < numOccupied; ++j)
-            {
-                value += fockOccDerivative[x](static_cast<Eigen::Index>(i),
-                                              static_cast<Eigen::Index>(j)) *
-                         monoDensityDerivative[y](static_cast<Eigen::Index>(j),
-                                                  static_cast<Eigen::Index>(i));
-            }
-        }
-
-        for (std::size_t i = 0; i < numOccupied; ++i)
-        {
-            for (std::size_t a = 0; a < numVirtual; ++a)
-            {
-                value += 2.0 * rawRightHandSide[x][i * numVirtual + a] *
-                         monoDensityDerivative[y](static_cast<Eigen::Index>(numOccupied + a),
-                                                  static_cast<Eigen::Index>(i));
-            }
-        }
-
-        return value;
-    };
-
-    // Tr(F D^xy): the second-order density contraction in first-order pieces.
-    const Eigen::MatrixXd& referenceOcc = fockOcc;
-    const Eigen::MatrixXd& referenceVir = fockVir;
-    const auto contractionFDxy = [&](std::size_t x, std::size_t y) {
-        Eigen::MatrixXd bMatrix = Eigen::MatrixXd::Zero(occupied, occupied);
-        Eigen::MatrixXd cMatrix = Eigen::MatrixXd::Zero(occupied, occupied);
-        const Eigen::MatrixXd& ux = rotation[x];
-        const Eigen::MatrixXd& uy = rotation[y];
-        const Eigen::MatrixXd& smx = overlapDerivative[x];
-        const Eigen::MatrixXd& smy = overlapDerivative[y];
-
-        for (std::size_t j = 0; j < numOccupied; ++j)
-        {
-            for (std::size_t jp = 0; jp < numOccupied; ++jp)
-            {
-                double bValue = 0.0;
-                double cValue = 0.0;
-
-                for (std::size_t p = 0; p < numOrbitals; ++p)
-                {
-                    bValue += ux(static_cast<Eigen::Index>(p), static_cast<Eigen::Index>(j)) *
-                                  uy(static_cast<Eigen::Index>(p), static_cast<Eigen::Index>(jp)) +
-                              uy(static_cast<Eigen::Index>(p), static_cast<Eigen::Index>(j)) *
-                                  ux(static_cast<Eigen::Index>(p), static_cast<Eigen::Index>(jp));
-                    cValue += ux(static_cast<Eigen::Index>(p), static_cast<Eigen::Index>(j)) *
-                                  smy(static_cast<Eigen::Index>(p), static_cast<Eigen::Index>(jp)) +
-                              smy(static_cast<Eigen::Index>(j), static_cast<Eigen::Index>(p)) *
-                                  ux(static_cast<Eigen::Index>(p), static_cast<Eigen::Index>(jp)) +
-                              uy(static_cast<Eigen::Index>(p), static_cast<Eigen::Index>(j)) *
-                                  smx(static_cast<Eigen::Index>(p), static_cast<Eigen::Index>(jp)) +
-                              smx(static_cast<Eigen::Index>(j), static_cast<Eigen::Index>(p)) *
-                                  uy(static_cast<Eigen::Index>(p), static_cast<Eigen::Index>(jp));
-                }
-
-                bMatrix(static_cast<Eigen::Index>(j), static_cast<Eigen::Index>(jp)) = bValue;
-                cMatrix(static_cast<Eigen::Index>(j), static_cast<Eigen::Index>(jp)) = cValue;
-            }
-        }
-
-        const double overlapTerm =
-            oneElectron->overlapHessian(static_cast<Eigen::Index>(x), static_cast<Eigen::Index>(y));
-        double value = -2.0 * (referenceOcc.cwiseProduct(bMatrix + cMatrix).sum() + overlapTerm);
-
-        const Eigen::MatrixXd axOcc = ux.topLeftCorner(occupied, occupied);
-        const Eigen::MatrixXd ayOcc = uy.topLeftCorner(occupied, occupied);
-        const Eigen::MatrixXd axVir = ux.bottomLeftCorner(virtuals, occupied);
-        const Eigen::MatrixXd ayVir = uy.bottomLeftCorner(virtuals, occupied);
-        value += 4.0 * (referenceOcc.cwiseProduct(ayOcc * axOcc.transpose()).sum() +
-                        referenceVir.cwiseProduct(ayVir * axVir.transpose()).sum());
-        return value;
-    };
-
-    Eigen::MatrixXd hessian = Eigen::MatrixXd::Zero(static_cast<Eigen::Index>(displacements),
-                                                    static_cast<Eigen::Index>(displacements));
-    Eigen::MatrixXd responseContraction = Eigen::MatrixXd::Zero(
+    // T_xy = Tr(F^x D^(y)) - Tr(W^(y) S^x) in MO blocks.
+    Eigen::MatrixXd responseAsymmetrySource = Eigen::MatrixXd::Zero(
         static_cast<Eigen::Index>(displacements), static_cast<Eigen::Index>(displacements));
 
     for (std::size_t x = 0; x < displacements; ++x)
     {
-        for (std::size_t y = x; y < displacements; ++y)
+        const Eigen::MatrixXd overlapOccX = overlapDerivative[x].block(0, 0, occupied, occupied);
+        const Eigen::MatrixXd overlapVoX =
+            overlapDerivative[x].block(occupied, 0, virtuals, occupied);
+
+        for (std::size_t y = 0; y < displacements; ++y)
         {
-            const double responseValue = contractionFxDy(x, y) + contractionFxDy(y, x) +
-                                         densityDerivative[x].cwiseProduct(totalResponse[y]).sum() +
-                                         contractionFDxy(x, y);
-            const double value =
-                explicitHessian(static_cast<Eigen::Index>(x), static_cast<Eigen::Index>(y)) +
-                responseValue;
-            hessian(static_cast<Eigen::Index>(x), static_cast<Eigen::Index>(y)) = value;
-            hessian(static_cast<Eigen::Index>(y), static_cast<Eigen::Index>(x)) = value;
-            responseContraction(static_cast<Eigen::Index>(x), static_cast<Eigen::Index>(y)) =
-                responseValue;
-            responseContraction(static_cast<Eigen::Index>(y), static_cast<Eigen::Index>(x)) =
-                responseValue;
+            const Eigen::MatrixXd overlapOccY =
+                overlapDerivative[y].block(0, 0, occupied, occupied);
+            const std::vector<double>& amplitude = solved->solutions[y];
+            Eigen::MatrixXd amplitudeMatrix(virtuals, occupied);
+
+            for (std::size_t i = 0; i < numOccupied; ++i)
+            {
+                for (std::size_t a = 0; a < numVirtual; ++a)
+                {
+                    amplitudeMatrix(static_cast<Eigen::Index>(a), static_cast<Eigen::Index>(i)) =
+                        amplitude[i * numVirtual + a];
+                }
+            }
+
+            double traceFxDy = 0.0;
+
+            for (std::size_t k = 0; k < dimension; ++k)
+            {
+                traceFxDy += 4.0 * rawRightHandSide[x][k] * amplitude[k];
+            }
+
+            traceFxDy -= 2.0 * overlapOccY.cwiseProduct(fockOccDerivative[x]).sum();
+
+            const double a1 = (amplitudeMatrix * referenceOcc).cwiseProduct(overlapVoX).sum();
+            const double a2 = (overlapOccY * referenceOcc).cwiseProduct(overlapOccX).sum();
+            const double a3 = fockOccDerivative[y].cwiseProduct(overlapOccX).sum();
+            const Eigen::MatrixXd responseOccX =
+                responseOverlapMono[x].topLeftCorner(occupied, occupied);
+            const Eigen::MatrixXd responseVoX =
+                responseOverlapMono[x].block(occupied, 0, virtuals, occupied);
+            double a4 = overlapOccY.cwiseProduct(responseOccX).sum();
+
+            for (std::size_t i = 0; i < numOccupied; ++i)
+            {
+                for (std::size_t a = 0; a < numVirtual; ++a)
+                {
+                    a4 -= 2.0 * amplitude[i * numVirtual + a] *
+                          responseVoX(static_cast<Eigen::Index>(a), static_cast<Eigen::Index>(i));
+                }
+            }
+
+            const double a5 = (overlapOccY * referenceOcc + referenceOcc * overlapOccY)
+                                  .cwiseProduct(overlapOccX)
+                                  .sum();
+            const double traceWySx = 4.0 * (a1 - 0.5 * a2) + 2.0 * (a3 + a4 - 0.5 * a5);
+            responseAsymmetrySource(static_cast<Eigen::Index>(x), static_cast<Eigen::Index>(y)) =
+                traceFxDy - traceWySx;
         }
     }
 
+    const Eigen::MatrixXd responseContraction =
+        0.5 * (responseAsymmetrySource + responseAsymmetrySource.transpose());
+    const double responseAsymmetry =
+        (responseAsymmetrySource - responseAsymmetrySource.transpose()).cwiseAbs().maxCoeff();
+
     TotalHessian result;
-    result.hessian = std::move(hessian);
-    result.responseContraction = std::move(responseContraction);
+    result.hessian = explicitHessian + responseContraction;
+    result.responseContraction = responseContraction;
+    result.responseAsymmetry = responseAsymmetry;
     result.dipoleDerivative = std::move(dipoleDerivative);
     result.stationarityResidual = pairedReference->stationarityResidual;
     result.responseIterations = solved->iterations;
