@@ -35,8 +35,14 @@ struct XcKernelDerivativeBlock {
     std::size_t nuclearCoordinateCount = 0; ///< 3N.
     /// The block, flattened [q * o * v + i * v + a]; dV/dR at fixed density.
     std::vector<double> values;
+    /// The occupied-occupied block, flattened [q * o * o + i * o + j]: the
+    /// same derivative of the restricted potential between two occupied
+    /// orbitals. The Hessian assembly contracts it with the derivative of the
+    /// reference density's occupied-occupied metric; a response that only
+    /// reads the occupied-virtual block cannot see those rotations.
+    std::vector<double> occupiedOccupied;
 
-    /// One entry of the block.
+    /// One entry of the occupied-virtual block.
     /// \param coordinate The nuclear coordinate q = 3 * atom + axis.
     /// \param occupied The occupied orbital index.
     /// \param virtualOrbital The virtual orbital index.
@@ -48,10 +54,23 @@ struct XcKernelDerivativeBlock {
         return values[coordinate * numOccupied * numVirtual + occupied * numVirtual +
                       virtualOrbital];
     }
+
+    /// One entry of the occupied-occupied block.
+    /// \param coordinate The nuclear coordinate q = 3 * atom + axis.
+    /// \param row The first occupied orbital index.
+    /// \param column The second occupied orbital index.
+    /// \returns The entry.
+    /// \ingroup qcx-grid
+    [[nodiscard]] double OccupiedOccupiedAt(std::size_t coordinate,
+                                            std::size_t row,
+                                            std::size_t column) const {
+        return occupiedOccupied[coordinate * numOccupied * numOccupied + row * numOccupied +
+                                column];
+    }
 };
 
 /// Evaluates the fixed-density derivative of the XC potential in the
-/// occupied-virtual MO block.
+/// occupied-virtual and occupied-occupied MO blocks.
 ///
 /// The walk mirrors the reference-potential assembly: the closed-shell density
 /// splits into D/2 per spin, the screening is frozen at that density, the
