@@ -4,6 +4,7 @@
 
 #include "corpus.hpp"
 #include "h2o_sto3g.hpp"
+#include "o2_sto3g.hpp"
 #include "qcx/basisset/basis_set.hpp"
 #include "qcx/grid/xc_grid_engine.hpp"
 #include "qcx/integrals/one_electron.hpp"
@@ -1030,6 +1031,18 @@ TEST(TotalHessianTest, TheSymmetricWaterHessianAnalysesThroughHarmonicData) {
     RecordProperty("symmetric_stretch", Scientific(data->frequencies(0)));
     RecordProperty("bend", Scientific(data->frequencies(1)));
     RecordProperty("asymmetric_stretch", Scientific(data->frequencies(2)));
+}
+
+TEST(TotalHessianTest, AnOpenShellReferenceIsRefusedByName) {
+    auto basis = qcx::testing::MakeH2oSto3gBasis();
+    ASSERT_TRUE(basis.has_value());
+    auto molecule = qcx::testing::MakeO2Sto3gTriplet();
+    ASSERT_TRUE(molecule.has_value());
+    ScfGradientReference emptyReference;
+    TotalHessianOptions options;
+    const auto refused = ComputeTotalHessian(*molecule, *basis, emptyReference, options);
+    ASSERT_FALSE(refused.has_value());
+    EXPECT_EQ(refused.error().id, qcx::properties::refusal::kHessianOpenShell.id);
 }
 
 } // namespace
