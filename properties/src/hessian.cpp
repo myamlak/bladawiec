@@ -6,6 +6,7 @@
 
 #include "qcx/properties/hessian.hpp"
 
+#include "internal/hessian_symmetry.hpp"
 #include "qcx/grid/geometry_translation.hpp"
 #include "qcx/grid/xc_gradient.hpp"
 #include "qcx/grid/xc_grid_engine.hpp"
@@ -24,6 +25,9 @@
 #include "qcx/response/direct_paired_response.hpp"
 #include "qcx/response/paired_response.hpp"
 #include "qcx/response/response_gradient.hpp"
+#include "qcx/scf/symmetry_labels.hpp"
+#include "qcx/symmetry/character_tables.hpp"
+#include "qcx/symmetry/detection.hpp"
 
 #include <Eigen/Core>
 #include <algorithm>
@@ -643,6 +647,380 @@ qcx::Result<TotalHessian> ComputeTotalHessian(const qcx::molecule::Molecule& mol
     {
         responseOverlapMono[coordinate] =
             coefficients.transpose() * (*responseOfOverlapDensity)[coordinate] * coefficients;
+    }
+
+    // The symmetry-adapted path: when the computational group is not C1 and
+    // the flag is on, the Cartesian derivative blocks are transformed to
+    // SALCs and the coupled-perturbed solves run per irrep block.
+    if (options.symmetryAdapted)
+    {
+        const auto analysis = qcx::symmetry::DetectPointGroup(molecule);
+
+        if (analysis.computational != qcx::symmetry::PointGroup::kC1)
+        {
+            auto symmetry = internal::BuildHessianSymmetry(molecule, analysis);
+
+            if (!symmetry.has_value())
+            {
+                return std::unexpected(symmetry.error());
+            }
+
+            auto labels =
+                qcx::scf::LabelVectors(coefficients, molecule, basisSet, symmetry->orbitalAnalysis);
+
+            if (!labels.has_value())
+            {
+                return std::unexpected(labels.error());
+            }
+
+            if (labels->size() != numOrbitals)
+            {
+                return std::unexpected(Invalid("total hessian: the orbital labelling returned " +
+                                               std::to_string(labels->size()) + " labels for " +
+                                               std::to_string(numOrbitals) + " orbitals"));
+            }
+
+            std::vector<int> orbitalIrrep(numOrbitals, -1);
+            std::vector<std::size_t> unknownOrbitals;
+
+            for (std::size_t p = 0; p < numOrbitals; ++p)
+            {
+                const qcx::scf::VectorLabel& label = (*labels)[p];
+
+                if (label.outcome != qcx::scf::LabelOutcome::kDetermined || label.irrepIndex < 0)
+                {
+                    unknownOrbitals.push_back(p);
+                } else
+                {
+                    orbitalIrrep[p] = label.irrepIndex;
+                }
+            }
+
+            if (!unknownOrbitals.empty())
+            {
+                std::string named;
+
+                for (const std::size_t orbital : unknownOrbitals)
+                {
+                    named += (named.empty() ? "" : ", ") + std::to_string(orbital);
+                }
+
+                return std::unexpected(qcx::Refuse(
+                    refusal::kHessianOrbitalIrrepUnknown,
+                    "total hessian: the symmetry-adapted path needs a determined irrep label "
+                    "for every occupied and virtual orbital; unknown for orbitals " +
+                        named));
+            }
+
+            const auto& table = qcx::symmetry::CharacterTableFor(symmetry->group);
+            const int order = table.order;
+            std::vector<std::vector<int>> product(
+                static_cast<std::size_t>(order),
+                std::vector<int>(static_cast<std::size_t>(order), -1));
+
+            for (int left = 0; left < order; ++left)
+            {
+                for (int right = 0; right < order; ++right)
+                {
+                    for (int row = 0; row < order; ++row)
+                    {
+                        bool matches = true;
+
+                        for (int g = 0; g < order; ++g)
+                        {
+                            if (table.characters[static_cast<std::size_t>(row)]
+                                                [static_cast<std::size_t>(g)] !=
+                                table.characters[static_cast<std::size_t>(left)]
+                                                [static_cast<std::size_t>(g)] *
+                                    table.characters[static_cast<std::size_t>(right)]
+                                                    [static_cast<std::size_t>(g)])
+                            {
+                                matches = false;
+                                break;
+                            }
+                        }
+
+                        if (matches)
+                        {
+                            product[static_cast<std::size_t>(left)]
+                                   [static_cast<std::size_t>(right)] = row;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            const Eigen::MatrixXd& basis = symmetry->salcBasis;
+            std::vector<Eigen::MatrixXd> salcOverlap(displacements);
+            std::vector<Eigen::MatrixXd> salcFockOcc(displacements);
+            std::vector<Eigen::MatrixXd> salcResponse(displacements);
+            std::vector<std::vector<double>> salcRaw(displacements,
+                                                     std::vector<double>(dimension, 0.0));
+
+            for (std::size_t salc = 0; salc < displacements; ++salc)
+            {
+                Eigen::MatrixXd overlap = Eigen::MatrixXd::Zero(orbitals, orbitals);
+                Eigen::MatrixXd fockOccSalc = Eigen::MatrixXd::Zero(occupied, occupied);
+                Eigen::MatrixXd response = Eigen::MatrixXd::Zero(orbitals, orbitals);
+
+                for (std::size_t y = 0; y < displacements; ++y)
+                {
+                    const double coefficient =
+                        basis(static_cast<Eigen::Index>(y), static_cast<Eigen::Index>(salc));
+
+                    if (coefficient == 0.0)
+                    {
+                        continue;
+                    }
+
+                    overlap += coefficient * overlapDerivative[y];
+                    fockOccSalc += coefficient * fockOccDerivative[y];
+                    response += coefficient * responseOverlapMono[y];
+
+                    for (std::size_t k = 0; k < dimension; ++k)
+                    {
+                        salcRaw[salc][k] += coefficient * rawRightHandSide[y][k];
+                    }
+                }
+
+                salcOverlap[salc] = std::move(overlap);
+                salcFockOcc[salc] = std::move(fockOccSalc);
+                salcResponse[salc] = std::move(response);
+            }
+
+            qcx::response::BlockSolveOptions solveOptions;
+            solveOptions.residualTolerance = options.responseTolerance;
+            solveOptions.maxIterations = options.responseMaxIterations;
+            solveOptions.batchSize = options.responseBatchSize;
+
+            Eigen::MatrixXd responseSalc = Eigen::MatrixXd::Zero(
+                static_cast<Eigen::Index>(displacements), static_cast<Eigen::Index>(displacements));
+            std::vector<std::size_t> iterations(displacements, 0);
+            std::vector<double> residuals(displacements, 0.0);
+            TotalHessianCounts counts;
+            counts.oneElectronPairs = oneElectron->counts.orbitalPairs;
+            counts.twoElectronQuartets = twoElectron->counts.quartets;
+            double asymmetry = 0.0;
+
+            for (int irrep = 0; irrep < order; ++irrep)
+            {
+                const std::size_t startCol = symmetry->blockStart[static_cast<std::size_t>(irrep)];
+                const std::size_t endCol =
+                    symmetry->blockStart[static_cast<std::size_t>(irrep + 1)];
+                const std::size_t blockSize = endCol - startCol;
+
+                if (blockSize == 0)
+                {
+                    continue;
+                }
+
+                std::vector<std::size_t> active;
+
+                for (std::size_t i = 0; i < numOccupied; ++i)
+                {
+                    for (std::size_t a = 0; a < numVirtual; ++a)
+                    {
+                        const int left = orbitalIrrep[i];
+                        const int right = orbitalIrrep[numOccupied + a];
+                        const int pair = product[static_cast<std::size_t>(left)]
+                                                [static_cast<std::size_t>(right)];
+
+                        if (pair == irrep)
+                        {
+                            active.push_back(i * numVirtual + a);
+                        }
+                    }
+                }
+
+                std::vector<std::vector<double>> amplitudes(blockSize,
+                                                            std::vector<double>(dimension, 0.0));
+
+                if (!active.empty())
+                {
+                    qcx::response::RotationSpace space;
+                    space.occupiedAlpha = numOccupied;
+                    space.virtualAlpha = numVirtual;
+                    space.occupiedBeta = numOccupied;
+                    space.virtualBeta = numVirtual;
+                    space.coupling = qcx::response::SpinCoupling::kSinglet;
+                    space.irrep = irrep;
+                    space.activeIndices = active;
+                    qcx::response::DirectPairedResponseOptions operatorOptions;
+                    operatorOptions.accuracy = options.eri.accuracy;
+                    operatorOptions.useDensityScreening = options.eri.screen;
+                    operatorOptions.usePerElementScreening = options.eri.screen;
+                    auto operatorPair = qcx::response::DirectPairedResponse::Create(
+                        molecule, basisSet, *pairedReference, space, kernel.get(), operatorOptions);
+
+                    if (!operatorPair.has_value())
+                    {
+                        return std::unexpected(operatorPair.error());
+                    }
+
+                    std::vector<std::vector<double>> rhs(blockSize,
+                                                         std::vector<double>(active.size(), 0.0));
+
+                    for (std::size_t local = 0; local < blockSize; ++local)
+                    {
+                        const std::size_t salc = startCol + local;
+                        const Eigen::MatrixXd overlapVirtualOccupied =
+                            salcOverlap[salc].block(occupied, 0, virtuals, occupied);
+                        const Eigen::MatrixXd orbitalTerm = overlapVirtualOccupied * referenceOcc;
+
+                        for (std::size_t entry = 0; entry < active.size(); ++entry)
+                        {
+                            const std::size_t index = active[entry];
+                            const std::size_t i = index / numVirtual;
+                            const std::size_t a = index % numVirtual;
+                            const double skeleton = salcRaw[salc][index];
+                            const double overlapOrbital = -orbitalTerm(
+                                static_cast<Eigen::Index>(a), static_cast<Eigen::Index>(i));
+                            const double overlapDensity =
+                                salcResponse[salc](static_cast<Eigen::Index>(numOccupied + a),
+                                                   static_cast<Eigen::Index>(i));
+                            rhs[local][entry] = -(skeleton + overlapOrbital + overlapDensity);
+                        }
+                    }
+
+                    auto solvedBlock = qcx::response::SolveBlock(
+                        *operatorPair, qcx::response::ResponseSymmetry::kPlus, rhs, solveOptions);
+
+                    if (!solvedBlock.has_value())
+                    {
+                        return std::unexpected(solvedBlock.error());
+                    }
+
+                    for (std::size_t local = 0; local < blockSize; ++local)
+                    {
+                        for (std::size_t entry = 0; entry < active.size(); ++entry)
+                        {
+                            amplitudes[local][active[entry]] = solvedBlock->solutions[local][entry];
+                        }
+
+                        iterations[startCol + local] = solvedBlock->iterations[local];
+                        residuals[startCol + local] = solvedBlock->residuals[local];
+                    }
+
+                    counts.responseBuilderCalls += solvedBlock->work.builderCalls;
+                    counts.responseQuartetPasses += solvedBlock->work.quartetPasses;
+                    counts.responseDensities += solvedBlock->work.densities;
+                    counts.responseKernelCalls += solvedBlock->work.kernelCalls;
+                    counts.responseGridPasses += solvedBlock->work.gridPasses;
+                }
+
+                Eigen::MatrixXd tBlock = Eigen::MatrixXd::Zero(
+                    static_cast<Eigen::Index>(blockSize), static_cast<Eigen::Index>(blockSize));
+
+                for (std::size_t sx = 0; sx < blockSize; ++sx)
+                {
+                    const std::size_t x = startCol + sx;
+                    const Eigen::MatrixXd& overlapX = salcOverlap[x];
+                    const Eigen::MatrixXd& fockOccX = salcFockOcc[x];
+                    const Eigen::MatrixXd& responseX = salcResponse[x];
+                    const Eigen::MatrixXd overlapOccX = overlapX.block(0, 0, occupied, occupied);
+                    const Eigen::MatrixXd overlapVoX =
+                        overlapX.block(occupied, 0, virtuals, occupied);
+                    const Eigen::MatrixXd responseOccX =
+                        responseX.topLeftCorner(occupied, occupied);
+                    const Eigen::MatrixXd responseVoX =
+                        responseX.block(occupied, 0, virtuals, occupied);
+
+                    for (std::size_t sy = 0; sy < blockSize; ++sy)
+                    {
+                        const std::size_t y = startCol + sy;
+                        const Eigen::MatrixXd& overlapY = salcOverlap[y];
+                        const Eigen::MatrixXd& fockOccY = salcFockOcc[y];
+                        const Eigen::MatrixXd overlapOccY =
+                            overlapY.block(0, 0, occupied, occupied);
+                        const std::vector<double>& amplitude = amplitudes[sy];
+                        Eigen::MatrixXd amplitudeMatrix(virtuals, occupied);
+
+                        for (std::size_t i = 0; i < numOccupied; ++i)
+                        {
+                            for (std::size_t a = 0; a < numVirtual; ++a)
+                            {
+                                amplitudeMatrix(static_cast<Eigen::Index>(a),
+                                                static_cast<Eigen::Index>(i)) =
+                                    amplitude[i * numVirtual + a];
+                            }
+                        }
+
+                        double traceFxDy = 0.0;
+
+                        for (std::size_t k = 0; k < dimension; ++k)
+                        {
+                            traceFxDy += 4.0 * salcRaw[x][k] * amplitude[k];
+                        }
+
+                        traceFxDy -= 2.0 * overlapOccY.cwiseProduct(fockOccX).sum();
+                        const double a1 =
+                            (amplitudeMatrix * referenceOcc).cwiseProduct(overlapVoX).sum();
+                        const double a2 =
+                            (overlapOccY * referenceOcc).cwiseProduct(overlapOccX).sum();
+                        const double a3 = fockOccY.cwiseProduct(overlapOccX).sum();
+                        double a4 = overlapOccY.cwiseProduct(responseOccX).sum();
+
+                        for (std::size_t i = 0; i < numOccupied; ++i)
+                        {
+                            for (std::size_t a = 0; a < numVirtual; ++a)
+                            {
+                                a4 -= 2.0 * amplitude[i * numVirtual + a] *
+                                      responseVoX(static_cast<Eigen::Index>(a),
+                                                  static_cast<Eigen::Index>(i));
+                            }
+                        }
+
+                        const double a5 = (overlapOccY * referenceOcc + referenceOcc * overlapOccY)
+                                              .cwiseProduct(overlapOccX)
+                                              .sum();
+                        const double traceWySx = 4.0 * (a1 - 0.5 * a2) + 2.0 * (a3 + a4 - 0.5 * a5);
+                        tBlock(static_cast<Eigen::Index>(sx), static_cast<Eigen::Index>(sy)) =
+                            traceFxDy - traceWySx;
+                    }
+                }
+
+                const Eigen::MatrixXd symmetrized = 0.5 * (tBlock + tBlock.transpose());
+                asymmetry =
+                    std::max(asymmetry, (tBlock - tBlock.transpose()).cwiseAbs().maxCoeff());
+                responseSalc.block(static_cast<Eigen::Index>(startCol),
+                                   static_cast<Eigen::Index>(startCol),
+                                   static_cast<Eigen::Index>(blockSize),
+                                   static_cast<Eigen::Index>(blockSize)) = symmetrized;
+            }
+
+            Eigen::MatrixXd hessianSalc =
+                basis.transpose() * explicitHessian * basis + responseSalc;
+            Eigen::MatrixXd hessianCartesian = basis * hessianSalc * basis.transpose();
+            hessianCartesian = 0.5 * (hessianCartesian + hessianCartesian.transpose());
+            Eigen::MatrixXd responseCartesian = basis * responseSalc * basis.transpose();
+            responseCartesian = 0.5 * (responseCartesian + responseCartesian.transpose());
+
+            TotalHessian result;
+            result.hessian = std::move(hessianCartesian);
+            result.responseContraction = std::move(responseCartesian);
+            result.responseAsymmetry = asymmetry;
+            result.path = "irrep";
+            result.hessianSalc = std::move(hessianSalc);
+            result.irrepLabels.reserve(static_cast<std::size_t>(order));
+            result.irrepBlockSizes.reserve(static_cast<std::size_t>(order));
+
+            for (int irrep = 0; irrep < order; ++irrep)
+            {
+                result.irrepLabels.emplace_back(table.irrepLabels[static_cast<std::size_t>(irrep)]);
+                result.irrepBlockSizes.push_back(
+                    symmetry->blockStart[static_cast<std::size_t>(irrep + 1)] -
+                    symmetry->blockStart[static_cast<std::size_t>(irrep)]);
+            }
+
+            result.stationarityResidual = pairedReference->stationarityResidual;
+            result.rightHandSideSkeletonNorm = 0.0;
+            result.rightHandSideOrbitalNorm = 0.0;
+            result.rightHandSideDensityNorm = 0.0;
+            result.responseIterations = std::move(iterations);
+            result.responseResiduals = std::move(residuals);
+            result.counts = counts;
+            return result;
+        }
     }
 
     // The corrected CPHF right-hand side:

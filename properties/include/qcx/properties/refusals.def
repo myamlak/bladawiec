@@ -7,48 +7,21 @@
 // The expansion static_asserts every row (qcx::IsWellFormedRefusal), and
 // tools/gen_refusals.py renders the rows into docs/refusals.md.
 // No include guard: this file is an X-macro table, included once per expansion.
-
-QcxRefusal(
-    GradientOpenShell,
-    "properties.gradient.open-shell",
-    kUnimplemented,
-    kPhase2,
-    "the total gradient differentiates a closed-shell reference; the open-shell gradients are a "
-    "Phase 2 item") QcxRefusal(GradientNotStationary,
-                               "properties.gradient.not-stationary",
-                               kInvalidArgument,
-                               kContract,
-                               "the reference's max|2 F_ai| exceeds the stationarity gate")
-    QcxRefusal(HessianReferenceNotStationary,
-               "properties.hessian-reference-not-stationary",
-               kInvalidArgument,
-               kContract,
-               "the reference's orbital gradient exceeds the stationarity gate of the Hessian")
-        QcxRefusal(HessianOpenShell,
-                   "properties.hessian-open-shell",
-                   kUnimplemented,
-                   kPhase2,
-                   "the closed-shell Hessian serves RHF and RKS references; an open-shell Hessian "
-                   "is a Phase 2 item")
-            QcxRefusal(ResponseReferenceNotStationary,
-                       "properties.response-reference-not-stationary",
-                       kInvalidArgument,
-                       kContract,
-                       "the reference's max|2 F_ai| exceeds the stationarity gate of the paired "
-                       "response reference")
-                QcxRefusal(ResponseReferenceRouteUnserved,
-                           "properties.response-reference-route-unserved",
-                           kUnimplemented,
-                           kPhase2,
-                           "the paired response reference is built from the exact two-electron "
-                           "route; the fitted builders are not served")
-                    QcxRefusal(NocvRestrictedOpenShell,
-                               "properties.nocv.restricted-open-shell",
-                               kUnimplemented,
-                               kPhase4,
-                               "ETS-NOCV on a restricted open-shell determinant is not served")
-                        QcxRefusal(AufbauTableRange,
-                                   "properties.aufbau.table-range",
-                                   kUnimplemented,
-                                   kPhase7,
-                                   "the Nalewajski-Mrozek and NOCV Aufbau table covers Z = 1..19")
+QcxRefusal(GradientOpenShell, "properties.gradient.open-shell", kUnimplemented, kPhase2,
+           "the total gradient differentiates a closed-shell reference; the open-shell gradients are a Phase 2 item")
+QcxRefusal(GradientNotStationary, "properties.gradient.not-stationary", kInvalidArgument, kContract,
+           "the reference's max|2 F_ai| exceeds the stationarity gate")
+QcxRefusal(HessianReferenceNotStationary, "properties.hessian-reference-not-stationary", kInvalidArgument, kContract,
+           "the reference's orbital gradient exceeds the stationarity gate of the Hessian")
+QcxRefusal(HessianOpenShell, "properties.hessian-open-shell", kUnimplemented, kPhase2,
+           "the closed-shell Hessian serves RHF and RKS references; an open-shell Hessian is a Phase 2 item")
+QcxRefusal(HessianOrbitalIrrepUnknown, "properties.hessian-orbital-irrep-unknown", kUnimplemented, kPhase2,
+           "the symmetry-adapted Hessian path needs a determined irrep label for every occupied and virtual orbital")
+QcxRefusal(ResponseReferenceNotStationary, "properties.response-reference-not-stationary", kInvalidArgument, kContract,
+           "the reference's max|2 F_ai| exceeds the stationarity gate of the paired response reference")
+QcxRefusal(ResponseReferenceRouteUnserved, "properties.response-reference-route-unserved", kUnimplemented, kPhase2,
+           "the paired response reference is built from the exact two-electron route; the fitted builders are not served")
+QcxRefusal(NocvRestrictedOpenShell, "properties.nocv.restricted-open-shell", kUnimplemented, kPhase4,
+           "ETS-NOCV on a restricted open-shell determinant is not served")
+QcxRefusal(AufbauTableRange, "properties.aufbau.table-range", kUnimplemented, kPhase7,
+           "the Nalewajski-Mrozek and NOCV Aufbau table covers Z = 1..19")

@@ -28,6 +28,7 @@
 #include <Eigen/Core>
 #include <cstddef>
 #include <optional>
+#include <string>
 #include <vector>
 
 namespace qcx::molecule {
@@ -62,6 +63,10 @@ struct TotalHessianOptions {
     double responseTolerance = 1e-8;
     std::size_t responseMaxIterations = 64;
     std::size_t responseBatchSize = 16;
+    /// Whether the symmetry-adapted per-irrep path is used when the molecule
+    /// has a detected non-C1 computational group. False forces the Cartesian
+    /// path.
+    bool symmetryAdapted = true;
 };
 
 /// The counted work of one Hessian assembly.
@@ -104,6 +109,16 @@ struct TotalHessian {
     /// the CPHF residual and a free convergence diagnostic (about 1e-8 times
     /// the right-hand-side scale at the default tolerance).
     double responseAsymmetry = 0.0;
+    /// The path taken: "c1" for the Cartesian path, "irrep" for the
+    /// symmetry-adapted one.
+    std::string path = "c1";
+    /// The SALC-basis Hessian on the symmetry-adapted path (columns grouped by
+    /// irrep); empty on the Cartesian path.
+    Eigen::MatrixXd hessianSalc;
+    /// The computational group's irrep label and block size per irrep row, on
+    /// the symmetry-adapted path.
+    std::vector<std::string> irrepLabels;
+    std::vector<std::size_t> irrepBlockSizes;
     /// The reference's `max|2 F_ai|` at the rebuilt reference Fock.
     double stationarityResidual = 0.0;
     /// The largest column two-norm of each named right-hand-side contribution

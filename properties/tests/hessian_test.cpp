@@ -573,4 +573,62 @@ TEST(TotalHessianTest, ANonStationaryReferenceIsRefusedByName) {
     EXPECT_EQ(refused.error().id, qcx::properties::refusal::kHessianReferenceNotStationary.id);
 }
 
+TEST(TotalHessianTest, TheSymmetryAdaptedPathMatchesTheCartesianPath) {
+    const auto basis = qcx::testing::MakeH2oSto3gBasis();
+    ASSERT_TRUE(basis.has_value());
+    auto molecule = qcx::testing::MakeH2oSto3g();
+    ASSERT_TRUE(molecule.has_value());
+    auto reference = MakeReference(*molecule, *basis);
+    ASSERT_TRUE(reference.has_value()) << reference.error().message;
+
+    TotalHessianOptions options;
+    options.eri.accuracy = qcx::integrals::AccuracyPreset::kTight;
+    options.eri.screen = false;
+    options.useDensityScreening = false;
+    options.symmetryAdapted = false;
+    const auto cartesian = ComputeTotalHessian(*molecule, *basis, *reference, options);
+    ASSERT_TRUE(cartesian.has_value()) << cartesian.error().message;
+    EXPECT_EQ(cartesian->path, "c1");
+
+    options.symmetryAdapted = true;
+    const auto symmetric = ComputeTotalHessian(*molecule, *basis, *reference, options);
+    ASSERT_TRUE(symmetric.has_value()) << symmetric.error().message;
+    EXPECT_EQ(symmetric->path, "irrep");
+    EXPECT_GT(symmetric->hessianSalc.size(), 0);
+    EXPECT_FALSE(symmetric->irrepBlockSizes.empty());
+
+    const double difference = (cartesian->hessian - symmetric->hessian).cwiseAbs().maxCoeff();
+    RecordProperty("y4_cartesian_difference", Scientific(difference));
+    EXPECT_LE(difference, 1e-10);
+
+    const Eigen::MatrixXd& salc = symmetric->hessianSalc;
+    double offBlock = 0.0;
+    std::size_t offset = 0;
+
+    for (const std::size_t block : symmetric->irrepBlockSizes)
+    {
+        const Eigen::Index start = static_cast<Eigen::Index>(offset);
+        const Eigen::Index stop = static_cast<Eigen::Index>(offset + block);
+
+        for (Eigen::Index row = 0; row < salc.rows(); ++row)
+        {
+            for (Eigen::Index column = 0; column < salc.cols(); ++column)
+            {
+                if (row >= start && row < stop && column >= start && column < stop)
+                {
+                    continue;
+                }
+
+                offBlock = std::max(offBlock, std::abs(salc(row, column)));
+            }
+        }
+
+        offset += block;
+    }
+
+    RecordProperty("y4_off_block", Scientific(offBlock));
+    EXPECT_LE(offBlock, 1e-10);
+    EXPECT_EQ(offset, static_cast<std::size_t>(salc.rows()));
+}
+
 } // namespace
