@@ -35,6 +35,24 @@ target_link_libraries(qcx-grid
 target_precompile_headers(qcx-grid PRIVATE
     <qcx/grid/angular_grid.hpp>)
 
+# The device AO evaluator: the CUDA lane over the module's Gaussian
+# convention, a static library of its own so the CPU targets stay free of the
+# CUDA runtime. STATIC in both link modes for the backend CUDA block's reason.
+if (QCX_ENABLE_CUDA)
+    add_library(qcx-grid-cuda STATIC
+        src/ao_evaluator_cuda.cpp
+        src/ao_evaluator_cuda.cu)
+    target_include_directories(qcx-grid-cuda PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_include_directories(qcx-grid-cuda PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CUDAToolkit_INCLUDE_DIRS})
+    target_compile_features(qcx-grid-cuda PUBLIC cxx_std_23)
+    target_link_libraries(qcx-grid-cuda PUBLIC qcx-grid PRIVATE qcx-memory CUDA::cudart)
+    # CUDA-safe PCH only.
+    target_precompile_headers(qcx-grid-cuda PRIVATE
+        <cuda_runtime.h>)
+endif()
+
 if (QCX_BUILD_TESTS AND TARGET gtest)
     add_executable(qcx-grid-tests
         tests/angular_grid_test.cpp
@@ -67,6 +85,23 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
 
     include(GoogleTest)
     gtest_discover_tests(qcx-grid-tests DISCOVERY_TIMEOUT ${QCX_TEST_DISCOVERY_TIMEOUT_SECONDS} PROPERTIES TIMEOUT ${QCX_TEST_TIMEOUT_SECONDS})
+
+    if (QCX_ENABLE_CUDA AND TARGET qcx-grid-cuda)
+        # Host-side C++23 test of the device AO evaluator; self-skips without
+        # a CUDA device (Create answers kDeviceError).
+        add_executable(qcx-grid-cuda-tests tests/ao_evaluator_cuda_test.cpp)
+        target_include_directories(qcx-grid-cuda-tests PRIVATE ${CUDAToolkit_INCLUDE_DIRS})
+        target_link_libraries(qcx-grid-cuda-tests PRIVATE
+            qcx-grid-cuda qcx-test-fixtures CUDA::cudart gtest gtest_main)
+        target_precompile_headers(qcx-grid-cuda-tests PRIVATE
+            <gtest/gtest.h>
+            <qcx/grid/ao_evaluator_cuda.hpp>)
+
+        qcx_apply_asan_runtime(qcx-grid-cuda-tests)
+        qcx_apply_fast_test_mode(qcx-grid-cuda-tests)
+
+        gtest_discover_tests(qcx-grid-cuda-tests DISCOVERY_TIMEOUT ${QCX_TEST_DISCOVERY_TIMEOUT_SECONDS} PROPERTIES TIMEOUT ${QCX_TEST_TIMEOUT_SECONDS})
+    endif()
 
     # THE LARGE CATEGORY (the root CMakeLists carries the mechanism). These
     # two leave the routine selection and run with

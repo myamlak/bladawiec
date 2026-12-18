@@ -1,0 +1,8 @@
+// The grid module's named refusals. One row per refusal:
+//   QcxRefusal(Name, "grid.slug", kCode, kPhaseN | kContract | kOutOfScope, "summary")
+// See properties/include/qcx/properties/refusals.def for the row rules; the
+// expansion in refusals.hpp static_asserts every row.
+// No include guard: this file is an X-macro table, included once per expansion.
+
+QcxRefusal(AoAngularMomentum, "grid.ao.angular-momentum-unsupported", kUnimplemented, kPhase2,
+           "the AO evaluator implements solid harmonics up to its compiled-in maximum angular momentum")
