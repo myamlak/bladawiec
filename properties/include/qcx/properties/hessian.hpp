@@ -93,6 +93,13 @@ struct TotalHessian {
     /// `hessian - responseContraction`; a Hessian that drops the response is
     /// this matrix's complement.
     Eigen::MatrixXd responseContraction;
+    /// The analytic derivatives of the molecular dipole moment with respect
+    /// to the nuclear coordinates, 3 x 3N: entry (axis, 3*atom + direction)
+    /// differentiates the dipole component along the Cartesian axis with
+    /// respect to that nuclear coordinate, including the coupled-perturbed
+    /// density response. Its contraction with the normal modes gives the
+    /// infrared intensities.
+    Eigen::MatrixXd dipoleDerivative;
     /// The reference's `max|2 F_ai|` at the rebuilt reference Fock.
     double stationarityResidual = 0.0;
     /// Per column (3N), the coupled-perturbed iterations and final residual

@@ -8,6 +8,7 @@
 #include "qcx/grid/xc_grid_engine.hpp"
 #include "qcx/grid/xc_kernel_gradient.hpp"
 #include "qcx/grid/xc_kernel_many.hpp"
+#include "qcx/integrals/dipole_derivative.hpp"
 #include "qcx/integrals/fock_build.hpp"
 #include "qcx/integrals/jk_many.hpp"
 #include "qcx/integrals/one_electron.hpp"
@@ -744,6 +745,48 @@ qcx::Result<TotalHessian> ComputeTotalHessian(const qcx::molecule::Molecule& mol
         densityDerivative[coordinate] = coefficients * mono * coefficients.transpose();
     }
 
+    // The molecular dipole derivatives: the nuclear-charge term, the
+    // derivative dipole integrals contracted with the fixed density, and the
+    // derivative dipole integrals contracted with the density response.
+    Eigen::MatrixXd dipoleDerivative =
+        Eigen::MatrixXd::Zero(3, static_cast<Eigen::Index>(displacements));
+    const std::array<double, 3> dipoleOrigin{0.0, 0.0, 0.0};
+    auto fixedDipole = qcx::integrals::ComputeDipoleDerivativeContraction(
+        molecule, basisSet, *densityTensor, dipoleOrigin);
+
+    if (!fixedDipole.has_value())
+    {
+        return std::unexpected(fixedDipole.error());
+    }
+
+    auto dipoleMatrices = qcx::integrals::BuildDipoleMatrix(molecule, basisSet, dipoleOrigin);
+
+    if (!dipoleMatrices.has_value())
+    {
+        return std::unexpected(dipoleMatrices.error());
+    }
+
+    for (int axis = 0; axis < 3; ++axis)
+    {
+        const Eigen::MatrixXd dipoleMatrix =
+            MatrixOf((*dipoleMatrices)[static_cast<std::size_t>(axis)]);
+
+        for (std::size_t coordinate = 0; coordinate < displacements; ++coordinate)
+        {
+            double value = -(densityDerivative[coordinate].cwiseProduct(dipoleMatrix)).sum() -
+                           (*fixedDipole)[static_cast<std::size_t>(axis)](
+                               static_cast<Eigen::Index>(coordinate));
+
+            if (static_cast<int>(coordinate % 3) == axis)
+            {
+                value += static_cast<double>(molecule.Atoms()[coordinate / 3].atomicNumber);
+            }
+
+            dipoleDerivative(static_cast<Eigen::Index>(axis),
+                             static_cast<Eigen::Index>(coordinate)) = value;
+        }
+    }
+
     const auto response2e = applyResponse(densityDerivative);
 
     if (!response2e.has_value())
@@ -874,6 +917,7 @@ qcx::Result<TotalHessian> ComputeTotalHessian(const qcx::molecule::Molecule& mol
     TotalHessian result;
     result.hessian = std::move(hessian);
     result.responseContraction = std::move(responseContraction);
+    result.dipoleDerivative = std::move(dipoleDerivative);
     result.stationarityResidual = pairedReference->stationarityResidual;
     result.responseIterations = solved->iterations;
     result.responseResiduals = solved->residuals;
