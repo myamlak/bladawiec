@@ -17,6 +17,23 @@
 
 namespace {
 
+// The C runtime spells the pipe helpers differently on Windows and POSIX.
+FILE* OpenPipe(const std::string& command) {
+#if defined(_WIN32)
+    return _popen(command.c_str(), "r");
+#else
+    return popen(command.c_str(), "r");
+#endif
+}
+
+int ClosePipe(FILE* pipe) {
+#if defined(_WIN32)
+    return _pclose(pipe);
+#else
+    return pclose(pipe);
+#endif
+}
+
 TEST(GpuTopologyTest, DetectDevicesMatchesCudaRuntime) {
     int deviceCount = 0;
 
@@ -106,7 +123,7 @@ TEST(GpuTopologyTest, DetectDevicesMatchesNvidiaSmi) {
     // emits one "TOTAL, FREE" row per device, MiB.
     std::string command = "nvidia-smi --query-gpu=memory.total,memory.free "
                           "--format=csv,noheader,nounits";
-    FILE* pipe = _popen(command.c_str(), "r");
+    FILE* pipe = OpenPipe(command);
 
     if (pipe == nullptr)
     {
@@ -128,7 +145,7 @@ TEST(GpuTopologyTest, DetectDevicesMatchesNvidiaSmi) {
         }
     }
 
-    const int closeResult = _pclose(pipe);
+    const int closeResult = ClosePipe(pipe);
 
     if (closeResult != 0 || smiRows.empty())
     {
