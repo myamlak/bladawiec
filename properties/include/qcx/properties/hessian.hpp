@@ -106,6 +106,11 @@ struct TotalHessian {
     double responseAsymmetry = 0.0;
     /// The reference's `max|2 F_ai|` at the rebuilt reference Fock.
     double stationarityResidual = 0.0;
+    /// The largest column two-norm of each named right-hand-side contribution
+    /// (skeleton, overlap_orbital, overlap_density) before the solve.
+    double rightHandSideSkeletonNorm = 0.0;
+    double rightHandSideOrbitalNorm = 0.0;
+    double rightHandSideDensityNorm = 0.0;
     /// Per column (3N), the coupled-perturbed iterations and final residual
     /// norm; the response amplitudes are solved to responseTolerance.
     std::vector<std::size_t> responseIterations;

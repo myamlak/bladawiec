@@ -11,6 +11,7 @@
 #include "qcx/molecule/molecule.hpp"
 #include "qcx/properties/gradient.hpp"
 #include "qcx/properties/hessian.hpp"
+#include "qcx/properties/refusals.hpp"
 #include "qcx/scf/gradient_reference.hpp"
 #include "qcx/scf/rhf.hpp"
 #include "tensor_conversions.hpp"
@@ -349,6 +350,9 @@ TEST(TotalHessianTest, TheHessianIsTheFiniteDifferenceOfTheAnalyticGradientOnWat
     RecordProperty("h1_max_deviation", Scientific(deviation));
     RecordProperty("stationarity_residual", Scientific(hessian->stationarityResidual));
     RecordProperty("response_asymmetry", Scientific(hessian->responseAsymmetry));
+    RecordProperty("rhs_skeleton_norm", Scientific(hessian->rightHandSideSkeletonNorm));
+    RecordProperty("rhs_orbital_norm", Scientific(hessian->rightHandSideOrbitalNorm));
+    RecordProperty("rhs_density_norm", Scientific(hessian->rightHandSideDensityNorm));
     EXPECT_LT(deviation, 1e-6);
     EXPECT_LE(hessian->responseAsymmetry, 1e-6);
 
@@ -530,6 +534,43 @@ TEST(TotalHessianTest, TheHessianIsTheFiniteDifferenceOfTheAnalyticGradientOnPbe
     EXPECT_LT(deviation, 1e-6);
     EXPECT_GT((hessian->hessian - hessian->responseContraction - numerical).cwiseAbs().maxCoeff(),
               1e-3);
+}
+
+TEST(TotalHessianTest, ANonStationaryReferenceIsRefusedByName) {
+    const auto basis = qcx::testing::MakeH2oSto3gBasis();
+    ASSERT_TRUE(basis.has_value());
+    const Geometry geometry = kReferenceCoordinates;
+    auto molecule = MakeMolecule(geometry);
+    ASSERT_TRUE(molecule.has_value());
+    auto reference = MakeReference(*molecule, *basis);
+    ASSERT_TRUE(reference.has_value());
+
+    // Mix one occupied and one virtual orbital and rebuild the density from
+    // the mixed occupied columns: the reference is no longer stationary.
+    const Eigen::Index basisCount = reference->coefficients.rows();
+    const double cosine = std::cos(0.05);
+    const double sine = std::sin(0.05);
+    Eigen::MatrixXd rotation = Eigen::MatrixXd::Identity(basisCount, basisCount);
+    rotation(static_cast<Eigen::Index>(kOccupied - 1), static_cast<Eigen::Index>(kOccupied - 1)) =
+        cosine;
+    rotation(static_cast<Eigen::Index>(kOccupied - 1), static_cast<Eigen::Index>(kOccupied)) =
+        -sine;
+    rotation(static_cast<Eigen::Index>(kOccupied), static_cast<Eigen::Index>(kOccupied - 1)) = sine;
+    rotation(static_cast<Eigen::Index>(kOccupied), static_cast<Eigen::Index>(kOccupied)) = cosine;
+    ScfGradientReference displaced = *reference;
+    displaced.coefficients = reference->coefficients * rotation;
+    const Eigen::MatrixXd occupiedBlock =
+        displaced.coefficients.leftCols(static_cast<Eigen::Index>(kOccupied));
+    displaced.density = 2.0 * occupiedBlock * occupiedBlock.transpose();
+
+    TotalHessianOptions options;
+    options.eri.accuracy = qcx::integrals::AccuracyPreset::kTight;
+    options.eri.screen = false;
+    options.useDensityScreening = false;
+    options.stationarityTolerance = 1e-7;
+    const auto refused = ComputeTotalHessian(*molecule, *basis, displaced, options);
+    ASSERT_FALSE(refused.has_value());
+    EXPECT_EQ(refused.error().id, qcx::properties::refusal::kHessianReferenceNotStationary.id);
 }
 
 } // namespace

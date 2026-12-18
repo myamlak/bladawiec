@@ -19,9 +19,11 @@
 #include "qcx/memory/tensor.hpp"
 #include "qcx/molecule/mass_properties.hpp"
 #include "qcx/molecule/molecule.hpp"
+#include "qcx/properties/refusals.hpp"
 #include "qcx/response/block_solver.hpp"
 #include "qcx/response/direct_paired_response.hpp"
 #include "qcx/response/paired_response.hpp"
+#include "qcx/response/response_gradient.hpp"
 
 #include <Eigen/Core>
 #include <algorithm>
@@ -29,6 +31,7 @@
 #include <cmath>
 #include <cstddef>
 #include <excgrid/grid_derivatives.hpp>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -304,6 +307,14 @@ qcx::Result<TotalHessian> ComputeTotalHessian(const qcx::molecule::Molecule& mol
                     "tolerance and limits must be positive"));
     }
 
+    if (molecule.ElectronCount() % 2 != 0 || molecule.Multiplicity() != 1)
+    {
+        return std::unexpected(
+            qcx::Refuse(refusal::kHessianOpenShell,
+                        "total hessian: the closed-shell Hessian serves RHF and RKS references; "
+                        "this molecule is open shell"));
+    }
+
     const std::size_t numBasis = reference.numBasisFunctions;
     const std::size_t numOccupied = reference.numOccupied;
     const std::size_t numVirtual = reference.numVirtual;
@@ -387,7 +398,7 @@ qcx::Result<TotalHessian> ComputeTotalHessian(const qcx::molecule::Molecule& mol
 
     TotalGradientOptions referenceOptions;
     referenceOptions.eri = options.eri;
-    referenceOptions.stationarityTolerance = options.stationarityTolerance;
+    referenceOptions.stationarityTolerance = std::numeric_limits<double>::max();
     referenceOptions.route = TwoElectronGradientRoute::kExact;
     auto pairedReference =
         BuildResponseReference(molecule, basisSet, reference, referenceOptions, kohnSham);
@@ -395,6 +406,19 @@ qcx::Result<TotalHessian> ComputeTotalHessian(const qcx::molecule::Molecule& mol
     if (!pairedReference.has_value())
     {
         return std::unexpected(pairedReference.error());
+    }
+
+    if (pairedReference->stationarityResidual > options.stationarityTolerance)
+    {
+        return std::unexpected(qcx::Refuse(
+            refusal::kHessianReferenceNotStationary,
+            "total hessian: the reference's orbital gradient max|2 F_ai| = " +
+                std::to_string(pairedReference->stationarityResidual) +
+                " exceeds the stationarity gate " + std::to_string(options.stationarityTolerance) +
+                "; tighten scf.convergence.orbital_gradient (the SCF stopped with an energy "
+                "change of " +
+                std::to_string(reference.achievedEnergyDelta) + " and an RMS density change of " +
+                std::to_string(reference.achievedRmsDensityChange) + ") and rerun"));
     }
 
     const Eigen::MatrixXd& fockOcc = pairedReference->alpha.fockOcc;
@@ -623,29 +647,132 @@ qcx::Result<TotalHessian> ComputeTotalHessian(const qcx::molecule::Molecule& mol
 
     // The corrected CPHF right-hand side:
     //   -[F^y_vo - S^y_vo F_oo + R^y_vo],
-    // with the three contributions named for the record.
-    std::vector<std::vector<double>> rightHandSide(displacements,
-                                                   std::vector<double>(dimension, 0.0));
+    // assembled through the response module's right-hand-side seam with the
+    // three contributions named.
+    std::vector<Eigen::MatrixXd> orbitalResponse(displacements);
+    std::vector<Eigen::MatrixXd> densityResponse(displacements);
 
     for (std::size_t coordinate = 0; coordinate < displacements; ++coordinate)
     {
         const Eigen::MatrixXd overlapVirtualOccupied =
             overlapDerivative[coordinate].block(occupied, 0, virtuals, occupied);
-        const Eigen::MatrixXd orbitalTerm = overlapVirtualOccupied * referenceOcc;
+        orbitalResponse[coordinate] = -overlapVirtualOccupied * referenceOcc;
+        densityResponse[coordinate] =
+            responseOverlapMono[coordinate].block(occupied, 0, virtuals, occupied);
+    }
+
+    const qcx::response::ResponseLayout responseLayout{numOccupied, numVirtual};
+    auto rightHandSideSeam =
+        qcx::response::NuclearDisplacementRightHandSide::Create(responseLayout, numBasis);
+
+    if (!rightHandSideSeam.has_value())
+    {
+        return std::unexpected(rightHandSideSeam.error());
+    }
+
+    auto skeletonAdded =
+        rightHandSideSeam->Add("skeleton",
+                               [&rawRightHandSide, numOccupied, numVirtual](
+                                   const qcx::response::FockDerivativeRequest& request,
+                                   std::span<double> out) -> qcx::Result<void> {
+                                   const std::size_t coordinate = 3 * request.displacement.atom +
+                                                                  request.displacement.direction;
+                                   const std::size_t dimension = numOccupied * numVirtual;
+
+                                   for (std::size_t k = 0; k < dimension; ++k)
+                                   {
+                                       out[k] += rawRightHandSide[coordinate][k];
+                                   }
+
+                                   return {};
+                               });
+
+    if (!skeletonAdded.has_value())
+    {
+        return std::unexpected(skeletonAdded.error());
+    }
+
+    const auto addBlockContribution = [&](std::string_view name,
+                                          const std::vector<Eigen::MatrixXd>& blocks) {
+        return rightHandSideSeam->Add(
+            name,
+            [&blocks, numOccupied, numVirtual](const qcx::response::FockDerivativeRequest& request,
+                                               std::span<double> out) -> qcx::Result<void> {
+                const std::size_t coordinate =
+                    3 * request.displacement.atom + request.displacement.direction;
+
+                for (std::size_t i = 0; i < numOccupied; ++i)
+                {
+                    for (std::size_t a = 0; a < numVirtual; ++a)
+                    {
+                        out[i * numVirtual + a] += blocks[coordinate](static_cast<Eigen::Index>(a),
+                                                                      static_cast<Eigen::Index>(i));
+                    }
+                }
+
+                return {};
+            });
+    };
+
+    for (auto added : {addBlockContribution("overlap_orbital", orbitalResponse),
+                       addBlockContribution("overlap_density", densityResponse)})
+    {
+        if (!added.has_value())
+        {
+            return std::unexpected(added.error());
+        }
+    }
+
+    const std::vector<double> moCoefficientsFlat = RowMajor(coefficients);
+    const std::vector<double> referenceDensityFlat = RowMajor(reference.density);
+    std::vector<std::vector<double>> rightHandSide(displacements,
+                                                   std::vector<double>(dimension, 0.0));
+    double skeletonNorm = 0.0;
+    double orbitalNorm = 0.0;
+    double densityNorm = 0.0;
+
+    for (std::size_t coordinate = 0; coordinate < displacements; ++coordinate)
+    {
+        qcx::response::FockDerivativeRequest request;
+        request.layout = responseLayout;
+        request.displacement = qcx::response::NuclearDisplacement{coordinate / 3, coordinate % 3};
+        request.numBasisFunctions = numBasis;
+        request.moCoefficients = moCoefficientsFlat;
+        request.density = referenceDensityFlat;
+        std::vector<double> assembled(dimension, 0.0);
+        auto assembledStatus = rightHandSideSeam->Assemble(request, assembled);
+
+        if (!assembledStatus.has_value())
+        {
+            return std::unexpected(assembledStatus.error());
+        }
+
+        double skeletonColumn = 0.0;
+        double orbitalColumn = 0.0;
+        double densityColumn = 0.0;
+
+        for (std::size_t k = 0; k < dimension; ++k)
+        {
+            rightHandSide[coordinate][k] = -assembled[k];
+            skeletonColumn += rawRightHandSide[coordinate][k] * rawRightHandSide[coordinate][k];
+        }
 
         for (std::size_t i = 0; i < numOccupied; ++i)
         {
             for (std::size_t a = 0; a < numVirtual; ++a)
             {
-                const double skeleton = rawRightHandSide[coordinate][i * numVirtual + a];
-                const double overlapOrbital =
-                    -orbitalTerm(static_cast<Eigen::Index>(a), static_cast<Eigen::Index>(i));
-                const double overlapDensity = responseOverlapMono[coordinate](
-                    static_cast<Eigen::Index>(numOccupied + a), static_cast<Eigen::Index>(i));
-                rightHandSide[coordinate][i * numVirtual + a] =
-                    -(skeleton + overlapOrbital + overlapDensity);
+                const double orbital = orbitalResponse[coordinate](static_cast<Eigen::Index>(a),
+                                                                   static_cast<Eigen::Index>(i));
+                const double density = densityResponse[coordinate](static_cast<Eigen::Index>(a),
+                                                                   static_cast<Eigen::Index>(i));
+                orbitalColumn += orbital * orbital;
+                densityColumn += density * density;
             }
         }
+
+        skeletonNorm = std::max(skeletonNorm, std::sqrt(skeletonColumn));
+        orbitalNorm = std::max(orbitalNorm, std::sqrt(orbitalColumn));
+        densityNorm = std::max(densityNorm, std::sqrt(densityColumn));
     }
 
     qcx::response::RotationSpace space;
@@ -846,6 +973,9 @@ qcx::Result<TotalHessian> ComputeTotalHessian(const qcx::molecule::Molecule& mol
     result.responseAsymmetry = responseAsymmetry;
     result.dipoleDerivative = std::move(dipoleDerivative);
     result.stationarityResidual = pairedReference->stationarityResidual;
+    result.rightHandSideSkeletonNorm = skeletonNorm;
+    result.rightHandSideOrbitalNorm = orbitalNorm;
+    result.rightHandSideDensityNorm = densityNorm;
     result.responseIterations = solved->iterations;
     result.responseResiduals = solved->residuals;
     result.counts.oneElectronPairs = oneElectron->counts.orbitalPairs;
