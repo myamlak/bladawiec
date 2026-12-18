@@ -300,7 +300,8 @@ TEST(HessianDensityDerivativeTest, TheDensityDerivativeIsTheFiniteDifferenceOfTh
     ASSERT_TRUE(oneDerivative.has_value()) << oneDerivative.error().message;
 
     auto densityTensor = qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>::Create(
-        {reference->density.rows(), reference->density.cols()});
+        {static_cast<std::size_t>(reference->density.rows()),
+         static_cast<std::size_t>(reference->density.cols())});
     ASSERT_TRUE(densityTensor.has_value());
 
     for (Eigen::Index row = 0; row < reference->density.rows(); ++row)
@@ -354,8 +355,9 @@ TEST(HessianDensityDerivativeTest, TheDensityDerivativeIsTheFiniteDifferenceOfTh
     solveOptions.residualTolerance = options.responseTolerance;
     solveOptions.maxIterations = options.responseMaxIterations;
     solveOptions.batchSize = options.responseBatchSize;
+    const std::vector<std::vector<double>> rightHandSides{skeleton};
     auto solved = qcx::response::SolveBlock(
-        *operatorPair, qcx::response::ResponseSymmetry::kPlus, {skeleton}, solveOptions);
+        *operatorPair, qcx::response::ResponseSymmetry::kPlus, rightHandSides, solveOptions);
     ASSERT_TRUE(solved.has_value()) << solved.error().message;
 
     const std::size_t orbitals = kOccupied + kVirtual;
