@@ -234,13 +234,35 @@ struct TwoElectronPairBound {
 /// an f and a g shell on one centre is one pair of an unusable block apiece -
 /// and a quartet that is kept costs work, while one that is dropped on a
 /// number nothing derives costs the gradient.
+/// The first-order entry computes the value and derivative columns only; the
+/// curvature column is left at infinity (hasCurvature() false), so first-order
+/// callers pay the value-and-derivative cost alone. Call
+/// ComputeTwoElectronPairBoundsWithCurvature for the curvature column.
 /// \param molecule Molecule providing the atom coordinates (Bohr).
 /// \param basisSet Basis set; every shell must satisfy l <= kMaxEngineL
 /// (kUnimplemented otherwise).
-/// \returns The bound per canonical pair, or an Error (kUnimplemented for a
-/// shell beyond kMaxEngineL; the tier's errors otherwise).
+/// \returns The bound per canonical pair (curvature infinite), or an Error
+/// (kUnimplemented for a shell beyond kMaxEngineL; the tier's errors
+/// otherwise).
 /// \ingroup qcx-integrals
 qcx::Result<std::vector<TwoElectronPairBound>> ComputeTwoElectronPairBounds(
+    const qcx::molecule::Molecule& molecule, const qcx::basisset::BasisSet& basisSet);
+
+/// Computes the pair bounds including the curvature column.
+///
+/// The same walk as ComputeTwoElectronPairBounds with the second-derivative
+/// column added: a caller that screens at second order (the second-derivative
+/// quartet screen) needs all three columns, and only it pays for the curvature
+/// build. The curvature of a pair whose shells sit on one atom is zero
+/// exactly; past the Hermite tier it is measured with the same two displaced
+/// evaluations the measured derivative arm already makes.
+/// \param molecule Molecule providing the atom coordinates (Bohr).
+/// \param basisSet Basis set; every shell must satisfy l <= kMaxEngineL
+/// (kUnimplemented otherwise).
+/// \returns The bound per canonical pair with its curvature column, or an
+/// Error as ComputeTwoElectronPairBounds returns it.
+/// \ingroup qcx-integrals
+qcx::Result<std::vector<TwoElectronPairBound>> ComputeTwoElectronPairBoundsWithCurvature(
     const qcx::molecule::Molecule& molecule, const qcx::basisset::BasisSet& basisSet);
 
 /// One quartet's bound for the two-electron screen - the product companion of

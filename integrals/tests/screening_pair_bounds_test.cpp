@@ -443,7 +443,8 @@ TEST(ScreeningPairBoundsTest, TheDerivativeHalfDominatesTheMeasuredBoundDerivati
 TEST(ScreeningPairBoundsTest, TheCurvatureHalfDominatesTheMeasuredBoundCurvature) {
     auto fixture = MakeFixture();
     ASSERT_TRUE(fixture.has_value()) << fixture.error().message;
-    auto produced = qcx::integrals::ComputeTwoElectronPairBounds(fixture->molecule, fixture->basis);
+    auto produced = qcx::integrals::ComputeTwoElectronPairBoundsWithCurvature(fixture->molecule,
+                                                                              fixture->basis);
     ASSERT_TRUE(produced.has_value()) << produced.error().message;
 
     // A second central difference at this step: the O(h^2) truncation and the
@@ -768,7 +769,8 @@ TEST(ScreeningPairBoundsTest, TheDerivativeScreenNeverDropsWhatAValueScreenKeeps
 TEST(ScreeningPairBoundsTest, TheSecondDerivativeScreenKeepsAtLeastTheDerivativeScreen) {
     auto fixture = MakeFixture();
     ASSERT_TRUE(fixture.has_value()) << fixture.error().message;
-    auto produced = qcx::integrals::ComputeTwoElectronPairBounds(fixture->molecule, fixture->basis);
+    auto produced = qcx::integrals::ComputeTwoElectronPairBoundsWithCurvature(fixture->molecule,
+                                                                              fixture->basis);
     ASSERT_TRUE(produced.has_value()) << produced.error().message;
 
     const std::array<double, 4> thresholds = {1.0e-10, 1.0e-6, 1.0e-3, 1.0e-1};
@@ -852,7 +854,7 @@ TEST(ScreeningPairBoundsTest, APairPastTheKernelTableCarriesNoBound) {
     ASSERT_TRUE(basis.has_value()) << basis.error().message;
     auto pairList = qcx::integrals::BuildShellPairs(*molecule, *basis);
     ASSERT_TRUE(pairList.has_value()) << pairList.error().message;
-    auto produced = qcx::integrals::ComputeTwoElectronPairBounds(*molecule, *basis);
+    auto produced = qcx::integrals::ComputeTwoElectronPairBoundsWithCurvature(*molecule, *basis);
     ASSERT_TRUE(produced.has_value()) << produced.error().message;
     ASSERT_EQ(produced->size(), pairList->pairs.size());
 

@@ -524,7 +524,7 @@ TEST(TwoElectronHessianTest, TheScreenKeepsTheExactContractionWithinItsBar) {
     EXPECT_GT(exact->counts.zeroQuartets, 0u);
     EXPECT_GT(exact->counts.tuples, 0u);
 
-    auto bounds = qcx::integrals::ComputeTwoElectronPairBounds(*molecule, *basis);
+    auto bounds = qcx::integrals::ComputeTwoElectronPairBoundsWithCurvature(*molecule, *basis);
     ASSERT_TRUE(bounds.has_value()) << bounds.error().message;
 
     for (const qcx::integrals::TwoElectronPairBound& bound : *bounds)

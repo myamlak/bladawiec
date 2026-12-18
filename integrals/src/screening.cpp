@@ -562,8 +562,12 @@ inline std::pair<double, double> MeasuredBoundColumns(
 
 } // namespace
 
-qcx::Result<std::vector<TwoElectronPairBound>> ComputeTwoElectronPairBounds(
-    const qcx::molecule::Molecule& molecule, const qcx::basisset::BasisSet& basisSet) {
+namespace {
+
+qcx::Result<std::vector<TwoElectronPairBound>> ComputeTwoElectronPairBoundsImpl(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basisSet,
+    bool withCurvature) {
     auto pairList = BuildShellPairs(molecule, basisSet);
 
     if (!pairList.has_value())
@@ -714,6 +718,13 @@ qcx::Result<std::vector<TwoElectronPairBound>> ComputeTwoElectronPairBounds(
 
                 bound.derivative = largestDerivative / (2.0 * bound.value);
 
+                if (!withCurvature)
+                {
+                    bound.curvature = std::numeric_limits<double>::infinity();
+                    bounds[pairIndex] = bound;
+                    continue;
+                }
+
                 if (2 * pairAngular + 4 <= 2 * internal::kMaxShellL)
                 {
                     // The bound's own curvature, by the quotient rule on
@@ -793,10 +804,27 @@ qcx::Result<std::vector<TwoElectronPairBound>> ComputeTwoElectronPairBounds(
             }
         }
 
+        if (!withCurvature)
+        {
+            bound.curvature = std::numeric_limits<double>::infinity();
+        }
+
         bounds[pairIndex] = bound;
     }
 
     return bounds;
+}
+
+} // namespace
+
+qcx::Result<std::vector<TwoElectronPairBound>> ComputeTwoElectronPairBounds(
+    const qcx::molecule::Molecule& molecule, const qcx::basisset::BasisSet& basisSet) {
+    return ComputeTwoElectronPairBoundsImpl(molecule, basisSet, false);
+}
+
+qcx::Result<std::vector<TwoElectronPairBound>> ComputeTwoElectronPairBoundsWithCurvature(
+    const qcx::molecule::Molecule& molecule, const qcx::basisset::BasisSet& basisSet) {
+    return ComputeTwoElectronPairBoundsImpl(molecule, basisSet, true);
 }
 
 } // namespace qcx::integrals

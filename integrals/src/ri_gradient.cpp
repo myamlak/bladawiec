@@ -2252,7 +2252,7 @@ qcx::Result<TwoElectronHessian> WalkTwoElectronPairHessian(
 
     if (options.useDensityScreening)
     {
-        auto computed = ComputeTwoElectronPairBounds(molecule, basisSet);
+        auto computed = ComputeTwoElectronPairBoundsWithCurvature(molecule, basisSet);
 
         if (!computed.has_value())
         {
