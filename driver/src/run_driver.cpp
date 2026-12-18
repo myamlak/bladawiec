@@ -11487,11 +11487,12 @@ qcx::Result<RunOutcome> RunDriverOutcome(const qcx::io::RunInput& input) {
                 planRequest.auxBasisSet = &*auxBasis;
                 auto replanned = qcx::driver::ResolvePlan(planRequest);
 
-                if (replanned.has_value())
+                if (!replanned.has_value())
                 {
-                    plan = std::move(*replanned);
+                    return refuse(replanned.error());
                 }
 
+                plan = std::move(*replanned);
                 planRequest.auxBasisSet = nullptr;
             }
         }

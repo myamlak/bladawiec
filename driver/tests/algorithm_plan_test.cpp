@@ -234,7 +234,7 @@ std::string ValidCalibrationText() {
     for (int i = 1; i <= 6; ++i)
     {
         cases.push_back({{"id", "V" + std::to_string(i)},
-                         {"pred_s", 10.0},
+                         {"pred_s", 10.5},
                          {"meas_s", 10.0},
                          {"rel_err", 0.05}});
     }
@@ -280,7 +280,7 @@ std::string ValidCalibrationText() {
           {"calibration_fixtures", {"water"}},
           {"fixture_hashes", {"h1"}}}},
         {"validation", {{"cases", cases}, {"max_rel_err", 0.05}}},
-        {"sha256_of_inputs", "deadbeef"}};
+        {"sha256_of_inputs", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}};
     return document.dump();
 }
 
@@ -546,6 +546,20 @@ TEST(AlgorithmPlanTest, TheCalibrationParserIsStrict) {
     std::string badRate = ValidCalibrationText();
     badRate.replace(badRate.find("\"1.5\""), 5, "\"1.5x\"");
     EXPECT_FALSE(qcx::driver::ParseCalibrationRecord(badRate).has_value());
+
+    // A fractional core count, a rel_err that disagrees with its numbers and a
+    // short digest are refused too.
+    std::string fractionalCores = ValidCalibrationText();
+    fractionalCores.replace(fractionalCores.find("\"cores\":8"), 10, "\"cores\":8.5");
+    EXPECT_FALSE(qcx::driver::ParseCalibrationRecord(fractionalCores).has_value());
+
+    std::string wrongRel = ValidCalibrationText();
+    wrongRel.replace(wrongRel.find("\"rel_err\":0.05"), 15, "\"rel_err\":0.04");
+    EXPECT_FALSE(qcx::driver::ParseCalibrationRecord(wrongRel).has_value());
+
+    std::string shortDigest = ValidCalibrationText();
+    shortDigest.replace(shortDigest.find("0123456789abcdef"), 16, "0123");
+    EXPECT_FALSE(qcx::driver::ParseCalibrationRecord(shortDigest).has_value());
 }
 
 TEST(AlgorithmPlanTest, TheRunRecordCarriesTheFallbackPlanBlock) {
@@ -598,4 +612,235 @@ accuracy = "kNormal"
             EXPECT_EQ(plan.dump(), firstPlan);
         }
     }
+}
+
+TEST(AlgorithmPlanTest, APlanCarriesItsStorageAndDeviceAxisSources) {
+    auto input = ParseInput(std::string(R"(
+[molecule]
+charge = 0
+multiplicity = 1
+atoms = [["O", 0.0, 0.0, 0.0], ["H", 0.7569503270127429, 0.58588227657553, 0.0], ["H", -0.7569503270127429, 0.58588227657553, 0.0]]
+
+[basis]
+orbital = "sto-3g"
+
+[method]
+type = "rhf"
+accuracy = "kNormal"
+
+[builder]
+storage_tier = "in_memory"
+execution_backend = "cpu"
+)"));
+    ASSERT_TRUE(input.has_value()) << input.error().message;
+    auto molecule = MakeWaterMolecule();
+    ASSERT_TRUE(molecule.has_value());
+    auto basis = LoadBasis("sto-3g", {1, 8});
+    ASSERT_TRUE(basis.has_value());
+
+    PlanRequest request = MakeWaterRequest(*input, *molecule, *basis);
+    auto plan = qcx::driver::ResolvePlan(request, nullptr);
+    ASSERT_TRUE(plan.has_value()) << plan.error().message;
+    EXPECT_EQ(plan->integralStore.source, PlanSource::kUser);
+    EXPECT_EQ(plan->integralStore.value, qcx::io::StorageTier::kInMemory);
+    EXPECT_EQ(plan->device.source, PlanSource::kUser);
+    EXPECT_EQ(plan->device.value, qcx::io::ExecutionBackend::kCpu);
+    EXPECT_EQ(plan->responseStore.source, PlanSource::kFallback);
+    EXPECT_EQ(plan->responseBatch.source, PlanSource::kFallback);
+    EXPECT_EQ(plan->responseBatch.value, 32u);
+}
+
+TEST(AlgorithmPlanTest, AnInadmissibleFallbackPlanIsDemotedDownTheLadder) {
+    auto input = ParseInput(WaterToml());
+    ASSERT_TRUE(input.has_value()) << input.error().message;
+    auto molecule = MakeWaterMolecule();
+    ASSERT_TRUE(molecule.has_value());
+    auto basis = LoadBasis("sto-3g", {1, 8});
+    ASSERT_TRUE(basis.has_value());
+
+    // A size that puts the fallback ladder on qfmm; the gradient request makes
+    // that ladder pick inadmissible, so the fallback demotes it with the
+    // reason recorded instead of pricing an inadmissible plan.
+    PlanRequest gradient = MakeWaterRequest(*input, *molecule, *basis);
+    gradient.resolution.nBasis = 3000;
+    gradient.gradientRequested = true;
+    auto gradientPlan = qcx::driver::ResolvePlan(gradient, nullptr);
+    ASSERT_TRUE(gradientPlan.has_value()) << gradientPlan.error().message;
+    EXPECT_EQ(qcx::driver::PlanSourceWord(*gradientPlan), "fallback");
+    EXPECT_NE(gradientPlan->coulomb.value, qcx::driver::CoulombBuilder::kQfmm);
+    EXPECT_NE(gradientPlan->log.find("a fallback tier was demoted:"), std::string::npos);
+
+    // A Hessian request admits only the exact direct plan: qfmm then ri_j_link
+    // are both demoted, ending on the lean direct member.
+    PlanRequest hessian = MakeWaterRequest(*input, *molecule, *basis);
+    hessian.resolution.nBasis = 3000;
+    hessian.hessianRequested = true;
+    auto hessianPlan = qcx::driver::ResolvePlan(hessian, nullptr);
+    ASSERT_TRUE(hessianPlan.has_value()) << hessianPlan.error().message;
+    EXPECT_EQ(hessianPlan->coulomb.value, qcx::driver::CoulombBuilder::kDirect);
+    EXPECT_EQ(hessianPlan->exchange.value, qcx::driver::ExchangeBuilder::kDirect);
+    EXPECT_EQ(hessianPlan->resolved.kind, qcx::io::BuilderKind::kDirect);
+    EXPECT_TRUE(hessianPlan->resolved.leanMember);
+    EXPECT_NE(hessianPlan->log.find("a fallback tier was demoted:"), std::string::npos);
+}
+
+TEST(AlgorithmPlanTest, AQfmmPlanChargesItsDirectExchangeHalf) {
+    auto input = ParseInput(WaterToml("fock_builder = \"qfmm\"\n"));
+    ASSERT_TRUE(input.has_value()) << input.error().message;
+    auto molecule = MakeWaterMolecule();
+    ASSERT_TRUE(molecule.has_value());
+    auto basis = LoadBasis("sto-3g", {1, 8});
+    ASSERT_TRUE(basis.has_value());
+
+    PlanRequest request = MakeWaterRequest(*input, *molecule, *basis);
+    auto plan = qcx::driver::ResolvePlan(request, nullptr);
+    ASSERT_TRUE(plan.has_value()) << plan.error().message;
+    EXPECT_EQ(plan->coulomb.value, qcx::driver::CoulombBuilder::kQfmm);
+    EXPECT_EQ(plan->exchange.value, qcx::driver::ExchangeBuilder::kDirect);
+
+    auto qfmmCounts = qcx::integrals::CountQfmmWork(*molecule, *basis, AccuracyPreset::kNormal);
+    ASSERT_TRUE(qfmmCounts.has_value());
+    auto directCounts = qcx::integrals::CountDirectWork(*molecule, *basis, AccuracyPreset::kNormal);
+    ASSERT_TRUE(directCounts.has_value());
+    EXPECT_EQ(plan->counts.visits, qfmmCounts->visits + directCounts->visits);
+    EXPECT_EQ(plan->counts.farPairs, qfmmCounts->farPairs);
+    EXPECT_EQ(plan->counts.m2l, qfmmCounts->m2l);
+
+    for (std::size_t i = 0; i < qcx::integrals::kPlanWorkBuckets; ++i)
+    {
+        EXPECT_EQ(plan->counts.wQ[i], qfmmCounts->wQ[i] + directCounts->wQ[i]);
+    }
+}
+
+TEST(AlgorithmPlanTest, APureKohnShamFittedPlanChargesNoDirectExchange) {
+    auto input = ParseInput(std::string(R"(
+[molecule]
+charge = 0
+multiplicity = 1
+atoms = [["O", 0.0, 0.0, 0.0], ["H", 0.7569503270127429, 0.58588227657553, 0.0], ["H", -0.7569503270127429, 0.58588227657553, 0.0]]
+
+[basis]
+orbital = "sto-3g"
+aux = "def2-universal-jfit"
+
+[method]
+type = "rks"
+functional = "pbe"
+fock_builder = "ri_j_link"
+accuracy = "kNormal"
+)"));
+    ASSERT_TRUE(input.has_value()) << input.error().message;
+    auto molecule = MakeWaterMolecule();
+    ASSERT_TRUE(molecule.has_value());
+    auto basis = LoadBasis("sto-3g", {1, 8});
+    ASSERT_TRUE(basis.has_value());
+    auto auxBasis = LoadBasis("def2-universal-jfit", {1, 8});
+    ASSERT_TRUE(auxBasis.has_value());
+
+    PlanRequest request = MakeWaterRequest(*input, *molecule, *basis, &*auxBasis);
+    request.resolution.nonHybridKohnSham = true;
+    auto plan = qcx::driver::ResolvePlan(request, nullptr);
+    ASSERT_TRUE(plan.has_value()) << plan.error().message;
+    EXPECT_EQ(plan->coulomb.value, qcx::driver::CoulombBuilder::kRiJ);
+
+    auto riCounts =
+        qcx::integrals::CountRiWork(*molecule, *basis, *auxBasis, AccuracyPreset::kNormal, true);
+    ASSERT_TRUE(riCounts.has_value());
+    EXPECT_EQ(plan->counts.visits, riCounts->visits);
+    EXPECT_EQ(plan->counts.pairs, riCounts->pairs);
+    EXPECT_EQ(plan->counts.storeBytes, riCounts->storeBytes);
+    EXPECT_EQ(plan->counts.wQ[0] + plan->counts.wQ[1] + plan->counts.wQ[2] + plan->counts.wQ[3], 0u)
+        << "a pure Kohn-Sham run builds no exchange half, so no direct quartets are charged";
+}
+
+TEST(AlgorithmPlanTest, AHybridRiJLinkPlanChargesBothHalves) {
+    auto input = ParseInput(std::string(R"(
+[molecule]
+charge = 0
+multiplicity = 1
+atoms = [["O", 0.0, 0.0, 0.0], ["H", 0.7569503270127429, 0.58588227657553, 0.0], ["H", -0.7569503270127429, 0.58588227657553, 0.0]]
+
+[basis]
+orbital = "sto-3g"
+aux = "def2-universal-jfit"
+
+[method]
+type = "rhf"
+fock_builder = "ri_j_link"
+accuracy = "kNormal"
+)"));
+    ASSERT_TRUE(input.has_value()) << input.error().message;
+    auto molecule = MakeWaterMolecule();
+    ASSERT_TRUE(molecule.has_value());
+    auto basis = LoadBasis("sto-3g", {1, 8});
+    ASSERT_TRUE(basis.has_value());
+    auto auxBasis = LoadBasis("def2-universal-jfit", {1, 8});
+    ASSERT_TRUE(auxBasis.has_value());
+
+    PlanRequest request = MakeWaterRequest(*input, *molecule, *basis, &*auxBasis);
+    auto plan = qcx::driver::ResolvePlan(request, nullptr);
+    ASSERT_TRUE(plan.has_value()) << plan.error().message;
+    auto riCounts =
+        qcx::integrals::CountRiWork(*molecule, *basis, *auxBasis, AccuracyPreset::kNormal, true);
+    ASSERT_TRUE(riCounts.has_value());
+    auto directCounts = qcx::integrals::CountDirectWork(*molecule, *basis, AccuracyPreset::kNormal);
+    ASSERT_TRUE(directCounts.has_value());
+    EXPECT_EQ(plan->counts.visits, riCounts->visits + directCounts->visits);
+    EXPECT_EQ(plan->counts.pairs, directCounts->pairs);
+    EXPECT_GT(plan->counts.storeBytes, 0u);
+}
+
+TEST(AlgorithmPlanTest, TheSyncKeepsTheCalibrationNoteAndTheLog) {
+    auto input = ParseInput(WaterToml());
+    ASSERT_TRUE(input.has_value());
+    auto molecule = MakeWaterMolecule();
+    ASSERT_TRUE(molecule.has_value());
+    auto basis = LoadBasis("sto-3g", {1, 8});
+    ASSERT_TRUE(basis.has_value());
+    auto record = qcx::driver::ParseCalibrationRecord(ValidCalibrationText());
+    ASSERT_TRUE(record.has_value()) << record.error().message;
+
+    PlanRequest request = MakeWaterRequest(*input, *molecule, *basis);
+    auto plan = qcx::driver::ResolvePlan(request, &*record);
+    ASSERT_TRUE(plan.has_value()) << plan.error().message;
+    EXPECT_EQ(qcx::driver::PlanSourceWord(*plan), "fallback");
+    EXPECT_FALSE(plan->calibration.has_value());
+    EXPECT_NE(plan->log.find("was not applied"), std::string::npos);
+
+    const std::string before = plan->log;
+    qcx::driver::SyncPlanAxesWithSelection(*plan, plan->resolved, *input);
+    EXPECT_EQ(plan->log, before);
+    EXPECT_NE(plan->log.find("was not applied"), std::string::npos);
+    EXPECT_NE(plan->log.find("by the size ladder"), std::string::npos);
+}
+
+TEST(AlgorithmPlanTest, TheDriverRefusesAnRiPlanOverItsMemoryBudget) {
+#if defined(_WIN32)
+    GTEST_SKIP() << "the driver applies memory_cap_gib as a process-wide job-object cap on "
+                    "Windows, which cannot be set below the test process's own commit; the "
+                    "ResolvePlan budget refusal is covered in-process above";
+#else
+    auto input = ParseInput(std::string(R"(
+[molecule]
+charge = 0
+multiplicity = 1
+atoms = [["O", 0.0, 0.0, 0.0], ["H", 0.7569503270127429, 0.58588227657553, 0.0], ["H", -0.7569503270127429, 0.58588227657553, 0.0]]
+
+[basis]
+orbital = "sto-3g"
+aux = "def2-universal-jfit"
+
+[method]
+type = "rhf"
+fock_builder = "ri_j_link"
+accuracy = "kNormal"
+
+[resources]
+memory_cap_gib = 0.000001
+)"));
+    ASSERT_TRUE(input.has_value()) << input.error().message;
+    auto outcome = qcx::driver::RunDriverOutcome(*input);
+    ASSERT_FALSE(outcome.has_value());
+    EXPECT_EQ(outcome.error().id, qcx::driver::refusal::kPlanBudgetExceeded.id);
+#endif
 }

@@ -1360,15 +1360,18 @@ Present on every run that reached the plan resolution.
   reporting a zero.
 - `axes` lists every v1 axis in the fixed order: `coulomb` (`direct` | `ri_j`
   | `qfmm`), `exchange` (`direct` | `ri_jk`), `exchangeScreen` (`quartet` |
-  `link`), `integralStore` and `responseStore` (`lean` | `in_memory` |
+  `link` | `none`), `integralStore` and `responseStore` (`lean` | `in_memory` |
   `blocked` | `disk`), `device` (`cpu` | `gpu` | `gpu_split`) and
   `responseBatch` (integer). Each axis's `source` is `user`, `preset`, `model`
   or `fallback`.
 - `counts` is the deterministic planning pass's integer work count (no
   timing): `pairs` canonical shell pairs, `w_q` the quartet work unit summed
-  per L bucket, `visits` the candidate visits, `w_3c` the 3-index work unit
-  summed per L bucket, `farPairs` and `m2l` the QFMM far-field interaction and
-  M2L term counts, and `storeBytes` the counted integral-store bytes.
+  per L bucket, `visits` the candidate visits (for a mixed plan such as
+  ri_j_link the sum of the RI candidate triples and the direct exchange
+  candidate quartets), `w_3c` the 3-index work unit summed per L bucket,
+  `farPairs` and `m2l` the QFMM far-field interaction and M2L term counts, and
+  `storeBytes` the counted integral-store bytes (store bytes only, not a
+  peak-resident estimate).
 - `admissible` lists the admissible plans the model considered; empty in the
   fallback.
 

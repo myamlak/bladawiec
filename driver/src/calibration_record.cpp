@@ -3,6 +3,7 @@
 
 #include "qcx/driver/calibration_record.hpp"
 
+#include <algorithm>
 #include <charconv>
 #include <cmath>
 #include <initializer_list>
@@ -331,11 +332,13 @@ qcx::Result<CalibrationRecord> ParseCalibrationRecord(std::string_view jsonText)
         }
     }
 
-    if (!cores.has_value() || !memory.has_value() || *cores < 1.0 || *memory < 0.0)
+    if (!cores.has_value() || !memory.has_value() || *cores < 1.0 || std::floor(*cores) != *cores ||
+        *memory < 0.0 || !std::isfinite(*memory))
     {
         return std::unexpected(
             cores.has_value() && memory.has_value()
-                ? ParseError("machine cores/memory_gib out of range")
+                ? ParseError("machine cores must be a positive integer and memory_gib a finite "
+                             "non-negative number")
                 : ParseError(cores.has_value() ? memory.error().message : cores.error().message));
     }
 
@@ -575,6 +578,15 @@ qcx::Result<CalibrationRecord> ParseCalibrationRecord(std::string_view jsonText)
                 ParseError("validation case \"" + *caseId + "\" has invalid numbers"));
         }
 
+        const double expectedRel = std::abs(*pred - *meas) / *meas;
+
+        if (std::abs(*rel - expectedRel) > 1e-9 * std::max(1.0, expectedRel))
+        {
+            return std::unexpected(
+                ParseError("validation case \"" + *caseId +
+                           "\" rel_err disagrees with |pred_s - meas_s| / meas_s"));
+        }
+
         if (!caseIds.insert(*caseId).second)
         {
             return std::unexpected(ParseError("duplicate validation case id \"" + *caseId + "\""));
@@ -582,6 +594,11 @@ qcx::Result<CalibrationRecord> ParseCalibrationRecord(std::string_view jsonText)
 
         record.validationCases.push_back(CalibrationValidationCase{*caseId, *pred, *meas, *rel});
         worst = std::max(worst, *rel);
+    }
+
+    if (caseIds != std::set<std::string>{"V1", "V2", "V3", "V4", "V5", "V6"})
+    {
+        return std::unexpected(ParseError("validation cases must be exactly V1..V6"));
     }
 
     auto maxRel = ReadNumber(*validationIt, "max_rel_err", "validation");
@@ -597,11 +614,19 @@ qcx::Result<CalibrationRecord> ParseCalibrationRecord(std::string_view jsonText)
 
     auto digest = ReadString(document, "sha256_of_inputs", "record");
 
-    if (!digest.has_value() || digest->empty())
+    const auto isHexDigit = [](char c) {
+        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+    };
+
+    if (!digest.has_value())
     {
-        return std::unexpected(digest.has_value()
-                                   ? ParseError("\"sha256_of_inputs\" must not be empty")
-                                   : digest.error());
+        return std::unexpected(digest.error());
+    }
+
+    if (digest->size() != 64 || !std::all_of(digest->begin(), digest->end(), isHexDigit))
+    {
+        return std::unexpected(
+            ParseError("\"sha256_of_inputs\" must be 64 hexadecimal characters"));
     }
 
     record.sha256OfInputs = *digest;

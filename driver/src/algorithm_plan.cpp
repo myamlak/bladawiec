@@ -188,6 +188,8 @@ std::string_view ToString(ExchangeScreen screen) noexcept {
         return "quartet";
     case ExchangeScreen::kLink:
         return "link";
+    case ExchangeScreen::kNone:
+        return "none";
     }
 
     return "quartet";
@@ -233,37 +235,103 @@ std::string_view PlanSourceWord(const AlgorithmPlan& plan) noexcept {
 
 qcx::Result<AlgorithmPlan> ResolvePlan(const PlanRequest& request,
                                        const CalibrationRecord* calibration) {
-    // The fallback ladder's policy, unchanged: the same resolution the
-    // driver wired before the plan existed (explicit requests honoured, the
-    // size ladder on the auto path, demotions disclosed). One call site of
-    // the policy, not two.
-    auto resolved = ResolveBuilderSelection(request.resolution);
+    // The fallback ladder's policy, unchanged: the same resolution the driver
+    // wired before the plan existed (explicit requests honoured, the size
+    // ladder on the auto path, demotions disclosed). An explicit choice that
+    // cannot serve the request refuses by name, never demoted; an
+    // inadmissible fallback plan is demoted down the ladder with the reason
+    // recorded, so only admissible plans are priced.
+    const qcx::io::RunInput& input = request.resolution.input;
+    qcx::driver::SelectionResolutionInput resolution = request.resolution;
+    ResolvedBuilderSelection resolved;
+    AlgorithmPlan plan;
+    bool havePlan = false;
+    bool demoted = false;
+    std::string demotionReason;
 
-    if (!resolved.has_value())
+    for (int attempt = 0; attempt < 4; ++attempt)
     {
-        return std::unexpected(resolved.error());
+        auto candidate = ResolveBuilderSelection(resolution);
+
+        if (!candidate.has_value())
+        {
+            return std::unexpected(candidate.error());
+        }
+
+        resolved = std::move(*candidate);
+        const bool explicitBuilder = resolved.explicitBuilder || input.method.leanDirect;
+
+        AlgorithmPlan probe;
+        SetBuilderAxes(probe, resolved, input, true);
+        const CapabilityVerdict verdict =
+            CheckCapabilities(request, probe.coulomb.value, probe.exchange.value);
+        const bool accuracyOk = AccuracyAdmissible(request.accuracy, probe.coulomb.value);
+
+        if (verdict.admissible && accuracyOk)
+        {
+            plan = std::move(probe);
+            havePlan = true;
+            break;
+        }
+
+        const std::string reason = !verdict.admissible
+                                       ? verdict.reason
+                                       : "the builder does not meet the requested accuracy preset";
+
+        if (explicitBuilder)
+        {
+            return std::unexpected(qcx::Refuse(
+                refusal::kPlanExplicitInadmissible,
+                "plan: the explicit builder choice cannot serve this run: " + reason +
+                    "; remove the explicit builder choice so the size ladder or the model picks an "
+                    "admissible plan"));
+        }
+
+        // Fallback: demote down the size ladder with the reason recorded.
+        bool changed = false;
+
+        if (probe.coulomb.value == CoulombBuilder::kQfmm &&
+            !resolution.qfmmUnavailableReason.has_value())
+        {
+            resolution.qfmmUnavailableReason = reason;
+            changed = true;
+        }
+
+        if (probe.coulomb.value == CoulombBuilder::kRiJ &&
+            !resolution.riJUnavailableReason.has_value())
+        {
+            resolution.riJUnavailableReason = reason;
+            changed = true;
+        }
+
+        if (!changed || attempt == 3)
+        {
+            return std::unexpected(
+                qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                           "plan: no admissible plan for this request: " + reason});
+        }
+
+        demoted = true;
+        demotionReason = reason;
     }
 
-    const qcx::io::RunInput& input = request.resolution.input;
-    const bool explicitBuilder = resolved->explicitBuilder || input.method.leanDirect;
+    if (!havePlan)
+    {
+        return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                                          "plan: no admissible plan for this request"});
+    }
 
-    AlgorithmPlan plan;
-    plan.resolved = *resolved;
+    plan.resolved = std::move(resolved);
     plan.calibration = std::nullopt;
     plan.estimatedSeconds = std::nullopt;
     plan.nIter = std::nullopt;
     plan.crossoverIterations = std::nullopt;
 
-    const PlanSource builderSource = explicitBuilder ? PlanSource::kUser : PlanSource::kFallback;
-    plan.coulomb.source = builderSource;
-    plan.exchange.source = builderSource;
-    plan.exchangeScreen.value = ExchangeScreen::kQuartet;
     plan.exchangeScreen.source = PlanSource::kFallback;
     plan.responseStore.value = qcx::io::StorageTier::kInMemory;
     plan.responseStore.source = PlanSource::kFallback;
     plan.responseBatch.value = kDefaultResponseBatch;
     plan.responseBatch.source = PlanSource::kFallback;
-
     const bool explicitDevice =
         input.builder.executionBackend.has_value() || input.builder.device.has_value();
     plan.device.source = explicitDevice ? PlanSource::kUser : PlanSource::kFallback;
@@ -271,75 +339,6 @@ qcx::Result<AlgorithmPlan> ResolvePlan(const PlanRequest& request,
                                input.method.riTensorMode == qcx::io::RiTensorMode::kDisk ||
                                input.diagnostics.forceDiskRi;
     plan.integralStore.source = explicitStore ? PlanSource::kUser : PlanSource::kFallback;
-
-    switch (resolved->kind)
-    {
-    case qcx::io::BuilderKind::kDirect:
-        plan.coulomb.value = CoulombBuilder::kDirect;
-        plan.exchange.value = ExchangeBuilder::kDirect;
-        plan.integralStore.value =
-            resolved->leanMember ? qcx::io::StorageTier::kLean : qcx::io::StorageTier::kInMemory;
-        plan.device.value = qcx::io::ExecutionBackend::kCpu;
-        break;
-    case qcx::io::BuilderKind::kRiJLink:
-        plan.coulomb.value = CoulombBuilder::kRiJ;
-        plan.exchange.value = ExchangeBuilder::kDirect;
-        plan.integralStore.value = input.method.riTensorMode == qcx::io::RiTensorMode::kDisk ||
-                                           input.diagnostics.forceDiskRi
-                                       ? qcx::io::StorageTier::kDisk
-                                       : qcx::io::StorageTier::kInMemory;
-        plan.device.value = qcx::io::ExecutionBackend::kCpu;
-        break;
-    case qcx::io::BuilderKind::kRiJk:
-        plan.coulomb.value = CoulombBuilder::kRiJ;
-        plan.exchange.value = ExchangeBuilder::kRiJk;
-        plan.integralStore.value = qcx::io::StorageTier::kInMemory;
-        plan.device.value = qcx::io::ExecutionBackend::kCpu;
-        break;
-    case qcx::io::BuilderKind::kQfmm:
-        plan.coulomb.value = CoulombBuilder::kQfmm;
-        plan.exchange.value = ExchangeBuilder::kDirect;
-        plan.integralStore.value = qcx::io::StorageTier::kInMemory;
-        plan.device.value = qcx::io::ExecutionBackend::kCpu;
-        break;
-    case qcx::io::BuilderKind::kGpu:
-        plan.coulomb.value = CoulombBuilder::kDirect;
-        plan.exchange.value = ExchangeBuilder::kDirect;
-        plan.integralStore.value = qcx::io::StorageTier::kInMemory;
-        plan.device.value = qcx::io::ExecutionBackend::kGpu;
-        break;
-    case qcx::io::BuilderKind::kGpuSplit:
-        plan.coulomb.value = CoulombBuilder::kDirect;
-        plan.exchange.value = ExchangeBuilder::kDirect;
-        plan.integralStore.value = qcx::io::StorageTier::kInMemory;
-        plan.device.value = qcx::io::ExecutionBackend::kGpuSplit;
-        break;
-    }
-
-    // Admissibility ahead of any cost: an explicit choice that cannot serve
-    // the request is refused by name, never demoted, and names the
-    // alternative. (The ladder's own demotion of an unwireable tier keeps
-    // running inside ResolveBuilderSelection and is disclosed in its
-    // warning.)
-    const CapabilityVerdict verdict =
-        CheckCapabilities(request, plan.coulomb.value, plan.exchange.value);
-
-    if (!verdict.admissible && explicitBuilder)
-    {
-        return std::unexpected(qcx::Refuse(
-            refusal::kPlanExplicitInadmissible,
-            "plan: the explicit builder choice cannot serve this run: " + verdict.reason +
-                "; remove the explicit builder choice so the size ladder or the model picks an "
-                "admissible plan"));
-    }
-
-    if (!AccuracyAdmissible(request.accuracy, plan.coulomb.value) && explicitBuilder)
-    {
-        return std::unexpected(qcx::Refuse(
-            refusal::kPlanExplicitInadmissible,
-            "plan: the explicit builder choice does not meet the requested accuracy preset; the "
-            "exact direct plan does"));
-    }
 
     // The deterministic planning pass: counts before the SCF, no timing.
     if (request.molecule != nullptr && request.basisSet != nullptr)
@@ -386,12 +385,15 @@ qcx::Result<AlgorithmPlan> ResolvePlan(const PlanRequest& request,
         }
 
         // The exact direct screened work is charged for a direct Coulomb half
-        // and for the direct exchange half of the ri_j_link family; the QFMM
-        // Coulomb half already carries its near-field quartets in its own
-        // count.
-        const bool directPart = plan.coulomb.value == CoulombBuilder::kDirect ||
-                                (plan.coulomb.value == CoulombBuilder::kRiJ &&
-                                 plan.exchange.value == ExchangeBuilder::kDirect);
+        // and for a direct exchange half that actually runs: the QFMM
+        // composed builder's exchange half is the direct exchange-only builder
+        // over the full domain, and the ri_j_link family's is the direct
+        // exchange-only half; a pure (non-hybrid) Kohn-Sham run builds no
+        // exchange half at all, so its fitted Coulomb half charges no direct
+        // exchange work.
+        const bool exchangeHalfRuns =
+            plan.exchange.value == ExchangeBuilder::kDirect && !resolution.nonHybridKohnSham;
+        const bool directPart = plan.coulomb.value == CoulombBuilder::kDirect || exchangeHalfRuns;
 
         if (directPart)
         {
@@ -407,9 +409,10 @@ qcx::Result<AlgorithmPlan> ResolvePlan(const PlanRequest& request,
         }
     }
 
-    // Budget admissibility on the counted bytes. The counted store is the
-    // dense integral tensor of a fitted plan; an explicit or ladder plan whose
-    // counted bytes exceed the budget refuses by name with the byte counts.
+    // Budget admissibility on the counted store bytes. The counted quantity
+    // is the dense integral-store tensor of a fitted plan; a plan whose
+    // counted store bytes exceed the budget refuses by name with the byte
+    // counts. (The full counted peak-byte model is the calibrated PR's.)
     if (plan.integralStore.value != qcx::io::StorageTier::kLean && plan.counts.storeBytes > 0)
     {
         const bool disk = plan.integralStore.value == qcx::io::StorageTier::kDisk;
@@ -441,6 +444,11 @@ qcx::Result<AlgorithmPlan> ResolvePlan(const PlanRequest& request,
                " device=" + std::string(qcx::io::ToString(plan.device.value)) +
                " by the size ladder (no calibration installed); no time prediction";
 
+    if (demoted)
+    {
+        plan.log += "; a fallback tier was demoted: " + demotionReason;
+    }
+
     if (calibration != nullptr)
     {
         plan.log += "; calibration record " + calibration->id +
@@ -454,10 +462,21 @@ void SyncPlanAxesWithSelection(AlgorithmPlan& plan,
                                const ResolvedBuilderSelection& selection,
                                const qcx::io::RunInput& input) {
     SetBuilderAxes(plan, selection, input, false);
-    plan.log = "plan: " + PlanLabel(plan) +
-               " integralStore=" + std::string(qcx::io::ToString(plan.integralStore.value)) +
-               " device=" + std::string(qcx::io::ToString(plan.device.value)) +
-               " by the size ladder (no calibration installed); no time prediction";
+    const std::string prefix = "plan: " + PlanLabel(plan) + " integralStore=" +
+                               std::string(qcx::io::ToString(plan.integralStore.value)) +
+                               " device=" + std::string(qcx::io::ToString(plan.device.value));
+    const std::size_t suffix = plan.log.find(" by the size ladder");
+
+    if (suffix == std::string::npos)
+    {
+        plan.log = prefix + " " + plan.log;
+    } else
+    {
+        plan.log = prefix + plan.log.substr(suffix);
+    }
+
+    // The counts are deliberately not recomputed here: they belong to the
+    // resolution-time plan (documented in the header).
 }
 
 } // namespace qcx::driver

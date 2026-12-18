@@ -81,11 +81,12 @@ std::string_view ToString(ExchangeBuilder builder) noexcept;
 /// \ingroup qcx-driver
 enum class ExchangeScreen : std::uint8_t {
     kQuartet = 0, ///< The Schwarz neighbour-list quartet screen (the default).
-    kLink = 1, ///< The LinK candidate walk (not installed in this tree).
+    kLink = 1, ///< The LinK candidate walk (not installed in this tree yet).
+    kNone = 2, ///< No exchange screen (the exact unscreened contraction).
 };
 
 /// \param screen The exchange screen.
-/// \returns Its record word ("quartet", "link").
+/// \returns Its record word ("quartet", "link", "none").
 /// \ingroup qcx-driver
 std::string_view ToString(ExchangeScreen screen) noexcept;
 
@@ -157,8 +158,14 @@ std::string_view PlanSourceWord(const AlgorithmPlan& plan) noexcept;
 /// Resolves the run's plan. Deterministic: no timing, no randomness and a
 /// fixed candidate order; an explicit choice is never demoted (an inadmissible
 /// explicit choice refuses with driver.plan.explicit-inadmissible, naming the
-/// alternative); a memory or disk budget that the counted bytes exceed refuses
-/// with driver.plan.budget-exceeded. Without an installed calibration
+/// alternative); an inadmissible fallback plan is demoted down the size
+/// ladder with the reason recorded, so only admissible plans are priced; a
+/// memory or disk budget that the counted store bytes exceed refuses with
+/// driver.plan.budget-exceeded. The budget check covers the counted
+/// integral-store bytes only (the dense 8 n_basis^2 n_aux tensor of a fitted
+/// plan), never a peak-resident estimate, and the driver does not yet pass a
+/// disk budget; the full counted peak-byte model and the disk budget are the
+/// calibrated PR's prerequisites. Without an installed calibration
 /// (\p calibration null) the fallback ladder runs: every non-user axis is
 /// PlanSource::kFallback, predictedSeconds and estimatedSeconds are nullopt,
 /// and the log line says so. A non-null \p calibration is not applied in this
@@ -176,7 +183,9 @@ qcx::Result<AlgorithmPlan> ResolvePlan(const PlanRequest& request,
 /// driver may refine the selection after the plan resolution (a mixed
 /// half-provider plan replaces the family, a certified-bound demotion lands
 /// on the direct machinery member), and the recorded axes must name what
-/// runs. The planned counts are not recomputed here.
+/// runs. The planned counts are NOT recomputed here: they belong to the
+/// resolution-time plan (the ladder's pick), and the log line's suffix (a
+/// calibration-not-applied note, the no-calibration clause) is preserved.
 /// \param plan The plan whose coulomb/exchange/exchangeScreen/integralStore/
 /// device values are updated.
 /// \param selection The final resolved builder selection.

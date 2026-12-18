@@ -51,8 +51,11 @@ struct PlanCounts {
     /// bucket (`w_q`): direct screened quartets for a direct plan, near-field
     /// near-list quartets for a QFMM plan.
     std::array<std::uint64_t, kPlanWorkBuckets> wQ{};
-    /// Contraction visits (`visits`): the candidate quartets of the direct
-    /// screen, or the 3-index candidate triples of an RI plan.
+    /// Visits (`visits`): the candidate quartets of the direct screen, or
+    /// the 3-index candidate triples of an RI plan. For a mixed plan
+    /// (ri_j_link: fitted Coulomb plus direct exchange) this is the sum of
+    /// the RI candidate triples and the direct exchange candidate quartets;
+    /// the two terms are separable through w3c and wQ.
     std::uint64_t visits = 0;
     /// Sum of the 3-index work unit over the candidate auxiliary triples, per
     /// bucket (`w_3c`); zero when no auxiliary fit is planned.
@@ -63,9 +66,10 @@ struct PlanCounts {
     /// M2L translation terms (`m2l`): farPairs x (p + 1)^4, p the preset's
     /// multipole order; zero when no QFMM field is planned.
     std::uint64_t m2l = 0;
-    /// The integral-store bytes the plan writes (`storeBytes`): the dense
-    /// 8 n_basis^2 n_aux tensor of a stored-explicit plan; zero for a plan
-    /// that stores no integral tensor.
+    /// The integral-store bytes (`storeBytes`): the dense 8 n_basis^2 n_aux
+    /// tensor of a fitted plan; zero for a plan that stores no integral
+    /// tensor. These are the counted store bytes only, not a peak-resident
+    /// estimate.
     std::uint64_t storeBytes = 0;
 };
 
