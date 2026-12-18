@@ -25,12 +25,14 @@
 #include "qcx/integrals/accuracy.hpp"
 #include "qcx/integrals/eri_cuda.hpp"
 #include "qcx/integrals/fock_build.hpp"
+#include "qcx/integrals/jk_many.hpp"
 #include "qcx/integrals/precision_policy.hpp"
 #include "qcx/memory/tensor.hpp"
 #include "qcx/molecule/molecule.hpp"
 
 #include <cstddef>
 #include <memory>
+#include <span>
 
 namespace qcx::integrals {
 
@@ -177,6 +179,43 @@ private:
     struct State;
     explicit GpuJkFockBuilder(std::shared_ptr<const State> state);
     std::shared_ptr<const State> _state;
+
+    // The device many-density build reads the builder's State through this
+    // free function; the State method behind it holds the engine access.
+    friend qcx::Result<JkResultDevice> BuildJkMany(GpuJkFockBuilder& builder,
+                                                   std::span<const JkRequestDevice> requests);
 };
+
+/// Builds the many-density J/K matrices on the device: one screened quartet
+/// pass serves every request and returns device tensors (the device
+/// counterpart of DirectJkFockBuilder::BuildJkMany).
+///
+/// Each request's density is staged through the builder's screened path with
+/// the request's own symmetry and mode, the union of the kept quartets is
+/// evaluated once, and every surviving quartet is contracted with every
+/// request's density in one kernel block. The contraction conventions are the
+/// host build's: J(P)_mn = sum_ls (mn|ls) P_ls and K(P)_mn = sum_ls (ml|ns)
+/// P_ls; a symmetric density folds the exchange contraction, an
+/// antisymmetric density skips J (exact zero) and uses the general exchange
+/// contraction, and an asymmetric density contracts K with both P and P^T.
+/// Accumulation is fp64 atomicAdd into the result tensors, so the result
+/// matches a host build to floating-point reduction order (about 1e-15
+/// relative), never bitwise.
+///
+/// The certified fp32 lane is demoted exactly as on the host BuildJkMany
+/// (every quartet runs in fp64; stats.certifiedLaneDemoted records it). The
+/// density is read on the host for the screening decisions, so a
+/// device-canonical density is downloaded once per request for the screen;
+/// the result matrices never leave the device.
+/// \param builder The builder whose engine and screened candidate list to use.
+/// \param requests The densities to contract; 1 to 32 requests, each density
+/// n x n with a non-null pointer.
+/// \returns The device result matrices and the call's counters, or an Error
+/// (kInvalidArgument for a bad request count, null or mis-shaped density or a
+/// density that breaks its asserted symmetry; kDeviceError for a failed
+/// device step).
+/// \ingroup qcx-integrals
+qcx::Result<JkResultDevice> BuildJkMany(GpuJkFockBuilder& builder,
+                                        std::span<const JkRequestDevice> requests);
 
 } // namespace qcx::integrals

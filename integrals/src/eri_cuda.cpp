@@ -32,6 +32,7 @@
 #include "boys/boys_cuda.hpp"
 #include "internal/device_footprint.hpp"
 #include "internal/eri_cuda_fock.hpp"
+#include "internal/eri_cuda_jk_many.hpp"
 #include "internal/fock_screen.hpp"
 #include "internal/md_batch.hpp"
 #include "internal/md_defs.hpp"
@@ -56,6 +57,7 @@
 #include <cuda_runtime.h>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -78,6 +80,9 @@ using qcx::integrals::internal::cuda::EriCudaClassArgs;
 using qcx::integrals::internal::cuda::EriCudaClassDispatchEntry;
 using qcx::integrals::internal::cuda::EriCudaFockArgs;
 using qcx::integrals::internal::cuda::EriCudaFockTaskMeta;
+using qcx::integrals::internal::cuda::EriCudaJkManyArgs;
+using qcx::integrals::internal::cuda::EriCudaJkManyTaskMeta;
+using qcx::integrals::internal::cuda::EriCudaJkPartMeta;
 using qcx::integrals::internal::cuda::EriCudaPairMeta;
 using qcx::integrals::internal::cuda::EriCudaTask;
 using qcx::integrals::internal::cuda::kEriCudaCertifiedEpsilon;
@@ -110,6 +115,23 @@ Error Unimplemented(const std::string& what) {
 
 Error InvalidArgument(const std::string& what) {
     return Error{ErrorCode::kInvalidArgument, what};
+}
+
+/// The relative symmetry violation of a many-density build request: max|P -
+/// s P^T| over max(1, max|P|) with s = +1 (symmetric) or -1
+/// (antisymmetric); zero for an asymmetric request.
+/// \param density The host density matrix.
+/// \param symmetry The asserted symmetry.
+/// \returns The relative violation.
+double JkDensitySymmetryViolation(const Eigen::MatrixXd& density, DensitySymmetry symmetry) {
+    if (symmetry == DensitySymmetry::kAsymmetric || density.size() == 0)
+    {
+        return 0.0;
+    }
+
+    const double sign = symmetry == DensitySymmetry::kSymmetric ? 1.0 : -1.0;
+    const double scale = std::max(1.0, density.cwiseAbs().maxCoeff());
+    return (density - sign * density.transpose()).cwiseAbs().maxCoeff() / scale;
 }
 
 /// The device-budget refusal: the four-rung memory-fit
@@ -1638,6 +1660,18 @@ Result<EriCudaEngine> EriCudaEngine::Create(const qcx::molecule::Molecule& molec
         return std::unexpected(createHandle.error());
     }
 
+    // Scalars returned by cuBLAS must land in device scratch and come down
+    // through the counted copy layer; the host pointer mode would hide a
+    // synchronous device-to-host copy.
+    auto pointerMode = CheckCublasStatus(cublasSetPointerMode(cublas, CUBLAS_POINTER_MODE_DEVICE),
+                                         "cublasSetPointerMode");
+
+    if (!pointerMode.has_value())
+    {
+        (void)cublasDestroy(cublas);
+        return std::unexpected(pointerMode.error());
+    }
+
     auto impl = std::make_unique<Impl>(options,
                                        deviceOrdinal,
                                        cublas,
@@ -2594,6 +2628,13 @@ struct GpuJkFockBuilder::State {
                                     qcx::memory::DeviceBuffer<double, CudaTag>& fockBuffer,
                                     qcx::memory::DeviceBuffer<double, CudaTag>& densityBuffer,
                                     double& certifiedBoundSum) const;
+
+    /// The device many-density J/K build behind the free BuildJkMany
+    /// overload: one screened quartet pass serves every request and the
+    /// result matrices stay device-resident.
+    /// \param requests The densities to contract.
+    /// \returns The device result matrices and counters, or an Error.
+    qcx::Result<JkResultDevice> BuildJkManyDevice(std::span<const JkRequestDevice> requests) const;
 };
 
 qcx::Result<void> GpuJkFockBuilder::State::RunDevicePass(
@@ -2953,6 +2994,636 @@ qcx::Result<void> GpuJkFockBuilder::State::RunDevicePass(
     }
 
     return {};
+}
+
+qcx::Result<JkResultDevice> GpuJkFockBuilder::State::BuildJkManyDevice(
+    std::span<const JkRequestDevice> requests) const {
+    const State& state = *this;
+    const std::size_t n = state._pairList.functionCount;
+    constexpr std::size_t kMaxRequests = 32;
+    constexpr double kSymmetryTolerance = 1e-12;
+
+    if (requests.empty() || requests.size() > kMaxRequests)
+    {
+        return std::unexpected(InvalidArgument("BuildJkMany takes 1 to " +
+                                               std::to_string(kMaxRequests) + " requests, got " +
+                                               std::to_string(requests.size())));
+    }
+
+    // The per-call transfer accounting: reset at the call entry and
+    // incremented at every transfer site of this path (the host screening
+    // read-back, the density uploads, the list/meta uploads and the statics
+    // on the LightPath).
+    state._engine._impl->transferAccounting = {};
+    EriCudaEngine::Impl::StaticsGuard staticsGuard(*state._engine._impl);
+
+    struct DevicePart {
+        std::size_t request = 0;
+        bool exchange = false;
+        bool general = false;
+    };
+
+    std::vector<DevicePart> parts;
+    std::vector<Eigen::MatrixXd> hostDensities(requests.size());
+    std::vector<const double*> densityPtrs(requests.size(), nullptr);
+    std::vector<double*> jPtrs(requests.size(), nullptr);
+    std::vector<double*> kPtrs(requests.size(), nullptr);
+
+    JkResultDevice result;
+    result.stats.densities = requests.size();
+    result.stats.certifiedLaneDemoted = ResolveCertifiedLane(state._options) &&
+                                        MixedPrecisionThreshold(state._options.accuracy) > 0.0;
+    result.j.resize(requests.size());
+    result.k.resize(requests.size());
+
+    // Validate every request, read the host copy for the symmetry check and
+    // the screening, and stage the density on the device for the kernel.
+    for (std::size_t r = 0; r < requests.size(); ++r)
+    {
+        const JkRequestDevice& request = requests[r];
+
+        if (request.density == nullptr || request.density->Shape()[0] != n ||
+            request.density->Shape()[1] != n)
+        {
+            return std::unexpected(InvalidArgument("BuildJkMany request " + std::to_string(r) +
+                                                   ": null or mis-shaped density"));
+        }
+
+        const qcx::memory::Residency beforeHost = request.density->CurrentResidency();
+        auto hostSync = request.density->ToHost();
+
+        if (!hostSync.has_value())
+        {
+            return std::unexpected(hostSync.error());
+        }
+
+        if (beforeHost == qcx::memory::Residency::kDevice ||
+            beforeHost == qcx::memory::Residency::kDeviceDirty)
+        {
+            state._engine._impl->transferAccounting.densityDownloadBytes += n * n * sizeof(double);
+        }
+
+        const std::vector<double>& host = request.density->HostView();
+        Eigen::MatrixXd density(static_cast<Eigen::Index>(n), static_cast<Eigen::Index>(n));
+
+        for (std::size_t i = 0; i < n; ++i)
+        {
+            for (std::size_t j = 0; j < n; ++j)
+            {
+                density(static_cast<Eigen::Index>(i), static_cast<Eigen::Index>(j)) =
+                    host[i * n + j];
+            }
+        }
+
+        const double violation = JkDensitySymmetryViolation(density, request.symmetry);
+
+        if (violation > kSymmetryTolerance)
+        {
+            return std::unexpected(InvalidArgument(
+                "[integrals.jk-density-symmetry] BuildJkMany request " + std::to_string(r) +
+                " breaks its asserted symmetry (relative violation " + std::to_string(violation) +
+                ")"));
+        }
+
+        hostDensities[r] = std::move(density);
+
+        const qcx::memory::Residency beforeDevice = request.density->CurrentResidency();
+        auto deviceSync = request.density->ToDevice();
+
+        if (!deviceSync.has_value())
+        {
+            return std::unexpected(deviceSync.error());
+        }
+
+        if (beforeDevice == qcx::memory::Residency::kHost ||
+            beforeDevice == qcx::memory::Residency::kHostDirty)
+        {
+            state._engine._impl->transferAccounting.densityUploadBytes += n * n * sizeof(double);
+        }
+
+        densityPtrs[r] = static_cast<const double*>(deviceSync->Raw());
+
+        // Parts in the host build's order: request order, J before K.
+        if (request.coulomb && request.symmetry != DensitySymmetry::kAntisymmetric)
+        {
+            parts.push_back(DevicePart{r, false, false});
+        }
+
+        if (request.exchange)
+        {
+            parts.push_back(DevicePart{r, true, request.symmetry != DensitySymmetry::kSymmetric});
+        }
+    }
+
+    if (parts.size() > 64)
+    {
+        return std::unexpected(InvalidArgument("BuildJkMany: more than 64 screened parts"));
+    }
+
+    // ---- the screened candidate list: one screen per request, identical in
+    // decision and order to the host BuildJkMany screen ----
+    const double densityThreshold = DensityThreshold(state._options.accuracy);
+    const auto& offsets = state._neighborPattern.RowOffsets().HostView();
+    const auto& indices = state._neighborPattern.Indices().HostView();
+    const std::size_t nPairs = state._pairList.pairs.size();
+    result.stats.candidateQuartets = indices.size();
+    std::vector<std::uint64_t> candidateMasks(indices.size(), 0);
+
+    for (std::size_t r = 0; r < requests.size(); ++r)
+    {
+        std::uint64_t coulombBit = 0;
+        std::uint64_t exchangeBit = 0;
+
+        for (std::size_t p = 0; p < parts.size(); ++p)
+        {
+            if (parts[p].request == r)
+            {
+                (parts[p].exchange ? exchangeBit : coulombBit) = std::uint64_t{1} << p;
+            }
+        }
+
+        if (coulombBit == 0 && exchangeBit == 0)
+        {
+            continue;
+        }
+
+        const Eigen::MatrixXd& density = hostDensities[r];
+        const bool symmetric = requests[r].symmetry == DensitySymmetry::kSymmetric;
+        Eigen::MatrixXd screenDensity;
+
+        if (!symmetric)
+        {
+            screenDensity = density.cwiseAbs().cwiseMax(density.transpose().cwiseAbs());
+        }
+
+        const Eigen::MatrixXd& screenOn = symmetric ? density : screenDensity;
+        std::vector<double> pairMax;
+
+        if (state._options.usePerElementScreening)
+        {
+            pairMax = internal::BuildShellPairMaxDensity(screenOn, state._pairList);
+        }
+
+        const bool pairMaxPresent = !pairMax.empty();
+
+        for (std::size_t bra = 0; bra < nPairs; ++bra)
+        {
+            const ShellPairIndex& braPair = state._pairList.pairs[bra];
+            const std::size_t a = braPair.i;
+            const std::size_t b = braPair.j;
+
+            for (std::size_t position = offsets[bra]; position < offsets[bra + 1]; ++position)
+            {
+                const std::size_t ket = indices[position];
+
+                if (!state._options.restrictToPairPairs.Empty() &&
+                    !state._options.restrictToPairPairs.Contains(bra, ket))
+                {
+                    continue;
+                }
+
+                if (!state._options.useDensityScreening)
+                {
+                    candidateMasks[position] |= coulombBit | exchangeBit;
+                    continue;
+                }
+
+                const ShellPairIndex& ketPair = state._pairList.pairs[ket];
+                const std::size_t c = ketPair.i;
+                const std::size_t dIndex = ketPair.j;
+
+                if (!pairMaxPresent)
+                {
+                    const std::size_t oA = state._pairList.shells[a].functionOffset;
+                    const std::size_t oB = state._pairList.shells[b].functionOffset;
+                    const std::size_t oC = state._pairList.shells[c].functionOffset;
+                    const std::size_t oD = state._pairList.shells[dIndex].functionOffset;
+                    const std::size_t nA = ShellFunctionCount(state._pairList.shells[a]);
+                    const std::size_t nB = ShellFunctionCount(state._pairList.shells[b]);
+                    const std::size_t nC = ShellFunctionCount(state._pairList.shells[c]);
+                    const std::size_t nD = ShellFunctionCount(state._pairList.shells[dIndex]);
+                    const double dMax =
+                        std::max({internal::DensityBlockMax(screenOn, oA, oB, nA, nB),
+                                  internal::DensityBlockMax(screenOn, oC, oD, nC, nD),
+                                  internal::DensityBlockMax(screenOn, oA, oC, nA, nC),
+                                  internal::DensityBlockMax(screenOn, oB, oD, nB, nD),
+                                  internal::DensityBlockMax(screenOn, oA, oD, nA, nD),
+                                  internal::DensityBlockMax(screenOn, oB, oC, nB, nC)});
+
+                    if (dMax * state._schwarz[bra] * state._schwarz[ket] >= densityThreshold)
+                    {
+                        candidateMasks[position] |= coulombBit | exchangeBit;
+                    }
+
+                    continue;
+                }
+
+                const std::size_t ac = internal::CanonicalPairIndexOf(a, c, state._pairList);
+                const std::size_t bd = internal::CanonicalPairIndexOf(b, dIndex, state._pairList);
+                const std::size_t ad = internal::CanonicalPairIndexOf(a, dIndex, state._pairList);
+                const std::size_t bc = internal::CanonicalPairIndexOf(b, c, state._pairList);
+                const std::array<double, 6> bounds = {
+                    pairMax[bra], pairMax[ket], pairMax[ac], pairMax[bd], pairMax[ad], pairMax[bc]};
+                const std::array<double, 6> q = {state._schwarz[bra],
+                                                 state._schwarz[ket],
+                                                 state._schwarz[ac],
+                                                 state._schwarz[bd],
+                                                 state._schwarz[ad],
+                                                 state._schwarz[bc]};
+
+                if (coulombBit != 0 &&
+                    internal::QuartetDensityGate(bounds, q, false, true, densityThreshold))
+                {
+                    candidateMasks[position] |= coulombBit;
+                }
+
+                if (exchangeBit != 0 &&
+                    internal::QuartetDensityGate(bounds, q, true, false, densityThreshold))
+                {
+                    candidateMasks[position] |= exchangeBit;
+                }
+            }
+        }
+    }
+
+    result.stats.parts = parts.size();
+
+    // The union in the canonical order: one sort, the masks carried through
+    // in the pre-sort index kept in outputOffset.
+    std::vector<internal::MdQuartetTask> unionTasks;
+    std::vector<std::uint64_t> unionMasks;
+    result.stats.partQuartets.assign(parts.size(), 0);
+
+    for (std::size_t bra = 0; bra < nPairs; ++bra)
+    {
+        for (std::size_t position = offsets[bra]; position < offsets[bra + 1]; ++position)
+        {
+            const std::uint64_t mask = candidateMasks[position];
+
+            if (mask != 0)
+            {
+                unionTasks.push_back(
+                    internal::MdQuartetTask{bra, indices[position], unionMasks.size()});
+                unionMasks.push_back(mask);
+
+                for (std::size_t p = 0; p < parts.size(); ++p)
+                {
+                    result.stats.partQuartets[p] += (mask >> p) & 1U;
+                }
+            }
+        }
+    }
+
+    candidateMasks = {};
+    internal::SortScreenedTasks(state._pairList, unionTasks);
+    result.stats.unionQuartets = unionTasks.size();
+    std::vector<std::uint64_t> masks(unionTasks.size(), 0);
+
+    for (std::size_t u = 0; u < unionTasks.size(); ++u)
+    {
+        masks[u] = unionMasks[unionTasks[u].outputOffset];
+        unionTasks[u].outputOffset = 0;
+    }
+
+    unionMasks = {};
+
+    for (const std::size_t kept : result.stats.partQuartets)
+    {
+        result.stats.blockVisits += kept;
+    }
+
+    // ---- the result tensors: zeroed on the device, then filled by the
+    // kernel; each slot engaged exactly when its request asked for it ----
+    for (std::size_t r = 0; r < requests.size(); ++r)
+    {
+        auto createZeroed =
+            [&](std::vector<std::optional<qcx::memory::Tensor<double, 2, CudaTag>>>& slot,
+                double*& pointerOut) -> qcx::Result<void> {
+            auto created = qcx::memory::Tensor<double, 2, CudaTag>::Create({n, n});
+
+            if (!created.has_value())
+            {
+                return std::unexpected(created.error());
+            }
+
+            created->MarkDeviceDirty();
+            auto handle = created->ToDevice();
+
+            if (!handle.has_value())
+            {
+                return std::unexpected(handle.error());
+            }
+
+            double* pointer = static_cast<double*>(handle->Raw());
+            auto zeroed = CheckCudaError(
+                cudaMemsetAsync(pointer, 0, n * n * sizeof(double), nullptr), "cudaMemsetAsync");
+
+            if (!zeroed.has_value())
+            {
+                return std::unexpected(zeroed.error());
+            }
+
+            slot[r].emplace(std::move(*created));
+            pointerOut = pointer;
+            return {};
+        };
+
+        if (requests[r].coulomb)
+        {
+            auto created = createZeroed(result.j, jPtrs[r]);
+
+            if (!created.has_value())
+            {
+                return std::unexpected(created.error());
+            }
+        }
+
+        if (requests[r].exchange)
+        {
+            auto created = createZeroed(result.k, kPtrs[r]);
+
+            if (!created.has_value())
+            {
+                return std::unexpected(created.error());
+            }
+        }
+    }
+
+    // The part metadata: density and matrix device pointers plus the flags,
+    // uploaded once per call.
+    std::optional<DeviceBuffer<EriCudaJkPartMeta, CudaTag>> partBuffer;
+
+    if (!parts.empty())
+    {
+        auto created = DeviceBuffer<EriCudaJkPartMeta, CudaTag>::Create(parts.size());
+
+        if (!created.has_value())
+        {
+            return std::unexpected(created.error());
+        }
+
+        partBuffer.emplace(std::move(*created));
+        std::vector<EriCudaJkPartMeta>& metas = partBuffer->HostView();
+
+        for (std::size_t p = 0; p < parts.size(); ++p)
+        {
+            metas[p] = EriCudaJkPartMeta{densityPtrs[parts[p].request],
+                                         parts[p].exchange ? kPtrs[parts[p].request]
+                                                           : jPtrs[parts[p].request],
+                                         parts[p].exchange ? 1 : 0,
+                                         parts[p].general ? 1 : 0};
+        }
+
+        auto sync = partBuffer->SyncToDevice();
+
+        if (!sync.has_value())
+        {
+            return std::unexpected(sync.error());
+        }
+
+        state._engine._impl->transferAccounting.listUploadBytes +=
+            partBuffer->Size() * sizeof(EriCudaJkPartMeta);
+    }
+
+    if (unionTasks.empty())
+    {
+        return result;
+    }
+
+    // ---- the single ERI pass: every union quartet is evaluated once, then
+    // one kernel launch per class batch contracts each block with every part
+    // whose mask bit the quartet carries ----
+    std::vector<ShellQuartet> quartets;
+    quartets.reserve(unionTasks.size());
+
+    for (const internal::MdQuartetTask& task : unionTasks)
+    {
+        const ShellPairIndex& braPair = state._pairList.pairs[task.braPair];
+        const ShellPairIndex& ketPair = state._pairList.pairs[task.ketPair];
+        quartets.push_back(ShellQuartet{braPair.i, braPair.j, ketPair.i, ketPair.j});
+    }
+
+    std::vector<ShellQuartet> computed;
+    auto batches = internal::AssembleClassBatches(
+        state._pairStore, state._pairList, quartets, state._options.maxBatchBytes, computed);
+
+    if (!batches.has_value())
+    {
+        return std::unexpected(batches.error());
+    }
+
+    std::size_t totalWords = 0;
+
+    for (const MdClassBatch& batch : *batches)
+    {
+        for (const MdQuartetTask& task : batch.tasks)
+        {
+            totalWords +=
+                state._pairStore[task.braPair].nFuncs * state._pairStore[task.ketPair].nFuncs;
+        }
+    }
+
+    if (totalWords == 0)
+    {
+        return result;
+    }
+
+    // The sorted union tasks and the class batches share one canonical
+    // order, so the masks stay aligned with the batch positions.
+    assert(computed.size() == masks.size());
+
+    auto outF64Buffer = DeviceBuffer<double, CudaTag>::Create(totalWords);
+
+    if (!outF64Buffer.has_value())
+    {
+        return std::unexpected(outF64Buffer.error());
+    }
+
+    auto statics = state._engine._impl->EnsureStatics();
+
+    if (!statics.has_value())
+    {
+        return std::unexpected(statics.error());
+    }
+
+    auto device =
+        CheckCudaError(cudaSetDevice(state._engine._impl->deviceOrdinal), "cudaSetDevice");
+
+    if (!device.has_value())
+    {
+        return std::unexpected(device.error());
+    }
+
+    auto streamSet =
+        CheckCublasStatus(cublasSetStream(state._engine._impl->cublas, nullptr), "cublasSetStream");
+
+    if (!streamSet.has_value())
+    {
+        return std::unexpected(streamSet.error());
+    }
+
+#if defined(QCX_BOYS_SWAP_INSTRUMENT)
+    const auto* boysPtr =
+        static_cast<const EriCudaBoysTables*>((*statics)->boys.DeviceHandle().Raw());
+#endif
+    const auto* pairMetaPtr =
+        static_cast<const EriCudaPairMeta*>((*statics)->pairMeta.DeviceHandle().Raw());
+    const auto* primDataPtr = static_cast<const double*>((*statics)->primData.DeviceHandle().Raw());
+    const auto* braTransformsPtr =
+        static_cast<const double*>((*statics)->braTransforms.DeviceHandle().Raw());
+    const auto* ketTransformsPtr =
+        static_cast<const double*>((*statics)->ketTransforms.DeviceHandle().Raw());
+    const auto* braTransformsF32Ptr =
+        static_cast<const float*>((*statics)->braTransformsF32.DeviceHandle().Raw());
+    const auto* ketTransformsF32Ptr =
+        static_cast<const float*>((*statics)->ketTransformsF32.DeviceHandle().Raw());
+    const double* outBasePtr = static_cast<const double*>(outF64Buffer->DeviceHandle().Raw());
+    const EriCudaJkPartMeta* partsPtr =
+        partBuffer.has_value()
+            ? static_cast<const EriCudaJkPartMeta*>(partBuffer->DeviceHandle().Raw())
+            : nullptr;
+    std::size_t outBase = 0;
+    result.stats.quartetPasses = 1;
+
+    for (const MdClassBatch& batch : *batches)
+    {
+        const int lBra = batch.lBra;
+        const int lKet = batch.lKet;
+        const EriCudaClassDispatchEntry* entry = QcxEriCudaFindClass(lBra, lKet);
+
+        if (entry == nullptr)
+        {
+            return std::unexpected(Unimplemented("class (" + std::to_string(lBra) + "," +
+                                                 std::to_string(lKet) +
+                                                 ") is outside the instantiated CUDA matrix"));
+        }
+
+        auto resultBatch = RunBatchOnDevice(
+            state._engine._impl->options,
+            state._engine._impl->pairStore,
+            entry,
+            lBra,
+            lKet,
+            state._engine._impl->boysDevice,
+#if defined(QCX_BOYS_SWAP_INSTRUMENT)
+            BoysProbeArgs{boysPtr,
+                          state._engine._impl->boysProbeArm,
+                          static_cast<unsigned long long*>(
+                              state._engine._impl->boysProbeCounters.DeviceHandle().Raw())},
+#endif
+            pairMetaPtr,
+            state._engine._impl->hostTables.pairMeta.data(),
+            primDataPtr,
+            braTransformsPtr,
+            ketTransformsPtr,
+            braTransformsF32Ptr,
+            ketTransformsF32Ptr,
+            batch,
+            static_cast<double*>(outF64Buffer->DeviceHandle().Raw()),
+            static_cast<float*>(nullptr),
+            static_cast<double*>(nullptr),
+            outBase,
+            false,
+            nullptr,
+            state._engine._impl->cublas,
+            state._engine._impl->transferAccounting);
+
+        if (!resultBatch.has_value())
+        {
+            return std::unexpected(resultBatch.error());
+        }
+
+        std::vector<EriCudaJkManyTaskMeta> metas;
+        metas.reserve(batch.tasks.size());
+
+        for (std::size_t t = 0; t < batch.tasks.size(); ++t)
+        {
+            const MdQuartetTask& task = batch.tasks[t];
+            const ShellPairIndex& braPair = state._pairList.pairs[task.braPair];
+            const ShellPairIndex& ketPair = state._pairList.pairs[task.ketPair];
+            const ShellInfo& shellA = state._pairList.shells[braPair.i];
+            const ShellInfo& shellB = state._pairList.shells[braPair.j];
+            const ShellInfo& shellC = state._pairList.shells[ketPair.i];
+            const ShellInfo& shellD = state._pairList.shells[ketPair.j];
+            const double kMultiplicity =
+                ((braPair.i == braPair.j) ? 2.0 : 1.0) * ((ketPair.i == ketPair.j) ? 2.0 : 1.0) *
+                ((braPair.i == ketPair.i && braPair.j == ketPair.j) ? 2.0 : 1.0);
+            EriCudaJkManyTaskMeta meta{};
+            meta.geometry =
+                EriCudaFockTaskMeta{static_cast<unsigned int>(task.outputOffset),
+                                    static_cast<unsigned int>(shellA.functionOffset),
+                                    static_cast<unsigned int>(shellB.functionOffset),
+                                    static_cast<unsigned int>(shellC.functionOffset),
+                                    static_cast<unsigned int>(shellD.functionOffset),
+                                    static_cast<unsigned int>(ShellFunctionCount(shellA)),
+                                    static_cast<unsigned int>(ShellFunctionCount(shellB)),
+                                    static_cast<unsigned int>(ShellFunctionCount(shellC)),
+                                    static_cast<unsigned int>(ShellFunctionCount(shellD)),
+                                    kMultiplicity,
+                                    braPair.i == braPair.j,
+                                    ketPair.i == ketPair.j,
+                                    task.braPair == task.ketPair};
+            meta.partMask = masks[batch.boundsBase + t];
+            metas.push_back(meta);
+        }
+
+        auto metaBuffer = DeviceBuffer<EriCudaJkManyTaskMeta, CudaTag>::Create(metas.size());
+
+        if (!metaBuffer.has_value())
+        {
+            return std::unexpected(metaBuffer.error());
+        }
+
+        metaBuffer->HostView() = metas;
+        auto metaSync = metaBuffer->SyncToDevice();
+
+        if (!metaSync.has_value())
+        {
+            return std::unexpected(metaSync.error());
+        }
+
+        state._engine._impl->transferAccounting.listUploadBytes +=
+            metaBuffer->Size() * sizeof(EriCudaJkManyTaskMeta);
+
+        EriCudaJkManyArgs args;
+        args.tasks = static_cast<const EriCudaJkManyTaskMeta*>(metaBuffer->DeviceHandle().Raw());
+        args.parts = partsPtr;
+        args.integralsF64 = outBasePtr + outBase;
+        args.nTasks = batch.tasks.size();
+        args.n = static_cast<int>(n);
+        args.threads = 256;
+        args.stream = nullptr;
+
+        auto launch =
+            CheckLaunchCode(QcxEriCudaJkManyContraction(args), "jk many contraction kernel");
+
+        if (!launch.has_value())
+        {
+            return std::unexpected(launch.error());
+        }
+
+        for (const MdQuartetTask& task : batch.tasks)
+        {
+            outBase +=
+                state._pairStore[task.braPair].nFuncs * state._pairStore[task.ketPair].nFuncs;
+        }
+    }
+
+    auto sync = CheckCudaError(cudaStreamSynchronize(nullptr), "cudaStreamSynchronize");
+
+    if (!sync.has_value())
+    {
+        return std::unexpected(sync.error());
+    }
+
+    result.stats.batches = batches->size();
+    result.stats.quartetsEvaluated = computed.size();
+    return result;
+}
+
+qcx::Result<JkResultDevice> BuildJkMany(GpuJkFockBuilder& builder,
+                                        std::span<const JkRequestDevice> requests) {
+    return builder._state->BuildJkManyDevice(requests);
 }
 
 GpuJkFockBuilder::GpuJkFockBuilder(std::shared_ptr<const State> state) : _state(std::move(state)) {}

@@ -125,6 +125,10 @@ struct EriCudaModeInfo {
 /// \ingroup qcx-integrals
 struct EriCudaTransferAccounting {
     std::size_t densityUploadBytes = 0; ///< The density matrix up (n^2 doubles).
+    std::size_t densityDownloadBytes = 0; ///< The density matrix down (n^2 doubles per
+                                          ///< request): the host screening read-back of a
+                                          ///< device-canonical density until the screen runs
+                                          ///< on the device (0 for BuildFock).
     std::size_t fockUploadBytes = 0; ///< The Fock buffer up (the H-seeded pre-fill).
     std::size_t fockDownloadBytes = 0; ///< The Fock matrix down (the read-back).
     std::size_t listUploadBytes = 0; ///< The screened task/ranges/meta lists up
@@ -138,8 +142,8 @@ struct EriCudaTransferAccounting {
     /// The call's total bus traffic: the sum of the named classes.
     /// \returns The per-call transfer total in bytes.
     std::size_t Total() const noexcept {
-        return densityUploadBytes + fockUploadBytes + fockDownloadBytes + listUploadBytes +
-               boundsDownloadBytes + staticsUploadBytes;
+        return densityUploadBytes + densityDownloadBytes + fockUploadBytes + fockDownloadBytes +
+               listUploadBytes + boundsDownloadBytes + staticsUploadBytes;
     }
 };
 

@@ -177,6 +177,16 @@ public:
         return qcx::memory::DevicePtr<T, Backend>{_deviceRaw};
     }
 
+    /// An opaque read-only handle to the device allocation (const overload).
+    ///
+    /// The allocation itself is unchanged; the handle only drops the mutable
+    /// element type so const callers can pass the device address to kernels
+    /// without synchronizing through a mutable object.
+    /// \returns The read-only device handle.
+    DevicePtr<const T, Backend> DeviceHandle() const noexcept {
+        return qcx::memory::DevicePtr<const T, Backend>{_deviceRaw};
+    }
+
     /// Declares the device copy dirty (a kernel wrote through the handle).
     void MarkDeviceDirty() noexcept {
         _residency = Residency::kDeviceDirty;

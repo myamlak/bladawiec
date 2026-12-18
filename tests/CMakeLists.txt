@@ -107,12 +107,14 @@ add_test(NAME vendor-smoke COMMAND qcx-vendor-smoke-test)
 # (CMakePresets.json) is where development enables it. The hosted linux-cuda leg
 # (.github/workflows/ci.yml) turns it ON to compile and device-link this target and
 # the qcx-integrals-cuda-md sources it links (including integrals/src/eri_cuda.cpp),
-# with no GPU and nothing executed: these five TUs compile and link there, but no
+# with no GPU and nothing executed: these seven TUs compile and link there, but no
 # test of this target runs in CI. A behavioural drift that still compiles and links
 # fails no gate until a GPU-backed runner exists.
 if (QCX_ENABLE_CUDA AND TARGET qcx-integrals-cuda-md)
     add_executable(qcx-cuda-md-tests ${CMAKE_SOURCE_DIR}/tests/cuda/eri_cuda_test.cpp
         ${CMAKE_SOURCE_DIR}/tests/cuda/gpu_fock_build_test.cpp
+        ${CMAKE_SOURCE_DIR}/tests/cuda/device_transfer_gate_test.cpp
+        ${CMAKE_SOURCE_DIR}/tests/cuda/jk_many_device_test.cpp
         ${CMAKE_SOURCE_DIR}/integrals/tests/gpu_precision_ladder_test.cpp
         ${CMAKE_SOURCE_DIR}/integrals/tests/gpu_device_budget_test.cpp
         ${CMAKE_SOURCE_DIR}/integrals/tests/gpu_mode_selection_test.cpp)

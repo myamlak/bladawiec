@@ -94,4 +94,36 @@ struct JkManyResult {
     JkManyStats stats; ///< The call's counters.
 };
 
+/// One density of a device-resident many-density J/K build
+/// (BuildJkMany(GpuJkFockBuilder&, std::span<const JkRequestDevice>)).
+///
+/// Mirrors JkRequest with a device tensor: the matrices stay device-resident
+/// and the result is a device tensor, so no result matrix crosses the bus.
+/// Public aggregate: the fields are the API (aggregate-struct exemption).
+/// \ingroup qcx-integrals
+struct JkRequestDevice {
+    /// The device density, n x n. Not owned: it must outlive the call.
+    const qcx::memory::Tensor<double, 2, qcx::backend::CudaTag>* density = nullptr;
+    /// The asserted symmetry (checked; the symmetry fixes the exchange
+    /// contraction, and an antisymmetric density's J is the exact zero).
+    DensitySymmetry symmetry = DensitySymmetry::kSymmetric;
+    /// Whether J(P) is wanted.
+    bool coulomb = true;
+    /// Whether K(P) is wanted.
+    bool exchange = true;
+};
+
+/// One device many-density build's matrices, indexed by request position;
+/// each slot is engaged exactly when its request asked for that matrix.
+/// Public aggregate: the fields are the API (aggregate-struct exemption).
+/// \ingroup qcx-integrals
+struct JkResultDevice {
+    /// J(P) per request, in request order.
+    std::vector<std::optional<qcx::memory::Tensor<double, 2, qcx::backend::CudaTag>>> j;
+    /// K(P) per request, in request order.
+    std::vector<std::optional<qcx::memory::Tensor<double, 2, qcx::backend::CudaTag>>> k;
+    /// The call's counters (same meaning as JkManyStats).
+    JkManyStats stats;
+};
+
 } // namespace qcx::integrals

@@ -974,6 +974,12 @@ if (QCX_ENABLE_CUDA)
             QcxIntegralsF32=$<BOOL:${QCX_INTEGRALS_F32}>
             QcxIntegralsCudaLMax=${_qcxCudaLmax}
             $<$<BOOL:${QCX_BOYS_SWAP_INSTRUMENT}>:QCX_BOYS_SWAP_INSTRUMENT=1>)
+        # The instantiation TU includes eri_cuda.cu and through it the Boys
+        # headers, whose startup guard refuses a program whose translation
+        # units disagree about the fp16 seam and the multiply-add route. The
+        # route definitions must ride here exactly as they do on the CPU
+        # class objects and qcx-integrals-cuda.
+        target_link_libraries(qcx-md-cuda-class-${_qcxLb}-${_qcxLk} PRIVATE qcx-boys-route)
         target_compile_features(qcx-md-cuda-class-${_qcxLb}-${_qcxLk} PRIVATE cxx_std_20)
         # CUDA-safe PCH only.
         target_precompile_headers(qcx-md-cuda-class-${_qcxLb}-${_qcxLk} PRIVATE
@@ -1022,7 +1028,7 @@ if (QCX_ENABLE_CUDA)
     target_compile_definitions(qcx-integrals PUBLIC QcxHasCuda=1)
 
     add_library(qcx-integrals-cuda-md STATIC src/eri_cuda.cpp src/eri_cuda.cu
-        src/eri_cuda_fock.cu)
+        src/eri_cuda_fock.cu src/eri_cuda_jk_many.cu)
     target_sources(qcx-integrals-cuda-md PRIVATE ${_qcxCudaMdObjects})
     target_include_directories(qcx-integrals-cuda-md PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
     target_include_directories(qcx-integrals-cuda-md PRIVATE

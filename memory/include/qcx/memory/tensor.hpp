@@ -139,15 +139,36 @@ public:
         return _buffer.DeviceHandle();
     }
 
+    /// Synchronizes the device copy from the host and returns a read-only
+    /// handle (const overload).
+    /// \returns The read-only device handle, or an Error when the copy fails.
+    qcx::Result<DevicePtr<const T, Backend>> ToDevice() const {
+        auto sync = _buffer.SyncToDevice();
+
+        if (!sync.has_value())
+        {
+            return std::unexpected(sync.error());
+        }
+
+        return _buffer.DeviceHandle();
+    }
+
     /// Synchronizes the host copy from the device.
     /// \returns An Error when the copy fails.
-    qcx::Result<void> ToHost() {
+    qcx::Result<void> ToHost() const {
         return _buffer.SyncToHost();
     }
 
     /// The host copy. Precondition: the host side is canonical (see ToHost).
     /// \returns A mutable reference to the host data.
     std::vector<T>& HostView() noexcept {
+        return _buffer.HostView();
+    }
+
+    /// The host copy, read-only (const overload).
+    /// \pre The host side is canonical (see ToHost).
+    /// \returns A const reference to the host data.
+    const std::vector<T>& HostView() const noexcept {
         return _buffer.HostView();
     }
 
