@@ -139,6 +139,12 @@ TEST(BlockSolverTest, TheSolveRecoversTheKnownSolutionOfASymmetricOperator) {
     ASSERT_TRUE(solved.has_value()) << solved.error().message;
     ASSERT_EQ(solved->solutions.size(), 2u);
     ASSERT_EQ(solved->iterations.size(), 2u);
+    ASSERT_EQ(solved->residuals.size(), 2u);
+
+    for (const double residual : solved->residuals)
+    {
+        EXPECT_LE(residual, options.residualTolerance);
+    }
 
     for (std::size_t column = 0; column < 2; ++column)
     {
@@ -220,6 +226,25 @@ TEST(BlockSolverTest, AnUnconvergedSolveIsRefusedAsStagnated) {
     auto solved = SolveBlock(op, ResponseSymmetry::kPlus, rhs, options);
     ASSERT_FALSE(solved.has_value());
     EXPECT_EQ(solved.error().id, refusal::kCphfStagnated.id);
+}
+
+TEST(BlockSolverTest, AZeroRightHandSideIsAlreadySolved) {
+    const RotationSpace space = SpaceOf(2, 2);
+    const Eigen::MatrixXd a = SymmetricPositiveDefinite(space.Dimension());
+    const Eigen::MatrixXd b = Eigen::MatrixXd::Zero(4, 4);
+    const DenseOperator op(space, a, b);
+    const std::vector<std::vector<double>> rhs = {{0.0, 0.0, 0.0, 0.0}};
+    BlockSolveOptions options;
+    options.residualTolerance = 1e-10;
+    const auto solved = SolveBlock(op, ResponseSymmetry::kPlus, rhs, options);
+
+    ASSERT_TRUE(solved.has_value()) << solved.error().message;
+    ASSERT_EQ(solved->solutions.size(), 1u);
+    EXPECT_EQ(solved->solutions[0], rhs[0]);
+    EXPECT_EQ(solved->iterations[0], 0u);
+    ASSERT_EQ(solved->residuals.size(), 1u);
+    EXPECT_EQ(solved->residuals[0], 0.0);
+    EXPECT_EQ(solved->work.builderCalls, 0u);
 }
 
 TEST(BlockSolverTest, RejectsInvalidInputs) {

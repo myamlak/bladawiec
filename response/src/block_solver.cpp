@@ -135,6 +135,7 @@ qcx::Result<BlockSolveResult> SolveBlock(const PairedResponseOperator& op,
     BlockSolveResult result;
     result.solutions.assign(rhs.size(), std::vector<double>(dimension, 0.0));
     result.iterations.assign(rhs.size(), 0);
+    result.residuals.assign(rhs.size(), 0.0);
 
     for (std::size_t start = 0; start < rhs.size(); start += options.batchSize)
     {
@@ -149,11 +150,21 @@ qcx::Result<BlockSolveResult> SolveBlock(const PairedResponseOperator& op,
         std::vector<std::size_t> restarts(count, 0);
         std::vector<std::size_t> windowStart(count, 0);
         std::vector<double> windowNorm(count, 0.0);
+        std::vector<double> finalResidual(count, 0.0);
+        std::size_t activeCount = count;
 
         for (std::size_t column = 0; column < count; ++column)
         {
             r[column] = rhs[start + column];
             windowNorm[column] = Norm(r[column]);
+            finalResidual[column] = windowNorm[column];
+
+            if (finalResidual[column] <= options.residualTolerance)
+            {
+                active[column] = false;
+                --activeCount;
+                continue;
+            }
 
             for (std::size_t entry = 0; entry < dimension; ++entry)
             {
@@ -162,8 +173,6 @@ qcx::Result<BlockSolveResult> SolveBlock(const PairedResponseOperator& op,
 
             rz[column] = Dot(r[column], p[column]);
         }
-
-        std::size_t activeCount = count;
 
         for (std::size_t iteration = 1; iteration <= options.maxIterations && activeCount > 0;
              ++iteration)
@@ -214,6 +223,7 @@ qcx::Result<BlockSolveResult> SolveBlock(const PairedResponseOperator& op,
                 }
 
                 const double residualNorm = Norm(r[column]);
+                finalResidual[column] = residualNorm;
 
                 if (residualNorm <= options.residualTolerance)
                 {
@@ -283,6 +293,7 @@ qcx::Result<BlockSolveResult> SolveBlock(const PairedResponseOperator& op,
         {
             result.solutions[start + column] = std::move(x[column]);
             result.iterations[start + column] = iterations[column];
+            result.residuals[start + column] = finalResidual[column];
         }
     }
 
