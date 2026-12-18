@@ -108,10 +108,14 @@ Eigen::MatrixXd MatrixOf(const CpuTensor2& tensor) {
 
 } // namespace
 
-qcx::Result<TotalHessian> ComputeTotalHessian(const qcx::molecule::Molecule& molecule,
-                                              const qcx::basisset::BasisSet& basisSet,
-                                              const qcx::scf::ScfGradientReference& reference,
-                                              const TotalHessianOptions& options) {
+namespace {
+
+qcx::Result<TotalHessian> ComputeTotalHessianCore(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basisSet,
+    const qcx::scf::ScfGradientReference& reference,
+    const TotalHessianOptions& options,
+    std::vector<Eigen::MatrixXd>* densityDerivativesOut) {
     if (!(options.stationarityTolerance > 0.0) || !(options.responseTolerance > 0.0) ||
         options.responseMaxIterations == 0 || options.responseBatchSize == 0)
     {
@@ -1159,6 +1163,11 @@ qcx::Result<TotalHessian> ComputeTotalHessian(const qcx::molecule::Molecule& mol
     const double responseAsymmetry =
         (responseAsymmetrySource - responseAsymmetrySource.transpose()).cwiseAbs().maxCoeff();
 
+    if (densityDerivativesOut != nullptr)
+    {
+        *densityDerivativesOut = densityDerivative;
+    }
+
     TotalHessian result;
     result.hessian = explicitHessian + responseContraction;
     result.responseContraction = responseContraction;
@@ -1179,5 +1188,30 @@ qcx::Result<TotalHessian> ComputeTotalHessian(const qcx::molecule::Molecule& mol
     result.counts.responseGridPasses = solved->work.gridPasses;
     return result;
 }
+
+} // namespace
+
+qcx::Result<TotalHessian> ComputeTotalHessian(const qcx::molecule::Molecule& molecule,
+                                              const qcx::basisset::BasisSet& basisSet,
+                                              const qcx::scf::ScfGradientReference& reference,
+                                              const TotalHessianOptions& options) {
+    return ComputeTotalHessianCore(molecule, basisSet, reference, options, nullptr);
+}
+
+namespace internal {
+
+qcx::Result<TotalHessian> ComputeHessianWithDensityDerivatives(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basisSet,
+    const qcx::scf::ScfGradientReference& reference,
+    const TotalHessianOptions& options,
+    std::vector<Eigen::MatrixXd>& densityDerivatives) {
+    TotalHessianOptions cartesianOptions = options;
+    cartesianOptions.symmetryAdapted = false;
+    return ComputeTotalHessianCore(
+        molecule, basisSet, reference, cartesianOptions, &densityDerivatives);
+}
+
+} // namespace internal
 
 } // namespace qcx::properties
