@@ -196,6 +196,12 @@ struct TwoElectronFockDerivative {
     /// (C^T K' C) in the occupied-virtual block, K'_uv = sum_ls D_ls
     /// (ul|vs)'. Same row and column mapping as the Coulomb block.
     Eigen::MatrixXd exchangeOccupiedVirtual;
+    /// (C^T J' C) in the occupied-occupied block: row
+    /// (3 * atom + axis) * numOccupied + j, column i, with i and j occupied
+    /// orbitals. Displacement-major like the occupied-virtual blocks.
+    Eigen::MatrixXd coulombOccupiedOccupied;
+    /// (C^T K' C) in the occupied-occupied block, same row and column mapping.
+    Eigen::MatrixXd exchangeOccupiedOccupied;
     /// The Coulomb skeleton gradient, dE_J/dR for
     /// E_J = 1/2 sum D D (uv|ls), 3N atom-major entries (Hartree/Bohr) - the
     /// quantity ComputeEriGradient returns, accumulated on the same blocks
