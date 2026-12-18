@@ -396,8 +396,12 @@ TEST(OneElectronFockDerivativeTest, TheHamiltonianBlockIsTheFiniteDifference) {
     ASSERT_EQ(derivative->occupiedVirtual.rows(),
               static_cast<Eigen::Index>(3 * fixture->molecule.AtomCount() * fixture->numVirtual));
     ASSERT_EQ(derivative->occupiedVirtual.cols(), static_cast<Eigen::Index>(fixture->numOccupied));
+    ASSERT_EQ(derivative->occupiedOccupied.rows(),
+              static_cast<Eigen::Index>(3 * fixture->molecule.AtomCount() * fixture->numOccupied));
+    ASSERT_EQ(derivative->occupiedOccupied.cols(), static_cast<Eigen::Index>(fixture->numOccupied));
 
     double worst = 0.0;
+    double worstOccupied = 0.0;
     std::size_t worstCoordinate = 0;
 
     for (std::size_t flat = 0; flat < 3 * fixture->molecule.AtomCount(); ++flat)
@@ -444,12 +448,30 @@ TEST(OneElectronFockDerivativeTest, TheHamiltonianBlockIsTheFiniteDifference) {
                 }
             }
         }
+
+        for (std::size_t row = 0; row < fixture->numOccupied; ++row)
+        {
+            for (std::size_t column = 0; column < fixture->numOccupied; ++column)
+            {
+                const Eigen::Index storedRow =
+                    static_cast<Eigen::Index>(flat * fixture->numOccupied + row);
+                const double deviation = std::abs(
+                    derivative->occupiedOccupied(storedRow, static_cast<Eigen::Index>(column)) -
+                    numeric(static_cast<Eigen::Index>(row), static_cast<Eigen::Index>(column)));
+
+                worstOccupied = std::max(worstOccupied, deviation);
+            }
+        }
     }
 
     RecordProperty("worst_deviation", ShortDouble(worst));
+    RecordProperty("worst_occupied_deviation", ShortDouble(worstOccupied));
     RecordProperty("block_scale", ShortDouble(derivative->occupiedVirtual.cwiseAbs().maxCoeff()));
+    RecordProperty("occupied_scale",
+                   ShortDouble(derivative->occupiedOccupied.cwiseAbs().maxCoeff()));
     RecordProperty("hamiltonian_tuples", std::to_string(derivative->counts.hamiltonianTuples));
     EXPECT_LT(worst, kFiniteDifferenceTolerance) << "coordinate " << worstCoordinate;
+    EXPECT_LT(worstOccupied, kFiniteDifferenceTolerance) << "coordinate " << worstCoordinate;
 }
 
 /// Translating every atom together changes no matrix, so for each element of
