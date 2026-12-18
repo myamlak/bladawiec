@@ -212,12 +212,13 @@ name: CI
 # MUST HOLD for that to stay true, and neither is visible from this file:
 #   * the public tree keeps README.md. It is in INPUT and
 #     USE_MDFILE_AS_MAINPAGE names it, so dropping it reddens this gate.
-#   * the public tree keeps tools/check_dag.py, tools/check_header_dag.py and
-#     tools/check_docs_gate.py. All three are pure code-tree static checks -
-#     they read the Doxyfile, the module CMakeLists and the #include lines and
-#     nothing else - which is why they are the only gates from tools/ that this
-#     workflow runs. The other tools/ gates are NOT CI's business: several of
-#     them read the documentation trees or the benchmark inputs, so they are
+#   * the public tree keeps tools/check_dag.py, tools/check_header_dag.py,
+#     tools/check_docs_gate.py and tools/check_device_copies.py. All four are
+#     pure code-tree static checks - they read the Doxyfile, the module
+#     CMakeLists, the #include lines and the module sources and nothing else -
+#     which is why they are the only gates from tools/ that this workflow
+#     runs. The other tools/ gates are NOT CI's business: several of them read
+#     the documentation trees or the benchmark inputs, so they are
 #     private-tree mechanism, not public-tree CI.
 # No CMakeLists, .cmake or Doxyfile in this tree references a directory the cut
 # removes (checked 2026-09-18); the only mentions are prose in comments.
@@ -372,6 +373,8 @@ jobs:
         run: python3 tools/check_header_dag.py
       - name: Check docs-gate coverage
         run: python3 tools/check_docs_gate.py
+      - name: Check device copy sites
+        run: python3 tools/check_device_copies.py
       # The configured tier is the compiled tier, read from the compile database
       # the configure wrote: the avx2 entries carry the full flag set on every
       # first-party unit except the named baseline copies. Before the axis grew
@@ -460,6 +463,8 @@ jobs:
         run: python3 tools/check_header_dag.py
       - name: Check docs-gate coverage
         run: python3 tools/check_docs_gate.py
+      - name: Check device copy sites
+        run: python3 tools/check_device_copies.py
       - name: Check ISA flags (tier units carry AVX2, clients carry none)
         run: python3 tools/check_isa_flags.py --isa dispatch --compile-commands build/${{ matrix.preset }}/compile_commands.json
       # The inverse of the boys tier-symbol check: every external function a tier object
@@ -524,6 +529,8 @@ jobs:
         run: python3 tools/check_header_dag.py
       - name: Check docs-gate coverage
         run: python3 tools/check_docs_gate.py
+      - name: Check device copy sites
+        run: python3 tools/check_device_copies.py
       - name: Check ISA flags (no first-party unit carries the tier)
         run: python3 tools/check_isa_flags.py --isa baseline --compile-commands build/wsl-gcc-baseline/compile_commands.json
       - name: Test (routine selection, large excluded; Debug runs the fast subset)
@@ -891,6 +898,8 @@ jobs:
         run: python tools/check_header_dag.py
       - name: Check docs-gate coverage
         run: python tools/check_docs_gate.py
+      - name: Check device copy sites
+        run: python tools/check_device_copies.py
       # The routine selection, the same one every other leg in this file runs:
       # no --output-on-failure noise for a passing run, and every failure
       # carrying its own evidence. In Debug the heavy numerical cases skip
@@ -974,6 +983,8 @@ jobs:
         run: python tools/check_header_dag.py
       - name: Check docs-gate coverage
         run: python tools/check_docs_gate.py
+      - name: Check device copy sites
+        run: python tools/check_device_copies.py
       # The dispatch mode of the checker, on MSVC: /arch:AVX2 on the tier
       # units, none on the baseline clients, and the contraction pin is MSVC's
       # default /fp:precise (a /fp:fast spelling is refused by the same check).
@@ -1135,6 +1146,8 @@ jobs:
         run: python3 tools/check_header_dag.py
       - name: Check docs-gate coverage
         run: python3 tools/check_docs_gate.py
+      - name: Check device copy sites
+        run: python3 tools/check_device_copies.py
       - name: Test (routine selection, large excluded)
         run: ctest --test-dir build/linux-sanitizers -LE large -j"$(nproc)" --output-on-failure
 
@@ -1193,6 +1206,8 @@ jobs:
         run: python3 tools/check_header_dag.py
       - name: Check docs-gate coverage
         run: python3 tools/check_docs_gate.py
+      - name: Check device copy sites
+        run: python3 tools/check_device_copies.py
       # The routine selection. The AVX2-specific cases skip themselves through
       # the feature probe - the boys tests through BoysAvx2Available() - so a
       # green run here says the scalar paths passed, not that the vector tier
@@ -1287,6 +1302,8 @@ jobs:
         run: python tools/check_header_dag.py
       - name: Check docs-gate coverage
         run: python tools/check_docs_gate.py
+      - name: Check device copy sites
+        run: python tools/check_device_copies.py
       # SERIAL ON PURPOSE, for the reason stated on the arm64 Linux leg's test
       # step: this is an arm64 runner, and the tests run one at a time there.
       - name: Test (routine selection, large excluded; serial on arm64)
@@ -1401,6 +1418,8 @@ jobs:
         run: python3 tools/check_header_dag.py
       - name: Check docs-gate coverage
         run: python3 tools/check_docs_gate.py
+      - name: Check device copy sites
+        run: python3 tools/check_device_copies.py
       # One command, two selections: the Debug entry's heavy numerical cases
       # GTEST_SKIP themselves under the fast-mode gate the build attaches to
       # $<CONFIG:Debug>, so no filter here names either selection.
@@ -1540,6 +1559,8 @@ jobs:
         run: python3 tools/check_header_dag.py
       - name: Check docs-gate coverage
         run: python3 tools/check_docs_gate.py
+      - name: Check device copy sites
+        run: python3 tools/check_device_copies.py
       # The routine selection, like every other leg's: everything except the
       # `large` category, which is a multi-hour on-demand run with its own
       # workflow and is enabled by no configuration in this file.
@@ -1624,6 +1645,8 @@ jobs:
         run: python tools/check_header_dag.py
       - name: Check docs-gate coverage
         run: python tools/check_docs_gate.py
+      - name: Check device copy sites
+        run: python tools/check_device_copies.py
       # NO TEST STEP, ON PURPOSE. This leg is the evidence-carrying duplicate of
       # the `windows-msvc Release` entry: same runner, same configure, same
       # flags. A test step would run that entry's own selection on the same

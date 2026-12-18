@@ -464,6 +464,18 @@ TEST(JkManyDeviceTest, TheRefusalsAreByName) {
     EXPECT_EQ(symmetryResult.error().code, qcx::ErrorCode::kInvalidArgument);
     EXPECT_NE(symmetryResult.error().message.find("[integrals.jk-density-symmetry]"),
               std::string::npos);
+
+    // The per-element screening re-filter is not implemented on the device
+    // path: the default options (usePerElementScreening = true) are refused
+    // rather than contracted with a different filter.
+    const FockBuildOptions defaultOptions;
+    auto defaultBuilder = MakeDeviceBuilder(fixture, defaultOptions);
+    RequireCudaDevice(defaultBuilder);
+    ASSERT_TRUE(defaultBuilder.has_value()) << defaultBuilder.error().message;
+    auto screened =
+        qcx::integrals::BuildJkMany(*defaultBuilder, std::span<const JkRequestDevice>(&good, 1));
+    ASSERT_FALSE(screened.has_value());
+    EXPECT_EQ(screened.error().code, qcx::ErrorCode::kUnimplemented);
 }
 
 } // namespace

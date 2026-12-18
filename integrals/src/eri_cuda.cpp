@@ -1660,18 +1660,6 @@ Result<EriCudaEngine> EriCudaEngine::Create(const qcx::molecule::Molecule& molec
         return std::unexpected(createHandle.error());
     }
 
-    // Scalars returned by cuBLAS must land in device scratch and come down
-    // through the counted copy layer; the host pointer mode would hide a
-    // synchronous device-to-host copy.
-    auto pointerMode = CheckCublasStatus(cublasSetPointerMode(cublas, CUBLAS_POINTER_MODE_DEVICE),
-                                         "cublasSetPointerMode");
-
-    if (!pointerMode.has_value())
-    {
-        (void)cublasDestroy(cublas);
-        return std::unexpected(pointerMode.error());
-    }
-
     auto impl = std::make_unique<Impl>(options,
                                        deviceOrdinal,
                                        cublas,
@@ -3010,6 +2998,13 @@ qcx::Result<JkResultDevice> GpuJkFockBuilder::State::BuildJkManyDevice(
                                                std::to_string(requests.size())));
     }
 
+    if (state._options.usePerElementScreening)
+    {
+        return std::unexpected(Unimplemented(
+            "BuildJkMany on the device does not run the per-element screening re-filter; "
+            "set usePerElementScreening = false"));
+    }
+
     // The per-call transfer accounting: reset at the call entry and
     // incremented at every transfer site of this path (the host screening
     // read-back, the density uploads, the list/meta uploads and the statics
@@ -3387,6 +3382,13 @@ qcx::Result<JkResultDevice> GpuJkFockBuilder::State::BuildJkManyDevice(
 
     if (unionTasks.empty())
     {
+        auto sync = CheckCudaError(cudaStreamSynchronize(nullptr), "cudaStreamSynchronize");
+
+        if (!sync.has_value())
+        {
+            return std::unexpected(sync.error());
+        }
+
         return result;
     }
 
@@ -3425,6 +3427,13 @@ qcx::Result<JkResultDevice> GpuJkFockBuilder::State::BuildJkManyDevice(
 
     if (totalWords == 0)
     {
+        auto sync = CheckCudaError(cudaStreamSynchronize(nullptr), "cudaStreamSynchronize");
+
+        if (!sync.has_value())
+        {
+            return std::unexpected(sync.error());
+        }
+
         return result;
     }
 

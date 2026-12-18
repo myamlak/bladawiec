@@ -112,15 +112,6 @@ qcx::Result<Eigen::MatrixXd> CublasProduct(const Eigen::MatrixXd& a, const Eigen
         return qcx::linalg::DenseMultiply(a, b);
     }
 
-    // Scalars returned by cuBLAS must land in device scratch and come down
-    // through the counted copy layer; the host pointer mode would hide a
-    // synchronous device-to-host copy.
-    if (cublasSetPointerMode(handle, CUBLAS_POINTER_MODE_DEVICE) != CUBLAS_STATUS_SUCCESS)
-    {
-        cublasDestroy(handle);
-        return qcx::linalg::DenseMultiply(a, b);
-    }
-
     const int m = static_cast<int>(a.rows());
     const int k = static_cast<int>(a.cols());
     const int n = static_cast<int>(b.cols());

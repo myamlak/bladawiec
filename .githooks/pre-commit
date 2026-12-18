@@ -131,13 +131,16 @@ fi
 # after it in the dependency order, and every module's public headers must be
 # inside the API-documentation gate's INPUT list. The header DAG
 # (tools/check_header_dag.py) is the same edge on #include lines, which the
-# CMake scan cannot see.
+# CMake scan cannot see. The device-copy ratchet
+# (tools/check_device_copies.py) keeps raw device copies and host-pointer
+# scalar cuBLAS calls out of the module sources.
 if [ -z "$PY" ]; then
-    echo "pre-commit: python not found, skipping the DAG, header-DAG and docs-gate checks" >&2
+    echo "pre-commit: python not found, skipping the DAG, header-DAG, docs-gate and device-copy checks" >&2
 else
     "$PY" tools/check_dag.py || { echo "pre-commit: DAG check failed"; exit 1; }
     "$PY" tools/check_header_dag.py || { echo "pre-commit: header DAG check failed"; exit 1; }
     "$PY" tools/check_docs_gate.py || { echo "pre-commit: docs-gate check failed"; exit 1; }
+    "$PY" tools/check_device_copies.py || { echo "pre-commit: device-copy check failed"; exit 1; }
 fi
 
 # Convergence-gate check (tools/check_gate_tolerances.py). One ladder of

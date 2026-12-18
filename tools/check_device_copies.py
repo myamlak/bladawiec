@@ -3,17 +3,19 @@
 
 Every host<->device copy in first-party source code must go through
 AllocatorTraits<CudaTag>::CopyToHost / CopyFromHost (the counted layer of
-memory/include/qcx/memory/cuda_allocator_traits.hpp), and every cuBLAS
-handle qcx creates must use device pointer mode so scalar results land in
-device scratch and come back through that layer instead of an uncounted
-synchronous copy.
+memory/include/qcx/memory/cuda_allocator_traits.hpp), and a cuBLAS call
+that returns a scalar to the host must run under device pointer mode so
+the scalar lands in device scratch and comes back through that layer
+instead of an uncounted synchronous copy. GEMMs remain in the default host
+pointer mode because their alpha/beta arguments are host scalars.
 
 Two rules, checked over the module sources (tests and benchmarks exempt):
 
   1. No raw cudaMemcpy* call and no cublasGetVector/Matrix or
      cublasSetVector/Matrix call outside cuda_allocator_traits.hpp.
-  2. Every cublasCreate(...) is followed by cublasSetPointerMode(...,
-     CUBLAS_POINTER_MODE_DEVICE) in the same function.
+  2. A scalar-returning cuBLAS call (dot, nrm2, asum, amax, amin families)
+     appears only in a function that sets cublasSetPointerMode(...,
+     CUBLAS_POINTER_MODE_DEVICE).
 
 Comments and string literals are stripped before matching, so a prose
 mention of cudaMemcpy is not a finding.
@@ -40,10 +42,10 @@ RAW_COPY = re.compile(
     r"\bcudaMemcpy[A-Za-z0-9_]*\s*\("
     r"|\bcublas(?:Get|Set)(?:Vector|Matrix)(?:Async)?\s*\("
 )
-CUBLAS_CREATE = re.compile(r"\bcublasCreate\s*\(\s*(?:&\s*(?P<handle>[A-Za-z_]\w*))?")
+CUBLAS_CALL = re.compile(r"\b(cublas[A-Za-z0-9_]*)\s*\(")
+SCALAR_RETURN_STEMS = ("dot", "nrm2", "asum", "amax", "amin")
 POINTER_MODE_DEVICE = re.compile(
-    r"\bcublasSetPointerMode\s*\(\s*(?P<handle>[A-Za-z_]\w*)\s*,\s*"
-    r"CUBLAS_POINTER_MODE_DEVICE\s*\)"
+    r"\bcublasSetPointerMode\s*\([^,]+,\s*CUBLAS_POINTER_MODE_DEVICE\s*\)"
 )
 
 
@@ -102,7 +104,9 @@ def brace_pairs(text: str) -> list[tuple[int, int]]:
     return pairs
 
 
-def enclosing_function_block(text: str, pairs: list[tuple[int, int]], position: int) -> tuple[int, int] | None:
+def enclosing_function_block(
+    text: str, pairs: list[tuple[int, int]], position: int
+) -> tuple[int, int] | None:
     enclosing = [(o, c) for (o, c) in pairs if o < position < c]
     enclosing.sort(key=lambda pair: pair[0], reverse=True)
     for open_pos, close_pos in enclosing:
@@ -150,19 +154,20 @@ def check_file(root: Path, path: Path) -> list[str]:
             )
 
     pairs = brace_pairs(text)
-    for create in CUBLAS_CREATE.finditer(text):
-        block = enclosing_function_block(text, pairs, create.start())
-        scope_end = block[1] if block is not None else len(text)
-        handle = create.group("handle")
-        found = False
-        for pointer in POINTER_MODE_DEVICE.finditer(text, create.end(), scope_end):
-            if handle is None or pointer.group("handle") == handle:
-                found = True
-                break
-        if not found:
+    for call in CUBLAS_CALL.finditer(text):
+        name = call.group(1)
+
+        if not any(stem in name.lower() for stem in SCALAR_RETURN_STEMS):
+            continue
+
+        block = enclosing_function_block(text, pairs, call.start())
+        scope_start, scope_end = block if block is not None else (0, len(text))
+
+        if not POINTER_MODE_DEVICE.search(text, scope_start, scope_end):
             findings.append(
-                f"{relative}:{line_of(text, create.start())}: cublasCreate call without "
-                "cublasSetPointerMode(..., CUBLAS_POINTER_MODE_DEVICE) in the same function"
+                f"{relative}:{line_of(text, call.start())}: scalar-returning cuBLAS call "
+                f"'{name}' without cublasSetPointerMode(..., CUBLAS_POINTER_MODE_DEVICE) "
+                "in the same function"
             )
 
     return findings

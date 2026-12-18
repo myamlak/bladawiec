@@ -339,11 +339,11 @@ public:
     EriCudaModeInfo ModeInfo() const noexcept;
 
     /// The per-call transfer accounting: the device-host bus traffic of
-    /// the last BuildFock call, by
-    /// class - the residency contract's per-iteration statement (density
-    /// up, Fock up/down, screened lists, and the statics on the LightPath;
-    /// nothing else). Reset at every BuildFock entry.
-    /// \returns The last Fock-build call's accounting.
+    /// the last per-call device build (BuildFock or the device many-density
+    /// J/K build), by class - the residency contract's per-iteration
+    /// statement (density up, Fock up/down, screened lists, and the statics
+    /// on the LightPath; nothing else). Reset at every such call's entry.
+    /// \returns The last call's accounting.
     /// \ingroup qcx-integrals
     EriCudaTransferAccounting TransferAccounting() const noexcept;
 

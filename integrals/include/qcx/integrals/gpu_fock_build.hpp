@@ -151,11 +151,13 @@ public:
     EriCudaModeInfo ModeInfo() const noexcept;
 
     /// The per-call transfer accounting: the device-host bus traffic of
-    /// the last BuildFock call, by
-    /// class - the residency contract's per-iteration statement (density
-    /// up, Fock up/down, screened lists, and the statics on the LightPath;
-    /// nothing else). Reset at every BuildFock entry.
-    /// \returns The last Fock-build call's accounting.
+    /// the last BuildFock or device BuildJkMany call, by class - the
+    /// residency contract's per-iteration statement (density up, Fock
+    /// up/down, screened lists, and the statics on the LightPath; nothing
+    /// else; the device many-density build also records its host screening
+    /// read-back as the density-down class). Reset at every BuildFock and
+    /// device BuildJkMany entry.
+    /// \returns The last call's accounting.
     EriCudaTransferAccounting TransferAccounting() const noexcept;
 
     /// The device-timeline span of the last BuildFock call's device passes
@@ -202,6 +204,14 @@ private:
 /// matches a host build to floating-point reduction order (about 1e-15
 /// relative), never bitwise.
 ///
+/// Per-element screening: the shared density gate makes the same quartet
+/// decisions as the host builder, but this device entry contracts every
+/// kept block in full and does not run the per-element re-filter of the
+/// host contraction. Strict parity with the host BuildJkMany therefore
+/// needs usePerElementScreening = false (the same flag contract as the
+/// device BuildFock); the entry refuses usePerElementScreening = true with
+/// kUnimplemented rather than contract a silently different matrix.
+///
 /// The certified fp32 lane is demoted exactly as on the host BuildJkMany
 /// (every quartet runs in fp64; stats.certifiedLaneDemoted records it). The
 /// density is read on the host for the screening decisions, so a
@@ -212,8 +222,9 @@ private:
 /// n x n with a non-null pointer.
 /// \returns The device result matrices and the call's counters, or an Error
 /// (kInvalidArgument for a bad request count, null or mis-shaped density or a
-/// density that breaks its asserted symmetry; kDeviceError for a failed
-/// device step).
+/// density that breaks its asserted symmetry; kUnimplemented when the
+/// builder enables usePerElementScreening; kDeviceError for a failed device
+/// step).
 /// \ingroup qcx-integrals
 qcx::Result<JkResultDevice> BuildJkMany(GpuJkFockBuilder& builder,
                                         std::span<const JkRequestDevice> requests);
