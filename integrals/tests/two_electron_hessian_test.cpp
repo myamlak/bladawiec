@@ -207,7 +207,7 @@ qcx::Result<CoreReference> MakeCoreReference(const qcx::molecule::Molecule& mole
 
     electrons -= molecule.Charge();
     const Eigen::Index occupied = static_cast<Eigen::Index>(std::max(electrons, 0) / 2);
-    const Eigen::MatrixXd coefficients = solver.eigenvectors();
+    const auto& coefficients = solver.eigenvectors();
     return CoreReference{2.0 * coefficients.leftCols(occupied) *
                              coefficients.leftCols(occupied).transpose(),
                          RowMajor(coefficients)};
