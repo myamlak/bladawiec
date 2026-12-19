@@ -372,6 +372,139 @@ qcx::Result<OneElectronGradient> ComputeOneElectronGradient(
     const qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>& overlapWeight,
     const OneElectronGradientOptions& options = {});
 
+/// What one one-electron second-derivative walk counted.
+///
+/// The pair set the walk visited, then one column per operator, so the cost of
+/// the three second-derivative walks this call shares can be read apart: the
+/// pairs are the same for all three, but the coordinate pairs are not - the
+/// nuclear-attraction curvature reaches every nucleus, the other two only the
+/// pair's own atoms.
+/// Public aggregate: the fields are the API (aggregate-struct exemption).
+/// \ingroup qcx-integrals
+struct OneElectronHessianCounts {
+    std::size_t orbitalPairs = 0; ///< Canonical orbital pairs the walk visited.
+    std::size_t overlapTuples = 0; ///< Overlap second-derivative tuples differentiated.
+    std::size_t kineticTuples = 0; ///< Kinetic-energy second-derivative tuples differentiated.
+    std::size_t nuclearTuples = 0; ///< Nuclear-attraction second-derivative tuples differentiated.
+};
+
+/// The S/T/V second-derivative surface at a fixed density.
+///
+/// With X one of S, T, V and E_X(R; W) = sum_uv W_uv X_uv(R), each Hessian is
+/// d2E_X/dR dR and each contraction is the value it differentiates. The
+/// density matrix is held fixed, so the derivatives are the skeleton
+/// contribution only [Helgaker2000]; the density's own response to the
+/// displacement - the SCF's business, not this walk's - is not in it.
+///
+/// Entry (q, r) of a Hessian is the second derivative in the flat nuclear
+/// coordinates q and r (3 * atom + axis, atom-major like the gradients), the
+/// same ordering the nuclear coordinates use. One triangle is accumulated and
+/// mirrored, so the matrix is symmetric to the last bit.
+///
+/// The contractions are reported beside their Hessians for the same reason
+/// the gradient surface reports them: a Hessian that differentiates a
+/// different contraction differs from the matrix builders here, whereas one
+/// whose finite difference of the gradient walk agrees while its contraction
+/// does not move with it differs nowhere else.
+/// Public aggregate: the fields are the API (aggregate-struct exemption).
+/// \ingroup qcx-integrals
+struct OneElectronHessian {
+    /// d2E_S/dR dR, (3N) x (3N) in the overlap contraction's own unit per
+    /// Bohr^2, atom-major like the gradient.
+    Eigen::MatrixXd overlapHessian;
+    /// d2E_T/dR dR, (3N) x (3N) in Hartree/Bohr^2, atom-major.
+    Eigen::MatrixXd kineticHessian;
+    /// d2E_V/dR dR, (3N) x (3N) in Hartree/Bohr^2, atom-major.
+    Eigen::MatrixXd nuclearHessian;
+    /// The value the overlap Hessian differentiates, E_S = sum_uv W_uv S_uv.
+    double overlapContraction = 0.0;
+    /// The kinetic energy at this density, E_T = sum_uv D_uv T_uv (Hartree).
+    double kineticContraction = 0.0;
+    /// The electron-nucleus energy at this density, E_V = sum_uv D_uv V_uv
+    /// (Hartree).
+    double nuclearContraction = 0.0;
+    /// The counted cost of this assembly.
+    OneElectronHessianCounts counts;
+};
+
+/// One one-electron second-derivative walk's settings.
+/// \ingroup qcx-integrals
+struct OneElectronHessianOptions {
+    /// The cap on materialized pair data per chunk, in bytes - the gradient
+    /// walk's own chunk policy (one_electron.cpp), read exactly as
+    /// ComputeOneElectronGradient reads it. Zero walks one pair at a time.
+    std::size_t maxPairChunkBytes = 512 * 1024 * 1024;
+};
+
+/// Assembles the nuclear-coordinate Hessians of the overlap, kinetic-energy
+/// and nuclear-attraction matrices, contracted with a fixed density.
+///
+/// With X one of S, T, V and E_X(R; W) = sum_uv W_uv X_uv(R), the call returns
+/// d2E_X/dR dR for all three operators from ONE walk of the canonical shell
+/// pairs: the pair data is built once and each pair's three second-derivative
+/// blocks are differentiated in it.
+///
+/// The pair blocks come from the derivative tier of internal/md_derivative.hpp
+/// at order 2. The overlap and kinetic derivative operators act only on the
+/// centre carrying their shell, so their requests name the coordinate pairs of
+/// the pair's two atoms - a nucleus carrying neither shell contributes exactly
+/// zero - while the nuclear-attraction operator's centre moves with every
+/// nucleus, so its request names every coordinate pair that can carry a
+/// nonzero block: every pair with a coordinate on the pair's own atoms and
+/// every same-atom pair. The density enters the contraction blocks as it does
+/// the gradient walk, and no matrix is formed per pair: the walk contracts
+/// each tuple's block into the Hessian entry directly, accumulating the upper
+/// triangle and mirroring it.
+///
+/// \param molecule Molecule providing the atom coordinates (Bohr).
+/// \param basisSet Basis set; every shell must satisfy l <= 6 (the parser cap).
+/// \param density The density matrix, nBasis x nBasis, in the basis set's
+/// function order. An off-diagonal shell pair's block covers one triangle of
+/// the symmetric matrix, so its contraction reads the mirrored density too.
+/// \param options The walk's settings; maxPairChunkBytes bounds the pair data
+/// materialized at once.
+/// \returns The three Hessians, the three contractions they differentiate and
+/// the counted cost, or an Error: kInvalidArgument for a density whose shape
+/// does not match the basis set, kUnimplemented for a shell past the
+/// derivative tier's Hermite table, and the shell-pair and pair-data builders'
+/// own errors otherwise.
+/// \ingroup qcx-integrals
+qcx::Result<OneElectronHessian> ComputeOneElectronHessian(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basisSet,
+    const qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>& density,
+    const OneElectronHessianOptions& options = {});
+
+/// Assembles the same three second-derivative surfaces with the overlap blocks
+/// contracted with their own matrix.
+///
+/// The kinetic and nuclear-attraction Hessians and contractions are the
+/// four-argument entry's, at \p density; the overlap Hessian and contraction
+/// read \p overlapWeight instead, E_S = sum_uv W_uv S_uv. A Hessian needs
+/// exactly that pairing: the core-Hamiltonian skeleton at the density and the
+/// orthonormality term -Tr(W d2S/dR dR) at the energy-weighted density
+/// [Pople1979], and one walk builds each pair's data once for both. Passing
+/// the density in both slots is the four-argument entry, arithmetic for
+/// arithmetic.
+/// \param molecule Molecule providing the atom coordinates (Bohr).
+/// \param basisSet Basis set; every shell must satisfy l <= 6 (the parser cap).
+/// \param density The density the kinetic and attraction blocks contract,
+/// nBasis x nBasis in the basis set's function order.
+/// \param overlapWeight The matrix the overlap blocks contract, nBasis x
+/// nBasis, in the same order.
+/// \param options The walk's settings; maxPairChunkBytes bounds the pair data
+/// materialized at once.
+/// \returns The three Hessians, the three contractions and the counted cost,
+/// or an Error: kInvalidArgument for a density or weight whose shape does not
+/// match the basis set, and the four-argument entry's errors otherwise.
+/// \ingroup qcx-integrals
+qcx::Result<OneElectronHessian> ComputeOneElectronHessian(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basisSet,
+    const qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>& density,
+    const qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>& overlapWeight,
+    const OneElectronHessianOptions& options = {});
+
 /// What one derivative Fock-block assembly counted.
 /// Public aggregate: the fields are the API (aggregate-struct exemption).
 /// \ingroup qcx-integrals

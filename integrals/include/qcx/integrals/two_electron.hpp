@@ -414,4 +414,109 @@ qcx::Result<TwoElectronSkeletonGradient> ComputeTwoElectronPairSkeletonGradient(
     std::size_t screenColumns,
     const TwoElectronFockDerivativeOptions& options = {});
 
+/// What one two-electron second-derivative walk counted.
+/// Public aggregate: the fields are the API (aggregate-struct exemption).
+/// \ingroup qcx-integrals
+struct TwoElectronHessianCounts {
+    std::size_t braPairs = 0; ///< Canonical bra pairs walked.
+    std::size_t ketPairs = 0; ///< Canonical ket pairs walked.
+    std::size_t quartets = 0; ///< Quartets differentiated.
+    std::size_t screenedQuartets = 0; ///< Quartets the screen discarded.
+    /// Quartets whose four shells sit on one atom. Their block is invariant
+    /// under that atom's translation, so every second derivative vanishes: the
+    /// walk contracts their value into the energies and differentiates no
+    /// block.
+    std::size_t zeroQuartets = 0;
+    std::size_t tuples = 0; ///< Second-derivative tuples differentiated.
+};
+
+/// The two-electron second-derivative contractions of a density-pair list.
+///
+/// The pairs are TwoElectronDensityPair's bilinear terms:
+/// `coulombHessian` is sum_p coulombWeight_p d2J_p/dR dR and
+/// `exchangeHessian` sum_p exchangeWeight_p d2K_p/dR dR, with the symmetrised
+/// `1/2 (L x R + R x L)` product in every Coulomb and exchange pattern and the
+/// same weights the skeleton gradient of the same list differentiates. Entry
+/// (q, r) is the second derivative in the flat nuclear coordinates q and r
+/// (3 * atom + axis, atom-major like the gradient); one triangle is
+/// accumulated and mirrored, so each matrix is symmetric to the last bit.
+///
+/// The energies are the same pairs' values: `coulombEnergy` = sum_p
+/// coulombWeight_p J_p and `exchangeEnergy` = sum_p exchangeWeight_p K_p,
+/// so the Hessians and energies are one functional reached at two orders.
+/// Public aggregate: the fields are the API (aggregate-struct exemption).
+/// \ingroup qcx-integrals
+struct TwoElectronHessian {
+    /// d2E_J/dR dR, (3N) x (3N) Hartree/Bohr^2, atom-major.
+    Eigen::MatrixXd coulombHessian;
+    /// d2E_K/dR dR, (3N) x (3N) Hartree/Bohr^2, atom-major.
+    Eigen::MatrixXd exchangeHessian;
+    /// The Coulomb energy the Hessian differentiates, Hartree.
+    double coulombEnergy = 0.0;
+    /// The exchange energy the Hessian differentiates, Hartree.
+    double exchangeEnergy = 0.0;
+    /// The counted cost of this assembly.
+    TwoElectronHessianCounts counts;
+};
+
+/// The two-electron second-derivative walk's settings.
+/// \ingroup qcx-integrals
+struct TwoElectronHessianOptions {
+    /// The accuracy preset whose Schwarz threshold the screen reads, exactly
+    /// as the skeleton gradient's options read it.
+    AccuracyPreset accuracy = AccuracyPreset::kNormal;
+    /// Screen the canonical quartets. Off, every quartet is differentiated -
+    /// the exact contraction. On, both halves read the second-derivative
+    /// quartet bound (value, derivative and curvature columns) against the
+    /// same density-weighted threshold the skeleton gradient's screen reads,
+    /// so a quartet the skeleton gradient keeps at second order is kept here.
+    bool useDensityScreening = true;
+};
+
+/// Assembles the two-electron second derivatives of a density-pair list.
+///
+/// One walk of the canonical shell-pair pairs, the same walk
+/// ComputeTwoElectronPairSkeletonGradient runs one order up: each quartet's
+/// block is differentiated through the two-electron derivative tier at order 2
+/// with respect to the coordinate pairs of the atoms the quartet carries, and
+/// the same Coulomb and exchange weights the skeleton gradient contracts are
+/// contracted with each second-derivative block before any accumulation. The
+/// weights do not move with the nuclei, so each tuple's contraction is the
+/// second derivative of the skeleton's first-order weight contraction. A
+/// quartet whose four shells sit on one atom is invariant under that atom's
+/// translation: its second-derivative block is exactly zero, so the walk
+/// contracts only its value into the energies and counts it in
+/// `zeroQuartets`.
+///
+/// The pair list is bilinear: a diagonal pair runs the one-density kernels
+/// unchanged, and an off-diagonal pair contracts the symmetrised
+/// `1/2 (L x R + R x L)` product in every Coulomb and exchange pattern, so
+/// the cross term between two different perturbations of the density is
+/// `1/2 (L . R + R . L)` with the same convention the skeleton gradient
+/// carries.
+///
+/// \param molecule Molecule providing the atom coordinates (Bohr).
+/// \param basisSet Basis set; every shell must satisfy l <= kMaxEngineL.
+/// \param pairs The pairs, at least one.
+/// \param screenCoefficients Orbital coefficients, row-major nBasis x
+/// screenColumns, read by the screen alone (the largest per function); pass
+/// every channel's columns.
+/// \param screenColumns The columns in \p screenCoefficients; at least one.
+/// \param options The walk's settings.
+/// \returns `coulombHessian`/`coulombEnergy` = sum_p coulombWeight_p
+/// d2J_p/dR dR and J_p, `exchangeHessian`/`exchangeEnergy` = sum_p
+/// exchangeWeight_p d2K_p/dR dR and K_p, and the counted cost; or
+/// kInvalidArgument for an empty list, a missing or mis-shaped density, a
+/// non-finite weight, an empty or mis-shaped screen coefficient span, or
+/// kUnimplemented for a shell past the derivative tier's Hermite table, and
+/// the builders' own errors otherwise.
+/// \ingroup qcx-integrals
+qcx::Result<TwoElectronHessian> ComputeTwoElectronPairHessian(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basisSet,
+    std::span<const TwoElectronDensityPair> pairs,
+    std::span<const double> screenCoefficients,
+    std::size_t screenColumns,
+    const TwoElectronHessianOptions& options = {});
+
 } // namespace qcx::integrals

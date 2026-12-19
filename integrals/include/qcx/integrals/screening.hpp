@@ -171,12 +171,23 @@ struct TwoElectronPairBound {
     /// element.
     double value = 0.0;
     double derivative = 0.0; ///< Largest |d(value)/dX| over the pair's centre coordinates.
+    /// Largest |d2(value)/dX dY| over the pair's centre-coordinate pairs -
+    /// the bound's own curvature. Zero for a pair whose bound does not move
+    /// with its own centre (both shells on one atom). A bound lifted from a
+    /// warm start carries infinity here: the carried structure holds no
+    /// curvature column.
+    double curvature = 0.0;
 
-    /// Both fields are infinite for a pair with no evaluable diagonal block
+    /// All fields are infinite for a pair with no evaluable diagonal block
     /// (ComputeTwoElectronPairBounds), which is a pair the screen keeps.
     /// \returns True when the pair carries a bound.
     bool hasBound() const noexcept {
         return std::isfinite(value) && std::isfinite(derivative);
+    }
+
+    /// \returns True when the pair carries all three finite columns.
+    bool hasCurvature() const noexcept {
+        return hasBound() && std::isfinite(curvature);
     }
 };
 
@@ -191,7 +202,11 @@ struct TwoElectronPairBound {
 /// atom's - three only when both shells sit on one atom), and it is read off
 /// the same diagonal elements: Q_ab = sqrt(m) with m the largest diagonal
 /// element, so |dQ_ab/dX| is |dm/dX| / (2 sqrt(m)) and |dm/dX| is at most the
-/// largest |dq/dX| over the elements m maximizes.
+/// largest |dq/dX| over the elements m maximizes. The curvature is the bound's
+/// own second derivative over the same coordinates, by the quotient rule on
+/// Q_ab = sqrt(m): |d2Q_ab/dX dY| is at most |d2m/dX dY| / (2 sqrt(m)) plus
+/// (dQ_ab/dX)(dQ_ab/dY) / Q_ab, with |d2m/dX dY| the largest |d2q/dX dY| over
+/// the diagonal elements.
 ///
 /// The distinction is the whole point of the pair. Bounding the derivative by
 /// the value instead gives zero derivative wherever the value vanishes - and a
@@ -207,22 +222,47 @@ struct TwoElectronPairBound {
 /// derivative is measured instead: one central difference of the bound along
 /// the pair's separation, which bounds every centre-axis derivative of the
 /// bound because the bound depends on the pair's geometry through that
-/// separation alone.
+/// separation alone. The analytic curvature needs Hermite order
+/// 2 (l_i + l_j) + 4; past that it is measured by the second central
+/// difference of the same bound along the same separation, and the derivative
+/// arm's measured difference is read on the same two displaced evaluations.
 ///
 /// A pair whose shells add past kMaxShellL has a diagonal block reaching
-/// Hermite order 2 (l_i + l_j), past the table, so this build produces neither
-/// the bound nor its derivative: both fields are infinite for such a pair, and
-/// every quartet that touches it survives the screen. Fitting bases are where
-/// such pairs appear - an f and a g shell on one centre is one pair of an
-/// unusable block apiece - and a quartet that is kept costs work, while one
-/// that is dropped on a number nothing derives costs the gradient.
+/// Hermite order 2 (l_i + l_j), past the table, so this build produces none of
+/// the three columns: all are infinite for such a pair, and every quartet that
+/// touches it survives the screen. Fitting bases are where such pairs appear -
+/// an f and a g shell on one centre is one pair of an unusable block apiece -
+/// and a quartet that is kept costs work, while one that is dropped on a
+/// number nothing derives costs the gradient.
+/// The first-order entry computes the value and derivative columns only; the
+/// curvature column is left at infinity (hasCurvature() false), so first-order
+/// callers pay the value-and-derivative cost alone. Call
+/// ComputeTwoElectronPairBoundsWithCurvature for the curvature column.
 /// \param molecule Molecule providing the atom coordinates (Bohr).
 /// \param basisSet Basis set; every shell must satisfy l <= kMaxEngineL
 /// (kUnimplemented otherwise).
-/// \returns The bound per canonical pair, or an Error (kUnimplemented for a
-/// shell beyond kMaxEngineL; the tier's errors otherwise).
+/// \returns The bound per canonical pair (curvature infinite), or an Error
+/// (kUnimplemented for a shell beyond kMaxEngineL; the tier's errors
+/// otherwise).
 /// \ingroup qcx-integrals
 qcx::Result<std::vector<TwoElectronPairBound>> ComputeTwoElectronPairBounds(
+    const qcx::molecule::Molecule& molecule, const qcx::basisset::BasisSet& basisSet);
+
+/// Computes the pair bounds including the curvature column.
+///
+/// The same walk as ComputeTwoElectronPairBounds with the second-derivative
+/// column added: a caller that screens at second order (the second-derivative
+/// quartet screen) needs all three columns, and only it pays for the curvature
+/// build. The curvature of a pair whose shells sit on one atom is zero
+/// exactly; past the Hermite tier it is measured with the same two displaced
+/// evaluations the measured derivative arm already makes.
+/// \param molecule Molecule providing the atom coordinates (Bohr).
+/// \param basisSet Basis set; every shell must satisfy l <= kMaxEngineL
+/// (kUnimplemented otherwise).
+/// \returns The bound per canonical pair with its curvature column, or an
+/// Error as ComputeTwoElectronPairBounds returns it.
+/// \ingroup qcx-integrals
+qcx::Result<std::vector<TwoElectronPairBound>> ComputeTwoElectronPairBoundsWithCurvature(
     const qcx::molecule::Molecule& molecule, const qcx::basisset::BasisSet& basisSet);
 
 /// One quartet's bound for the two-electron screen - the product companion of
@@ -231,6 +271,7 @@ qcx::Result<std::vector<TwoElectronPairBound>> ComputeTwoElectronPairBounds(
 struct QuartetDerivativeBound {
     double value = 0.0; ///< Largest |(ab|cd)| magnitude the quartet carries.
     double derivative = 0.0; ///< Largest |d(ab|cd)/dX| magnitude it carries.
+    double curvature = 0.0; ///< Largest |d2(ab|cd)/dX dY| magnitude it carries.
 };
 
 /// The quartet-level product bound of two pair bounds.
@@ -238,37 +279,49 @@ struct QuartetDerivativeBound {
 /// A quartet's derivative splits into a bra-pair-differentiated term and a
 /// ket-pair-differentiated term, each a bilinear form in its own pair's
 /// differentiated data against the other pair's plain data, so the product
-/// rule below reads one derivative from each pair.
+/// rule below reads one derivative from each pair. The same product rule one
+/// order higher gives the curvature: the second derivative of the product of
+/// the two bounds carries each pair's own curvature and the cross term of
+/// their first derivatives.
 ///
 /// The value half is the trivially conservative Schwarz product - two maxima,
 /// so never under the quartet's value. The derivative half is the product of
 /// the two bounds' own derivatives, which is the derivative of the bound; it
 /// is an estimate and not a ceiling (a pair whose bound is stationary, as one
 /// whose shells sit on a single atom is, contributes nothing to it while the
-/// quartet's own derivative need not vanish). The two halves are read against
-/// the same threshold and a quartet survives on the larger, so the derivative
-/// half only ever keeps quartets the value half would drop, and the screen
-/// keeps every quartet a value-only Schwarz screen keeps.
+/// quartet's own derivative need not vanish). The curvature half is the second
+/// derivative of the bound and carries the same caveat. The columns are read
+/// against the same threshold and a quartet survives on the largest, so each
+/// arm only ever keeps quartets a value-only Schwarz screen would drop, and
+/// the screen keeps every quartet a value-only Schwarz screen keeps.
 ///
 /// A pair with no bound (TwoElectronPairBound::hasBound) makes the product
-/// unbounded at both orders, which keeps every quartet that touches it.
+/// unbounded at all three columns, which keeps every quartet that touches it;
+/// a pair whose curvature is unbounded does the same for the curvature column
+/// alone.
 /// \param bra The bra pair's bound.
 /// \param ket The ket pair's bound.
 /// \returns The quartet's bound.
 /// \ingroup qcx-integrals
 inline QuartetDerivativeBound QuartetDerivativeProduct(const TwoElectronPairBound& bra,
                                                        const TwoElectronPairBound& ket) noexcept {
-    // A pair with no bound keeps every quartet it touches, at both orders: the
+    const auto infinity = std::numeric_limits<double>::infinity();
+
+    // A pair with no bound keeps every quartet it touches, at every order: the
     // product of an unbounded term with a zero would be a NaN, which reads as
     // neither above nor below the threshold.
     if (!bra.hasBound() || !ket.hasBound())
     {
-        return QuartetDerivativeBound{std::numeric_limits<double>::infinity(),
-                                      std::numeric_limits<double>::infinity()};
+        return QuartetDerivativeBound{infinity, infinity, infinity};
     }
 
-    return QuartetDerivativeBound{bra.value * ket.value,
-                                  bra.derivative * ket.value + bra.value * ket.derivative};
+    const double curvature = bra.hasCurvature() && ket.hasCurvature()
+                                 ? bra.curvature * ket.value +
+                                       2.0 * bra.derivative * ket.derivative +
+                                       bra.value * ket.curvature
+                                 : infinity;
+    return QuartetDerivativeBound{
+        bra.value * ket.value, bra.derivative * ket.value + bra.value * ket.derivative, curvature};
 }
 
 /// The two-electron derivative screen's retention rule: a quartet survives
@@ -282,6 +335,18 @@ inline QuartetDerivativeBound QuartetDerivativeProduct(const TwoElectronPairBoun
 inline bool SurvivesQuartetDerivativeScreen(const QuartetDerivativeBound& bound,
                                             double threshold) noexcept {
     return bound.value > threshold || bound.derivative > threshold;
+}
+
+/// The two-electron second-derivative screen's retention rule: a quartet
+/// survives when any of the three columns is above the threshold. The
+/// threshold is the caller's, as in SurvivesQuartetDerivativeScreen.
+/// \param bound The quartet's bound (QuartetDerivativeProduct).
+/// \param threshold The caller's threshold.
+/// \returns True when the quartet contributes to the second derivative.
+/// \ingroup qcx-integrals
+inline bool SurvivesQuartetSecondDerivativeScreen(const QuartetDerivativeBound& bound,
+                                                  double threshold) noexcept {
+    return bound.value > threshold || bound.derivative > threshold || bound.curvature > threshold;
 }
 
 /// One candidate quartet: two canonical pair indices, the bra pair first.
@@ -394,7 +459,9 @@ inline qcx::Result<FockDerivativeWarmStart> BuildFockDerivativeWarmStart(
 /// bounds are infinite (no evaluable diagonal block) stays unbounded. The
 /// derivative arm is not widened - the structure holds no second-derivative
 /// estimate to widen it with - so a caller relying on the derivative arm
-/// alone accepts the same first-order contract.
+/// alone accepts the same first-order contract. The curvature column is
+/// infinite on every lifted bound: the carried structure holds no curvature,
+/// and an unbounded curvature keeps the quartet rather than dropping it.
 /// \param warmStart The carried screening structure.
 /// \param pairCount The canonical pair count of the target geometry.
 /// \returns One bound per canonical pair, or an Error (kInvalidArgument) when
@@ -438,12 +505,14 @@ inline qcx::Result<std::vector<TwoElectronPairBound>> LiftFockDerivativeWarmStar
         if (!std::isfinite(value) || !std::isfinite(derivative))
         {
             lifted[pair] = TwoElectronPairBound{std::numeric_limits<double>::infinity(),
+                                                std::numeric_limits<double>::infinity(),
                                                 std::numeric_limits<double>::infinity()};
             continue;
         }
 
         lifted[pair].value = value + 6.0 * warmStart.maxAtomMotionBohr * std::abs(derivative);
         lifted[pair].derivative = std::abs(derivative);
+        lifted[pair].curvature = std::numeric_limits<double>::infinity();
     }
 
     return lifted;
