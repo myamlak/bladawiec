@@ -600,6 +600,8 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
         tests/ri_exchange_gradient_test.cpp
         tests/one_electron_fock_derivative_test.cpp
         tests/two_electron_fock_derivative_test.cpp
+        tests/one_electron_hessian_test.cpp
+        tests/two_electron_hessian_test.cpp
         tests/ri_orbit_test.cpp
         tests/ri_occ_k_test.cpp
         tests/ri_full_fock_test.cpp
@@ -801,14 +803,22 @@ if (QCX_ENABLE_CUDA)
     # DeviceBuffer host layer is gone). It is self-contained: no qcx-core /
     # qcx-backend / qcx-memory links, raw device pointers + void* streams.
     # STATIC in both link modes - the backend block's reason, repeated here
-    # because this lane has its own targets: CI never builds CUDA, and its
-    # nvcc/device link is not part of the CPU contract QCX_BUILD_SHARED
-    # configures.
+    # because this lane has its own targets: its nvcc/device link is not part
+    # of the CPU contract QCX_BUILD_SHARED configures.
+    # boys_cuda_tables.cpp is the host unit that defines the coefficient
+    # tables boys_cuda.cu uploads: the CUDA TU cannot open the table headers,
+    # and without a unit that does the executable link has no definitions for
+    # the tables' inline variables.
     add_library(qcx-integrals-cuda STATIC
         ${_qcxBoysExt}/src/boys_cuda.cpp
-        ${_qcxBoysExt}/src/boys_cuda.cu)
+        ${_qcxBoysExt}/src/boys_cuda.cu
+        src/boys_cuda_tables.cpp)
     target_include_directories(qcx-integrals-cuda PUBLIC
         ${_qcxBoysExt}/include)
+    # The CUDA-safe PCH (<cuda_runtime.h>) is also compiled by the host
+    # compiler for the target's C++ source; nvcc finds the toolkit headers on
+    # its own, g++ does not.
+    target_include_directories(qcx-integrals-cuda PRIVATE ${CUDAToolkit_INCLUDE_DIRS})
     target_link_libraries(qcx-integrals-cuda
         PUBLIC qcx-integrals)
     # CUDA-safe list only: qcx C++23 headers would poison the nvcc TUs.
@@ -841,7 +851,8 @@ if (QCX_ENABLE_CUDA)
     # per {L_bra, L_ket} class from eri_cuda_instantiate.cu.in. The
     # instantiation matrix is the 2e triangle (lBra <= lKet <= 2*Lmax) UNION
     # the RI rectangle (lKet <= Lmax, lBra <= 2*Lmax) - 154 classes at
-    # Lmax=6, 24 at Lmax=2. CUDA never builds in CI.
+    # Lmax=6, 24 at Lmax=2. The compile-only CI leg compiles this matrix and
+    # the executables that link it; nothing executes there.
     # ----------------------------------------------------------------------
     set(_qcxCudaLmax "${QCX_INTEGRALS_CUDA_LMAX}")
     if (_qcxCudaLmax STREQUAL "")
@@ -959,7 +970,8 @@ if (QCX_ENABLE_CUDA)
             # boys_cuda_device.hpp in its Part 2): every instantiation TU
             # includes eri_cuda.cu, and these object libraries link nothing
             # that would carry the path in.
-            ${_qcxBoysExt}/include)
+            ${_qcxBoysExt}/include
+            ${CUDAToolkit_INCLUDE_DIRS})
         target_compile_definitions(qcx-md-cuda-class-${_qcxLb}-${_qcxLk} PRIVATE
             QcxIntegralsF32=$<BOOL:${QCX_INTEGRALS_F32}>
             QcxIntegralsCudaLMax=${_qcxCudaLmax}
@@ -1017,7 +1029,9 @@ if (QCX_ENABLE_CUDA)
     target_include_directories(qcx-integrals-cuda-md PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
     target_include_directories(qcx-integrals-cuda-md PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src
-        ${CMAKE_CURRENT_BINARY_DIR})
+        ${CMAKE_CURRENT_BINARY_DIR}
+        # The host compiles the target's C++ source and its CUDA-safe PCH.
+        ${CUDAToolkit_INCLUDE_DIRS})
     target_compile_features(qcx-integrals-cuda-md PUBLIC cxx_std_23)
     target_link_libraries(qcx-integrals-cuda-md
         PUBLIC qcx-integrals qcx-core qcx-molecule qcx-basisset qcx-memory

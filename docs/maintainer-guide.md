@@ -40,7 +40,7 @@ matches CI:
 | `windows-msvc` | the primary configuration (configure preset) |
 | `windows-msvc-debug`, `windows-msvc-release` | the two build presets over it |
 | `windows-msvc-asan` | AddressSanitizer, MSVC only |
-| `windows-msvc-cuda` | the CUDA backend, local-only — CI never builds it |
+| `windows-msvc-cuda` | the CUDA backend, local-only preset; CI's `linux-cuda` leg compiles and device-links the CUDA targets with no GPU |
 | `windows-msvc-a3c`, `windows-msvc-pf` | the narrower local configurations |
 | `windows-msvc-shared` | Windows with one composed `qcx.dll`, local-only |
 | `windows-msvc-shared-debug`, `windows-msvc-shared-release` | the two build presets over the shared configuration |

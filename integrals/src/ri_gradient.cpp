@@ -1564,6 +1564,23 @@ struct DerivativeWalkTargets {
     std::size_t screenColumns = 0;
 };
 
+// The shell angular-momentum admission both two-electron derivative walks
+// read before any quartet is built: every shell of the pair list must be one
+// the engines of this build are instantiated for.
+qcx::Result<void> CheckEngineShells(const ShellPairList& pairList) {
+    for (const ShellInfo& shell : pairList.shells)
+    {
+        if (!SupportsL(shell.angularMomentum))
+        {
+            return std::unexpected(
+                qcx::Refuse(refusal::kShellAngularMomentumCap,
+                            "shell angular momentum exceeds kMaxEngineL of this build"));
+        }
+    }
+
+    return {};
+}
+
 // The canonical shell-pair-pair walk both public entries run. The screen
 // predicates, the quartet order and the skeleton arithmetic are one code path
 // whatever the targets: the Coulomb skeleton reads the quartets keepCoulomb
@@ -1585,14 +1602,11 @@ qcx::Result<TwoElectronFockDerivative> WalkTwoElectronDerivative(
         return std::unexpected(pairList.error());
     }
 
-    for (const ShellInfo& shell : pairList->shells)
+    auto shellsChecked = CheckEngineShells(*pairList);
+
+    if (!shellsChecked.has_value())
     {
-        if (!SupportsL(shell.angularMomentum))
-        {
-            return std::unexpected(
-                qcx::Refuse(refusal::kShellAngularMomentumCap,
-                            "shell angular momentum exceeds kMaxEngineL of this build"));
-        }
+        return std::unexpected(shellsChecked.error());
     }
 
     const std::size_t n = pairList->functionCount;
@@ -2158,6 +2172,433 @@ qcx::Result<TwoElectronFockDerivative> WalkTwoElectronDerivative(
     return result;
 }
 
+// The canonical shell-pair-pair walk at order 2 for a density-pair list: the
+// same screen predicates, quartet order and pair weights the skeleton
+// gradient walk runs, with each quartet's second-derivative blocks contracted
+// into the two (3N) x (3N) Hessians and the two energies. One triangle of each
+// Hessian is accumulated - every tuple's coordinates are ordered - and
+// mirrored once the walk ends, so each matrix is symmetric to the last bit.
+qcx::Result<TwoElectronHessian> WalkTwoElectronPairHessian(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basisSet,
+    std::span<const PairTarget> targets,
+    std::span<const double> screenCoefficients,
+    std::size_t screenColumns,
+    const TwoElectronHessianOptions& options) {
+    auto pairList = BuildShellPairs(molecule, basisSet);
+
+    if (!pairList.has_value())
+    {
+        return std::unexpected(pairList.error());
+    }
+
+    auto shellsChecked = CheckEngineShells(*pairList);
+
+    if (!shellsChecked.has_value())
+    {
+        return std::unexpected(shellsChecked.error());
+    }
+
+    const std::size_t n = pairList->functionCount;
+
+    for (std::size_t index = 0; index < targets.size(); ++index)
+    {
+        const PairTarget& target = targets[index];
+
+        if (target.left == nullptr || target.left->rows() != static_cast<Eigen::Index>(n) ||
+            target.left->cols() != static_cast<Eigen::Index>(n) || target.right == nullptr ||
+            target.right->rows() != static_cast<Eigen::Index>(n) ||
+            target.right->cols() != static_cast<Eigen::Index>(n))
+        {
+            return std::unexpected(
+                qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                           "density pair " + std::to_string(index) +
+                               " is not one square nBasis x nBasis shape for this basis set"});
+        }
+    }
+
+    if (screenCoefficients.size() != n * screenColumns)
+    {
+        return std::unexpected(
+            qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                       "the screen coefficient span holds " +
+                           std::to_string(screenCoefficients.size()) + " values, not the " +
+                           std::to_string(n * screenColumns) + " of nBasis x its column count"});
+    }
+
+    auto shells = internal::FlattenShells(molecule, basisSet, *pairList);
+
+    if (!shells.has_value())
+    {
+        return std::unexpected(shells.error());
+    }
+
+    const std::size_t nAtoms = molecule.AtomCount();
+    const Eigen::Index dimension = static_cast<Eigen::Index>(3 * nAtoms);
+    TwoElectronHessian result;
+    result.coulombHessian = Eigen::MatrixXd::Zero(dimension, dimension);
+    result.exchangeHessian = Eigen::MatrixXd::Zero(dimension, dimension);
+
+    if (n == 0 || pairList->pairs.empty() || targets.empty())
+    {
+        return result;
+    }
+
+    std::vector<TwoElectronPairBound> bounds;
+    std::vector<double> pairDensity;
+    std::vector<double> pairCMax(pairList->pairs.size(), 0.0);
+    std::vector<double> exchangePairDensity;
+    const double threshold =
+        SchwarzThreshold(options.accuracy) / (1.0 + internal::kNeighborListSlack);
+
+    if (options.useDensityScreening)
+    {
+        auto computed = ComputeTwoElectronPairBoundsWithCurvature(molecule, basisSet);
+
+        if (!computed.has_value())
+        {
+            return std::unexpected(computed.error());
+        }
+
+        bounds = std::move(*computed);
+
+        // The screen's density columns: the same per-pair maxima over the
+        // pair list the skeleton gradient's screen reads.
+        pairDensity.assign(pairList->pairs.size(), 0.0);
+        std::vector<double> exchangeOnly(pairList->pairs.size(), 0.0);
+
+        for (const PairTarget& target : targets)
+        {
+            std::vector<double> sideDensity =
+                internal::BuildShellPairMaxDensity(*target.left, *pairList);
+
+            if (!target.diagonal)
+            {
+                const std::vector<double> rightDensity =
+                    internal::BuildShellPairMaxDensity(*target.right, *pairList);
+
+                for (std::size_t pairIndex = 0; pairIndex < sideDensity.size(); ++pairIndex)
+                {
+                    sideDensity[pairIndex] =
+                        std::max(sideDensity[pairIndex], rightDensity[pairIndex]);
+                }
+            }
+
+            for (std::size_t pairIndex = 0; pairIndex < sideDensity.size(); ++pairIndex)
+            {
+                if (target.coulombWeight != 0.0)
+                {
+                    pairDensity[pairIndex] =
+                        std::max(pairDensity[pairIndex],
+                                 std::abs(target.coulombWeight) * sideDensity[pairIndex]);
+                }
+
+                if (target.exchangeWeight != 0.0)
+                {
+                    exchangeOnly[pairIndex] =
+                        std::max(exchangeOnly[pairIndex],
+                                 2.0 * std::abs(target.exchangeWeight) * sideDensity[pairIndex]);
+                }
+            }
+        }
+
+        exchangePairDensity = pairDensity;
+
+        for (std::size_t pairIndex = 0; pairIndex < exchangeOnly.size(); ++pairIndex)
+        {
+            exchangePairDensity[pairIndex] =
+                std::max(exchangePairDensity[pairIndex], exchangeOnly[pairIndex]);
+        }
+
+        std::vector<double> functionCMax(n, 0.0);
+
+        for (std::size_t p = 0; p < n; ++p)
+        {
+            for (std::size_t column = 0; column < screenColumns; ++column)
+            {
+                functionCMax[p] = std::max(
+                    functionCMax[p], std::abs(screenCoefficients[p * screenColumns + column]));
+            }
+        }
+
+        for (std::size_t pairIndex = 0; pairIndex < pairList->pairs.size(); ++pairIndex)
+        {
+            const ShellPairIndex& pair = pairList->pairs[pairIndex];
+            const ShellInfo& braInfo = pairList->shells[pair.i];
+            const ShellInfo& ketInfo = pairList->shells[pair.j];
+
+            for (std::size_t f = 0; f < ShellFunctionCount(braInfo); ++f)
+            {
+                pairCMax[pairIndex] =
+                    std::max(pairCMax[pairIndex], functionCMax[braInfo.functionOffset + f]);
+            }
+
+            for (std::size_t f = 0; f < ShellFunctionCount(ketInfo); ++f)
+            {
+                pairCMax[pairIndex] =
+                    std::max(pairCMax[pairIndex], functionCMax[ketInfo.functionOffset + f]);
+            }
+        }
+    }
+
+    MdEriDerivativeScratch scratch;
+    std::vector<std::size_t> coordinates;
+    std::vector<std::size_t> tupleCoordinates;
+    std::vector<double> value;
+    std::vector<double> derivatives;
+    std::vector<double> weights;
+    const std::size_t pairCount = pairList->pairs.size();
+
+    for (std::size_t braIndex = 0; braIndex < pairCount; ++braIndex)
+    {
+        const ShellPairIndex& braPair = pairList->pairs[braIndex];
+        const ShellInfo& braI = pairList->shells[braPair.i];
+        const ShellInfo& braJ = pairList->shells[braPair.j];
+        const std::size_t nI = ShellFunctionCount(braI);
+        const std::size_t nJ = ShellFunctionCount(braJ);
+        const std::size_t braMultiplicity = internal::PairMultiplicity(braPair);
+        ++result.counts.braPairs;
+
+        for (std::size_t ketIndex = 0; ketIndex <= braIndex; ++ketIndex)
+        {
+            ++result.counts.ketPairs;
+            const ShellPairIndex& ketPair = pairList->pairs[ketIndex];
+            const ShellInfo& ketK = pairList->shells[ketPair.i];
+            const ShellInfo& ketL = pairList->shells[ketPair.j];
+            const std::size_t nK = ShellFunctionCount(ketK);
+            const std::size_t nL = ShellFunctionCount(ketL);
+            const std::size_t ketMultiplicity = internal::PairMultiplicity(ketPair);
+            const std::size_t pairPairFactor = braIndex == ketIndex ? 1 : 2;
+            const double permutationWeight =
+                0.5 * static_cast<double>(pairPairFactor * braMultiplicity * ketMultiplicity);
+            bool keepCoulomb = true;
+            bool keepExchange = true;
+
+            if (options.useDensityScreening)
+            {
+                const QuartetDerivativeBound bound =
+                    QuartetDerivativeProduct(bounds[braIndex], bounds[ketIndex]);
+                const double largest = std::max({bound.value, bound.derivative, bound.curvature});
+                const double coulombScale =
+                    permutationWeight * pairDensity[braIndex] * pairDensity[ketIndex];
+                keepCoulomb = coulombScale * largest >= threshold;
+                const double crossDensity =
+                    std::max({exchangePairDensity[internal::CanonicalPairIndexOf(
+                                  braPair.i, ketPair.i, *pairList)],
+                              exchangePairDensity[internal::CanonicalPairIndexOf(
+                                  braPair.i, ketPair.j, *pairList)],
+                              exchangePairDensity[internal::CanonicalPairIndexOf(
+                                  braPair.j, ketPair.i, *pairList)],
+                              exchangePairDensity[internal::CanonicalPairIndexOf(
+                                  braPair.j, ketPair.j, *pairList)]});
+                const double exchangeScale =
+                    8.0 * pairCMax[braIndex] * pairCMax[ketIndex] * crossDensity;
+                keepExchange = exchangeScale * largest >= threshold;
+            }
+
+            if (!keepCoulomb && !keepExchange)
+            {
+                ++result.counts.screenedQuartets;
+                continue;
+            }
+
+            MdEriDerivativeQuartet quartet;
+            quartet.shells = {&(*shells)[braPair.i],
+                              &(*shells)[braPair.j],
+                              &(*shells)[ketPair.i],
+                              &(*shells)[ketPair.j]};
+            quartet.atoms = {braI.atomIndex, braJ.atomIndex, ketK.atomIndex, ketL.atomIndex};
+            const std::size_t elements = internal::EriQuartetBlockElements(quartet);
+            const std::array<std::size_t, 4> shape = {nI, nJ, nK, nL};
+            const std::array<std::size_t, 4> offsets = {
+                braI.functionOffset, braJ.functionOffset, ketK.functionOffset, ketL.functionOffset};
+            const bool braDiagonal = braPair.i == braPair.j;
+            const bool ketDiagonal = ketPair.i == ketPair.j;
+            const double kMultiplicity =
+                braIndex == ketIndex ? (braDiagonal ? 8.0 : 2.0)
+                                     : (braDiagonal ? 2.0 : 1.0) * (ketDiagonal ? 2.0 : 1.0);
+
+            // Every Coulomb pair's weights summed into one block before the
+            // contraction, exactly as the skeleton gradient's pair walk builds
+            // them.
+            const auto buildCoulombWeights = [&]() {
+                weights.assign(elements, 0.0);
+
+                for (const PairTarget& target : targets)
+                {
+                    if (target.coulombWeight == 0.0)
+                    {
+                        continue;
+                    }
+
+                    const Eigen::MatrixXd& left = *target.left;
+                    const Eigen::MatrixXd& right = *target.right;
+
+                    for (std::size_t fa = 0; fa < nI; ++fa)
+                    {
+                        for (std::size_t fb = 0; fb < nJ; ++fb)
+                        {
+                            const Eigen::Index ab0 = static_cast<Eigen::Index>(offsets[0] + fa);
+                            const Eigen::Index ab1 = static_cast<Eigen::Index>(offsets[1] + fb);
+
+                            for (std::size_t fc = 0; fc < nK; ++fc)
+                            {
+                                for (std::size_t fd = 0; fd < nL; ++fd)
+                                {
+                                    const Eigen::Index cd0 =
+                                        static_cast<Eigen::Index>(offsets[2] + fc);
+                                    const Eigen::Index cd1 =
+                                        static_cast<Eigen::Index>(offsets[3] + fd);
+                                    const double product =
+                                        target.diagonal
+                                            ? permutationWeight * left(ab0, ab1) * left(cd0, cd1)
+                                            : permutationWeight * 0.5 *
+                                                  (left(ab0, ab1) * right(cd0, cd1) +
+                                                   right(ab0, ab1) * left(cd0, cd1));
+                                    weights[EriBlockIndex(fa, fb, fc, fd, nI, nJ, nK, nL)] +=
+                                        target.coulombWeight * product;
+                                }
+                            }
+                        }
+                    }
+                }
+            };
+
+            // Each block's pair contributions are summed before they join the
+            // running sum, the skeleton gradient's own pair contraction one
+            // order up: an off-diagonal pair is 1/2 (K[L <- R] + K[R <- L]) in
+            // each of the four K patterns.
+            const auto pairExchange = [&](std::span<const double> block) {
+                double sum = 0.0;
+
+                for (const PairTarget& target : targets)
+                {
+                    if (target.exchangeWeight == 0.0)
+                    {
+                        continue;
+                    }
+
+                    const double contraction =
+                        target.diagonal
+                            ? ExchangeEnergyBlock(
+                                  block, shape, *target.left, *target.left, offsets, kMultiplicity)
+                            : 0.5 * (ExchangeEnergyBlock(block,
+                                                         shape,
+                                                         *target.left,
+                                                         *target.right,
+                                                         offsets,
+                                                         kMultiplicity) +
+                                     ExchangeEnergyBlock(block,
+                                                         shape,
+                                                         *target.right,
+                                                         *target.left,
+                                                         offsets,
+                                                         kMultiplicity));
+                    sum += target.exchangeWeight * contraction;
+                }
+
+                return sum;
+            };
+
+            // A quartet whose four shells sit on one atom is invariant under
+            // that atom's translation, so every second derivative of its block
+            // is exactly zero - the tier would cancel its operator terms to
+            // zero. Its value still enters the energies the Hessians belong
+            // to, and the quartet is counted, not differentiated.
+            if (quartet.atoms[0] == quartet.atoms[1] && quartet.atoms[0] == quartet.atoms[2] &&
+                quartet.atoms[0] == quartet.atoms[3])
+            {
+                value.assign(elements, 0.0);
+                internal::BuildEriQuartetValue(quartet, 0, value, scratch);
+
+                if (keepCoulomb)
+                {
+                    buildCoulombWeights();
+                    result.coulombEnergy += DotProduct(weights, value);
+                }
+
+                if (keepExchange)
+                {
+                    result.exchangeEnergy += pairExchange(value);
+                }
+
+                ++result.counts.zeroQuartets;
+                continue;
+            }
+
+            internal::QuartetCoordinates(quartet.atoms, coordinates);
+            tupleCoordinates.clear();
+
+            for (std::size_t first = 0; first < coordinates.size(); ++first)
+            {
+                for (std::size_t second = first; second < coordinates.size(); ++second)
+                {
+                    tupleCoordinates.push_back(coordinates[first]);
+                    tupleCoordinates.push_back(coordinates[second]);
+                }
+            }
+
+            const std::size_t tupleCount = tupleCoordinates.size() / 2;
+            derivatives.assign(tupleCount * elements, 0.0);
+            auto differentiated = internal::BuildEriQuartetDerivative(
+                quartet, 2, tupleCoordinates, derivatives, scratch, nAtoms);
+
+            if (!differentiated.has_value())
+            {
+                return std::unexpected(differentiated.error());
+            }
+
+            value.assign(elements, 0.0);
+            internal::BuildEriQuartetValue(quartet, 2, value, scratch);
+
+            if (keepCoulomb)
+            {
+                buildCoulombWeights();
+                result.coulombEnergy += DotProduct(weights, value);
+
+                for (std::size_t tuple = 0; tuple < tupleCount; ++tuple)
+                {
+                    const std::span<const double> block(derivatives.data() + tuple * elements,
+                                                        elements);
+                    result.coulombHessian(
+                        static_cast<Eigen::Index>(tupleCoordinates[2 * tuple]),
+                        static_cast<Eigen::Index>(tupleCoordinates[2 * tuple + 1])) +=
+                        DotProduct(weights, block);
+                }
+            }
+
+            if (keepExchange)
+            {
+                result.exchangeEnergy += pairExchange(value);
+
+                for (std::size_t tuple = 0; tuple < tupleCount; ++tuple)
+                {
+                    const std::span<const double> block(derivatives.data() + tuple * elements,
+                                                        elements);
+                    result.exchangeHessian(
+                        static_cast<Eigen::Index>(tupleCoordinates[2 * tuple]),
+                        static_cast<Eigen::Index>(tupleCoordinates[2 * tuple + 1])) +=
+                        pairExchange(block);
+                }
+            }
+
+            result.counts.tuples += tupleCount;
+            ++result.counts.quartets;
+        }
+    }
+
+    for (Eigen::Index row = 0; row < dimension; ++row)
+    {
+        for (Eigen::Index column = row + 1; column < dimension; ++column)
+        {
+            result.coulombHessian(column, row) = result.coulombHessian(row, column);
+            result.exchangeHessian(column, row) = result.exchangeHessian(row, column);
+        }
+    }
+
+    return result;
+}
+
 // The skeleton-only walk's public view: its two skeletons, two energies and
 // counts.
 TwoElectronSkeletonGradient SkeletonOf(TwoElectronFockDerivative&& walked) {
@@ -2399,6 +2840,74 @@ qcx::Result<TwoElectronSkeletonGradient> ComputeTwoElectronPairSkeletonGradient(
     }
 
     return SkeletonOf(std::move(*walked));
+}
+
+qcx::Result<TwoElectronHessian> ComputeTwoElectronPairHessian(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basisSet,
+    std::span<const TwoElectronDensityPair> pairs,
+    std::span<const double> screenCoefficients,
+    std::size_t screenColumns,
+    const TwoElectronHessianOptions& options) {
+    if (pairs.empty())
+    {
+        return std::unexpected(
+            qcx::Error{qcx::ErrorCode::kInvalidArgument, "the density-pair list is empty"});
+    }
+
+    // The exchange screen bounds each quartet through the orbitals' largest
+    // coefficients, so a list without them would screen every exchange
+    // quartet away rather than keep it.
+    if (screenColumns == 0)
+    {
+        return std::unexpected(
+            qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                       "the density-pair walk needs the orbital coefficients its screen reads"});
+    }
+
+    const Eigen::MatrixXd* first = pairs.front().left;
+
+    if (first == nullptr)
+    {
+        return std::unexpected(
+            qcx::Error{qcx::ErrorCode::kInvalidArgument, "density pair 0 has no left density"});
+    }
+
+    const Eigen::Index n = first->rows();
+    std::vector<PairTarget> targets;
+    targets.reserve(pairs.size());
+
+    for (std::size_t index = 0; index < pairs.size(); ++index)
+    {
+        const TwoElectronDensityPair& pair = pairs[index];
+        const Eigen::MatrixXd* right = pair.right == nullptr ? pair.left : pair.right;
+
+        if (pair.left == nullptr || pair.left->rows() != n || pair.left->cols() != n ||
+            right->rows() != n || right->cols() != n)
+        {
+            return std::unexpected(
+                qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                           "density pair " + std::to_string(index) +
+                               " is missing a density or is not one square nBasis x nBasis shape"});
+        }
+
+        if (!std::isfinite(pair.coulombWeight) || !std::isfinite(pair.exchangeWeight))
+        {
+            return std::unexpected(
+                qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                           "density pair " + std::to_string(index) + " has a non-finite weight"});
+        }
+
+        // A pair whose two sides hold the same values is diagonal: it runs the
+        // one-density kernels, so it gives the same bits whether the caller
+        // passed one matrix twice or two equal copies.
+        const bool diagonal = right == pair.left || *right == *pair.left;
+        targets.push_back(
+            PairTarget{pair.left, right, pair.coulombWeight, pair.exchangeWeight, diagonal});
+    }
+
+    return WalkTwoElectronPairHessian(
+        molecule, basisSet, targets, screenCoefficients, screenColumns, options);
 }
 
 } // namespace qcx::integrals

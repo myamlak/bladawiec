@@ -39,6 +39,7 @@
 #include <cstddef>
 #include <limits>
 #include <span>
+#include <utility>
 #include <vector>
 
 namespace qcx::integrals {
@@ -428,6 +429,12 @@ constexpr double kPairBoundRadialStep = 1.0e-4;
 /// bound under the derivative it bounds.
 constexpr double kPairBoundRadialSafety = 1.0e-6;
 
+/// The factor the measured curvature carries: the second central difference's
+/// truncation is O(h^2) and its cancellation O(eps Q / h^2), both small beside
+/// the curvature it measures at the radial step above, and the factor keeps
+/// the measured value from landing under the curvature it bounds.
+constexpr double kPairBoundCurvatureSafety = 1.0e-3;
+
 /// The pair's diagonal quartet with the shells of one atom displaced along the
 /// pair's separation. A quartet's value depends on its shells' centres and
 /// exponents alone, so this is the same pair at another separation, reached
@@ -487,10 +494,81 @@ double LargestDiagonal(std::span<const double> block, std::size_t nBra, std::siz
     return largest;
 }
 
+/// The pair bound's own derivative and curvature, measured along the pair's
+/// separation by central differences of the bound when the derivative tier
+/// cannot reach the Hermite order. The bound depends on the pair's geometry
+/// only through the two shells' separation, so its derivative along that
+/// separation is the largest of the pair's centre-axis derivatives - each of
+/// the others is this one times a direction cosine - and the second central
+/// difference of the same one-dimensional curve is its curvature.
+/// \param quartet The pair's diagonal quartet; its first two shells are the
+/// pair's own bra and ket shells.
+/// \param braAtom The atom carrying the bra shell.
+/// \param value The bound Q at the pair's geometry.
+/// \param nBra The bra shell's function count.
+/// \param nKet The ket shell's function count.
+/// \param elements The diagonal block's element count.
+/// \param block Scratch for the value block.
+/// \param scratch The derivative tier's scratch.
+/// \returns The derivative and curvature columns.
+// The quartet, the geometry and the block's shape are positional, in the
+// bound builder's own order.
+// NOLINTBEGIN(bugprone-easily-swappable-parameters)
+inline std::pair<double, double> MeasuredBoundColumns(
+    const internal::MdEriDerivativeQuartet& quartet,
+    std::size_t braAtom,
+    double value,
+    std::size_t nBra,
+    std::size_t nKet,
+    std::size_t elements,
+    std::vector<double>& block,
+    internal::MdEriDerivativeScratch& scratch) {
+    const internal::MdShellInput& braShell = *quartet.shells[0];
+    const internal::MdShellInput& ketShell = *quartet.shells[1];
+    const std::array<double, 3> separation = {
+        ketShell.cx - braShell.cx, ketShell.cy - braShell.cy, ketShell.cz - braShell.cz};
+    const double distance =
+        std::sqrt(separation[0] * separation[0] + separation[1] * separation[1] +
+                  separation[2] * separation[2]);
+    // Two shells on distinct atoms at one point: every direction changes the
+    // separation by its own step, so the differences below are zero there -
+    // which is the derivative and the curvature.
+    const std::array<double, 3> direction = {distance > 0.0 ? separation[0] / distance : 1.0,
+                                             distance > 0.0 ? separation[1] / distance : 0.0,
+                                             distance > 0.0 ? separation[2] / distance : 0.0};
+    std::array<internal::MdShellInput, 4> storage;
+    std::array<double, 2> shiftedDiagonal = {};
+    const std::array<double, 2> deltas = {kPairBoundRadialStep, -kPairBoundRadialStep};
+
+    for (std::size_t step = 0; step < deltas.size(); ++step)
+    {
+        const internal::MdEriDerivativeQuartet shifted =
+            ShiftedQuartet(quartet, braAtom, direction, deltas[step], storage);
+        block.assign(elements, 0.0);
+        internal::BuildEriQuartetValue(shifted, 0, block, scratch);
+        shiftedDiagonal[step] = LargestDiagonal(block, nBra, nKet);
+    }
+
+    const double plus = std::sqrt(shiftedDiagonal[0]);
+    const double minus = std::sqrt(shiftedDiagonal[1]);
+    const double derivative =
+        std::abs(plus - minus) / (2.0 * kPairBoundRadialStep) * (1.0 + kPairBoundRadialSafety);
+    const double curvature = std::abs(plus - 2.0 * value + minus) /
+                             (kPairBoundRadialStep * kPairBoundRadialStep) *
+                             (1.0 + kPairBoundCurvatureSafety);
+    return {derivative, curvature};
+}
+
+// NOLINTEND(bugprone-easily-swappable-parameters)
+
 } // namespace
 
-qcx::Result<std::vector<TwoElectronPairBound>> ComputeTwoElectronPairBounds(
-    const qcx::molecule::Molecule& molecule, const qcx::basisset::BasisSet& basisSet) {
+namespace {
+
+qcx::Result<std::vector<TwoElectronPairBound>> ComputeTwoElectronPairBoundsImpl(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basisSet,
+    bool withCurvature) {
     auto pairList = BuildShellPairs(molecule, basisSet);
 
     if (!pairList.has_value())
@@ -524,8 +602,10 @@ qcx::Result<std::vector<TwoElectronPairBound>> ComputeTwoElectronPairBounds(
     }
 
     std::vector<std::size_t> coordinates;
+    std::vector<std::size_t> tupleCoordinates;
     std::vector<double> block;
     std::vector<double> derivatives;
+    std::vector<double> secondDerivatives;
     internal::MdEriDerivativeScratch scratch;
 
     for (std::size_t pairIndex = 0; pairIndex < nPairs; ++pairIndex)
@@ -538,13 +618,14 @@ qcx::Result<std::vector<TwoElectronPairBound>> ComputeTwoElectronPairBounds(
 
         // A pair whose shells add past kMaxShellL has a diagonal block reaching
         // Hermite order 2 (l_i + l_j), past the 2 kMaxShellL the kernel table
-        // covers: this build can produce neither the block nor its derivative,
-        // so the pair carries no bound at either order and every quartet that
+        // covers: this build can produce neither the block nor its derivatives,
+        // so the pair carries no bound at any order and every quartet that
         // touches it stays. A finite stand-in would be a number nothing
         // derives, and a dropped quartet is a gradient that is smoothly wrong.
         if (pairAngular > internal::kMaxShellL)
         {
             bounds[pairIndex] = TwoElectronPairBound{std::numeric_limits<double>::infinity(),
+                                                     std::numeric_limits<double>::infinity(),
                                                      std::numeric_limits<double>::infinity()};
             continue;
         }
@@ -587,16 +668,17 @@ qcx::Result<std::vector<TwoElectronPairBound>> ComputeTwoElectronPairBounds(
 
         // A zero Schwarz numerator is an exactly zero block: every diagonal
         // element of a real Gaussian pair's own block is a self-repulsion, so
-        // the block vanishing is the pair contributing nothing at either
-        // order - and the division below has no denominator.
+        // the block vanishing is the pair contributing nothing at any order -
+        // and the divisions below have no denominator.
         if (largestDiagonal > 0.0)
         {
             if (ketAtom == braAtom)
             {
                 // Both shells sit on one atom, so that atom's movement is a
                 // rigid translation of the pair and the bound does not move
-                // with it: the derivative is zero, exactly.
+                // with it: the derivative and the curvature are zero, exactly.
                 bound.derivative = 0.0;
+                bound.curvature = 0.0;
             } else if (2 * pairAngular + 2 <= 2 * internal::kMaxShellL)
             {
                 derivatives.assign(
@@ -636,53 +718,114 @@ qcx::Result<std::vector<TwoElectronPairBound>> ComputeTwoElectronPairBounds(
                 }
 
                 bound.derivative = largestDerivative / (2.0 * bound.value);
+
+                if (!withCurvature)
+                {
+                    bound.curvature = std::numeric_limits<double>::infinity();
+                    bounds[pairIndex] = bound;
+                    continue;
+                }
+
+                if (2 * pairAngular + 4 <= 2 * internal::kMaxShellL)
+                {
+                    // The bound's own curvature, by the quotient rule on
+                    // Q_ab = sqrt(m): |d2Q/dX dY| is at most
+                    // |d2m/dX dY| / (2 sqrt(m)) + |dm/dX| |dm/dY| / (4 m^(3/2)),
+                    // and m is the largest of the diagonal elements, so
+                    // |d2m/dX dY| is at most the largest |d2q/dX dY| over
+                    // them and the second term is bounded by
+                    // (dQ/dX)(dQ/dY) / Q.
+                    tupleCoordinates.clear();
+
+                    for (std::size_t first = 0; first < coordinates.size(); ++first)
+                    {
+                        for (std::size_t second = first; second < coordinates.size(); ++second)
+                        {
+                            tupleCoordinates.push_back(coordinates[first]);
+                            tupleCoordinates.push_back(coordinates[second]);
+                        }
+                    }
+
+                    secondDerivatives.assign(
+                        internal::MdEriDerivativeBlockCount(quartet, 2, tupleCoordinates.size()),
+                        0.0);
+                    auto builtSecond = internal::BuildEriQuartetDerivative(quartet,
+                                                                           2,
+                                                                           tupleCoordinates,
+                                                                           secondDerivatives,
+                                                                           scratch,
+                                                                           molecule.AtomCount());
+
+                    if (!builtSecond.has_value())
+                    {
+                        return std::unexpected(builtSecond.error());
+                    }
+
+                    double largestSecond = 0.0;
+                    const std::size_t tupleCount = tupleCoordinates.size() / 2;
+
+                    for (std::size_t tuple = 0; tuple < tupleCount; ++tuple)
+                    {
+                        const std::span<const double> tupleBlock =
+                            std::span<const double>(secondDerivatives)
+                                .subspan(tuple * elements, elements);
+
+                        for (std::size_t fa = 0; fa < nBra; ++fa)
+                        {
+                            for (std::size_t fb = 0; fb < nKet; ++fb)
+                            {
+                                const std::size_t diagonal =
+                                    ((fb * nBra + fa) * nKet + fb) * nBra + fa;
+                                largestSecond =
+                                    std::max(largestSecond, std::abs(tupleBlock[diagonal]));
+                            }
+                        }
+                    }
+
+                    bound.curvature = largestSecond / (2.0 * bound.value) +
+                                      bound.derivative * bound.derivative / bound.value;
+                } else
+                {
+                    bound.curvature =
+                        MeasuredBoundColumns(
+                            quartet, braAtom, bound.value, nBra, nKet, elements, block, scratch)
+                            .second;
+                }
             } else
             {
                 // The tier's derivative of this pair's diagonal quartet would
                 // reach Hermite order 2 (l_i + l_j) + 2, past the table, so the
-                // bound's derivative is measured instead. The bound depends on
-                // the pair's geometry only through the two shells' separation,
-                // so its derivative along that separation is the largest of the
-                // pair's centre-axis derivatives - each of the others is this
-                // one times a direction cosine.
-                const internal::MdShellInput& braShell = (*shells)[pair.i];
-                const internal::MdShellInput& ketShell = (*shells)[pair.j];
-                const std::array<double, 3> separation = {ketShell.cx - braShell.cx,
-                                                          ketShell.cy - braShell.cy,
-                                                          ketShell.cz - braShell.cz};
-                const double distance =
-                    std::sqrt(separation[0] * separation[0] + separation[1] * separation[1] +
-                              separation[2] * separation[2]);
-                // Two shells on distinct atoms at one point: every direction
-                // changes the separation by its own step, so the difference
-                // below is zero there - which is the derivative.
-                const std::array<double, 3> direction = {
-                    distance > 0.0 ? separation[0] / distance : 1.0,
-                    distance > 0.0 ? separation[1] / distance : 0.0,
-                    distance > 0.0 ? separation[2] / distance : 0.0};
-                std::array<internal::MdShellInput, 4> storage;
-                std::array<double, 2> shiftedDiagonal = {};
-                const std::array<double, 2> deltas = {kPairBoundRadialStep, -kPairBoundRadialStep};
-
-                for (std::size_t step = 0; step < deltas.size(); ++step)
-                {
-                    const internal::MdEriDerivativeQuartet shifted =
-                        ShiftedQuartet(quartet, braAtom, direction, deltas[step], storage);
-                    block.assign(elements, 0.0);
-                    internal::BuildEriQuartetValue(shifted, 0, block, scratch);
-                    shiftedDiagonal[step] = LargestDiagonal(block, nBra, nKet);
-                }
-
-                bound.derivative =
-                    std::abs(std::sqrt(shiftedDiagonal[0]) - std::sqrt(shiftedDiagonal[1])) /
-                    (2.0 * kPairBoundRadialStep) * (1.0 + kPairBoundRadialSafety);
+                // bound's derivative is measured instead; its curvature reaches
+                // order 2 (l_i + l_j) + 4 and is measured from the same two
+                // displaced evaluations.
+                const auto measured = MeasuredBoundColumns(
+                    quartet, braAtom, bound.value, nBra, nKet, elements, block, scratch);
+                bound.derivative = measured.first;
+                bound.curvature = measured.second;
             }
+        }
+
+        if (!withCurvature)
+        {
+            bound.curvature = std::numeric_limits<double>::infinity();
         }
 
         bounds[pairIndex] = bound;
     }
 
     return bounds;
+}
+
+} // namespace
+
+qcx::Result<std::vector<TwoElectronPairBound>> ComputeTwoElectronPairBounds(
+    const qcx::molecule::Molecule& molecule, const qcx::basisset::BasisSet& basisSet) {
+    return ComputeTwoElectronPairBoundsImpl(molecule, basisSet, false);
+}
+
+qcx::Result<std::vector<TwoElectronPairBound>> ComputeTwoElectronPairBoundsWithCurvature(
+    const qcx::molecule::Molecule& molecule, const qcx::basisset::BasisSet& basisSet) {
+    return ComputeTwoElectronPairBoundsImpl(molecule, basisSet, true);
 }
 
 } // namespace qcx::integrals

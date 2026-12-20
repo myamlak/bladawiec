@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.27)
-project(qcx VERSION 0.21.0 LANGUAGES CXX)
+project(qcx VERSION 0.22.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -133,8 +133,9 @@ if (MSVC)
     add_compile_options($<$<COMPILE_LANGUAGE:CXX>:/FS>)
 endif()
 
-# Backend options. CUDA is a local-only feature: CI never
-# enables it, so its builds stay CPU-only and need no GPU toolchain.
+# Backend options. CUDA is off by default and the default builds stay CPU-only.
+# The linux-cuda CI leg turns it on to compile and device-link the CUDA targets
+# with no GPU; nothing executes there.
 option(QCX_ENABLE_CUDA "Build the CUDA backend (requires the CUDA toolkit)" OFF)
 
 # The shared image does not contain the CUDA device objects (they are compiled
