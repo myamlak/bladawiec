@@ -14,7 +14,6 @@
 #include "qcx/grid/xc_grid_engine.hpp"
 #include "qcx/grid/xc_kernel_gradient.hpp"
 #include "qcx/grid/xc_kernel_many.hpp"
-#include "qcx/integrals/dipole_derivative.hpp"
 #include "qcx/integrals/fock_build.hpp"
 #include "qcx/integrals/one_electron.hpp"
 #include "qcx/integrals/two_electron.hpp"
@@ -86,24 +85,6 @@ qcx::Result<CpuTensor2> MatrixTensor(const Eigen::MatrixXd& matrix) {
 
     tensor->MarkHostDirty();
     return std::move(*tensor);
-}
-
-Eigen::MatrixXd MatrixOf(const CpuTensor2& tensor) {
-    const std::size_t rows = tensor.Shape()[0];
-    const std::size_t columns = tensor.Shape()[1];
-    Eigen::MatrixXd matrix =
-        Eigen::MatrixXd::Zero(static_cast<Eigen::Index>(rows), static_cast<Eigen::Index>(columns));
-
-    for (std::size_t row = 0; row < rows; ++row)
-    {
-        for (std::size_t column = 0; column < columns; ++column)
-        {
-            matrix(static_cast<Eigen::Index>(row), static_cast<Eigen::Index>(column)) =
-                tensor(row, column);
-        }
-    }
-
-    return matrix;
 }
 
 } // namespace
@@ -1080,47 +1061,6 @@ qcx::Result<TotalHessian> ComputeTotalHessianCore(
         densityDerivative[coordinate] = coefficients * mono * coefficients.transpose();
     }
 
-    // The molecular dipole derivatives (record field; IR intensities consume
-    // them in the harmonic transform).
-    Eigen::MatrixXd dipoleDerivative =
-        Eigen::MatrixXd::Zero(3, static_cast<Eigen::Index>(displacements));
-    const std::array<double, 3> dipoleOrigin{0.0, 0.0, 0.0};
-    auto fixedDipole = qcx::integrals::ComputeDipoleDerivativeContraction(
-        molecule, basisSet, *densityTensor, dipoleOrigin);
-
-    if (!fixedDipole.has_value())
-    {
-        return std::unexpected(fixedDipole.error());
-    }
-
-    auto dipoleMatrices = qcx::integrals::BuildDipoleMatrix(molecule, basisSet, dipoleOrigin);
-
-    if (!dipoleMatrices.has_value())
-    {
-        return std::unexpected(dipoleMatrices.error());
-    }
-
-    for (int axis = 0; axis < 3; ++axis)
-    {
-        const Eigen::MatrixXd dipoleMatrix =
-            MatrixOf((*dipoleMatrices)[static_cast<std::size_t>(axis)]);
-
-        for (std::size_t coordinate = 0; coordinate < displacements; ++coordinate)
-        {
-            double value = -(densityDerivative[coordinate].cwiseProduct(dipoleMatrix)).sum() -
-                           (*fixedDipole)[static_cast<std::size_t>(axis)](
-                               static_cast<Eigen::Index>(coordinate));
-
-            if (static_cast<int>(coordinate % 3) == axis)
-            {
-                value += static_cast<double>(molecule.Atoms()[coordinate / 3].atomicNumber);
-            }
-
-            dipoleDerivative(static_cast<Eigen::Index>(axis),
-                             static_cast<Eigen::Index>(coordinate)) = value;
-        }
-    }
-
     // T_xy = Tr(F^x D^(y)) - Tr(W^(y) S^x) in MO blocks.
     Eigen::MatrixXd responseAsymmetrySource = Eigen::MatrixXd::Zero(
         static_cast<Eigen::Index>(displacements), static_cast<Eigen::Index>(displacements));
@@ -1197,7 +1137,6 @@ qcx::Result<TotalHessian> ComputeTotalHessianCore(
     result.hessian = explicitHessian + responseContraction;
     result.responseContraction = responseContraction;
     result.responseAsymmetry = responseAsymmetry;
-    result.dipoleDerivative = std::move(dipoleDerivative);
     result.stationarityResidual = pairedReference->stationarityResidual;
     result.rightHandSideSkeletonNorm = skeletonNorm;
     result.rightHandSideOrbitalNorm = orbitalNorm;

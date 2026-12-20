@@ -101,13 +101,6 @@ struct TotalHessian {
     /// terms E_xy|_D are `hessian - responseContraction`; a Hessian that drops
     /// the response is this matrix's complement.
     Eigen::MatrixXd responseContraction;
-    /// The analytic derivatives of the molecular dipole moment with respect
-    /// to the nuclear coordinates, 3 x 3N: entry (axis, 3*atom + direction)
-    /// differentiates the dipole component along the Cartesian axis with
-    /// respect to that nuclear coordinate, including the coupled-perturbed
-    /// density response. Its contraction with the normal modes gives the
-    /// infrared intensities.
-    Eigen::MatrixXd dipoleDerivative;
     /// `max|T - T^T|` of the response matrix before symmetrisation: linear in
     /// the CPHF residual and a free convergence diagnostic (about 1e-8 times
     /// the right-hand-side scale at the default tolerance).
