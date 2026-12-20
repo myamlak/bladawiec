@@ -20,3 +20,5 @@ QcxRefusal(CalculationSurfaceHessian, "driver.calculation-surface.hessian", kUni
            "the analytic Hessian behind CalculationSurface is the Phase 2 frequencies item")
 QcxRefusal(CalculationSurfaceAtomOrder, "driver.calculation-surface.atom-order", kInvalidArgument, kContract,
            "a surface geometry must list the calculation's atoms in the same order and elements")
+QcxRefusal(DistributedStorageRoute, "driver.distributed-storage-route", kUnimplemented, kPhase2,
+           "a distributed run refuses the storage-backed routes whose store file every rank would write")

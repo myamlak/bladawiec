@@ -4800,11 +4800,19 @@ double SymmetryViolation(const Eigen::MatrixXd& density, DensitySymmetry symmetr
 } // namespace
 
 qcx::Result<JkManyResult> DirectJkFockBuilder::BuildJkMany(
-    std::span<const JkRequest> requests, const TwoElectronKernel* exchangeKernel) const {
+    std::span<const JkRequest> requests,
+    const TwoElectronKernel* exchangeKernel,
+    const qcx::backend::ExecutionContext* executionContext) const {
     const State& state = *_state;
     const std::size_t n = state._pairList.functionCount;
     constexpr std::size_t kMaxRequests = 32;
     constexpr double kSymmetryTolerance = 1e-12;
+    // The distributed build: a context with more than one rank cuts the
+    // sorted union quartet list across the ranks and all-reduces each part's
+    // accumulator once. Null, or a context of size one, takes the serial code
+    // path below byte for byte (the same identity BuildFock's executionContext
+    // keeps).
+    const bool distributed = executionContext != nullptr && executionContext->Size() > 1;
 
     if (requests.empty() || requests.size() > kMaxRequests)
     {
@@ -5078,21 +5086,57 @@ qcx::Result<JkManyResult> DirectJkFockBuilder::BuildJkMany(
 
     unionMasks = {};
 
+    // The distributed partition: the sorted union list is cut ONCE across the
+    // ranks with the static dispatcher. The union count is replicated (the
+    // screen is), so the refusal for a union that cannot fill the ranks - zero
+    // screened quartets included - is the dispatcher's own message, unchanged
+    // on every rank, decided before the walk's first collective. The slice is
+    // a copy: the batch cursor holds a reference to the task list it walks.
+    const std::vector<internal::MdQuartetTask>* passTasks = &unionTasks;
+    const std::vector<std::uint64_t>* passMasks = &masks;
+    std::vector<internal::MdQuartetTask> localTasks;
+    std::vector<std::uint64_t> localMasks;
+
+    if (distributed)
+    {
+        const qcx::backend::StaticDispatcher dispatcher(executionContext->Rank(),
+                                                        executionContext->Size());
+        const auto range = dispatcher.Partition(unionTasks.size());
+
+        if (!range.has_value())
+        {
+            return std::unexpected(range.error());
+        }
+
+        const auto begin = static_cast<std::ptrdiff_t>(range->begin);
+        const auto end = static_cast<std::ptrdiff_t>(range->end);
+        localTasks.assign(unionTasks.begin() + begin, unionTasks.begin() + end);
+        localMasks.assign(masks.begin() + begin, masks.begin() + end);
+        passTasks = &localTasks;
+        passMasks = &localMasks;
+    }
+
     // The single walk: one assembly per batch, then every part contracts the
     // batch's blocks it kept, in batch order - parts in parallel (each its
     // own accumulator), each part serially, so no reduction order exists.
-    if (!unionTasks.empty())
+    // Under distribution the walk runs over this rank's slice and its local
+    // accumulators; the reductions below form the call's matrices.
+    if (!passTasks->empty())
     {
         Eigen::MatrixXd unusedDensity;
         Eigen::MatrixXd unusedFock;
         const FockContractor assembler(
             state._pairList, state._pairStore, state._options, unusedDensity, unusedFock);
         internal::MdClassBatchCursor cursor(
-            state._pairStore, state._pairList, unionTasks, state._options.maxBatchBytes);
+            state._pairStore, state._pairList, *passTasks, state._options.maxBatchBytes);
         static const bool kAvx2 = internal::FockAvx2Available();
         const bool useAvx2 = kAvx2 && !state._options.forceScalarContract;
         std::vector<std::size_t> partVisits(parts.size(), 0);
         qcx::backend::Backend<qcx::backend::CpuTag> backend;
+        // A distributed slice failure is recorded here instead of returned:
+        // the rank must still reach the reduction's first collective (the
+        // failure flag), or the ranks that succeeded wait in it forever.
+        std::optional<qcx::Error> distributedPassError;
         result.stats.quartetPasses = 1;
 
         for (;;)
@@ -5109,7 +5153,13 @@ qcx::Result<JkManyResult> DirectJkFockBuilder::BuildJkMany(
 
             if (!half.has_value())
             {
-                return std::unexpected(half.error());
+                if (!distributed)
+                {
+                    return std::unexpected(half.error());
+                }
+
+                distributedPassError = half.error();
+                break;
             }
 
             ++result.stats.batches;
@@ -5132,7 +5182,7 @@ qcx::Result<JkManyResult> DirectJkFockBuilder::BuildJkMany(
 
                 for (std::size_t t = 0; t < half->computed.size(); ++t)
                 {
-                    if ((masks[base + t] & bit) == 0)
+                    if (((*passMasks)[base + t] & bit) == 0)
                     {
                         continue;
                     }
@@ -5156,9 +5206,55 @@ qcx::Result<JkManyResult> DirectJkFockBuilder::BuildJkMany(
             });
         }
 
+        if (distributed)
+        {
+            // The reduction's first collective: the failure flag. Every rank
+            // reaches it; a nonzero count aborts the call on every rank before
+            // the accumulator reductions - the failing rank reports its own
+            // error, the others name the abort - so no rank returns a partial
+            // result.
+            const auto failures =
+                executionContext->AllReduceSum(distributedPassError.has_value() ? 1 : 0);
+
+            if (!failures.has_value())
+            {
+                return std::unexpected(failures.error());
+            }
+
+            if (*failures != 0)
+            {
+                if (distributedPassError.has_value())
+                {
+                    return std::unexpected(*distributedPassError);
+                }
+
+                return std::unexpected(
+                    qcx::Error{qcx::ErrorCode::kInternalError,
+                               "distributed J/K build: a rank's share failed; the call aborted on "
+                               "every rank"});
+            }
+        }
+
         for (const std::size_t visits : partVisits)
         {
             result.stats.blockVisits += visits;
+        }
+    }
+
+    // The distributed reduction: every rank contracted its slice into
+    // zero-start per-part accumulators (2J or -K); one dense sum all-reduce
+    // per part, in part order, forms the call's accumulators on every rank.
+    if (distributed)
+    {
+        for (JkManyPart& part : parts)
+        {
+            auto reduced = executionContext->AllReduceSumInPlace(std::span<double>(
+                part.accumulator.data(), static_cast<std::size_t>(part.accumulator.size())));
+
+            if (!reduced.has_value())
+            {
+                return std::unexpected(reduced.error());
+            }
         }
     }
 
