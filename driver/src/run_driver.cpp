@@ -13,6 +13,7 @@
 #include "qcx/driver/run_driver.hpp"
 
 #include "qcx/backend/cpu_backend.hpp"
+#include "qcx/backend/execution_context.hpp"
 #include "qcx/backend/gpu_compute_profile.hpp"
 #include "qcx/backend/host_compute_profile.hpp"
 #include "qcx/backend/isa_tier.hpp"
@@ -79,6 +80,7 @@
 // The Kohn-Sham grid: the engine, its derivative provider's geometry and
 // parameters, and the thresholds both walks read.
 #include "internal/ks_grid.hpp"
+#include "internal/run_distribution.hpp"
 #include "internal/scf_state_capture.hpp"
 
 #include <Eigen/Dense>
@@ -2591,7 +2593,9 @@ qcx::Result<CpuTensor2> BuildCoreHamiltonian(const qcx::molecule::Molecule& mole
 class ScfCallStatsStream {
 public:
     void Open(const std::string& traceFile) {
-        if (!traceFile.empty())
+        // A distributed run's non-writer ranks open nothing: the trace file
+        // is the writer rank's alone.
+        if (!traceFile.empty() && internal::ActiveRunIsWriter())
         {
             _epoch = std::chrono::steady_clock::now();
             _stream.open(traceFile + ".stats", std::ios::trunc);
@@ -2824,6 +2828,13 @@ private:
 void WarnOnEmptyTrace(const qcx::io::RunInput& input,
                       const ScfCallStatsStream& statsStream,
                       qcx::io::BuilderKind kind) {
+    // A distributed run's non-writer ranks never open the trace: the empty
+    // stream there is the writer-rank rule, not a wiring defect.
+    if (!internal::ActiveRunIsWriter())
+    {
+        return;
+    }
+
     if (input.scf.traceFile.empty() || statsStream.CallCount() != 0)
     {
         return;
@@ -2907,14 +2918,24 @@ qcx::scf::FockBuilderFn MakeRhfFockBuilder(const Builder& builder,
         // clock at all, keeping the documented zero-cost path exact.
         const auto callStarted = statsSink != nullptr ? std::chrono::steady_clock::now()
                                                       : std::chrono::steady_clock::time_point{};
+        // The distributed run's execution context while the main SCF loop's
+        // distribution window is open, nullptr otherwise: only the builder
+        // exposing the distributed entry (the direct family's machinery
+        // member) takes it, and a serial run passes nullptr (the serial code
+        // path byte for byte).
+        const qcx::backend::ExecutionContext* executionContext = internal::ActiveFockContext();
         const auto fockResult = [&]() -> qcx::Result<CpuTensor2> {
-            if constexpr (requires { builder.BuildFock(*rho, nullptr, statsOut); })
+            if constexpr (requires {
+                              builder.BuildFock(
+                                  *rho, nullptr, statsOut, nullptr, nullptr, executionContext);
+                          })
             {
                 auto fock = builder.BuildFock(*rho,
                                               boundAccum != nullptr ? &callBound : nullptr,
                                               statsOut,
                                               nullptr,
-                                              boundAccum != nullptr ? &callBudget : nullptr);
+                                              boundAccum != nullptr ? &callBudget : nullptr,
+                                              executionContext);
 
                 // The fold is gated by the same `requires` test that chose
                 // this branch: only a builder that was actually handed the
@@ -3274,8 +3295,14 @@ qcx::scf::UhfFockBuilderFn MakeDirectUhfFockBuilder(
         // every builder this seam can wrap. Null sink reads no clock.
         const auto callStarted = statsSink != nullptr ? std::chrono::steady_clock::now()
                                                       : std::chrono::steady_clock::time_point{};
-        auto fock =
-            builder.BuildFock(density, nullptr, statsSink != nullptr ? &callStats : nullptr);
+        // The distributed run's execution context while the main SCF loop's
+        // distribution window is open, nullptr otherwise (the serial path).
+        auto fock = builder.BuildFock(density,
+                                      nullptr,
+                                      statsSink != nullptr ? &callStats : nullptr,
+                                      nullptr,
+                                      nullptr,
+                                      internal::ActiveFockContext());
         const auto callWall = statsSink != nullptr ? std::chrono::steady_clock::now() - callStarted
                                                    : std::chrono::nanoseconds{};
 
@@ -3574,7 +3601,8 @@ qcx::driver::internal::HalfFockFn MakeDirectKsHalf(
                                       boundAccum != nullptr ? &callBound : nullptr,
                                       statsSink != nullptr ? &callStats : nullptr,
                                       nullptr,
-                                      boundAccum != nullptr ? &callBudget : nullptr);
+                                      boundAccum != nullptr ? &callBudget : nullptr,
+                                      internal::ActiveFockContext());
         const auto callWall = statsSink != nullptr ? std::chrono::steady_clock::now() - callStarted
                                                    : std::chrono::nanoseconds{};
 
@@ -4834,7 +4862,7 @@ qcx::Result<UhfRun> RunUhfScfWithBuilder(
     options.energyTolerance = input.scf.energyTolerance;
     options.densityTolerance = input.scf.densityTolerance;
     options.useDiis = input.scf.useDiis;
-    options.traceFile = enableTrace ? input.scf.traceFile : "";
+    options.traceFile = enableTrace ? internal::WriterPath(input.scf.traceFile) : "";
     options.fullGroupLabeling = input.symmetry.fullGroup;
 
     // kCore resolves HERE, to the same GWH seed kGwh asks for by name (both
@@ -5659,7 +5687,7 @@ qcx::Result<UhfRun> RunQfmmUhfScf(
     options.energyTolerance = input.scf.energyTolerance;
     options.densityTolerance = input.scf.densityTolerance;
     options.useDiis = input.scf.useDiis;
-    options.traceFile = input.scf.traceFile;
+    options.traceFile = internal::WriterPath(input.scf.traceFile);
     options.fullGroupLabeling = input.symmetry.fullGroup;
 
     const int electrons = molecule.ElectronCount();
@@ -7534,11 +7562,26 @@ qcx::Result<void> WriteMoldenExport(qcx::io::RunResult& result,
         return {};
     }
 
-    auto written = qcx::io::WriteMoldenFile(molecule, basis, moBlocks, input.properties.molden);
+    // A distributed run's writer rank alone writes the export; every rank
+    // reaches the outcome share, so a writer failure aborts the call on all
+    // ranks instead of leaving the other ranks to continue alone.
+    qcx::Result<void> written;
 
-    if (!written.has_value())
+    if (internal::ActiveRunIsWriter())
     {
-        return std::unexpected(written.error());
+        auto file = qcx::io::WriteMoldenFile(molecule, basis, moBlocks, input.properties.molden);
+
+        if (!file.has_value())
+        {
+            written = std::unexpected(file.error());
+        }
+    }
+
+    auto shared = internal::ShareWriterOutcome(std::move(written));
+
+    if (!shared.has_value())
+    {
+        return std::unexpected(shared.error());
     }
 
     result.properties->molden = qcx::io::RunMolden{input.properties.molden};
@@ -11205,7 +11248,59 @@ private:
 
 } // namespace
 
+namespace {
+
+// A distributed run's route refusals: the storage-backed routes whose store
+// file every rank would write (the disk-tier ERI store decorator and the
+// disk RI rung). The inputs are replicated, so every rank refuses with the
+// same error before any computation.
+qcx::Result<void> ValidateDistributedInput(const qcx::io::RunInput& input) {
+    if (!input.method.eriCacheStore.empty())
+    {
+        return std::unexpected(qcx::Refuse(
+            refusal::kDistributedStorageRoute,
+            "method.eri_cache_store does not compose with a distributed run yet: the store file "
+            "is written by every rank, and its distributed composition is the documented "
+            "follow-on; run without the key or on one rank"));
+    }
+
+    if (input.method.riTensorMode == qcx::io::RiTensorMode::kDisk || input.diagnostics.forceDiskRi)
+    {
+        return std::unexpected(qcx::Refuse(
+            refusal::kDistributedStorageRoute,
+            "the disk RI rung does not compose with a distributed run yet: its store file is "
+            "written by every rank, and a distributed disk tier is the documented follow-on; "
+            "run without the disk route or on one rank"));
+    }
+
+    return {};
+}
+
+} // namespace
+
 qcx::Result<RunOutcome> RunDriverOutcome(const qcx::io::RunInput& input) {
+    return RunDriverOutcome(input, nullptr);
+}
+
+qcx::Result<RunOutcome> RunDriverOutcome(const qcx::io::RunInput& input,
+                                         const qcx::backend::ExecutionContext* executionContext) {
+    // The run's distribution (internal/run_distribution.hpp): a context with
+    // more than one rank is installed for the run's whole duration (the
+    // writer-rank rule and the outcome shares) and the Fock seams read it
+    // only inside the main SCF loop's windows; null or a one-rank context
+    // installs nullptr and the serial code path runs byte for byte.
+    const internal::ScopedRunDistribution distribution(executionContext);
+
+    if (executionContext != nullptr && executionContext->Size() > 1)
+    {
+        auto admitted = ValidateDistributedInput(input);
+
+        if (!admitted.has_value())
+        {
+            return std::unexpected(admitted.error());
+        }
+    }
+
     const auto started = std::chrono::steady_clock::now();
 
     // The hard memory cap goes on FIRST, before any computation - the OS
@@ -11259,7 +11354,7 @@ qcx::Result<RunOutcome> RunDriverOutcome(const qcx::io::RunInput& input) {
         qcx::memory::AllocationInstrumentOptions options;
         options.snapshotIntervalMs =
             std::chrono::milliseconds(input.memoryInstrument.snapshotIntervalMs);
-        options.traceFilePath = input.memoryInstrument.traceFile;
+        options.traceFilePath = internal::WriterPath(input.memoryInstrument.traceFile);
         options.metadata = std::move(metadata);
 
         auto instrument = qcx::memory::AllocationInstrumentEnable(options);
@@ -12700,7 +12795,12 @@ qcx::Result<RunOutcome> RunDriverOutcome(const qcx::io::RunInput& input) {
             }
         } else
         {
-            auto run = RunDirectUhfScf(*molecule,
+            // The main SCF loop's Fock-distribution window (see the
+            // restricted arm's note): opened around the SCF call alone, so
+            // the property sub-runs after it stay replicated.
+            auto run = [&]() {
+                const internal::ScopedFockDistribution fockDistribution;
+                return RunDirectUhfScf(*molecule,
                                        *basis,
                                        *coreTensor,
                                        overlap,
@@ -12713,6 +12813,7 @@ qcx::Result<RunOutcome> RunDriverOutcome(const qcx::io::RunInput& input) {
                                        selection->leanMember,
                                        &eriStore,
                                        true);
+            }();
 
             if (!run.has_value())
             {
@@ -12890,8 +12991,8 @@ qcx::Result<RunOutcome> RunDriverOutcome(const qcx::io::RunInput& input) {
         options.energyTolerance = input.scf.energyTolerance;
         options.densityTolerance = input.scf.densityTolerance;
         options.useDiis = input.scf.useDiis;
-        options.traceFile = input.scf.traceFile;
-        options.densityDumpFile = input.scf.densityDumpFile;
+        options.traceFile = internal::WriterPath(input.scf.traceFile);
+        options.densityDumpFile = internal::WriterPath(input.scf.densityDumpFile);
         options.fullGroupLabeling = input.symmetry.fullGroup;
 
         // The RHF guess tier: gwh seeds the loop through the restart
@@ -12934,7 +13035,13 @@ qcx::Result<RunOutcome> RunDriverOutcome(const qcx::io::RunInput& input) {
         // per-spin tail: a Kohn-Sham run's seam opens an xc_screening row per
         // iteration, a Hartree-Fock run's seam is untouched.
         const qcx::scf::FockBuilderFn scfFock = WithXcCountRows(wired->fn, wired->xcCounts);
-        auto scf = isKsSeam
+        // The main SCF loop's Fock-distribution window: the direct-builder
+        // seams read the run's execution context only inside it, so the
+        // SCF's Fock builds distribute while every later property sub-run
+        // stays replicated. (A serial run opens it on nullptr: no effect.)
+        auto scf = [&]() {
+            const internal::ScopedFockDistribution fockDistribution;
+            return isKsSeam
                        ? qcx::scf::RunRhfScf(*molecule,
                                              overlap,
                                              core,
@@ -12944,6 +13051,7 @@ qcx::Result<RunOutcome> RunDriverOutcome(const qcx::io::RunInput& input) {
                                              *wired->contribution,
                                              &*basis)
                        : qcx::scf::RunRhfScf(*molecule, overlap, core, options, scfFock, &*basis);
+        }();
         const auto scfStopped = std::chrono::steady_clock::now();
 
         if (!scf.has_value())
@@ -13013,23 +13121,44 @@ qcx::Result<RunOutcome> RunDriverOutcome(const qcx::io::RunInput& input) {
             }
 
 #if defined(QcxHasStorage)
-            std::error_code removeError;
-            std::filesystem::remove(input.scf.checkpointFile, removeError);
+            // A distributed run's writer rank alone touches the checkpoint
+            // file; every rank reaches the outcome share, so a writer failure
+            // aborts the call on all ranks before the property sub-runs' own
+            // collectives.
+            qcx::Result<void> written;
 
-            if (removeError)
+            if (internal::ActiveRunIsWriter())
             {
-                return refuse(Err(qcx::ErrorCode::kIOError,
-                                  "scf.checkpoint_file: cannot remove the stale file "
-                                  "at the path: " +
-                                      removeError.message()));
+                std::error_code removeError;
+                std::filesystem::remove(input.scf.checkpointFile, removeError);
+
+                if (removeError)
+                {
+                    written =
+                        std::unexpected(Err(qcx::ErrorCode::kIOError,
+                                            "scf.checkpoint_file: cannot remove the stale file "
+                                            "at the path: " +
+                                                removeError.message()));
+                } else
+                {
+                    auto saved = qcx::storage::SaveScfCheckpoint(input.scf.checkpointFile,
+                                                                 *molecule,
+                                                                 input.basis.orbital,
+                                                                 *auxName,
+                                                                 scf->restart);
+
+                    if (!saved.has_value())
+                    {
+                        written = std::unexpected(saved.error());
+                    }
+                }
             }
 
-            auto saved = qcx::storage::SaveScfCheckpoint(
-                input.scf.checkpointFile, *molecule, input.basis.orbital, *auxName, scf->restart);
+            auto shared = internal::ShareWriterOutcome(std::move(written));
 
-            if (!saved.has_value())
+            if (!shared.has_value())
             {
-                return refuse(saved.error());
+                return refuse(shared.error());
             }
 #else
             // No storage module in this build (QCX_ENABLE_IO=OFF): the writer is

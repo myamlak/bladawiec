@@ -6,6 +6,11 @@
 //     two runs' certified bound sums, and the C2v strong form at 1e-12 with
 //     its closure record intact and the contraction census split across the
 //     ranks,
+//   - the many-density J/K entry distributes over the same context: six
+//     densities covering the three symmetries and the J-only, K-only and
+//     fused requests agree with the serial builder at 1e-12, the screening
+//     counters are replicated and the contraction counters sum to the serial
+//     value across the ranks,
 //   - a call whose screened work cannot fill the ranks refuses by name with
 //     the identical message on every rank,
 //   - the LightPath and the precision ladder refuse under distribution by
@@ -24,6 +29,7 @@
 #include "qcx/backend/execution_context.hpp"
 #include "qcx/integrals/accuracy.hpp"
 #include "qcx/integrals/fock_build.hpp"
+#include "qcx/integrals/jk_many.hpp"
 #include "qcx/integrals/one_electron.hpp"
 #include "qcx/integrals/precision_policy.hpp"
 #include "qcx/integrals/refusals.hpp"
@@ -31,6 +37,8 @@
 #include "tensor_conversions.hpp"
 
 #include <Eigen/Core>
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstring>
@@ -39,6 +47,7 @@
 #include <memory>
 #include <random>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -98,6 +107,40 @@ Eigen::MatrixXd PhysicalDensity(std::size_t n) {
     }
 
     return d;
+}
+
+// A seeded density of the asked symmetry, of the magnitude the screening
+// gates expect (entries in +-0.25, diagonal 0.5 +- 0.25 for the symmetric
+// kind). A build over the three kinds covers the symmetric and general
+// exchange kernels and the exact-zero J of an antisymmetric density.
+Eigen::MatrixXd SymmetryDensity(std::size_t n,
+                                qcx::integrals::DensitySymmetry symmetry,
+                                unsigned seed) {
+    std::mt19937_64 rng(seed);
+    std::uniform_real_distribution<double> dist(-0.25, 0.25);
+    Eigen::MatrixXd raw(static_cast<Eigen::Index>(n), static_cast<Eigen::Index>(n));
+
+    for (std::size_t i = 0; i < n; ++i)
+    {
+        for (std::size_t j = 0; j < n; ++j)
+        {
+            raw(static_cast<Eigen::Index>(i), static_cast<Eigen::Index>(j)) = dist(rng);
+        }
+    }
+
+    switch (symmetry)
+    {
+    case qcx::integrals::DensitySymmetry::kSymmetric:
+        return 0.5 * (raw + raw.transpose()) +
+               0.5 * Eigen::MatrixXd::Identity(static_cast<Eigen::Index>(n),
+                                               static_cast<Eigen::Index>(n));
+    case qcx::integrals::DensitySymmetry::kAntisymmetric:
+        return 0.5 * (raw - raw.transpose());
+    case qcx::integrals::DensitySymmetry::kAsymmetric:
+        return raw;
+    }
+
+    return raw;
 }
 
 // D_sym = (1/|G|) sum_g A(g) D A(g)^T - the input the strong form's
@@ -623,4 +666,175 @@ TEST(DistributedFockTest, PrecisionLadderRefusesByNameUnderDistribution) {
     ASSERT_FALSE(distributed.has_value());
     EXPECT_EQ(distributed.error().code, qcx::ErrorCode::kUnimplemented);
     EXPECT_EQ(distributed.error().id, qcx::integrals::refusal::kDistributedPrecisionLadder.id);
+}
+
+// The many-density J/K entry under distribution: six densities covering the
+// three symmetries and the J-only, K-only and fused requests are built in one
+// pass on two and four ranks, and every returned matrix equals the serial
+// builder's at 1e-12. The screening counters are the replicated full-call
+// values; the contraction counters are each rank's slice and their sum over
+// the ranks is the serial value.
+TEST(DistributedFockTest, DistributedJkManyMatchesTheSerialBuilder) {
+    const std::shared_ptr<qcx::backend::ExecutionContext> context = RequireContext();
+    ASSERT_NE(context, nullptr);
+
+    if (!HaveDistribution(*context))
+    {
+        GTEST_SKIP() << "a plain ctest run is one process; the mpiexec entries distribute";
+    }
+
+    auto basis = MakeH2oSto3gBasis();
+    ASSERT_TRUE(basis.has_value()) << basis.error().message;
+    auto molecule = MakeH2oSto3g();
+    ASSERT_TRUE(molecule.has_value()) << molecule.error().message;
+    auto core = BuildCoreHamiltonian(*molecule, *basis);
+    ASSERT_TRUE(core.has_value()) << core.error().message;
+
+    qcx::integrals::FockBuildOptions options;
+    options.accuracy = qcx::integrals::AccuracyPreset::kNormal;
+    options.useCertifiedMixedPrecision = false;
+    auto builder = qcx::integrals::DirectJkFockBuilder::Create(*molecule, *basis, *core, options);
+    ASSERT_TRUE(builder.has_value()) << builder.error().message;
+
+    using qcx::integrals::DensitySymmetry;
+    // Six densities: every symmetry and every J/K combination (an
+    // antisymmetric request's J is the exact zero).
+    std::vector<CpuTensor2> densities;
+    densities.reserve(6);
+    const auto appendDensity = [&densities](DensitySymmetry symmetry, unsigned seed) {
+        auto tensor = ToTensor(SymmetryDensity(7, symmetry, seed));
+
+        if (tensor.has_value())
+        {
+            densities.push_back(std::move(*tensor));
+        }
+    };
+    appendDensity(DensitySymmetry::kSymmetric, 101);
+    appendDensity(DensitySymmetry::kAntisymmetric, 102);
+    appendDensity(DensitySymmetry::kAsymmetric, 103);
+    appendDensity(DensitySymmetry::kSymmetric, 104);
+    appendDensity(DensitySymmetry::kAsymmetric, 105);
+    appendDensity(DensitySymmetry::kSymmetric, 106);
+    ASSERT_EQ(densities.size(), 6u);
+
+    const std::vector<qcx::integrals::JkRequest> requests = {
+        {&densities[0], DensitySymmetry::kSymmetric, true, true},
+        {&densities[1], DensitySymmetry::kAntisymmetric, true, true},
+        {&densities[2], DensitySymmetry::kAsymmetric, true, true},
+        {&densities[3], DensitySymmetry::kSymmetric, false, true},
+        {&densities[4], DensitySymmetry::kAsymmetric, true, false},
+        {&densities[5], DensitySymmetry::kSymmetric, true, false},
+    };
+
+    auto serial = builder->BuildJkMany(requests);
+    ASSERT_TRUE(serial.has_value()) << serial.error().message;
+    auto distributed = builder->BuildJkMany(requests, nullptr, context.get());
+    ASSERT_TRUE(distributed.has_value()) << distributed.error().message;
+
+    // The screening counters are the replicated full-call values.
+    EXPECT_EQ(distributed->stats.densities, serial->stats.densities);
+    EXPECT_EQ(distributed->stats.parts, serial->stats.parts);
+    EXPECT_EQ(distributed->stats.candidateQuartets, serial->stats.candidateQuartets);
+    EXPECT_EQ(distributed->stats.partQuartets, serial->stats.partQuartets);
+    EXPECT_EQ(distributed->stats.unionQuartets, serial->stats.unionQuartets);
+    EXPECT_EQ(distributed->stats.quartetPasses, serial->stats.quartetPasses);
+    EXPECT_EQ(distributed->stats.certifiedLaneDemoted, serial->stats.certifiedLaneDemoted);
+    EXPECT_EQ(serial->stats.quartetPasses, 1u);
+    EXPECT_GT(serial->stats.unionQuartets, 0u);
+
+    // The contraction-side counters are this rank's slice: together the ranks
+    // evaluated every union quartet once and made every block visit once.
+    const auto quartetSum =
+        context->AllReduceSum(static_cast<int>(distributed->stats.quartetsEvaluated));
+    ASSERT_TRUE(quartetSum.has_value()) << quartetSum.error().message;
+    const auto visitSum = context->AllReduceSum(static_cast<int>(distributed->stats.blockVisits));
+    ASSERT_TRUE(visitSum.has_value()) << visitSum.error().message;
+    EXPECT_EQ(static_cast<std::size_t>(*quartetSum), serial->stats.quartetsEvaluated);
+    EXPECT_EQ(static_cast<std::size_t>(*visitSum), serial->stats.blockVisits);
+    EXPECT_GT(distributed->stats.batches, 0u);
+
+    double worst = 0.0;
+
+    for (std::size_t r = 0; r < requests.size(); ++r)
+    {
+        const auto& got = distributed->matrices[r];
+        const auto& want = serial->matrices[r];
+        ASSERT_EQ(got.coulomb.has_value(), want.coulomb.has_value());
+        ASSERT_EQ(got.exchange.has_value(), want.exchange.has_value());
+
+        if (got.coulomb.has_value())
+        {
+            const double delta = MaxAbsoluteDelta(ToMatrix(*got.coulomb), ToMatrix(*want.coulomb));
+            std::cout << "rank " << context->Rank() << "/" << context->Size()
+                      << ": H2O/STO-3G six-density BuildJkMany request " << r
+                      << " J max|dJ| = " << delta << " (tolerance 1e-12)" << '\n';
+            EXPECT_LE(delta, 1e-12);
+            worst = std::max(worst, delta);
+        }
+
+        if (got.exchange.has_value())
+        {
+            const double delta =
+                MaxAbsoluteDelta(ToMatrix(*got.exchange), ToMatrix(*want.exchange));
+            std::cout << "rank " << context->Rank() << "/" << context->Size()
+                      << ": H2O/STO-3G six-density BuildJkMany request " << r
+                      << " K max|dK| = " << delta << " (tolerance 1e-12)" << '\n';
+            EXPECT_LE(delta, 1e-12);
+            worst = std::max(worst, delta);
+        }
+    }
+
+    std::cout << "rank " << context->Rank() << "/" << context->Size()
+              << ": H2O/STO-3G six-density BuildJkMany distributed-vs-serial max|dM| = " << worst
+              << " (tolerance 1e-12)" << '\n';
+}
+
+// The refusal on the many-density entry: a density that screens out every
+// quartet leaves an empty union, so the dispatcher refuses by name with the
+// identical message on every rank.
+TEST(DistributedFockTest, DistributedJkManyRefusesByNameWhenNoQuartetFillsTheRanks) {
+    const std::shared_ptr<qcx::backend::ExecutionContext> context = RequireContext();
+    ASSERT_NE(context, nullptr);
+
+    if (!HaveDistribution(*context))
+    {
+        GTEST_SKIP() << "a plain ctest run is one process; the mpiexec entries distribute";
+    }
+
+    auto basis = MakeSto3gBasis();
+    ASSERT_TRUE(basis.has_value()) << basis.error().message;
+    auto molecule = MakeH2Sto3g();
+    ASSERT_TRUE(molecule.has_value()) << molecule.error().message;
+    auto core = BuildCoreHamiltonian(*molecule, *basis);
+    ASSERT_TRUE(core.has_value()) << core.error().message;
+
+    // The near-zero density of the screening pin: both gates drop every
+    // quartet.
+    Eigen::MatrixXd tiny(2, 2);
+    tiny << 1.1e-11, 1e-12, 1e-12, 1.1e-11;
+    auto densityTensor = ToTensor(tiny);
+    ASSERT_TRUE(densityTensor.has_value()) << densityTensor.error().message;
+
+    qcx::integrals::FockBuildOptions options;
+    options.accuracy = qcx::integrals::AccuracyPreset::kLoose;
+    options.useCertifiedMixedPrecision = false;
+    auto builder = qcx::integrals::DirectJkFockBuilder::Create(*molecule, *basis, *core, options);
+    ASSERT_TRUE(builder.has_value()) << builder.error().message;
+
+    const qcx::integrals::JkRequest request{
+        &*densityTensor, qcx::integrals::DensitySymmetry::kSymmetric, true, true};
+    const std::span<const qcx::integrals::JkRequest> single(&request, 1);
+    auto serial = builder->BuildJkMany(single);
+    ASSERT_TRUE(serial.has_value()) << serial.error().message;
+    EXPECT_EQ(serial->stats.unionQuartets, 0u);
+
+    auto distributed = builder->BuildJkMany(single, nullptr, context.get());
+    ASSERT_FALSE(distributed.has_value());
+    EXPECT_EQ(distributed.error().code, qcx::ErrorCode::kInvalidArgument);
+    // The full expected text: the count is replicated, so every rank must
+    // produce exactly this string.
+    const std::string expected = "StaticDispatcher: 0 items cannot fill " +
+                                 std::to_string(context->Size()) +
+                                 " ranks; every rank must receive at least one item";
+    EXPECT_EQ(distributed.error().message, expected);
 }

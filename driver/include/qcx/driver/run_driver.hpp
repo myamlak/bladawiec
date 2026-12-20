@@ -18,6 +18,10 @@
 
 #include <string>
 
+namespace qcx::backend {
+class ExecutionContext; // The distribution's communicator seam (execution_context.hpp).
+} // namespace qcx::backend
+
 namespace qcx::driver {
 
 /// \defgroup qcx-driver module
@@ -49,6 +53,32 @@ struct RunOutcome {
 /// \returns The outcome, or the same Errors `RunDriver` documents.
 /// \ingroup qcx-driver
 qcx::Result<RunOutcome> RunDriverOutcome(const qcx::io::RunInput& input);
+
+/// Runs one input end to end under an explicit execution context.
+///
+/// The distributed entry the command line drives: \p executionContext is the
+/// process context the run's direct-builder Fock builds distribute over
+/// (backend/execution_context.hpp). Null, or a context whose Size() is 1,
+/// runs the serial path byte for byte - the identity RunDriverOutcome(input)
+/// keeps. With more ranks the main SCF loop's direct-builder Fock builds use
+/// the builder's distributed entry (each rank contracts its share of the
+/// screened quartets and the ranks all-reduce the Fock matrix), every rank
+/// runs the same calculation and returns the same energy and gradient, and
+/// only rank 0 writes: the report file, the JSON the command line prints,
+/// the SCF trace and density-dump files, the checkpoint file and the Molden
+/// export are rank 0's alone and the other ranks' per-rank paths stay
+/// unopened. The property sub-runs (a NOCV fragment SCF, the gradient
+/// assembly) stay replicated on every rank. The storage-backed routes whose
+/// store file every rank would write - method.eri_cache_store and the disk RI
+/// rung (method.ri_tensor_mode = "disk" or diagnostics.force_disk_ri) - are
+/// refused by name (driver.distributed-storage-route).
+/// \param input The parsed run description.
+/// \param executionContext The run's execution context, or nullptr.
+/// \returns The outcome, or the same Errors RunDriverOutcome documents, or
+/// driver.distributed-storage-route under distribution.
+/// \ingroup qcx-driver
+qcx::Result<RunOutcome> RunDriverOutcome(const qcx::io::RunInput& input,
+                                         const qcx::backend::ExecutionContext* executionContext);
 
 /// Runs one input end to end and serializes the JSON result.
 /// \param input The parsed run description.

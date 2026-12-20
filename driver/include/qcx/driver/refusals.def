@@ -101,3 +101,5 @@ QcxRefusal(CertifiedLaneRouteAbsent, "driver.certified-lane.route-unserved", kUn
            "the certified fp32 lane request reaches the direct family's machinery member only")
 QcxRefusal(CertifiedLaneTightPreset, "driver.certified-lane.k-tight-preset", kInvalidArgument, kContract,
            "force_certified_lane is refused at accuracy = kTight, whose mixed-precision gate admits no quartet")
+QcxRefusal(DistributedStorageRoute, "driver.distributed-storage-route", kUnimplemented, kPhase2,
+           "a distributed run refuses the storage-backed routes whose store file every rank would write")

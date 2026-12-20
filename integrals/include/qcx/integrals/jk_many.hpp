@@ -65,6 +65,14 @@ struct JkMatrices {
 
 /// What one many-density build counted. "One pass" reads off these:
 /// quartetsEvaluated == unionQuartets, and quartetPasses == 1.
+///
+/// Under a distributed build (an execution context with more than one rank)
+/// the screening counters (densities, parts, candidateQuartets, partQuartets,
+/// unionQuartets, quartetPasses) are the replicated full-call values on every
+/// rank, while the contraction-side counters (quartetsEvaluated, batches,
+/// blockVisits) describe this rank's slice of the single walk: their sum over
+/// the ranks is the serial call's value, every union quartet evaluated by
+/// exactly one rank.
 /// Public aggregate: the fields are the API (aggregate-struct exemption).
 /// \ingroup qcx-integrals
 struct JkManyStats {
