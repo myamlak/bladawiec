@@ -1,0 +1,12 @@
+// The scf module's named refusals. One row per refusal:
+//   QcxRefusal(Name, "scf.slug", kCode, kPhaseN | kContract | kOutOfScope, "summary")
+// No include guard: this file is an X-macro table, included once per expansion.
+
+QcxRefusal(RelaxationBoundUnavailable, "scf.relaxation-bound-unavailable", kInvalidArgument,
+           kContract,
+           "the orbital Hessian is not positive or the orbital gradient is too large for the certified radius; no relaxation-error bound is offered")
+QcxRefusal(CurvatureCertificateUnavailable, "scf.curvature-certificate-unavailable",
+           kConvergenceFailure, kContract,
+           "the one-shot inertia certificate found a negative direction twice; the lowest-mode estimate was not the bottom of the orbital Hessian")
+QcxRefusal(MixedEvaluationBudget, "scf.mixed-evaluation-budget", kInvalidArgument, kContract,
+           "the mixed-precision energy evaluation cannot meet its target within the double-precision fraction cap")
