@@ -183,9 +183,18 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
     # there). The launcher's exit code is the verdict; a rank that diverged
     # shows up as a hang and the timeout.
     if (QCX_ENABLE_MPI)
+        # OpenMPI/PRRTE refuses to place more ranks than the runner has slots
+        # unless the launch oversubscribes, so the four-rank rows would fail
+        # to launch on a two-slot runner without OpenMPI's own oversubscribe
+        # mapping. The flag is added only when FindMPI resolved OpenMPI.
+        set(_qcxMpiOversubscribe "")
+        if (MPI_CXX_COMPILER_INCLUDE_DIRS MATCHES "openmpi" OR MPI_CXX_HEADER_DIR MATCHES "openmpi")
+            set(_qcxMpiOversubscribe "--map-by" ":OVERSUBSCRIBE")
+        endif()
         foreach(_qcxMpiRanks 2 4)
             add_test(NAME qcx-driver-distributed-${_qcxMpiRanks}ranks
                 COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${_qcxMpiRanks}
+                        ${_qcxMpiOversubscribe}
                         ${MPIEXEC_PREFLAGS}
                         $<TARGET_FILE:qcx-driver-tests> --gtest_filter=DistributedDriverTest.*
                         ${MPIEXEC_POSTFLAGS})
