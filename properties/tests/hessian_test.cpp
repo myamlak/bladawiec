@@ -490,8 +490,10 @@ TEST(TotalHessianTest, TheHessianIsTheFiniteDifferenceOfTheAnalyticGradientOnWat
     options.eri.accuracy = qcx::integrals::AccuracyPreset::kTight;
     options.eri.screen = false;
     options.useDensityScreening = false;
+    options.symmetryAdapted = false;
     const auto hessian = ComputeTotalHessian(*molecule, *basis, *reference, options);
     ASSERT_TRUE(hessian.has_value()) << hessian.error().message;
+    EXPECT_EQ(hessian->path, "c1");
     ASSERT_EQ(hessian->hessian.rows(), static_cast<Eigen::Index>(kCoordinates));
     ASSERT_EQ(hessian->hessian.cols(), static_cast<Eigen::Index>(kCoordinates));
     EXPECT_LT(hessian->stationarityResidual, 1e-7);
@@ -678,8 +680,10 @@ TEST(TotalHessianTest, TheHessianIsTheFiniteDifferenceOfTheAnalyticGradientOnPbe
     options.eri = gradientOptions.eri;
     options.useDensityScreening = false;
     options.xc = gradientOptions.xc;
+    options.symmetryAdapted = false;
     const auto hessian = ComputeTotalHessian(*molecule, *basis, *reference, options);
     ASSERT_TRUE(hessian.has_value()) << hessian.error().message;
+    EXPECT_EQ(hessian->path, "c1");
     EXPECT_LT(hessian->stationarityResidual, 1e-7);
 
     const auto gradientAt = [&](const Geometry& movedGeometry) -> Eigen::VectorXd {
