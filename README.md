@@ -34,7 +34,7 @@ and accuracy is chosen once through the `AccuracyPreset` ladder rather than per 
 
 Prerequisites: Visual Studio 2026 with "Desktop development with C++", CMake 3.27 or newer, Git,
 and vcpkg. The `windows-msvc` preset expects vcpkg at `C:/vcpkg` and uses the Boost.Graph and
-HDF5 packages from it:
+HDF5 packages from it. If vcpkg is not already installed there:
 
 ```powershell
 git clone --recurse-submodules https://github.com/myamlak/bladawiec.git
@@ -119,10 +119,17 @@ density_tolerance = 1e-6
 use_diis = true
 ```
 
-Run it:
+Only `[molecule]`, `[basis]` and `[method]` are required; the `[scf]` block above states the
+default convergence settings explicitly. Run the calculation on Windows:
 
 ```powershell
 build\windows-msvc\driver\Release\qcx.exe run water.toml
+```
+
+or on Linux and WSL:
+
+```sh
+build/linux/driver/qcx run water.toml
 ```
 
 A run writes three places:
@@ -178,6 +185,9 @@ add_subdirectory(path/to/bladawiec)
 target_link_libraries(myapp PRIVATE qcx-integrals qcx-basisset qcx-molecule)
 ```
 
+The default x86-64 build targets AVX2 + FMA, so a consumer linked against it must compile its
+own translation units at the same tier (or configure the baseline or dispatch preset). Boost.Graph
+is required; HDF5 is needed only while `QCX_ENABLE_IO=ON`, so `-DQCX_ENABLE_IO=OFF` drops it.
 The headers live under `<module>/include/qcx/<module>/`. The public API uses `qcx::Result<T>`
 for fallible calls and static `Create(...)` factories for validated types; the
 API guide (`docs/api-guide.md`) states the contract, units, accuracy ladder and builder choices,
