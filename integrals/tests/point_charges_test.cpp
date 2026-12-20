@@ -9,6 +9,7 @@
 #include "qcx/basisset/basis_set.hpp"
 #include "qcx/integrals/one_electron.hpp"
 #include "qcx/integrals/point_charges.hpp"
+#include "qcx/integrals/refusals.hpp"
 #include "qcx/memory/tensor.hpp"
 #include "qcx/molecule/molecule.hpp"
 #include "tensor_conversions.hpp"
@@ -332,8 +333,8 @@ TEST(PointChargeTest, TheErfcKernelAndMalformedSetsAreRefusedByName) {
     auto refused =
         qcx::integrals::BuildPointChargeMatrix(*molecule, *basis, MakeCharges(false), options);
     ASSERT_FALSE(refused.has_value());
-    EXPECT_NE(refused.error().message.find("integrals.point-charge-kernel-erfc"),
-              std::string::npos);
+    EXPECT_EQ(refused.error().code, qcx::ErrorCode::kUnimplemented);
+    EXPECT_EQ(refused.error().id, qcx::integrals::refusal::kPointChargeKernelErfc.id);
 
     auto lengths = PointChargeSet::Create({{0.0, 0.0, 9.0}}, {1.0, 2.0});
     ASSERT_FALSE(lengths.has_value());

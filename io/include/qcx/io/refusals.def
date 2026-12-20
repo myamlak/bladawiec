@@ -1,0 +1,8 @@
+// The io module's named refusals. One row per refusal:
+//   QcxRefusal(Name, "io.slug", kCode, kPhaseN | kContract | kOutOfScope, "summary")
+// See properties/include/qcx/properties/refusals.def for the row rules; the
+// expansion in refusals.hpp static_asserts every row.
+// No include guard: this file is an X-macro table, included once per expansion.
+
+QcxRefusal(MoldenCartesianShells, "io.molden.cartesian-shells", kUnimplemented, kPhase2,
+           "the Molden export writes spherical shells only; Cartesian shells are a Phase 2 item")

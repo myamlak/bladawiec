@@ -19,11 +19,13 @@
 #include "qcx/backend/cpu_backend.hpp"
 #include "qcx/integrals/shell_pairs.hpp"
 #include "qcx/molecule/mass_properties.hpp"
+#include "qcx/scf/refusals.hpp"
 #include "qcx/symmetry/character_tables.hpp"
 #include "scf_common.hpp"
 
 #include <Eigen/Geometry>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <map>
@@ -635,9 +637,9 @@ qcx::Result<GroupData> BuildGroupData(const qcx::symmetry::SymmetryAnalysis& ana
 
     if (k == 0)
     {
-        return std::unexpected(qcx::Error{qcx::ErrorCode::kUnimplemented,
-                                          "the computational group cannot be realized from the "
-                                          "detected elements"});
+        return std::unexpected(qcx::Refuse(refusal::kSymmetryBlocksGroupNotRealizable,
+                                           "the computational group cannot be realized from the "
+                                           "detected elements"));
     }
 
     // The subset products close under the relations of the generator set
@@ -700,9 +702,9 @@ qcx::Result<GroupData> BuildGroupData(const qcx::symmetry::SymmetryAnalysis& ana
 
     if (elements.size() != expectedOrder)
     {
-        return std::unexpected(qcx::Error{qcx::ErrorCode::kUnimplemented,
-                                          "the generators do not close into the computational "
-                                          "group"});
+        return std::unexpected(qcx::Refuse(refusal::kSymmetryBlocksGeneratorsDoNotClose,
+                                           "the generators do not close into the computational "
+                                           "group"));
     }
 
     // The irreps: the distinct sign patterns on the generators, evaluated on
@@ -751,9 +753,9 @@ qcx::Result<GroupData> BuildGroupData(const qcx::symmetry::SymmetryAnalysis& ana
 
     if (characters.size() != elements.size())
     {
-        return std::unexpected(qcx::Error{qcx::ErrorCode::kUnimplemented,
-                                          "the generator sign patterns do not realize the "
-                                          "group's irreps"});
+        return std::unexpected(qcx::Refuse(refusal::kSymmetryBlocksSignPatternsNotRealized,
+                                           "the generator sign patterns do not realize the "
+                                           "group's irreps"));
     }
 
     return GroupData{std::move(generators), std::move(elements), std::move(characters)};
@@ -2132,6 +2134,26 @@ qcx::scf::SymmetryDegeneracyReport CanonicalizeDegeneratePartners(
 
 } // namespace
 
+bool IsSymmetryUnavailable(const qcx::Error& error) {
+    static constexpr std::array<qcx::RefusalInfo, 12> kRows{
+        refusal::kSymmetryBlocksGroupNotRealizable,
+        refusal::kSymmetryBlocksGeneratorsDoNotClose,
+        refusal::kSymmetryBlocksSignPatternsNotRealized,
+        refusal::kSymmetryBlocksActionNotRepresentation,
+        refusal::kSymmetryBlocksProjectorRanks,
+        refusal::kSymmetryBlocksGeneratorNotSignedIdentity,
+        refusal::kSymmetryBlocksAoActionNotSignedPermutation,
+        refusal::kSymmetryBlocksAoActionRowZero,
+        refusal::kSymmetryBlocksPermutationsNotRepresentation,
+        refusal::kSymmetryBlocksNoCharacterTable,
+        refusal::kSymmetryLabelsLinearGroup,
+        refusal::kSymmetryLabelsNoCharacterTable,
+    };
+    return std::any_of(kRows.begin(), kRows.end(), [&error](const qcx::RefusalInfo& row) {
+        return error.id == row.id;
+    });
+}
+
 qcx::Result<SymmetryBlocks> BuildSymmetryBlocks(const qcx::molecule::Molecule& molecule,
                                                 const qcx::basisset::BasisSet& basisSet,
                                                 const qcx::symmetry::SymmetryAnalysis& analysis) {
@@ -2207,9 +2229,9 @@ qcx::Result<SymmetryBlocks> BuildSymmetryBlocks(const qcx::molecule::Molecule& m
 
             if (!found)
             {
-                return std::unexpected(qcx::Error{qcx::ErrorCode::kUnimplemented,
-                                                  "the group action is not a representation of "
-                                                  "the computational group"});
+                return std::unexpected(qcx::Refuse(refusal::kSymmetryBlocksActionNotRepresentation,
+                                                   "the group action is not a representation of "
+                                                   "the computational group"));
             }
         }
     }
@@ -2245,8 +2267,8 @@ qcx::Result<SymmetryBlocks> BuildSymmetryBlocks(const qcx::molecule::Molecule& m
 
     if (offset != n)
     {
-        return std::unexpected(qcx::Error{qcx::ErrorCode::kUnimplemented,
-                                          "the projector ranks do not sum to the basis size"});
+        return std::unexpected(qcx::Refuse(refusal::kSymmetryBlocksProjectorRanks,
+                                           "the projector ranks do not sum to the basis size"));
     }
 
     blocks.aoOrbits = ComputeAoOrbits(*shellList, permutations, molecule.AtomCount());
@@ -2289,10 +2311,10 @@ qcx::Result<SymmetryBlocks> BuildSymmetryBlocks(const qcx::molecule::Molecule& m
                 (images.col(i) - std::copysign(1.0, projection) * blocks.u.col(i)).norm() >
                     kGeneratorSignedActionTolerance)
             {
-                return std::unexpected(
-                    qcx::Error{qcx::ErrorCode::kUnimplemented,
-                               "a generator of the computational group is not a signed identity on "
-                               "the symmetrized basis"});
+                return std::unexpected(qcx::Refuse(
+                    refusal::kSymmetryBlocksGeneratorNotSignedIdentity,
+                    "a generator of the computational group is not a signed identity on "
+                    "the symmetrized basis"));
             }
 
             signs[i] = std::copysign(1.0, projection);
@@ -2477,10 +2499,10 @@ qcx::Result<qcx::integrals::SymmetryReduction> BuildSymmetryReduction(
 
                 if (image != n || std::abs(std::abs(value) - 1.0) > kSignedPermutationTolerance)
                 {
-                    gateError = qcx::Error{qcx::ErrorCode::kUnimplemented,
-                                           "the AO action is not a signed permutation in the "
-                                           "global function basis (the molecule's symmetry frame "
-                                           "must be the global coordinate frame)"};
+                    gateError = qcx::Refuse(refusal::kSymmetryBlocksAoActionNotSignedPermutation,
+                                            "the AO action is not a signed permutation in the "
+                                            "global function basis (the molecule's symmetry frame "
+                                            "must be the global coordinate frame)");
                     break;
                 }
 
@@ -2495,8 +2517,8 @@ qcx::Result<qcx::integrals::SymmetryReduction> BuildSymmetryReduction(
 
             if (image == n)
             {
-                gateError = qcx::Error{qcx::ErrorCode::kUnimplemented,
-                                       "the AO action row is zero - not a signed permutation"};
+                gateError = qcx::Refuse(refusal::kSymmetryBlocksAoActionRowZero,
+                                        "the AO action row is zero - not a signed permutation");
                 break;
             }
 
@@ -2539,10 +2561,10 @@ qcx::Result<qcx::integrals::SymmetryReduction> BuildSymmetryReduction(
             return std::unexpected(
                 firstGateError.has_value()
                     ? *firstGateError
-                    : qcx::Error{qcx::ErrorCode::kUnimplemented,
-                                 "the AO action is not a signed permutation in the global "
-                                 "function basis (the molecule's symmetry frame must be the "
-                                 "global coordinate frame)"});
+                    : qcx::Refuse(refusal::kSymmetryBlocksAoActionNotSignedPermutation,
+                                  "the AO action is not a signed permutation in the global "
+                                  "function basis (the molecule's symmetry frame must be the "
+                                  "global coordinate frame)"));
         }
     }
 
@@ -2700,9 +2722,9 @@ qcx::Result<qcx::integrals::SymmetryReduction> BuildSymmetryReduction(
             if (!found)
             {
                 return std::unexpected(
-                    qcx::Error{qcx::ErrorCode::kUnimplemented,
-                               "the extracted signed permutations do not form a representation "
-                               "of the computational group"});
+                    qcx::Refuse(refusal::kSymmetryBlocksPermutationsNotRepresentation,
+                                "the extracted signed permutations do not form a representation "
+                                "of the computational group"));
             }
         }
     }
@@ -2720,7 +2742,7 @@ qcx::Result<Eigen::MatrixXd> DiagonalizeFockBlocked(
 
     if (!blocks.has_value())
     {
-        if (blocks.error().code == qcx::ErrorCode::kUnimplemented)
+        if (IsSymmetryUnavailable(blocks.error()))
         {
             return DiagonalizeFock(fock, x);
         }
@@ -3287,9 +3309,9 @@ qcx::Result<qcx::scf::SymmetryLabels> SymmetryLabelAndSymmetrize(
 
         if (table == nullptr)
         {
-            return std::unexpected(
-                qcx::Error{qcx::ErrorCode::kUnimplemented,
-                           "no full-group character table for the detected group"});
+            return std::unexpected(qcx::Refuse(refusal::kSymmetryBlocksNoCharacterTable,
+                                               "no full-group character table for the detected "
+                                               "group"));
         }
 
         if (realization->groupOrder != table->order)
@@ -3552,12 +3574,12 @@ qcx::Result<std::vector<VectorLabel>> LabelVectors(
 
     if (linear)
     {
-        return std::unexpected(qcx::Error{
-            qcx::ErrorCode::kUnimplemented,
+        return std::unexpected(qcx::Refuse(
+            refusal::kSymmetryLabelsLinearGroup,
             "LabelVectors: the detected full group is a linear group, which has no finite "
             "character table - its labels are read off the |lambda| operator rather than scored "
             "from isotypic projectors, so the scored rule this entry point documents does not "
-            "apply there"});
+            "apply there"));
     }
 
     const qcx::symmetry::FullGroupTable* table = qcx::symmetry::FullGroupTableFor(analysis.group);
@@ -3565,8 +3587,8 @@ qcx::Result<std::vector<VectorLabel>> LabelVectors(
     if (table == nullptr)
     {
         return std::unexpected(
-            qcx::Error{qcx::ErrorCode::kUnimplemented,
-                       "LabelVectors: no full-group character table for the detected group"});
+            qcx::Refuse(refusal::kSymmetryLabelsNoCharacterTable,
+                        "LabelVectors: no full-group character table for the detected group"));
     }
 
     const auto realization =

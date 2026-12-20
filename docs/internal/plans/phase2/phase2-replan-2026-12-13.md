@@ -99,6 +99,14 @@ The qcx lane is serial. "Gate" is the acceptance summary; the full ladders and c
 the archived Q-705 answer (§3–§4 there). Items with disjoint dependencies may be reordered when a
 peer tag is late, and the reorder is recorded.
 
+### Owner priority (2026-12-20): F1 first
+
+The owner has pulled F1 forward; see §22. This supersedes the block order for the items named.
+- **Lane X:** X8 is the first item after v0.28.2, ahead of X5, X2, X6, R-C and X7.
+- **qcx:** after the work already in flight (1.4, 0.3, the Q-713 pin and #34), the queue takes the
+  F1 chain **2.1 → 2.2 → 2.3 → 2.3a → 2.3b**. The prepared PR A (1.8) and device C2b/C2c (4.2)
+  branches are frozen until the chain lands; the rest of Block 1 and Block 2 follow.
+
 ### Block 0 — in flight, lands first
 
 | # | Item | Repo | Session | Deps | Gate |
@@ -113,6 +121,8 @@ peer tag is late, and the reorder is recorded.
 | X0b | excgrid v0.26.0: D4 reference conventions + analytic-Hessian fix | excgrid | excgrid | X0 | Generators fixed (`refcn` binning, `xElement`, `xReferenceCharge`, zero clip, three-body curvature); all 425 probe rows ≤ 9.8e-8; FD ladder ≤ 4.7e-14; 54 fixtures unmoved; record + 425-row oracle test; tag object + peeled SHA |
 
 ### Block 1 — ground-state foundations (M-A)
+
+**Owner priority 2026-12-20:** items 1.5–1.9 and 1.11–1.14 wait behind the F1 chain 2.1–2.3b (§22).
 
 | # | Item | Repo | Session | Deps | Gate |
 | --- | --- | --- | --- | --- | --- |
@@ -132,6 +142,8 @@ peer tag is late, and the reorder is recorded.
 | 1.14 | **Molecule orientation into the symmetry frame** (S5, owner 2026-12-13) | qcx | qcx | — | The centre of mass and principal axes are aligned to the computational group's axes; the input orientation is recorded and the results are rotated back; aligned inputs recover the symmetry savings and non-aligned inputs behave as today |
 
 ### Block 2 — second derivatives, frequencies, geometry (M-A)
+
+**Owner priority 2026-12-20:** items 2.1–2.3b are the first qcx chain after the in-flight items (§22).
 
 | # | Item | Repo | Session | Deps | Gate |
 | --- | --- | --- | --- | --- | --- |
@@ -200,24 +212,26 @@ M-A closes here; the close gate gains section A.
 
 ### Lane X — excgrid (session `excgrid`), in order
 
+**Owner priority 2026-12-20:** X8 is first after v0.28.2, ahead of X5, X2, X6, R-C and X7 (§22).
+
 | # | Item | Why it is in the phase |
 | --- | --- | --- |
 | X0 | v0.25.0: CUDA backend, device tier 2, measured bounds, compile-only job (in flight) | Device XC for 4.3 |
 | X0b | **v0.26.0: D4 conventions + Hessian fix** | qcx D4 re-baseline |
 | X3 | RSH recipes + pruning level manifest | D1; TDDFT charge transfer |
+| X8 | **Interval-arithmetic tier-2 XC build** (Q-709; owner 2026-12-13; designed in Q-712; **now first after v0.28.2**, owner 2026-12-20) | The F1 DFT admission rule: a new `TierInterval` pass emitting one monomialised energy program per functional, evaluated over a bivariate truncated Taylor type (order 6, outward-rounded interval coefficients) in the centred Lagrange form; the existing derivative trees are not reused; meta-GGA refused; **acceptance includes the tightness gate `C_xc < μ`** — measured on water 6-31G PBE at the 18-bit radius: 0.141 vs 0.58 (4.1×), naive hull 164 (the negative control), rows G1–G7 and the validity row V1 |
 | X5 | **Third-derivative tranche 2** (remaining GGA kernels and the composites that become complete; meta-GGA tier 3 stays refused) | T4b admission per functional |
 | X2 | r2SCAN + SCAN (tiers 0–2; tier 3 refused) | Ground state; TDDFT energies only |
 | X6 | Batch second-derivative API (Q-704 §3), host and device | Response kernel action; C4 |
-| X7 | Device tier 3 (optional; only if T4b on device enters scope) | Out by default |
-| X8 | **Interval-arithmetic tier-2 XC build** (Q-709; owner 2026-12-13; designed in Q-712) | The F1 DFT admission rule: a new `TierInterval` pass emitting one monomialised energy program per functional, evaluated over a bivariate truncated Taylor type (order 6, outward-rounded interval coefficients) in the centred Lagrange form; the existing derivative trees are not reused; meta-GGA refused; **acceptance includes the tightness gate `C_xc < μ`** — measured on water 6-31G PBE at the 18-bit radius: 0.141 vs 0.58 (4.1×), naive hull 164 (the negative control), rows G1–G7 and the validity row V1 |
 | R-C | **Conditioning harness** for excgrid functionals (Q-706; D-P4) | F2 conditioning study; F1 |
+| X7 | Device tier 3 (optional; only if T4b on device enters scope) | Out by default |
 
 ## 5. Sessions, ownership and protocol
 
 | Lane | Repository | Session | Owns | Must not touch |
 | --- | --- | --- | --- | --- |
 | Q | `myamlak/bladawiec` | **qcx** (this session) | The qcx feature queue and maintenance slot, the schema, the refusal registry, the run record, input keys, docs, the verification matrix, the pins of all libraries; **orchestration and review of the other lanes** | excgrid, boys, vibgeo |
-| X | `myamlak/excgrid` | **excgrid** | X0, X0b, X3, X5, X2, X6, R-C (and X7 if chosen) | qcx; qcx's pin (qcx moves it) |
+| X | `myamlak/excgrid` | **excgrid** | X0, X0b, X3, X8, X5, X2, X6, R-C (and X7 if chosen) | qcx; qcx's pin (qcx moves it) |
 | G | `myamlak/procrustics` | **procrustics** (currently named `vibgeo`) | G1–G8; its CI, records, docs | qcx; qcx's schema and refusal ids (it proposes ids in its integration note; qcx registers them) |
 | B | `myamlak/boys` (+ harness) | supplier | Released Boys tags only | the other lanes |
 
@@ -433,7 +447,8 @@ Answer archived at `.claude/lane-status/phase2-consults-2026-12-13/q709/`, consu
   rule: the mean-value remainder needs a bound of the XC second derivative over a neighbourhood of
   each grid point's density. The admission rule is the interval kernel; meta-GGA is refused.
 - **F1 scope (owner, 2026-12-13): HF + LDA/GGA with X8.** The interval-arithmetic tier-2 build is
-  active in Lane X (after R-C, before X7); the HF result is written now, the DFT result follows X8.
+  active in Lane X *(ordering superseded 2026-12-20: X8 is first after v0.28.2, see §22)*; the HF
+  result is written now, the DFT result follows X8.
 - **F1's GGA half is two-stage (owner, 2026-12-13, after the PBE enclosure measurement).** The
   stage-1 claim is HF + LDA, rigorous: the LDA certificate passes on both bases (C_xc 0.02–0.14 Eh,
   B2 1.0–2.1×), with the density-variation bound taken in the S metric
@@ -766,7 +781,28 @@ qcx itself.
   density; LinK stays for increments, response and small/compact systems.
 - **Item 1.6 row amended:** exchange-only (fused J+K refused by name); the slope gates count on
   ΔD; the 1e-10 K gate runs at kTight. Builders session takes it on resume; 1.6 stays after
-  1.4/1.8/1.7 and before 1.13.
+  1.4/1.8/1.7 and before 1.13 *(deferred behind the F1 chain by §22)*.
+
+## 22. Owner priority amendment (F1 brought forward, 2026-12-20)
+
+The owner directed that F1 be brought forward. This supersedes the block order and the Lane X
+order for the items named; the item definitions and gates are unchanged (including Q-712's G7
+re-run and the two-stage GGA admission).
+
+- **Lane X (excgrid):** X8 is the first item after v0.28.2 (the svwn third-tier fix). X5's
+  current single-job regeneration may finish, but no new X5 work starts before X8; X2, X6, R-C
+  and X7 wait behind X8. X8's acceptance is unchanged: rows G1–G7, the validity row V1 and the
+  tightness gate `C_xc < μ`; G7 moves F1's LDA rows to the centred enclosure.
+- **qcx:** after the work already in flight (1.4 MPI, the refusal migration 0.3, the Q-713
+  excgrid pin and the paired response work #34), the queue takes the F1 chain in this order:
+  **2.1 → 2.2 → 2.3 → 2.3a → 2.3b**. The closed-shell R-B bound (2.3a) uses the stability
+  construction born with 2.3; 2.3b provides the CPU fp32 lanes for F1's speed case.
+- **Frozen until the F1 chain lands:** the prepared PR A planner branch (1.8) and the device
+  C2b/C2c branches (4.2); C2c stops at its current head. The remainder of Block 1 (1.5–1.7,
+  1.9, 1.11–1.14), the remainder of Block 2 (2.4 onwards), Block 3 and Block 4 resume after
+  2.3b. Items 0.5 and 0.6 stay queued after the chain unless a pin is needed sooner.
+- **X8 pin:** when excgrid tags the X8 release, qcx moves the pin to it as its own maintenance
+  PR immediately, so 2.3a's DFT half consumes the released tier without waiting behind the chain.
 
 # Appendix A — Detailed designs (adopted from the Q-705 answer §3–§5)
 

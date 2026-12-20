@@ -2,6 +2,7 @@
 
 #include "internal/xc_point_assembly.hpp"
 #include "qcx/grid/ao_evaluator.hpp"
+#include "qcx/grid/refusals.hpp"
 #include "qcx/grid/shell_screening.hpp"
 #include "qcx/grid/xc_grid_engine.hpp"
 
@@ -298,17 +299,17 @@ qcx::Result<XcKernelDerivativeBlock> EvaluateXcKernelDerivativeBlock(
     if (provider.MaxOrder() < excgrid::DerivativeOrder::kFirst)
     {
         return std::unexpected(
-            qcx::Error{qcx::ErrorCode::kUnimplemented,
-                       "EvaluateXcKernelDerivativeBlock: the provider supplies no first-order "
-                       "derivatives"});
+            qcx::Refuse(refusal::kXcDerivativeProvider,
+                        "EvaluateXcKernelDerivativeBlock: the provider supplies no first-order "
+                        "derivatives"));
     }
 
     const excgrid::XcFunctional& functional = engine.Functional();
 
     if (const std::string refusal = TierRefusal(functional); !refusal.empty())
     {
-        return std::unexpected(qcx::Error{qcx::ErrorCode::kUnimplemented,
-                                          "EvaluateXcKernelDerivativeBlock: " + refusal});
+        return std::unexpected(
+            qcx::Refuse(refusal::kXcTierRefused, "EvaluateXcKernelDerivativeBlock: " + refusal));
     }
 
     const std::vector<excgrid::Component> active = ActiveComponents(functional.RequiredMask());

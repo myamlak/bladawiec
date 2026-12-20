@@ -9,6 +9,7 @@
 // failure the design names.
 
 #include "qcx/driver/fock_planner.hpp"
+#include "qcx/driver/refusals.hpp"
 
 #include <algorithm>
 #include <array>
@@ -131,8 +132,7 @@ TEST(FockPlannerTest, KohnShamRefusesAFusedCoulombProvider) {
 
     ASSERT_FALSE(plan.has_value());
     EXPECT_EQ(plan.error().code, qcx::ErrorCode::kUnimplemented);
-    EXPECT_NE(plan.error().message.find("Kohn-Sham energy seam"), std::string::npos);
-    EXPECT_NE(plan.error().message.find("Coulomb-half"), std::string::npos);
+    EXPECT_EQ(plan.error().id, qcx::driver::refusal::kKohnShamCoulombHalfUnserved.id);
 }
 
 // The per-spin constraint: an exchange provider with no per-spin adapter.
@@ -158,8 +158,8 @@ TEST(FockPlannerTest, PerSpinRefusesAnExchangeProviderWithNoAdapter) {
     auto plan = PlanFockBuild(request, fused);
 
     ASSERT_FALSE(plan.has_value());
-    EXPECT_NE(plan.error().message.find("per-spin adapter"), std::string::npos);
-    EXPECT_NE(plan.error().message.find("exchange half"), std::string::npos);
+    EXPECT_EQ(plan.error().code, qcx::ErrorCode::kUnimplemented);
+    EXPECT_EQ(plan.error().id, qcx::driver::refusal::kPerSpinHalfAdapterAbsent.id);
 }
 
 // The fast-multipole provider exposes both halves (BuildCoulombOnly and
@@ -191,8 +191,8 @@ TEST(FockPlannerTest, PureKohnShamRefusesAnExchangeHalfRequest) {
     auto plan = PlanFockBuild(request);
 
     ASSERT_FALSE(plan.has_value());
-    EXPECT_EQ(plan.error().code, qcx::ErrorCode::kUnimplemented);
-    EXPECT_NE(plan.error().message.find("builds no exchange term"), std::string::npos);
+    EXPECT_EQ(plan.error().code, qcx::ErrorCode::kInvalidArgument);
+    EXPECT_EQ(plan.error().id, qcx::driver::refusal::kExchangeHalfOnPureKohnSham.id);
 }
 
 TEST(FockPlannerTest, AFittedHalfWithoutAnAuxIsRefusedByConstraint) {
@@ -203,9 +203,8 @@ TEST(FockPlannerTest, AFittedHalfWithoutAnAuxIsRefusedByConstraint) {
     auto plan = PlanFockBuild(request);
 
     ASSERT_FALSE(plan.has_value());
-    EXPECT_EQ(plan.error().code, qcx::ErrorCode::kUnimplemented);
-    EXPECT_NE(plan.error().message.find("auxiliary basis"), std::string::npos);
-    EXPECT_NE(plan.error().message.find("exchange half"), std::string::npos);
+    EXPECT_EQ(plan.error().code, qcx::ErrorCode::kInvalidArgument);
+    EXPECT_EQ(plan.error().id, qcx::driver::refusal::kFittedHalfAuxiliaryBasisAbsent.id);
 }
 
 TEST(FockPlannerTest, TheDiskRungRefusesARiJLinkHalf) {
@@ -219,7 +218,7 @@ TEST(FockPlannerTest, TheDiskRungRefusesARiJLinkHalf) {
 
     ASSERT_FALSE(plan.has_value());
     EXPECT_EQ(plan.error().code, qcx::ErrorCode::kUnimplemented);
-    EXPECT_NE(plan.error().message.find("disk rung"), std::string::npos);
+    EXPECT_EQ(plan.error().id, qcx::driver::refusal::kDiskRungRiJLinkHalf.id);
 }
 
 // The disk rung is ONE whole-family builder's storage route. A mixed plan whose
@@ -235,9 +234,8 @@ TEST(FockPlannerTest, TheDiskRungRefusesAMixedPlanWithNoRiJLinkHalf) {
     auto plan = PlanFockBuild(request);
 
     ASSERT_FALSE(plan.has_value());
-    EXPECT_EQ(plan.error().code, qcx::ErrorCode::kUnimplemented);
-    EXPECT_NE(plan.error().message.find("disk rung"), std::string::npos);
-    EXPECT_NE(plan.error().message.find("mixed-half plan"), std::string::npos);
+    EXPECT_EQ(plan.error().code, qcx::ErrorCode::kInvalidArgument);
+    EXPECT_EQ(plan.error().id, qcx::driver::refusal::kDiskRungMixedPlan.id);
 }
 
 // A pure Kohn-Sham functional builds no exchange term: the plan is Coulomb-only,
@@ -270,7 +268,7 @@ TEST(FockPlannerTest, TheDeviceBackendCannotServeAHalf) {
 
     ASSERT_FALSE(plan.has_value());
     EXPECT_EQ(plan.error().code, qcx::ErrorCode::kUnimplemented);
-    EXPECT_NE(plan.error().message.find("device"), std::string::npos);
+    EXPECT_EQ(plan.error().id, qcx::driver::refusal::kDeviceHalfRequestUnserved.id);
 }
 
 } // namespace

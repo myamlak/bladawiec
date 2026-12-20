@@ -1,0 +1,76 @@
+// The integrals module's named refusals. One row per refusal:
+//   QcxRefusal(Name, "integrals.slug", kCode, kPhaseN | kContract | kOutOfScope, "summary")
+// Name is the constant's suffix (kName); the id is stable across releases;
+// the phase is a qcx::OwningPhase enumerator - the phase that lifts the
+// refusal (every debt row names one), kContract for a
+// refusal that is correct behaviour, kOutOfScope for one the owner ruled out.
+// The expansion static_asserts every row (qcx::IsWellFormedRefusal), and
+// tools/gen_refusals.py renders the rows into docs/refusals.md.
+// No include guard: this file is an X-macro table, included once per expansion.
+
+QcxRefusal(ShellAngularMomentumCap, "integrals.shell.angular-momentum-cap", kUnimplemented,
+           kPhase2,
+           "a basis shell's angular momentum exceeds the kMaxEngineL instantiation cap of this build")
+QcxRefusal(ParserAngularMomentumCap, "integrals.shell.parser-cap", kUnimplemented, kPhase2,
+           "a basis shell's angular momentum is beyond the parser cap of 6")
+QcxRefusal(QuartetAngularMomentumCap, "integrals.quartet.angular-momentum-cap", kUnimplemented,
+           kPhase2,
+           "a shell quartet's total angular momentum exceeds 2*kMaxEngineL of this build")
+QcxRefusal(F32PipelineAbsent, "integrals.fp32-pipeline-absent", kUnimplemented, kPhase2,
+           "this build has no fp32 pipeline (QCX_INTEGRALS_F32=OFF)")
+QcxRefusal(EriCacheNoEngine, "integrals.eri-cache.no-engine", kInvalidArgument, kContract,
+           "an ERI batch cache must be constructed with its fp64 engine")
+QcxRefusal(EriCacheNoCertifiedEngine, "integrals.eri-cache.no-certified-engine", kInvalidArgument,
+           kContract, "an ERI batch cache must be constructed with its certified engine")
+QcxRefusal(CudaUninstantiated, "integrals.cuda.uninstantiated", kUnimplemented, kPhase5,
+           "a CUDA MD class or kernel variant lies outside the instantiated CUDA matrix of this build")
+QcxRefusal(FastPathBudgetFit, "integrals.footprint.fast-path-budget", kInvalidArgument, kContract,
+           "the direct or QFMM fast path cannot fit the remaining workspace budget")
+QcxRefusal(BudgetMoved, "integrals.budget.moved-between-decision-and-reservation", kInvalidArgument,
+           kContract, "the workspace budget moved between the route decision and its reservation")
+QcxRefusal(RiLightRungBudgetFit, "integrals.ri.light-rung-budget", kInvalidArgument, kContract,
+           "the RI-J light rung and its blocked-metric rung cannot fit the remaining workspace budget")
+QcxRefusal(RiFullFockLadderBudgetFit, "integrals.ri-full-fock.ladder-budget", kInvalidArgument,
+           kContract, "neither rung of the RiFullFockBuilder memory ladder fits the workspace budget")
+QcxRefusal(DistributedLightPath, "integrals.distributed.light-path-unserved", kUnimplemented,
+           kPhase2, "the LightPath chunk loop does not compose with a distributed build yet")
+QcxRefusal(DistributedPrecisionLadder, "integrals.distributed.precision-ladder-unserved",
+           kUnimplemented, kPhase2,
+           "the precision ladder does not compose with a distributed build yet")
+QcxRefusal(PrecisionLadderLightPath, "integrals.precision-ladder.light-path-unserved",
+           kUnimplemented, kPhase2,
+           "the precision ladder does not compose with the LightPath chunk loop yet")
+QcxRefusal(PrecisionLadderClassPath, "integrals.precision-ladder.class-path-unserved",
+           kUnimplemented, kPhase2,
+           "the precision ladder does not compose with the class-aware reduction yet")
+QcxRefusal(KernelKindUnserved, "integrals.kernel-kind-unserved", kUnimplemented, kPhase5,
+           "BuildJkMany serves the Coulomb exchange kernel only; the attenuated kinds wait for the attenuated engine and the Gaussian kinds are owned by Phase 5")
+QcxRefusal(JkManyRouteUnserved, "integrals.jk-many-route-unserved", kUnimplemented, kPhase2,
+           "BuildJkMany runs the plain FastPath; the symmetry class path and the LightPath chunk loop are not composed with it")
+QcxRefusal(OrbitShellSplit, "integrals.orbit.shell-split", kInvalidArgument, kContract,
+           "the symmetry reduction maps one shell's functions onto more than one shell; the orbit expansion needs the shells to permute as units")
+QcxRefusal(MdClassUninstantiated, "integrals.md.class-uninstantiated", kUnimplemented, kPhase2,
+           "no instantiated class kernel for this build's QcxIntegralsLMax")
+QcxRefusal(HermiteOrderCap, "integrals.derivative.hermite-order-cap", kUnimplemented, kPhase2,
+           "a derivative quartet reaches a Hermite order past the kernel table the generated tier covers")
+QcxRefusal(NonSShell, "integrals.two-electron.non-s-shell", kUnimplemented, kPhase2,
+           "the s-only dense ERI tensor path implements s shells only")
+QcxRefusal(PointChargeKernelErfc, "integrals.point-charge-kernel-erfc", kUnimplemented, kPhase8,
+           "the erfc-attenuated (Ewald real-space) kernel is named but not built; it is owned by the Phase 8 cluster embedding")
+QcxRefusal(QfmmSymmetryReduction, "integrals.qfmm.symmetry-reduction-unserved", kUnimplemented,
+           kPhase2, "QfmmJBuilder does not implement the point-group reduction")
+QcxRefusal(RiOrbitShellWidth, "integrals.ri-orbit.shell-width-cap", kUnimplemented, kPhase2,
+           "the symmetry orbit expansion supports shells of up to 64 functions; this basis carries a wider shell")
+QcxRefusal(RiOrbitLightRung, "integrals.ri-orbit.light-rung-unserved", kUnimplemented, kPhase2,
+           "symmetryOrbitExpansion is not wired on the light rung (the per-iteration 3c recompute)")
+QcxRefusal(RiChunkSymmetryReduction, "integrals.ri-chunk.symmetry-reduction-unserved",
+           kUnimplemented, kPhase2, "BuildRiTensorChunk does not implement the point-group reduction")
+QcxRefusal(RiFullFockForceLightRung, "integrals.ri-full-fock.force-light-rung-unserved",
+           kUnimplemented, kPhase2,
+           "RiFullFockBuilder does not implement the per-iteration 3-center recompute rung")
+QcxRefusal(RiFullFockSymmetryReduction, "integrals.ri-full-fock.symmetry-reduction-unserved",
+           kUnimplemented, kPhase2,
+           "RiFullFockBuilder does not implement the point-group reduction")
+QcxRefusal(RiFullFockScreenBatchAlternative, "integrals.ri-full-fock.screen-batch-alternative",
+           kInvalidArgument, kContract,
+           "the auxiliary-pair density screen and the batched contraction traversal are alternatives here and cannot be combined")

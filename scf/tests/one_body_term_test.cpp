@@ -6,6 +6,7 @@
 
 #include "h2o_sto3g.hpp"
 #include "qcx/scf/one_body_term.hpp"
+#include "qcx/scf/refusals.hpp"
 
 #include <Eigen/Core>
 #include <cstddef>
@@ -146,8 +147,8 @@ TEST(OneBodyTermTest, ADuplicateTermIsRefusedByName) {
     auto duplicate = list.Add(
         std::make_shared<MockTerm>("a", OneBodyDependence::kStatic, OneBodyResponse::kNone, 2.0));
     ASSERT_FALSE(duplicate.has_value());
-    EXPECT_NE(duplicate.error().message.find(qcx::scf::kRefusalOneBodyDuplicate),
-              std::string::npos);
+    EXPECT_EQ(duplicate.error().code, qcx::ErrorCode::kInvalidArgument);
+    EXPECT_EQ(duplicate.error().id, qcx::scf::refusal::kOneBodyTermDuplicate.id);
 }
 
 TEST(OneBodyTermTest, ADensityDependentTermIsRefusedByThePhaseTwoAssembly) {
@@ -160,8 +161,8 @@ TEST(OneBodyTermTest, ADensityDependentTermIsRefusedByThePhaseTwoAssembly) {
     auto assembly =
         qcx::scf::AssembleCoreHamiltonian(*molecule, *basis, Eigen::MatrixXd::Zero(7, 7), list);
     ASSERT_FALSE(assembly.has_value());
-    EXPECT_NE(assembly.error().message.find(qcx::scf::kRefusalOneBodyDensityDependent),
-              std::string::npos);
+    EXPECT_EQ(assembly.error().code, qcx::ErrorCode::kUnimplemented);
+    EXPECT_EQ(assembly.error().id, qcx::scf::refusal::kOneBodyTermDensityDependent.id);
     EXPECT_EQ(continuum->fockCalls, 0);
 }
 
@@ -189,8 +190,8 @@ TEST(OneBodyTermTest, TheResponseAdmissionRefusesAnUnstatedTermAndCallsLinearOne
                     .has_value());
     auto check = qcx::scf::CheckOneBodyResponseAdmission(refused);
     ASSERT_FALSE(check.has_value());
-    EXPECT_NE(check.error().message.find(qcx::scf::kRefusalOneBodyResponseUnstated),
-              std::string::npos);
+    EXPECT_EQ(check.error().code, qcx::ErrorCode::kInvalidArgument);
+    EXPECT_EQ(check.error().id, qcx::scf::refusal::kOneBodyTermResponseUnstated.id);
     EXPECT_NE(check.error().message.find("opaque"), std::string::npos);
 }
 

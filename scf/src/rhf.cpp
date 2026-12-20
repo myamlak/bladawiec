@@ -10,6 +10,7 @@
 #include "qcx/memory/first_touch.hpp"
 #include "qcx/molecule/mass_properties.hpp"
 #include "qcx/scf/diis.hpp"
+#include "qcx/scf/refusals.hpp"
 #include "qcx/scf/uhf.hpp"
 #include "qcx/symmetry/detection.hpp"
 
@@ -444,7 +445,7 @@ qcx::Result<HfResult> RunScfLoop(const qcx::molecule::Molecule& molecule,
     if (electronCount % 2 != 0)
     {
         return std::unexpected(
-            qcx::Error{qcx::ErrorCode::kUnimplemented, "only closed-shell RHF is supported today"});
+            qcx::Refuse(refusal::kRhfClosedShellOnly, "only closed-shell RHF is supported today"));
     }
 
     const std::size_t n = static_cast<std::size_t>(overlap.rows());
@@ -501,7 +502,7 @@ qcx::Result<HfResult> RunScfLoop(const qcx::molecule::Molecule& molecule,
         analysis = qcx::symmetry::DetectPointGroup(molecule);
         auto built = internal::BuildSymmetryBlocks(molecule, *basisSet, *analysis);
 
-        if (!built.has_value() && built.error().code != qcx::ErrorCode::kUnimplemented)
+        if (!built.has_value() && !internal::IsSymmetryUnavailable(built.error()))
         {
             return std::unexpected(built.error());
         }
@@ -650,7 +651,7 @@ qcx::Result<HfResult> RunScfLoop(const qcx::molecule::Molecule& molecule,
 
         if (!labeled.has_value())
         {
-            if (labeled.error().code == qcx::ErrorCode::kUnimplemented)
+            if (internal::IsSymmetryUnavailable(labeled.error()))
             {
                 return {};
             }

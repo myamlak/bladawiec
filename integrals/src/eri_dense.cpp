@@ -7,6 +7,7 @@
 
 #include "qcx/integrals/eri_batch.hpp"
 #include "qcx/integrals/limits.hpp"
+#include "qcx/integrals/refusals.hpp"
 #include "qcx/integrals/screening.hpp"
 #include "qcx/integrals/shell_pairs.hpp"
 
@@ -85,8 +86,8 @@ qcx::Result<CpuTensor4> BuildEriTensorGeneral(const qcx::molecule::Molecule& mol
         if (!SupportsL(shell.angularMomentum))
         {
             return std::unexpected(
-                qcx::Error{qcx::ErrorCode::kUnimplemented,
-                           "shell angular momentum exceeds kMaxEngineL of this build"});
+                qcx::Refuse(refusal::kShellAngularMomentumCap,
+                            "shell angular momentum exceeds kMaxEngineL of this build"));
         }
     }
 

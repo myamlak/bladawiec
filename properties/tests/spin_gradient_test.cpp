@@ -1158,9 +1158,6 @@ TEST(SpinGradientTest, TheRiSlotIsRefusedByName) {
         *molecule, *basis, densities, coefficients, kNumBasis);
     ASSERT_FALSE(refused.has_value());
     EXPECT_EQ(refused.error().code, qcx::ErrorCode::kUnimplemented);
-    EXPECT_NE(refused.error().message.find("properties.gradient-ri-two-particle"),
-              std::string::npos)
-        << refused.error().message;
-    EXPECT_NE(refused.error().message.find("Phase 3"), std::string::npos)
+    EXPECT_EQ(refused.error().id, qcx::properties::refusal::kGradientRiTwoParticle.id)
         << refused.error().message;
 }

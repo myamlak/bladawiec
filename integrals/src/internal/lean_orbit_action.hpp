@@ -40,6 +40,7 @@
 #include "lean_pair_record.hpp"
 #include "qcx/error.hpp"
 #include "qcx/integrals/eri_batch.hpp"
+#include "qcx/integrals/refusals.hpp"
 #include "qcx/integrals/shell_pairs.hpp"
 #include "qcx/integrals/symmetry_reduction.hpp"
 
@@ -101,7 +102,7 @@ struct LeanOrbitAction {
     /// Builds the action of one reduction over one canonical pair list.
     /// \param reduction The reduction (validated here: the shared shape
     /// checks plus the shell closure - a shell whose functions map onto more
-    /// than one shell is refused, kUnimplemented).
+    /// than one shell is refused, kInvalidArgument).
     /// \param pairList The canonical pairs (and the shells) the tables index.
     /// \returns The action, or an Error.
     static qcx::Result<LeanOrbitAction> Create(const SymmetryReduction& reduction,
@@ -167,10 +168,10 @@ struct LeanOrbitAction {
                     if (shellOfFunction[reduction.permutation[g][shell.functionOffset + k]] !=
                         imageShell)
                     {
-                        return std::unexpected(qcx::Error{
-                            qcx::ErrorCode::kUnimplemented,
+                        return std::unexpected(qcx::Refuse(
+                            refusal::kOrbitShellSplit,
                             "the symmetry reduction maps one shell's functions onto more than one "
-                            "shell: the orbit expansion needs the shells to permute as units"});
+                            "shell: the orbit expansion needs the shells to permute as units"));
                     }
                 }
 

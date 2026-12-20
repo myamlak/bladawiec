@@ -38,6 +38,7 @@
 #include "md_hermite.hpp"
 #include "md_tables_gen.hpp"
 #include "qcx/error.hpp"
+#include "qcx/integrals/refusals.hpp"
 
 #include <algorithm>
 #include <array>
@@ -223,12 +224,12 @@ inline qcx::Result<std::size_t> CheckEriDerivativeRequest(const MdEriDerivativeQ
 
     if (hermiteOrder > 2 * kMaxShellL)
     {
-        return std::unexpected(qcx::Error{
-            qcx::ErrorCode::kUnimplemented,
+        return std::unexpected(qcx::Refuse(
+            refusal::kHermiteOrderCap,
             "integrals: a total angular momentum of " + std::to_string(totalL) +
                 " at derivative order " + std::to_string(order) + " reaches Hermite order " +
                 std::to_string(hermiteOrder) + ", past the " + std::to_string(2 * kMaxShellL) +
-                " the kernel table covers"});
+                " the kernel table covers"));
     }
 
     return tuples;

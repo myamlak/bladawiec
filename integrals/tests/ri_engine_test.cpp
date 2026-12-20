@@ -26,6 +26,7 @@
 #include "qcx/integrals/fock_build.hpp"
 #include "qcx/integrals/limits.hpp"
 #include "qcx/integrals/one_electron.hpp"
+#include "qcx/integrals/refusals.hpp"
 #include "qcx/integrals/ri_engine.hpp"
 #include "qcx/integrals/screening.hpp"
 #include "qcx/integrals/shell_pairs.hpp"
@@ -986,10 +987,12 @@ TEST(RiEngineTest, AuxShellBeyondEngineLIsRejected) {
     auto tensor = qcx::integrals::BuildRiTensor(*molecule, *basis, *aux);
     EXPECT_FALSE(tensor.has_value());
     EXPECT_EQ(tensor.error().code, qcx::ErrorCode::kUnimplemented);
+    EXPECT_EQ(tensor.error().id, qcx::integrals::refusal::kShellAngularMomentumCap.id);
 
     auto metric = qcx::integrals::BuildAuxMetric(*molecule, *aux);
     EXPECT_FALSE(metric.has_value());
     EXPECT_EQ(metric.error().code, qcx::ErrorCode::kUnimplemented);
+    EXPECT_EQ(metric.error().id, qcx::integrals::refusal::kShellAngularMomentumCap.id);
 }
 
 TEST(RiEngineTest, LightRungMatchesMaterializedWithinThePresetBudget) {

@@ -46,6 +46,7 @@
 #include "qcx/integrals/limits.hpp"
 #include "qcx/integrals/one_electron.hpp"
 #include "qcx/integrals/qfmm_fock_build.hpp"
+#include "qcx/integrals/refusals.hpp"
 #include "qcx/integrals/ri_engine.hpp"
 #include "qcx/integrals/screening.hpp"
 #include "qcx/integrals/shell_pairs.hpp"
@@ -602,7 +603,8 @@ TEST(Footprint, ModeSelectionTinyBudgetRefusesWithTheLadder) {
     options.workspaceBudget = &*budget;
     auto builder = DirectJkFockBuilder::Create(*molecule, *basis, *core, options);
     ASSERT_FALSE(builder.has_value());
-    EXPECT_EQ(builder.error().code, qcx::ErrorCode::kUnimplemented);
+    EXPECT_EQ(builder.error().code, qcx::ErrorCode::kInvalidArgument);
+    EXPECT_EQ(builder.error().id, qcx::integrals::refusal::kFastPathBudgetFit.id);
 
     const std::string& message = builder.error().message;
     // The four ladder rungs, by name.
@@ -612,7 +614,7 @@ TEST(Footprint, ModeSelectionTinyBudgetRefusesWithTheLadder) {
     EXPECT_NE(message.find("disk"), std::string::npos);
     // Exclusion (i): the counted pattern sentence, no estimate made.
     EXPECT_NE(message.find("counted Schwarz-screened neighbor pattern"), std::string::npos);
-    EXPECT_NE(message.find("light rung"), std::string::npos);
+    EXPECT_NE(message.find("light rung is the next fit"), std::string::npos);
     EXPECT_EQ(message.find("footprint estimate is"), std::string::npos);
     EXPECT_EQ(budget->CommittedBytes(), 0u);
 }
@@ -636,7 +638,8 @@ TEST(Footprint, ModeSelectionSweepRefusalNamesTheEstimate) {
     options.workspaceBudget = &*budget;
     auto builder = DirectJkFockBuilder::Create(*molecule, *basis, *core, options);
     ASSERT_FALSE(builder.has_value());
-    EXPECT_EQ(builder.error().code, qcx::ErrorCode::kUnimplemented);
+    EXPECT_EQ(builder.error().code, qcx::ErrorCode::kInvalidArgument);
+    EXPECT_EQ(builder.error().id, qcx::integrals::refusal::kFastPathBudgetFit.id);
 
     const std::string& message = builder.error().message;
     EXPECT_NE(message.find("footprint estimate is"), std::string::npos);
@@ -1107,7 +1110,8 @@ TEST(Footprint, RiModeSelectionTensorExclusionEngagesTheLightRung) {
     options.workspaceBudget = &*budget;
     auto ri = RiJkFockBuilder::Create(*molecule, *basis, *aux, *core, options);
     ASSERT_FALSE(ri.has_value());
-    EXPECT_EQ(ri.error().code, qcx::ErrorCode::kUnimplemented);
+    EXPECT_EQ(ri.error().code, qcx::ErrorCode::kInvalidArgument);
+    EXPECT_EQ(ri.error().id, qcx::integrals::refusal::kRiLightRungBudgetFit.id);
 
     const std::string& message = ri.error().message;
     EXPECT_NE(message.find("light rung cannot fit"), std::string::npos);
@@ -1997,7 +2001,8 @@ TEST(Footprint, RiFirstIterationRefusesTheLightRung) {
     options.workspaceBudget = &*budget;
     auto ri = RiJkFockBuilder::Create(*molecule, *basis, *aux, *core, options);
     ASSERT_FALSE(ri.has_value());
-    EXPECT_EQ(ri.error().code, qcx::ErrorCode::kUnimplemented);
+    EXPECT_EQ(ri.error().code, qcx::ErrorCode::kInvalidArgument);
+    EXPECT_EQ(ri.error().id, qcx::integrals::refusal::kRiLightRungBudgetFit.id);
 
     const std::string& message = ri.error().message;
     EXPECT_NE(message.find("light rung cannot fit"), std::string::npos);
@@ -2528,7 +2533,8 @@ TEST(Footprint, QfmmModeSelectionTinyBudgetRefuses) {
     options.workspaceBudget = &*budget;
     auto qfmm = QfmmJBuilder::Create(*molecule, *basis, *core, options);
     ASSERT_FALSE(qfmm.has_value());
-    EXPECT_EQ(qfmm.error().code, qcx::ErrorCode::kUnimplemented);
+    EXPECT_EQ(qfmm.error().code, qcx::ErrorCode::kInvalidArgument);
+    EXPECT_EQ(qfmm.error().id, qcx::integrals::refusal::kFastPathBudgetFit.id);
 
     const std::string& message = qfmm.error().message;
     EXPECT_NE(message.find("QFMM"), std::string::npos);
@@ -2611,7 +2617,8 @@ TEST(Footprint, ModeSelectionValidatedSweepSkipsExclusionOne) {
     options.validatedSweepCount = 1;
     auto direct = DirectJkFockBuilder::Create(*molecule, *basis, *core, options);
     ASSERT_FALSE(direct.has_value());
-    EXPECT_EQ(direct.error().code, qcx::ErrorCode::kUnimplemented);
+    EXPECT_EQ(direct.error().code, qcx::ErrorCode::kInvalidArgument);
+    EXPECT_EQ(direct.error().id, qcx::integrals::refusal::kFastPathBudgetFit.id);
 
     const std::string& message = direct.error().message;
     EXPECT_NE(message.find("footprint estimate is"), std::string::npos);
@@ -2622,7 +2629,8 @@ TEST(Footprint, ModeSelectionValidatedSweepSkipsExclusionOne) {
     control.workspaceBudget = &*budget;
     auto refused = DirectJkFockBuilder::Create(*molecule, *basis, *core, control);
     ASSERT_FALSE(refused.has_value());
-    EXPECT_EQ(refused.error().code, qcx::ErrorCode::kUnimplemented);
+    EXPECT_EQ(refused.error().code, qcx::ErrorCode::kInvalidArgument);
+    EXPECT_EQ(refused.error().id, qcx::integrals::refusal::kFastPathBudgetFit.id);
     EXPECT_NE(refused.error().message.find("counted Schwarz-screened neighbor pattern"),
               std::string::npos);
     // Neither refusal charged anything.
@@ -3008,7 +3016,8 @@ TEST(Footprint, LightPathKnobTinyBudgetRefusesWithTheEstimate) {
     options.lightPathChunkPairs = 5;
     auto builder = DirectJkFockBuilder::Create(*molecule, *basis, *core, options);
     ASSERT_FALSE(builder.has_value());
-    EXPECT_EQ(builder.error().code, qcx::ErrorCode::kUnimplemented);
+    EXPECT_EQ(builder.error().code, qcx::ErrorCode::kInvalidArgument);
+    EXPECT_EQ(builder.error().id, qcx::integrals::refusal::kFastPathBudgetFit.id);
 
     const std::string& message = builder.error().message;
     EXPECT_NE(message.find("footprint estimate is"), std::string::npos);
@@ -3016,7 +3025,7 @@ TEST(Footprint, LightPathKnobTinyBudgetRefusesWithTheEstimate) {
     EXPECT_NE(message.find("batched/blocked"), std::string::npos);
     EXPECT_NE(message.find("recompute"), std::string::npos);
     EXPECT_NE(message.find("disk"), std::string::npos);
-    EXPECT_NE(message.find("light rung"), std::string::npos);
+    EXPECT_NE(message.find("light rung is the next fit"), std::string::npos);
     EXPECT_EQ(message.find("neighbor pattern alone"), std::string::npos);
     EXPECT_EQ(budget->CommittedBytes(), 0u);
 }
@@ -3096,11 +3105,12 @@ TEST(Footprint, LightPathExclusionAtScaleRefusesBelowTheLightFloor) {
     options.workspaceBudget = &*budget;
     auto builder = DirectJkFockBuilder::Create(*molecule, *basis, *core, options);
     ASSERT_FALSE(builder.has_value());
-    EXPECT_EQ(builder.error().code, qcx::ErrorCode::kUnimplemented);
+    EXPECT_EQ(builder.error().code, qcx::ErrorCode::kInvalidArgument);
+    EXPECT_EQ(builder.error().id, qcx::integrals::refusal::kFastPathBudgetFit.id);
 
     const std::string& message = builder.error().message;
     EXPECT_NE(message.find("counted Schwarz-screened neighbor pattern"), std::string::npos);
-    EXPECT_NE(message.find("light rung"), std::string::npos);
+    EXPECT_NE(message.find("light rung is the next fit"), std::string::npos);
     EXPECT_NE(message.find("direct screened"), std::string::npos);
     EXPECT_NE(message.find("batched/blocked"), std::string::npos);
     EXPECT_NE(message.find("recompute"), std::string::npos);

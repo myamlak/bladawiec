@@ -41,6 +41,7 @@
 #include "qcx/integrals/accuracy.hpp"
 #include "qcx/integrals/gpu_fock_build.hpp"
 #include "qcx/integrals/limits.hpp"
+#include "qcx/integrals/refusals.hpp"
 #include "qcx/integrals/screening.hpp"
 #include "qcx/integrals/shell_pairs.hpp"
 #include "qcx/memory/cuda_allocator_traits.hpp"
@@ -105,7 +106,7 @@ Error DeviceError(const std::string& what) {
 }
 
 Error Unimplemented(const std::string& what) {
-    return Error{ErrorCode::kUnimplemented, what};
+    return qcx::Refuse(refusal::kCudaUninstantiated, what);
 }
 
 Error InvalidArgument(const std::string& what) {
@@ -186,7 +187,8 @@ Result<void> CheckLaunchCode(int code, const char* what) {
     if (code == kEriCudaFp32Unavailable)
     {
         return std::unexpected(
-            Unimplemented(std::string(what) + ": the fp32 pipeline is not instantiated"));
+            qcx::Refuse(refusal::kF32PipelineAbsent,
+                        std::string(what) + ": the fp32 pipeline is not instantiated"));
     }
 
     if (code == kEriCudaInvalidFamily)
@@ -1446,7 +1448,8 @@ Result<EriCudaEngine> EriCudaEngine::Create(const qcx::molecule::Molecule& molec
         if (!SupportsL(shell.angularMomentum))
         {
             return std::unexpected(
-                Unimplemented("a shell exceeds this build's angular-momentum cap"));
+                qcx::Refuse(refusal::kShellAngularMomentumCap,
+                            "a shell exceeds this build's angular-momentum cap"));
         }
     }
 
@@ -1933,7 +1936,8 @@ Result<EriCudaCertifiedBatch> EriCudaEngine::ComputeBatchCertified(
     const std::vector<ShellQuartet>& quartets, void* stream) {
 #if !QcxIntegralsF32
     return std::unexpected(
-        Unimplemented("the certified fp32 pipeline is not instantiated (QCX_INTEGRALS_F32)"));
+        qcx::Refuse(refusal::kF32PipelineAbsent,
+                    "the certified fp32 pipeline is not instantiated (QCX_INTEGRALS_F32)"));
 #else
     if (quartets.empty())
     {
@@ -3201,7 +3205,8 @@ qcx::Result<qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>> GpuJkFockBuild
     if (!fp32Quartets.empty())
     {
         return std::unexpected(
-            Unimplemented("the certified fp32 pipeline is not instantiated (QCX_INTEGRALS_F32)"));
+            qcx::Refuse(refusal::kF32PipelineAbsent,
+                        "the certified fp32 pipeline is not instantiated (QCX_INTEGRALS_F32)"));
     }
 #endif
 

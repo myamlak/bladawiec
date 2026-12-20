@@ -77,6 +77,7 @@
 #include "qcx/integrals/fock_build.hpp"
 #include "qcx/integrals/limits.hpp"
 #include "qcx/integrals/one_electron.hpp"
+#include "qcx/integrals/refusals.hpp"
 #include "qcx/integrals/ri_engine.hpp"
 #include "qcx/integrals/ri_full_fock.hpp"
 #include "qcx/integrals/ri_occ_k.hpp"
@@ -440,6 +441,7 @@ TEST(RiFullFockTest, CreateRefusesTheRungsItDoesNotHaveAndNamesTheLadder) {
     ASSERT_FALSE(forced.has_value()) << "forceLightRung was accepted, but the per-iteration "
                                         "recompute rung is not implemented";
     EXPECT_EQ(forced.error().code, qcx::ErrorCode::kUnimplemented);
+    EXPECT_EQ(forced.error().id, qcx::integrals::refusal::kRiFullFockForceLightRung.id);
     EXPECT_NE(forced.error().message.find("forceLightRung"), std::string::npos)
         << "the refusal must name the field that fired: " << forced.error().message;
     EXPECT_NE(forced.error().message.find("recompute"), std::string::npos)
@@ -456,7 +458,8 @@ TEST(RiFullFockTest, CreateRefusesTheRungsItDoesNotHaveAndNamesTheLadder) {
     auto refused = qcx::integrals::RiFullFockBuilder::Create(
         *molecule, *basis, *aux, *coreTensor, withTinyBudget);
     ASSERT_FALSE(refused.has_value()) << "a budget that holds neither rung was accepted";
-    EXPECT_EQ(refused.error().code, qcx::ErrorCode::kUnimplemented);
+    EXPECT_EQ(refused.error().code, qcx::ErrorCode::kInvalidArgument);
+    EXPECT_EQ(refused.error().id, qcx::integrals::refusal::kRiFullFockLadderBudgetFit.id);
     EXPECT_NE(refused.error().message.find("Reinstatement options"), std::string::npos)
         << "the refusal must carry the ladder: " << refused.error().message;
     EXPECT_NE(refused.error().message.find("RECOMPUTE"), std::string::npos)
@@ -968,7 +971,8 @@ TEST(RiFullFockTest, TheBatchedTraversalIsReachedAndReproducesTheChain) {
     ASSERT_FALSE(refused.has_value())
         << "the screen and the batched traversal were accepted together, but one of them would "
            "be silently dropped";
-    EXPECT_EQ(refused.error().code, qcx::ErrorCode::kUnimplemented);
+    EXPECT_EQ(refused.error().code, qcx::ErrorCode::kInvalidArgument);
+    EXPECT_EQ(refused.error().id, qcx::integrals::refusal::kRiFullFockScreenBatchAlternative.id);
     EXPECT_NE(refused.error().message.find("blockTargetBytes"), std::string::npos)
         << "the refusal must name the batched option: " << refused.error().message;
     EXPECT_NE(refused.error().message.find("threshold"), std::string::npos)

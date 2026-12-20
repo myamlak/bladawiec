@@ -1,0 +1,18 @@
+// The grid module's named refusals. One row per refusal:
+//   QcxRefusal(Name, "grid.slug", kCode, kPhaseN | kContract | kOutOfScope, "summary")
+// See properties/include/qcx/properties/refusals.def for the row rules; the
+// expansion in refusals.hpp static_asserts every row.
+// No include guard: this file is an X-macro table, included once per expansion.
+
+QcxRefusal(AoAngularMomentum, "grid.ao.angular-momentum-unsupported", kUnimplemented, kPhase2,
+           "the AO evaluator implements solid harmonics up to its compiled-in maximum angular momentum")
+QcxRefusal(ExcgridUnsupported, "grid.geometry.excgrid-unsupported", kUnimplemented, kPhase2,
+           "excgrid answered the grid request as unsupported; the capability arrives with an excgrid release")
+QcxRefusal(XcFunctionalRefused, "grid.xc.functional-refused", kUnimplemented, kPhase2,
+           "the functional refused the requested derivative tier; the tier is lifted with the excgrid releases")
+QcxRefusal(XcTierRefused, "grid.xc.tier-refused", kUnimplemented, kPhase2,
+           "the requested XC derivative tier is not generated for this functional yet")
+QcxRefusal(XcEngineComponents, "grid.xc.engine-missing-components", kUnimplemented, kPhase2,
+           "the functional requires components the grid engine does not supply")
+QcxRefusal(XcDerivativeProvider, "grid.xc.derivative-provider-missing", kUnimplemented, kPhase2,
+           "the derivative provider supplies no first-order derivatives")

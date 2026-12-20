@@ -28,6 +28,7 @@
 #include "internal/footprint.hpp"
 #include "internal/ri_orbit_action.hpp"
 #include "qcx/basisset/basis_set.hpp"
+#include "qcx/integrals/refusals.hpp"
 #include "qcx/integrals/ri_engine.hpp"
 #include "qcx/integrals/screening.hpp"
 #include "qcx/integrals/shell_pairs.hpp"
@@ -400,7 +401,8 @@ TEST(RiOrbitActionTest, RefusesABasisWhoseShellsDoNotPermuteAsUnits) {
     auto refused =
         qcx::integrals::internal::RiOrbitAction::Create(reduction, *pairList, reduction, *pairList);
     ASSERT_FALSE(refused.has_value());
-    EXPECT_EQ(refused.error().code, qcx::ErrorCode::kUnimplemented);
+    EXPECT_EQ(refused.error().code, qcx::ErrorCode::kInvalidArgument);
+    EXPECT_EQ(refused.error().id, qcx::integrals::refusal::kOrbitShellSplit.id);
 }
 
 // The expansion's per-axis maps are fixed-size stack arrays, so a shell
@@ -490,6 +492,7 @@ TEST(RiOrbitExpansionTest, RefusesABasisWithAnOverWideShell) {
     auto refused = qcx::integrals::BuildRiTensor(*molecule, *basis, *auxBasis, options);
     ASSERT_FALSE(refused.has_value());
     EXPECT_EQ(refused.error().code, qcx::ErrorCode::kUnimplemented) << refused.error().message;
+    EXPECT_EQ(refused.error().id, qcx::integrals::refusal::kRiOrbitShellWidth.id);
 }
 
 // The engine NAMES its own engagement, so a run record can carry it: an
@@ -1299,4 +1302,5 @@ TEST(RiOrbitExpansionTest, RefusesOnTheLightRung) {
         qcx::integrals::RiJkFockBuilder::Create(*molecule, *basis, *auxBasis, *core, options);
     ASSERT_FALSE(refused.has_value());
     EXPECT_EQ(refused.error().code, qcx::ErrorCode::kUnimplemented);
+    EXPECT_EQ(refused.error().id, qcx::integrals::refusal::kRiOrbitLightRung.id);
 }

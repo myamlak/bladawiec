@@ -13,6 +13,7 @@
 #include "fast_test_mode.hpp"
 #include "h2o_sto3g.hpp"
 #include "qcx/integrals/limits.hpp"
+#include "qcx/integrals/refusals.hpp"
 #include "qcx/integrals/ri_engine.hpp"
 #include "qcx/integrals/shell_pairs.hpp"
 #include "qcx/molecule/molecule.hpp"
@@ -316,6 +317,7 @@ TEST(RiEngineChunkTest, ReductionFieldsAreRefusedByNameNotSilentlyDropped) {
         qcx::integrals::BuildRiTensorChunk(*molecule, *basis, *aux, 0, 1, orbitalOnly);
     ASSERT_FALSE(orbitalRefused.has_value());
     EXPECT_EQ(orbitalRefused.error().code, qcx::ErrorCode::kUnimplemented);
+    EXPECT_EQ(orbitalRefused.error().id, qcx::integrals::refusal::kRiChunkSymmetryReduction.id);
     EXPECT_NE(orbitalRefused.error().message.find("BuildRiTensorChunk"), std::string::npos);
     EXPECT_NE(orbitalRefused.error().message.find("symmetryReduction"), std::string::npos);
 
@@ -324,6 +326,7 @@ TEST(RiEngineChunkTest, ReductionFieldsAreRefusedByNameNotSilentlyDropped) {
     auto auxRefused = qcx::integrals::BuildRiTensorChunk(*molecule, *basis, *aux, 0, 1, auxOnly);
     ASSERT_FALSE(auxRefused.has_value());
     EXPECT_EQ(auxRefused.error().code, qcx::ErrorCode::kUnimplemented);
+    EXPECT_EQ(auxRefused.error().id, qcx::integrals::refusal::kRiChunkSymmetryReduction.id);
 
     // The full engaged shape: both reductions plus the permission, the option
     // set the in-memory ri_j_link run builds under method.ri_orbit_expansion.
@@ -337,7 +340,7 @@ TEST(RiEngineChunkTest, ReductionFieldsAreRefusedByNameNotSilentlyDropped) {
         << "a fully specified orbit-expansion option set was accepted by an entry point that "
            "runs no orbit expansion";
     EXPECT_EQ(engagedRefused.error().code, qcx::ErrorCode::kUnimplemented);
-    EXPECT_NE(engagedRefused.error().message.find("silently ignored"), std::string::npos);
+    EXPECT_EQ(engagedRefused.error().id, qcx::integrals::refusal::kRiChunkSymmetryReduction.id);
 }
 
 } // namespace

@@ -1,6 +1,7 @@
 #include "qcx/grid/xc_gradient.hpp"
 
 #include "internal/xc_point_assembly.hpp"
+#include "qcx/grid/refusals.hpp"
 
 #include <algorithm>
 #include <array>
@@ -321,9 +322,9 @@ qcx::Result<excgrid::XcKernelValue> EvaluateKernel(
 
     if (status != excgrid::KernelStatus::kOk)
     {
-        return std::unexpected(qcx::Error{qcx::ErrorCode::kUnimplemented,
-                                          std::string(operation) + ": the functional " +
-                                              std::string(excgrid::DescribeStatus(status))});
+        return std::unexpected(qcx::Refuse(refusal::kXcFunctionalRefused,
+                                           std::string(operation) + ": the functional " +
+                                               std::string(excgrid::DescribeStatus(status))));
     }
 
     excgrid::XcKernelValue kernel;
@@ -1453,7 +1454,7 @@ qcx::Result<XcGridMotionHessian> EvaluateXcGridMotionHessian(
     if (const std::string refusal = ChannelRefusal(functional); !refusal.empty())
     {
         return std::unexpected(
-            qcx::Error{qcx::ErrorCode::kUnimplemented, std::string(operation) + ": " + refusal});
+            qcx::Refuse(refusal::kXcTierRefused, std::string(operation) + ": " + refusal));
     }
 
     auto atomOfAo = BuildAtomOfAo(operation, envelopes, evaluator.AOCount());
@@ -2138,9 +2139,9 @@ qcx::Result<XcGridMotionHessian> EvaluateXcGridMotionHessian(
                     if (status != excgrid::KernelStatus::kOk)
                     {
                         return std::unexpected(
-                            qcx::Error{qcx::ErrorCode::kUnimplemented,
-                                       std::string(operation) + ": the functional " +
-                                           std::string(excgrid::DescribeStatus(status))});
+                            qcx::Refuse(refusal::kXcFunctionalRefused,
+                                        std::string(operation) + ": the functional " +
+                                            std::string(excgrid::DescribeStatus(status))));
                     }
 
                     // The refusal above is the functional's; this one is the

@@ -9,6 +9,7 @@
 #include "qcx/integrals/fock_build.hpp"
 #include "qcx/memory/tensor.hpp"
 #include "qcx/molecule/molecule.hpp"
+#include "qcx/response/refusals.hpp"
 
 #include <cstddef>
 #include <string>
@@ -445,11 +446,11 @@ qcx::Result<std::vector<double>> MatrixFreeEriDerivative::ReferenceFock(
         }
     } else
     {
-        return std::unexpected(
-            qcx::Error{qcx::ErrorCode::kUnimplemented,
-                       "matrix-free ERI derivative: the Roothaan Fock includes exchange, and this "
-                       "derivative was built with c_HF = 0 (no exchange builder); the Coulomb-only "
-                       "route uses CoulombFock"});
+        return std::unexpected(qcx::Refuse(
+            refusal::kMatrixFreeRoothaanWithoutExchange,
+            "matrix-free ERI derivative: the Roothaan Fock includes exchange, and this "
+            "derivative was built with c_HF = 0 (no exchange builder); the Coulomb-only "
+            "route uses CoulombFock"));
     }
 
     for (std::size_t index = 0; index < fock.size(); ++index)

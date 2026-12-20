@@ -2,6 +2,7 @@
 
 #include "qcx/dispersion/dispersion.hpp"
 
+#include "qcx/dispersion/refusals.hpp"
 #include "qcx/grid/geometry_translation.hpp"
 
 #include <array>
@@ -129,10 +130,10 @@ std::optional<qcx::Error> D4ElementRefusal(const molecule::Molecule& molecule) {
     {
         if (!excgrid::D4CoversElement(atom.atomicNumber))
         {
-            return qcx::Error{qcx::ErrorCode::kUnimplemented,
-                              "dispersion: form \"d4\" does not cover element Z = " +
-                                  std::to_string(atom.atomicNumber) +
-                                  " (the published parameterization ends at radon, Z = 86)"};
+            return qcx::Refuse(refusal::kD4ElementNotCovered,
+                               "dispersion: form \"d4\" does not cover element Z = " +
+                                   std::to_string(atom.atomicNumber) +
+                                   " (the published parameterization ends at radon, Z = 86)");
         }
     }
 

@@ -370,7 +370,7 @@ qcx::Result<CaseMeasurement> MeasureCaseWithBasis(double r,
     const auto analysis = qcx::symmetry::DetectPointGroup(*molecule);
     auto blocks = qcx::scf::internal::BuildSymmetryBlocks(*molecule, basis, analysis);
 
-    if (!blocks.has_value() && blocks.error().code != qcx::ErrorCode::kUnimplemented)
+    if (!blocks.has_value() && !qcx::scf::internal::IsSymmetryUnavailable(blocks.error()))
     {
         return std::unexpected(blocks.error());
     }

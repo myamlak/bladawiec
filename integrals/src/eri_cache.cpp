@@ -11,6 +11,8 @@
 
 #include "qcx/integrals/eri_cache.hpp"
 
+#include "qcx/integrals/refusals.hpp"
+
 #include <cstddef>
 #include <cstring>
 #include <utility>
@@ -179,11 +181,11 @@ qcx::Result<EriBatch> EriBatchCache::ComputeEriBatch(const std::vector<ShellQuar
                                                      const EriBatchOptions&) {
     // An empty engine is an Error here exactly as on the certified lane: an
     // empty std::function would throw std::bad_function_call (barred by the
-    // no-exceptions rule), so mirror the certified guard (kUnimplemented).
+    // no-exceptions rule), so mirror the certified guard (kInvalidArgument).
     if (!_engine)
     {
         return std::unexpected(
-            qcx::Error{qcx::ErrorCode::kUnimplemented, "no engine was injected into the cache"});
+            qcx::Refuse(refusal::kEriCacheNoEngine, "no engine was injected into the cache"));
     }
 
     // An empty request is an Error here exactly as it is for the engines:
@@ -298,8 +300,8 @@ qcx::Result<CertifiedBatch> EriBatchCache::ComputeEriBatchCertified(
     const std::vector<ShellQuartet>& quartets, const EriBatchOptions&) {
     if (!_certifiedEngine)
     {
-        return std::unexpected(qcx::Error{qcx::ErrorCode::kUnimplemented,
-                                          "no certified engine was injected into the cache"});
+        return std::unexpected(qcx::Refuse(refusal::kEriCacheNoCertifiedEngine,
+                                           "no certified engine was injected into the cache"));
     }
 
     auto ordered = CanonicalizeQuartetOrder(*_pairList, quartets);

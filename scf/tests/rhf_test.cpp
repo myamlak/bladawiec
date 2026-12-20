@@ -5,6 +5,7 @@
 #include "h2_sto3g.hpp"
 #include "qcx/integrals/one_electron.hpp"
 #include "qcx/integrals/two_electron.hpp"
+#include "qcx/scf/refusals.hpp"
 #include "qcx/scf/rhf.hpp"
 #include "scf_common.hpp"
 #include "tensor_conversions.hpp"
@@ -269,7 +270,8 @@ TEST(RhfTest, OddElectronCountIsRejected) {
     const auto result = qcx::scf::RunRhfScf(
         *molecule, ToMatrix(*overlap), ToMatrix(*kinetic) + ToMatrix(*nuclear), *eri);
     ASSERT_FALSE(result.has_value());
-    EXPECT_EQ(result.error().code, qcx::ErrorCode::kUnimplemented);
+    EXPECT_EQ(result.error().code, qcx::ErrorCode::kInvalidArgument);
+    EXPECT_EQ(result.error().id, qcx::scf::refusal::kRhfClosedShellOnly.id);
 }
 
 TEST(RhfTest, MismatchedFunctionCountIsRejected) {
