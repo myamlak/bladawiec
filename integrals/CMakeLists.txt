@@ -600,6 +600,8 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
         tests/ri_exchange_gradient_test.cpp
         tests/one_electron_fock_derivative_test.cpp
         tests/two_electron_fock_derivative_test.cpp
+        tests/one_electron_hessian_test.cpp
+        tests/two_electron_hessian_test.cpp
         tests/ri_orbit_test.cpp
         tests/ri_occ_k_test.cpp
         tests/ri_full_fock_test.cpp

@@ -68,6 +68,12 @@ constexpr double kSlack = 1.0e-12;
 /// derivative that sits that far above the analytic bound is the measurement.
 constexpr double kMeasurementSlack = 1.0e-9;
 
+/// The extra allowance a second-difference comparison carries: the second
+/// central difference of an O(1) bound has an O(h^2) truncation and an
+/// O(eps / h^2) cancellation error of its own, so a measured curvature that
+/// sits a little above the analytic bound is the measurement.
+constexpr double kCurvatureMeasurementSlack = 1.0e-5;
+
 /// The absolute allowance an exact block comparison carries: an element that
 /// is zero by symmetry comes out of the builder at its own roundoff, and a
 /// bound that is exactly zero has no relative form to carry it.
@@ -173,6 +179,46 @@ qcx::Result<qcx::molecule::Molecule> MakeDisplaced(const qcx::molecule::Molecule
     return qcx::molecule::Molecule::Create(
         base.Atoms(), std::move(*coordinates), base.Charge(), base.Multiplicity());
 }
+
+/// The geometry with two flat coordinates displaced; a repeated coordinate
+/// accumulates its deltas. Errors when the canonical renumbering would move an
+/// atom.
+/// \param base The base molecule.
+/// \param first The first coordinate (3 * atom + axis) to displace.
+/// \param firstDelta The first displacement (Bohr).
+/// \param second The second coordinate to displace.
+/// \param secondDelta The second displacement (Bohr).
+/// \returns The displaced molecule, or an Error.
+// The two coordinates and their displacements, in pairs.
+// NOLINTBEGIN(bugprone-easily-swappable-parameters)
+qcx::Result<qcx::molecule::Molecule> MakeMoved(const qcx::molecule::Molecule& base,
+                                               std::size_t first,
+                                               double firstDelta,
+                                               std::size_t second,
+                                               double secondDelta) {
+    auto coordinates = CpuTensor2::Create({base.AtomCount(), 3});
+
+    if (!coordinates.has_value())
+    {
+        return std::unexpected(coordinates.error());
+    }
+
+    for (std::size_t atom = 0; atom < base.AtomCount(); ++atom)
+    {
+        for (std::size_t axis = 0; axis < 3; ++axis)
+        {
+            (*coordinates)(atom, axis) = base.CoordinatesBohr()(atom, axis);
+        }
+    }
+
+    (*coordinates)(first / 3, first % 3) += firstDelta;
+    (*coordinates)(second / 3, second % 3) += secondDelta;
+    coordinates->MarkHostDirty();
+    return qcx::molecule::Molecule::Create(
+        base.Atoms(), std::move(*coordinates), base.Charge(), base.Multiplicity());
+}
+
+// NOLINTEND(bugprone-easily-swappable-parameters)
 
 /// The Schwarz bound of every canonical pair, measured off the engine's own
 /// (ab|ab) blocks rather than read from any bound-producing pass.
@@ -387,6 +433,80 @@ TEST(ScreeningPairBoundsTest, TheDerivativeHalfDominatesTheMeasuredBoundDerivati
     // fixture's bounds move with the geometry, so the derivative half is a
     // real number on every pair.
     EXPECT_GT(largestDerivative, 0.0);
+    EXPECT_EQ(checked, expected);
+}
+
+/// The producer's curvature half dominates the measured curvature of the bound
+/// it bounds: the second central difference of the pair's own Schwarz bound
+/// under displacements of the pair's own centre coordinates, diagonal and
+/// mixed.
+TEST(ScreeningPairBoundsTest, TheCurvatureHalfDominatesTheMeasuredBoundCurvature) {
+    auto fixture = MakeFixture();
+    ASSERT_TRUE(fixture.has_value()) << fixture.error().message;
+    auto produced = qcx::integrals::ComputeTwoElectronPairBoundsWithCurvature(fixture->molecule,
+                                                                              fixture->basis);
+    ASSERT_TRUE(produced.has_value()) << produced.error().message;
+
+    // A second central difference at this step: the O(h^2) truncation and the
+    // O(eps Q / h^2) cancellation error both stay well inside the measurement
+    // slack below at this fixture's O(1) bounds.
+    constexpr double kCurvatureStep = 5.0e-4;
+    double worstRatio = 0.0;
+    double largestCurvature = 0.0;
+    std::size_t checked = 0;
+    std::size_t expected = 0;
+
+    for (std::size_t pair = 0; pair < fixture->pairList.pairs.size(); ++pair)
+    {
+        const ShellPairIndex& shells = fixture->pairList.pairs[pair];
+        const std::size_t braAtom = fixture->pairList.shells[shells.i].atomIndex;
+        const std::size_t ketAtom = fixture->pairList.shells[shells.j].atomIndex;
+        const std::vector<std::size_t> coordinates =
+            QuartetCoordinates(std::array<std::size_t, 4>{braAtom, ketAtom, braAtom, ketAtom});
+        const double bound = (*produced)[pair].curvature;
+        EXPECT_TRUE((*produced)[pair].hasCurvature());
+        EXPECT_GE(bound, 0.0);
+        largestCurvature = std::max(largestCurvature, bound);
+        expected += coordinates.size() * (coordinates.size() + 1) / 2;
+
+        for (std::size_t a = 0; a < coordinates.size(); ++a)
+        {
+            for (std::size_t b = a; b < coordinates.size(); ++b)
+            {
+                const std::size_t q = coordinates[a];
+                const std::size_t r = coordinates[b];
+                auto pp = MakeMoved(fixture->molecule, q, kCurvatureStep, r, kCurvatureStep);
+                auto pm = MakeMoved(fixture->molecule, q, kCurvatureStep, r, -kCurvatureStep);
+                auto mp = MakeMoved(fixture->molecule, q, -kCurvatureStep, r, kCurvatureStep);
+                auto mm = MakeMoved(fixture->molecule, q, -kCurvatureStep, r, -kCurvatureStep);
+                ASSERT_TRUE(pp.has_value() && pm.has_value() && mp.has_value() && mm.has_value());
+                auto ppBounds = MeasuredDiagonalBounds(*pp, fixture->basis, fixture->pairList);
+                auto pmBounds = MeasuredDiagonalBounds(*pm, fixture->basis, fixture->pairList);
+                auto mpBounds = MeasuredDiagonalBounds(*mp, fixture->basis, fixture->pairList);
+                auto mmBounds = MeasuredDiagonalBounds(*mm, fixture->basis, fixture->pairList);
+                ASSERT_TRUE(ppBounds.has_value() && pmBounds.has_value() && mpBounds.has_value() &&
+                            mmBounds.has_value());
+                const double measured = ((*ppBounds)[pair] - (*pmBounds)[pair] - (*mpBounds)[pair] +
+                                         (*mmBounds)[pair]) /
+                                        (4.0 * kCurvatureStep * kCurvatureStep);
+
+                if (bound > 0.0)
+                {
+                    worstRatio = std::max(worstRatio, std::abs(measured) / bound);
+                }
+
+                EXPECT_LE(std::abs(measured), bound * (1.0 + kSlack) + kCurvatureMeasurementSlack)
+                    << "pair " << pair << " coordinates (" << q << ", " << r << "): measured "
+                    << measured << " against a bound of " << bound;
+                ++checked;
+            }
+        }
+    }
+
+    RecordProperty("checked_curvature_pairs", std::to_string(checked));
+    RecordProperty("largest_curvature", ShortDouble(largestCurvature));
+    RecordProperty("worst_curvature_ratio", ShortDouble(worstRatio));
+    EXPECT_GT(largestCurvature, 0.0);
     EXPECT_EQ(checked, expected);
 }
 
@@ -641,6 +761,54 @@ TEST(ScreeningPairBoundsTest, TheDerivativeScreenNeverDropsWhatAValueScreenKeeps
     }
 }
 
+/// The second-derivative screen's retention rule: a quartet the derivative
+/// screen keeps the second-derivative screen keeps too - it reads the
+/// curvature column beside the two the derivative screen reads - and a bound
+/// whose curvature alone clears the threshold is kept there and dropped by the
+/// first-order rule.
+TEST(ScreeningPairBoundsTest, TheSecondDerivativeScreenKeepsAtLeastTheDerivativeScreen) {
+    auto fixture = MakeFixture();
+    ASSERT_TRUE(fixture.has_value()) << fixture.error().message;
+    auto produced = qcx::integrals::ComputeTwoElectronPairBoundsWithCurvature(fixture->molecule,
+                                                                              fixture->basis);
+    ASSERT_TRUE(produced.has_value()) << produced.error().message;
+
+    const std::array<double, 4> thresholds = {1.0e-10, 1.0e-6, 1.0e-3, 1.0e-1};
+    std::size_t index = 0;
+
+    for (const double threshold : thresholds)
+    {
+        std::size_t derivativeAware = 0;
+
+        for (std::size_t bra = 0; bra < produced->size(); ++bra)
+        {
+            for (std::size_t ket = 0; ket < produced->size(); ++ket)
+            {
+                const qcx::integrals::QuartetDerivativeBound bound =
+                    qcx::integrals::QuartetDerivativeProduct((*produced)[bra], (*produced)[ket]);
+
+                if (qcx::integrals::SurvivesQuartetDerivativeScreen(bound, threshold))
+                {
+                    ++derivativeAware;
+                    EXPECT_TRUE(
+                        qcx::integrals::SurvivesQuartetSecondDerivativeScreen(bound, threshold))
+                        << "threshold " << threshold << ", pairs " << bra << " x " << ket;
+                }
+            }
+        }
+
+        RecordProperty("derivative_aware_" + std::to_string(index),
+                       std::to_string(derivativeAware));
+        EXPECT_GT(derivativeAware, 0u);
+        ++index;
+    }
+
+    qcx::integrals::QuartetDerivativeBound curvatureOnly;
+    curvatureOnly.curvature = 2.0;
+    EXPECT_FALSE(qcx::integrals::SurvivesQuartetDerivativeScreen(curvatureOnly, 1.0));
+    EXPECT_TRUE(qcx::integrals::SurvivesQuartetSecondDerivativeScreen(curvatureOnly, 1.0));
+}
+
 /// One contracted shell per atom, an f and a g shell on the oxygen and an f
 /// shell on each hydrogen: the f-g pair's diagonal block reaches Hermite order
 /// 2 (3 + 4) and the g-g pair's 2 (4 + 4), past the 2 kMaxShellL the kernel
@@ -686,7 +854,7 @@ TEST(ScreeningPairBoundsTest, APairPastTheKernelTableCarriesNoBound) {
     ASSERT_TRUE(basis.has_value()) << basis.error().message;
     auto pairList = qcx::integrals::BuildShellPairs(*molecule, *basis);
     ASSERT_TRUE(pairList.has_value()) << pairList.error().message;
-    auto produced = qcx::integrals::ComputeTwoElectronPairBounds(*molecule, *basis);
+    auto produced = qcx::integrals::ComputeTwoElectronPairBoundsWithCurvature(*molecule, *basis);
     ASSERT_TRUE(produced.has_value()) << produced.error().message;
     ASSERT_EQ(produced->size(), pairList->pairs.size());
 
@@ -710,6 +878,7 @@ TEST(ScreeningPairBoundsTest, APairPastTheKernelTableCarriesNoBound) {
         {
             ++bounded;
             EXPECT_TRUE((*produced)[pair].hasBound()) << "pair " << pair;
+            EXPECT_TRUE((*produced)[pair].hasCurvature()) << "pair " << pair;
             EXPECT_GT((*produced)[pair].value, 0.0) << "pair " << pair;
 
             if (pairList->shells[shells.i].atomIndex == pairList->shells[shells.j].atomIndex)
@@ -718,14 +887,17 @@ TEST(ScreeningPairBoundsTest, APairPastTheKernelTableCarriesNoBound) {
                 // translation of that atom, and the bound does not move with it.
                 ++sameAtom;
                 EXPECT_EQ((*produced)[pair].derivative, 0.0) << "pair " << pair;
+                EXPECT_EQ((*produced)[pair].curvature, 0.0) << "pair " << pair;
             } else
             {
                 // Two atoms: the bound moves with their separation, through the
                 // tier's analytic route where the kernel table reaches
                 // 2 (l_i + l_j) + 2 and through the measured radial difference
-                // where it stops short.
+                // where it stops short; the curvature reaches
+                // 2 (l_i + l_j) + 4 analytically and is measured past that.
                 ++crossAtom;
                 EXPECT_GT((*produced)[pair].derivative, 0.0) << "pair " << pair;
+                EXPECT_GT((*produced)[pair].curvature, 0.0) << "pair " << pair;
                 measured += pairAngular == qcx::integrals::internal::kMaxShellL ? 1 : 0;
             }
         }
@@ -746,7 +918,9 @@ TEST(ScreeningPairBoundsTest, APairPastTheKernelTableCarriesNoBound) {
         qcx::integrals::QuartetDerivativeProduct(noBound, noBound);
     EXPECT_FALSE(std::isfinite(quartet.value));
     EXPECT_FALSE(std::isfinite(quartet.derivative));
+    EXPECT_FALSE(std::isfinite(quartet.curvature));
     EXPECT_TRUE(qcx::integrals::SurvivesQuartetDerivativeScreen(quartet, 1.0e6));
+    EXPECT_TRUE(qcx::integrals::SurvivesQuartetSecondDerivativeScreen(quartet, 1.0e6));
 
     // The other order of the same product: an unbounded pair against a pair
     // whose bound is exactly zero - a NaN would read as neither above nor below
@@ -756,5 +930,7 @@ TEST(ScreeningPairBoundsTest, APairPastTheKernelTableCarriesNoBound) {
         qcx::integrals::QuartetDerivativeProduct(zero, noBound);
     EXPECT_FALSE(std::isfinite(mixed.value));
     EXPECT_FALSE(std::isfinite(mixed.derivative));
+    EXPECT_FALSE(std::isfinite(mixed.curvature));
     EXPECT_TRUE(qcx::integrals::SurvivesQuartetDerivativeScreen(mixed, 1.0e6));
+    EXPECT_TRUE(qcx::integrals::SurvivesQuartetSecondDerivativeScreen(mixed, 1.0e6));
 }
