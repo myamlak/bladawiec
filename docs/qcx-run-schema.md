@@ -1394,8 +1394,9 @@ The errors below are what a user actually sees when a limit is tripped.
 ## 6. Worked example
 
 The input below is the H2 STO-3G fixture of `driver/tests/run_driver_test.cpp`
-(`kH2Toml`); the JSON is the real output of `qcx.exe run` on the revision this
-page describes (timings vary by machine):
+(`kH2Toml`). The JSON below shows the result blocks described here for that
+input, with some always-present blocks omitted for brevity (timings vary by
+machine):
 
 ```toml
 [molecule]
@@ -1523,7 +1524,7 @@ use_diis = true
       ]
     }
   },
-  "schema_version": 1,
+  "schema_version": 56,
   "spin_squared": null,
   "timings_ms": {
     "scf_loop": 0.839,
