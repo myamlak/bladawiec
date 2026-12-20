@@ -20,6 +20,7 @@ add_library(qcx-grid ${QCX_MODULE_LIBRARY_TYPE}
   src/xc_kernel_action.cpp
   src/xc_kernel_many.cpp
   src/xc_kernel_gradient.cpp
+  src/xc_spin_kernel_gradient.cpp
   src/xc_third_derivative.cpp
 )
 target_include_directories(qcx-grid PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)

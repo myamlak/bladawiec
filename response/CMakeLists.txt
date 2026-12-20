@@ -8,6 +8,7 @@ add_library(qcx-response ${QCX_MODULE_LIBRARY_TYPE}
   src/matrix_free_eri_derivative.cpp
   src/direct_paired_response.cpp
   src/block_solver.cpp
+  src/eigen_solver.cpp
 )
 target_include_directories(qcx-response PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_features(qcx-response PUBLIC cxx_std_23)

@@ -107,4 +107,119 @@ qcx::Result<XcKernelDerivativeBlock> EvaluateXcKernelDerivativeBlock(
     std::size_t numVirtual,
     const XcKernelSettings& settings = {});
 
+/// The fixed-density derivative of both spin potentials of an unrestricted
+/// reference, in each spin's own occupied-virtual and occupied-occupied MO
+/// blocks.
+///
+/// Entry `(q, i, a)` of `alphaValues` is
+/// `sum_mu nu C_alpha(mu, a) (d V_alpha,mu nu / dR_q) C_alpha(nu, i)`, and the
+/// beta blocks are the same contraction with the beta coefficients and the
+/// beta potential. The ordering is the caller's: `q = 3 * atom + axis`.
+///
+/// Public aggregate: the fields are the API (aggregate-struct exemption).
+/// \ingroup qcx-grid
+struct XcSpinKernelDerivativeBlocks {
+    std::size_t numOccupiedAlpha = 0; ///< Alpha occupied count o_a.
+    std::size_t numVirtualAlpha = 0; ///< Alpha virtual count v_a.
+    std::size_t numOccupiedBeta = 0; ///< Beta occupied count o_b.
+    std::size_t numVirtualBeta = 0; ///< Beta virtual count v_b.
+    std::size_t nuclearCoordinateCount = 0; ///< 3N.
+    /// Alpha occupied-virtual block, flattened [q * o_a * v_a + i * v_a + a].
+    std::vector<double> alphaValues;
+    /// Alpha occupied-occupied block, flattened [q * o_a * o_a + i * o_a + j].
+    std::vector<double> alphaOccupiedOccupied;
+    /// Beta occupied-virtual block, flattened [q * o_b * v_b + i * v_b + a].
+    std::vector<double> betaValues;
+    /// Beta occupied-occupied block, flattened [q * o_b * o_b + i * o_b + j].
+    std::vector<double> betaOccupiedOccupied;
+
+    /// One alpha occupied-virtual entry.
+    /// \param coordinate The nuclear coordinate q = 3 * atom + axis.
+    /// \param occupied The alpha occupied index.
+    /// \param virtualOrbital The alpha virtual index.
+    /// \returns The entry.
+    [[nodiscard]] double AlphaAt(std::size_t coordinate,
+                                 std::size_t occupied,
+                                 std::size_t virtualOrbital) const {
+        return alphaValues[coordinate * numOccupiedAlpha * numVirtualAlpha +
+                           occupied * numVirtualAlpha + virtualOrbital];
+    }
+
+    /// One alpha occupied-occupied entry.
+    /// \param coordinate The nuclear coordinate q = 3 * atom + axis.
+    /// \param row The first alpha occupied index.
+    /// \param column The second alpha occupied index.
+    /// \returns The entry.
+    [[nodiscard]] double AlphaOccupiedOccupiedAt(std::size_t coordinate,
+                                                 std::size_t row,
+                                                 std::size_t column) const {
+        return alphaOccupiedOccupied[coordinate * numOccupiedAlpha * numOccupiedAlpha +
+                                     row * numOccupiedAlpha + column];
+    }
+
+    /// One beta occupied-virtual entry.
+    /// \param coordinate The nuclear coordinate q = 3 * atom + axis.
+    /// \param occupied The beta occupied index.
+    /// \param virtualOrbital The beta virtual index.
+    /// \returns The entry.
+    [[nodiscard]] double BetaAt(std::size_t coordinate,
+                                std::size_t occupied,
+                                std::size_t virtualOrbital) const {
+        return betaValues[coordinate * numOccupiedBeta * numVirtualBeta +
+                          occupied * numVirtualBeta + virtualOrbital];
+    }
+
+    /// One beta occupied-occupied entry.
+    /// \param coordinate The nuclear coordinate q = 3 * atom + axis.
+    /// \param row The first beta occupied index.
+    /// \param column The second beta occupied index.
+    /// \returns The entry.
+    [[nodiscard]] double BetaOccupiedOccupiedAt(std::size_t coordinate,
+                                                std::size_t row,
+                                                std::size_t column) const {
+        return betaOccupiedOccupied[coordinate * numOccupiedBeta * numOccupiedBeta +
+                                    row * numOccupiedBeta + column];
+    }
+};
+
+/// Evaluates the fixed-density derivative of both unrestricted XC potentials
+/// in each spin's occupied-virtual and occupied-occupied MO blocks.
+///
+/// Same walk as EvaluateXcKernelDerivativeBlock, with the alpha and beta
+/// reference spin densities and orbital coefficients kept separate: the
+/// potential of each spin is differentiated with the functional's
+/// spin-resolved first and second derivatives, and the AO-motion channels are
+/// evaluated in that spin's MO basis.
+/// \param engine The engine whose grid, evaluator, functional and envelopes
+/// the walk uses.
+/// \param provider The grid's geometric derivative provider.
+/// \param moCoefficientsAlpha Alpha MO coefficients, AOCount() x (o_a + v_a),
+/// occupied columns first.
+/// \param moCoefficientsBeta Beta MO coefficients, AOCount() x (o_b + v_b).
+/// \param densityAlpha The alpha spin density, AOCount() x AOCount().
+/// \param densityBeta The beta spin density, same shape.
+/// \param numOccupiedAlpha The alpha occupied count o_a.
+/// \param numVirtualAlpha The alpha virtual count v_a.
+/// \param numOccupiedBeta The beta occupied count o_b.
+/// \param numVirtualBeta The beta virtual count v_b.
+/// \param settings The screening settings; the grid's trim settings live in
+/// the engine.
+/// \returns The blocks, or kInvalidArgument for a shape mismatch or a
+/// provider refusal, and kUnimplemented for a functional without a usable
+/// tier.
+/// \ingroup qcx-grid
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
+qcx::Result<XcSpinKernelDerivativeBlocks> EvaluateXcSpinKernelDerivativeBlock(
+    const XcGridEngine& engine,
+    const excgrid::GridDerivativeProvider& provider,
+    const Eigen::MatrixXd& moCoefficientsAlpha,
+    const Eigen::MatrixXd& moCoefficientsBeta,
+    const Eigen::MatrixXd& densityAlpha,
+    const Eigen::MatrixXd& densityBeta,
+    std::size_t numOccupiedAlpha,
+    std::size_t numVirtualAlpha,
+    std::size_t numOccupiedBeta,
+    std::size_t numVirtualBeta,
+    const XcKernelSettings& settings = {});
+
 } // namespace qcx::grid

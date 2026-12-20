@@ -15,3 +15,5 @@ QcxRefusal(ReferenceUnstable, "response.reference-unstable", kInvalidArgument, k
            "the reference has an unstable orbital-rotation direction; no response is solved on it")
 QcxRefusal(CphfStagnated, "response.cphf-stagnated", kConvergenceFailure, kContract,
            "the block CPHF solve stagnated or did not converge")
+QcxRefusal(DavidsonNotConverged, "response.davidson-not-converged", kConvergenceFailure, kContract,
+           "the lowest-eigenvalue solver did not converge within its iteration budget")

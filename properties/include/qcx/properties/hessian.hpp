@@ -159,4 +159,40 @@ qcx::Result<TotalHessian> ComputeTotalHessian(const qcx::molecule::Molecule& mol
                                               const qcx::scf::ScfGradientReference& reference,
                                               const TotalHessianOptions& options = {});
 
+/// Assembles the analytic nuclear Hessian at a converged spin-resolved
+/// reference (UHF or UKS; a restricted closed-shell reference viewed by spin
+/// is accepted and reproduces the closed-shell entry).
+///
+/// The spin-resolved form of the first-order identity
+///     H_xy = E_xy|_D - Tr(W S^xy) + 1/2 (T_xy + T_yx),
+///     T_xy = sum_s (Tr(F_s^x D_s^(y)) - Tr(W_s^(y) S_s^x)),
+///     W = sum_s D_s F_s D_s,
+/// uses the three spin-density pairs of the two-electron walk
+/// (D_t, D_alpha, D_beta), the spin-resolved grid-motion Hessian and
+/// potential-derivative blocks of the grid module, and the unrestricted
+/// coupled-perturbed equations
+///     A U^y_vo = -(F_s^y_vo - S_s^y_vo F_s,oo + R_s^y_vo),
+///     R_s^y = G_s(Dsym_alpha^y, Dsym_beta^y),
+/// solved through the paired response operator with SpinCoupling::kUnrestricted.
+/// The Cartesian path is used; the symmetry-adapted option is not applied to
+/// this entry.
+///
+/// A restricted open-shell reference is refused
+/// (`properties.hessian-restricted-open-shell`), as is a reference whose spin
+/// Fock residual exceeds `options.stationarityTolerance`
+/// (`properties.hessian-reference-not-stationary`). Shape, count and spin
+/// mismatches with the molecule and basis are kInvalidArgument.
+/// \param molecule The reference molecule, coordinates in Bohr.
+/// \param basisSet The basis set the reference was run in.
+/// \param reference The converged spin-resolved reference
+/// (scf::ExtractSpinGradientReference).
+/// \param options The two-electron, exchange-correlation, dispersion and
+/// solver settings.
+/// \returns The Hessian and its record, or an Error.
+/// \ingroup qcx-properties
+qcx::Result<TotalHessian> ComputeTotalHessian(const qcx::molecule::Molecule& molecule,
+                                              const qcx::basisset::BasisSet& basisSet,
+                                              const qcx::scf::SpinGradientReference& reference,
+                                              const TotalHessianOptions& options = {});
+
 } // namespace qcx::properties

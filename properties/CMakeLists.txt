@@ -21,6 +21,11 @@ add_library(qcx-properties ${QCX_MODULE_LIBRARY_TYPE}
   src/qtaim.cpp
   src/gradient.cpp
   src/hessian.cpp
+  src/spin_hessian.cpp
+  src/polarizability.cpp
+  src/stability.cpp
+  src/internal/spin_fock_response.cpp
+  src/internal/spin_reference.cpp
   src/internal/fock_response.cpp
   src/internal/hessian_symmetry.cpp
   src/internal/hessian_terms.cpp
@@ -76,7 +81,10 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
         tests/property_registry_test.cpp
         tests/hessian_test.cpp
         tests/hessian_density_derivative_test.cpp
-        tests/nuclear_repulsion_hessian_test.cpp)
+        tests/nuclear_repulsion_hessian_test.cpp
+        tests/spin_hessian_test.cpp
+        tests/stability_test.cpp
+        tests/polarizability_test.cpp)
     target_include_directories(qcx-properties-tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     target_link_libraries(qcx-properties-tests PRIVATE ${QCX_LINK_properties} ${QCX_LINK_integrals} ${QCX_LINK_scf} ${QCX_LINK_response} ${QCX_LINK_dispersion} ${QCX_LINK_grid} qcx-test-fixtures gtest gtest_main)
 

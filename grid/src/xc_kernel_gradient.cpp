@@ -1,5 +1,6 @@
 #include "qcx/grid/xc_kernel_gradient.hpp"
 
+#include "internal/xc_kernel_gradient_checks.hpp"
 #include "internal/xc_point_assembly.hpp"
 #include "qcx/grid/ao_evaluator.hpp"
 #include "qcx/grid/shell_screening.hpp"
@@ -295,20 +296,21 @@ qcx::Result<XcKernelDerivativeBlock> EvaluateXcKernelDerivativeBlock(
                        "required"});
     }
 
-    if (provider.MaxOrder() < excgrid::DerivativeOrder::kFirst)
+    auto providerChecked =
+        internal::CheckKernelDerivativeProvider(provider, "EvaluateXcKernelDerivativeBlock");
+
+    if (!providerChecked.has_value())
     {
-        return std::unexpected(
-            qcx::Error{qcx::ErrorCode::kUnimplemented,
-                       "EvaluateXcKernelDerivativeBlock: the provider supplies no first-order "
-                       "derivatives"});
+        return std::unexpected(providerChecked.error());
     }
 
     const excgrid::XcFunctional& functional = engine.Functional();
+    auto tierChecked = internal::CheckKernelDerivativeTier(
+        functional, "EvaluateXcKernelDerivativeBlock", TierRefusal(functional));
 
-    if (const std::string refusal = TierRefusal(functional); !refusal.empty())
+    if (!tierChecked.has_value())
     {
-        return std::unexpected(qcx::Error{qcx::ErrorCode::kUnimplemented,
-                                          "EvaluateXcKernelDerivativeBlock: " + refusal});
+        return std::unexpected(tierChecked.error());
     }
 
     const std::vector<excgrid::Component> active = ActiveComponents(functional.RequiredMask());

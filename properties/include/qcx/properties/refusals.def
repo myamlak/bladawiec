@@ -15,6 +15,12 @@ QcxRefusal(HessianReferenceNotStationary, "properties.hessian-reference-not-stat
            "the reference's orbital gradient exceeds the stationarity gate of the Hessian")
 QcxRefusal(HessianOpenShell, "properties.hessian-open-shell", kUnimplemented, kPhase2,
            "the closed-shell Hessian serves RHF and RKS references; an open-shell Hessian is a Phase 2 item")
+QcxRefusal(HessianRestrictedOpenShell, "properties.hessian-restricted-open-shell", kUnimplemented, kPhase2,
+           "the analytic Hessian serves unrestricted and closed-shell references; a restricted open-shell reference is not served")
+QcxRefusal(PolarizabilityRestrictedOpenShell, "properties.polarizability-restricted-open-shell", kUnimplemented, kPhase2,
+           "the static polarizability serves closed-shell and unrestricted references; a restricted open-shell reference is not served")
+QcxRefusal(StabilityRestrictedOpenShell, "properties.stability-restricted-open-shell", kUnimplemented, kPhase2,
+           "the stability analysis serves closed-shell and unrestricted references; a restricted open-shell reference is not served")
 QcxRefusal(HessianOrbitalIrrepUnknown, "properties.hessian-orbital-irrep-unknown", kUnimplemented, kPhase2,
            "the symmetry-adapted Hessian path needs a determined irrep label for every occupied and virtual orbital")
 QcxRefusal(HessianGridNotSymmetric, "properties.hessian-grid-not-symmetric", kInvalidArgument, kContract,

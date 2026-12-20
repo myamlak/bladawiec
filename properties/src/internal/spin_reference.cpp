@@ -1,0 +1,465 @@
+#include "spin_reference.hpp"
+
+#include "qcx/grid/xc_grid_engine.hpp"
+#include "qcx/integrals/fock_build.hpp"
+#include "qcx/integrals/one_electron.hpp"
+#include "qcx/memory/tensor.hpp"
+#include "qcx/molecule/molecule.hpp"
+#include "qcx/properties/refusals.hpp"
+
+#include <Eigen/Core>
+#include <array>
+#include <cstddef>
+#include <memory>
+#include <optional>
+#include <string>
+#include <utility>
+
+namespace qcx::properties::internal {
+namespace {
+
+using CpuTensor2 = qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>;
+
+qcx::Error Invalid(std::string message) {
+    return qcx::Error{qcx::ErrorCode::kInvalidArgument, std::move(message)};
+}
+
+qcx::Result<CpuTensor2> MatrixTensor(const Eigen::MatrixXd& matrix) {
+    auto tensor = CpuTensor2::Create(
+        {static_cast<std::size_t>(matrix.rows()), static_cast<std::size_t>(matrix.cols())});
+
+    if (!tensor.has_value())
+    {
+        return std::unexpected(tensor.error());
+    }
+
+    for (Eigen::Index row = 0; row < matrix.rows(); ++row)
+    {
+        for (Eigen::Index column = 0; column < matrix.cols(); ++column)
+        {
+            (*tensor)(static_cast<std::size_t>(row), static_cast<std::size_t>(column)) =
+                matrix(row, column);
+        }
+    }
+
+    tensor->MarkHostDirty();
+    return std::move(*tensor);
+}
+
+Eigen::MatrixXd MatrixOf(const CpuTensor2& tensor) {
+    const std::size_t rows = tensor.Shape()[0];
+    const std::size_t columns = tensor.Shape()[1];
+    Eigen::MatrixXd matrix(static_cast<Eigen::Index>(rows), static_cast<Eigen::Index>(columns));
+
+    for (std::size_t row = 0; row < rows; ++row)
+    {
+        for (std::size_t column = 0; column < columns; ++column)
+        {
+            matrix(static_cast<Eigen::Index>(row), static_cast<Eigen::Index>(column)) =
+                tensor(row, column);
+        }
+    }
+
+    return matrix;
+}
+
+qcx::Result<CpuTensor2> BuildCoreTensor(const qcx::molecule::Molecule& molecule,
+                                        const qcx::basisset::BasisSet& basisSet,
+                                        std::size_t numBasis) {
+    const auto kinetic = qcx::integrals::BuildKineticMatrix(molecule, basisSet);
+
+    if (!kinetic.has_value())
+    {
+        return std::unexpected(kinetic.error());
+    }
+
+    const auto nuclear = qcx::integrals::BuildNuclearAttractionMatrix(molecule, basisSet);
+
+    if (!nuclear.has_value())
+    {
+        return std::unexpected(nuclear.error());
+    }
+
+    auto core = CpuTensor2::Create({numBasis, numBasis});
+
+    if (!core.has_value())
+    {
+        return std::unexpected(core.error());
+    }
+
+    for (std::size_t row = 0; row < numBasis; ++row)
+    {
+        for (std::size_t column = 0; column < numBasis; ++column)
+        {
+            (*core)(row, column) = (*kinetic)(row, column) + (*nuclear)(row, column);
+        }
+    }
+
+    core->MarkHostDirty();
+    return std::move(*core);
+}
+
+qcx::Result<Eigen::MatrixXd> BuildFockOf(const qcx::integrals::DirectJkFockBuilder& builder,
+                                         const CpuTensor2& density) {
+    auto built = builder.BuildFock(density);
+
+    if (!built.has_value())
+    {
+        return std::unexpected(built.error());
+    }
+
+    return MatrixOf(*built);
+}
+
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
+qcx::Result<std::array<Eigen::MatrixXd, 2>> BuildFocks(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basisSet,
+    const qcx::scf::SpinGradientReference& reference,
+    const qcx::integrals::EriDenseOptions& eriOptions,
+    double exchangeFraction,
+    const std::optional<Eigen::MatrixXd>& potentialAlpha,
+    const std::optional<Eigen::MatrixXd>& potentialBeta) {
+    const std::size_t numBasis = reference.numBasisFunctions;
+    const Eigen::Index basis = static_cast<Eigen::Index>(numBasis);
+    auto core = BuildCoreTensor(molecule, basisSet, numBasis);
+
+    if (!core.has_value())
+    {
+        return std::unexpected(core.error());
+    }
+
+    const Eigen::MatrixXd coreMatrix = MatrixOf(*core);
+    auto halfTotal = MatrixTensor(0.5 * reference.TotalDensity());
+
+    if (!halfTotal.has_value())
+    {
+        return std::unexpected(halfTotal.error());
+    }
+
+    qcx::integrals::FockBuildOptions buildOptions;
+    buildOptions.accuracy = eriOptions.accuracy;
+    buildOptions.useDensityScreening = eriOptions.screen;
+    buildOptions.usePerElementScreening = eriOptions.screen;
+    buildOptions.useCertifiedMixedPrecision = false;
+    buildOptions.maxBatchBytes = eriOptions.maxBatchBytes;
+
+    auto coulombOptions = buildOptions;
+    coulombOptions.buildCoulombOnly = true;
+    auto coulombBuilder =
+        qcx::integrals::DirectJkFockBuilder::Create(molecule, basisSet, *core, coulombOptions);
+
+    if (!coulombBuilder.has_value())
+    {
+        return std::unexpected(coulombBuilder.error());
+    }
+
+    auto coulombOnly = BuildFockOf(*coulombBuilder, *halfTotal);
+
+    if (!coulombOnly.has_value())
+    {
+        return std::unexpected(coulombOnly.error());
+    }
+
+    std::array<Eigen::MatrixXd, 2> focks = {*coulombOnly, *coulombOnly};
+
+    if (exchangeFraction != 0.0)
+    {
+        auto exchangeOptions = buildOptions;
+        exchangeOptions.buildExchangeOnly = true;
+        auto exchangeBuilder =
+            qcx::integrals::DirectJkFockBuilder::Create(molecule, basisSet, *core, exchangeOptions);
+
+        if (!exchangeBuilder.has_value())
+        {
+            return std::unexpected(exchangeBuilder.error());
+        }
+
+        const Eigen::MatrixXd* densities[2] = {&reference.densityAlpha, &reference.densityBeta};
+
+        for (std::size_t spin = 0; spin < 2; ++spin)
+        {
+            auto density = MatrixTensor(*densities[spin]);
+
+            if (!density.has_value())
+            {
+                return std::unexpected(density.error());
+            }
+
+            auto exchangeOnly = BuildFockOf(*exchangeBuilder, *density);
+
+            if (!exchangeOnly.has_value())
+            {
+                return std::unexpected(exchangeOnly.error());
+            }
+
+            focks[spin] += exchangeFraction * (*exchangeOnly - coreMatrix);
+        }
+    }
+
+    if (potentialAlpha.has_value() && potentialBeta.has_value())
+    {
+        if (potentialAlpha->rows() != basis || potentialAlpha->cols() != basis ||
+            potentialBeta->rows() != basis || potentialBeta->cols() != basis)
+        {
+            return std::unexpected(
+                Invalid("spin reference: the exchange-correlation potentials must be "
+                        "numBasis x numBasis"));
+        }
+
+        focks[0] += *potentialAlpha;
+        focks[1] += *potentialBeta;
+    }
+
+    return focks;
+}
+
+} // namespace
+
+qcx::Result<void> ValidateSpinReference(const qcx::molecule::Molecule& molecule,
+                                        const qcx::scf::SpinGradientReference& reference) {
+    const std::size_t numBasis = reference.numBasisFunctions;
+    const Eigen::Index basis = static_cast<Eigen::Index>(numBasis);
+
+    for (const Eigen::MatrixXd* matrix : {&reference.coefficientsAlpha,
+                                          &reference.coefficientsBeta,
+                                          &reference.densityAlpha,
+                                          &reference.densityBeta})
+    {
+        if (matrix->rows() != basis || matrix->cols() != basis)
+        {
+            return std::unexpected(Invalid(
+                "spin reference: the coefficients and densities must be numBasis x numBasis = " +
+                std::to_string(numBasis) + " x " + std::to_string(numBasis) + "; one carries " +
+                std::to_string(matrix->rows()) + " x " + std::to_string(matrix->cols())));
+        }
+    }
+
+    if (reference.numAlpha == 0 || reference.numAlpha > numBasis ||
+        reference.numBeta > reference.numAlpha)
+    {
+        return std::unexpected(Invalid(
+            "spin reference: needs 0 <= numBeta <= numAlpha <= numBasis with at least one alpha "
+            "electron; it states " +
+            std::to_string(reference.numAlpha) + " alpha and " + std::to_string(reference.numBeta) +
+            " beta of " + std::to_string(numBasis)));
+    }
+
+    if (reference.numBeta == 0)
+    {
+        return std::unexpected(
+            Invalid("spin reference: the entry needs at least one beta electron; this reference "
+                    "has an empty beta occupied block"));
+    }
+
+    const std::size_t electrons = static_cast<std::size_t>(molecule.ElectronCount());
+    const std::size_t unpaired = static_cast<std::size_t>(molecule.Multiplicity() - 1);
+
+    if (electrons != reference.numAlpha + reference.numBeta ||
+        unpaired != reference.numAlpha - reference.numBeta)
+    {
+        return std::unexpected(Invalid(
+            "spin reference: the molecule's " + std::to_string(electrons) +
+            " electrons at multiplicity " + std::to_string(molecule.Multiplicity()) +
+            " do not match the reference's " + std::to_string(reference.numAlpha) + " alpha and " +
+            std::to_string(reference.numBeta) + " beta; the reference belongs to another system"));
+    }
+
+    if (reference.kind == qcx::scf::SpinReferenceKind::kRestrictedClosedShell &&
+        reference.numAlpha != reference.numBeta)
+    {
+        return std::unexpected(
+            Invalid("spin reference: a closed-shell reference needs numAlpha = numBeta"));
+    }
+
+    return {};
+}
+
+qcx::Result<SpinReferenceData> BuildSpinReferenceData(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basisSet,
+    const qcx::scf::SpinGradientReference& reference,
+    const SpinReferenceBuildOptions& options) {
+    if (reference.kind == qcx::scf::SpinReferenceKind::kRestrictedOpenShell)
+    {
+        const std::string message =
+            std::string(options.entry) +
+            ": a restricted open-shell reference is not served by the spin-resolved analytic "
+            "entries";
+
+        if (options.restrictedRefusal != nullptr &&
+            options.restrictedRefusal->id == refusal::kPolarizabilityRestrictedOpenShell.id)
+        {
+            return std::unexpected(
+                qcx::Refuse(refusal::kPolarizabilityRestrictedOpenShell, message));
+        }
+
+        if (options.restrictedRefusal != nullptr &&
+            options.restrictedRefusal->id == refusal::kStabilityRestrictedOpenShell.id)
+        {
+            return std::unexpected(qcx::Refuse(refusal::kStabilityRestrictedOpenShell, message));
+        }
+
+        return std::unexpected(qcx::Refuse(refusal::kHessianRestrictedOpenShell, message));
+    }
+
+    auto validated = ValidateSpinReference(molecule, reference);
+
+    if (!validated.has_value())
+    {
+        return std::unexpected(validated.error());
+    }
+
+    const std::size_t numBasis = reference.numBasisFunctions;
+
+    if (reference.numAlpha >= numBasis || reference.numBeta >= numBasis)
+    {
+        return std::unexpected(Invalid("spin reference: each spin needs at least one virtual "
+                                       "orbital; an occupied count reached the basis size"));
+    }
+
+    SpinReferenceData data;
+    std::optional<Eigen::MatrixXd> potentialAlpha;
+    std::optional<Eigen::MatrixXd> potentialBeta;
+
+    if (options.xc.has_value())
+    {
+        const TotalGradientXcOptions& xcOptions = *options.xc;
+        auto created = qcx::grid::XcGridEngine::Create(
+            molecule, basisSet, xcOptions.functional, xcOptions.grid);
+
+        if (!created.has_value())
+        {
+            return std::unexpected(created.error());
+        }
+
+        data.engine = std::make_shared<qcx::grid::XcGridEngine>(std::move(*created));
+
+        if (data.engine->AOCount() != numBasis)
+        {
+            return std::unexpected(Invalid(
+                "spin reference: the basis set spans " + std::to_string(data.engine->AOCount()) +
+                " basis functions but the reference states " + std::to_string(numBasis) +
+                "; the reference belongs to another basis"));
+        }
+
+        auto evaluation = data.engine->EvaluateScreened(reference.densityAlpha,
+                                                        reference.densityBeta,
+                                                        xcOptions.screeningTolerance,
+                                                        xcOptions.batch);
+
+        if (!evaluation.has_value())
+        {
+            return std::unexpected(evaluation.error());
+        }
+
+        potentialAlpha = std::move(evaluation->potentialAlpha);
+        potentialBeta = std::move(evaluation->potentialBeta);
+        data.exchangeFraction = data.engine->Functional().ExchangeFraction();
+    }
+
+    auto focks = BuildFocks(molecule,
+                            basisSet,
+                            reference,
+                            options.eri,
+                            data.exchangeFraction,
+                            potentialAlpha,
+                            potentialBeta);
+
+    if (!focks.has_value())
+    {
+        return std::unexpected(focks.error());
+    }
+
+    data.focks = std::move(*focks);
+    data.stationarityResidual =
+        qcx::scf::SpinStationarityResidual(reference, data.focks[0], data.focks[1]);
+
+    if (data.stationarityResidual > options.stationarityTolerance)
+    {
+        const std::string message =
+            std::string(options.entry) + ": the spin reference is not stationary - max|2 F_ai| = " +
+            std::to_string(data.stationarityResidual) + " exceeds the tolerance " +
+            std::to_string(options.stationarityTolerance) +
+            "; tighten scf.convergence.orbital_gradient and rerun";
+
+        if (options.stationarityRefusal != nullptr &&
+            options.stationarityRefusal->id == refusal::kHessianReferenceNotStationary.id)
+        {
+            return std::unexpected(qcx::Refuse(refusal::kHessianReferenceNotStationary, message));
+        }
+
+        return std::unexpected(qcx::Refuse(refusal::kResponseReferenceNotStationary, message));
+    }
+
+    const std::size_t numOccupiedAlpha = reference.numAlpha;
+    const std::size_t numOccupiedBeta = reference.numBeta;
+    const std::size_t numVirtualAlpha = numBasis - numOccupiedAlpha;
+    const std::size_t numVirtualBeta = numBasis - numOccupiedBeta;
+    const Eigen::MatrixXd occupiedAlpha =
+        reference.coefficientsAlpha.leftCols(static_cast<Eigen::Index>(numOccupiedAlpha));
+    const Eigen::MatrixXd virtualAlpha =
+        reference.coefficientsAlpha.rightCols(static_cast<Eigen::Index>(numVirtualAlpha));
+    const Eigen::MatrixXd occupiedBeta =
+        reference.coefficientsBeta.leftCols(static_cast<Eigen::Index>(numOccupiedBeta));
+    const Eigen::MatrixXd virtualBeta =
+        reference.coefficientsBeta.rightCols(static_cast<Eigen::Index>(numVirtualBeta));
+    const Eigen::MatrixXd alphaMo =
+        reference.coefficientsAlpha.transpose() * data.focks[0] * reference.coefficientsAlpha;
+    const Eigen::MatrixXd betaMo =
+        reference.coefficientsBeta.transpose() * data.focks[1] * reference.coefficientsBeta;
+
+    qcx::response::SpinBlocks alphaBlocks;
+    alphaBlocks.occupied = occupiedAlpha;
+    alphaBlocks.virtuals = virtualAlpha;
+    alphaBlocks.fockOcc = alphaMo.topLeftCorner(static_cast<Eigen::Index>(numOccupiedAlpha),
+                                                static_cast<Eigen::Index>(numOccupiedAlpha));
+    alphaBlocks.fockVir = alphaMo.bottomRightCorner(static_cast<Eigen::Index>(numVirtualAlpha),
+                                                    static_cast<Eigen::Index>(numVirtualAlpha));
+
+    qcx::response::SpinBlocks betaBlocks;
+    betaBlocks.occupied = occupiedBeta;
+    betaBlocks.virtuals = virtualBeta;
+    betaBlocks.fockOcc = betaMo.topLeftCorner(static_cast<Eigen::Index>(numOccupiedBeta),
+                                              static_cast<Eigen::Index>(numOccupiedBeta));
+    betaBlocks.fockVir = betaMo.bottomRightCorner(static_cast<Eigen::Index>(numVirtualBeta),
+                                                  static_cast<Eigen::Index>(numVirtualBeta));
+
+    data.response.alpha = std::move(alphaBlocks);
+    data.response.beta = std::move(betaBlocks);
+    data.response.densityAlpha = reference.densityAlpha;
+    data.response.densityBeta = reference.densityBeta;
+    data.response.exchange = qcx::response::ExactExchangeSplit{data.exchangeFraction, 0.0, 0.0};
+    data.response.stationarityResidual = data.stationarityResidual;
+    return data;
+}
+
+qcx::Result<std::optional<qcx::grid::XcKernelMany>> BuildSpinKernel(
+    const qcx::scf::SpinGradientReference& reference,
+    const SpinReferenceData& data,
+    const std::optional<TotalGradientXcOptions>& xc) {
+    if (!xc.has_value())
+    {
+        return std::optional<qcx::grid::XcKernelMany>{};
+    }
+
+    if (data.engine == nullptr)
+    {
+        return std::unexpected(Invalid("spin reference: the grid engine is missing"));
+    }
+
+    auto kernel =
+        qcx::grid::XcKernelMany::Create(*data.engine,
+                                        reference.densityAlpha,
+                                        reference.densityBeta,
+                                        qcx::grid::XcKernelSettings{xc->screeningTolerance});
+
+    if (!kernel.has_value())
+    {
+        return std::unexpected(kernel.error());
+    }
+
+    return std::optional<qcx::grid::XcKernelMany>(std::move(*kernel));
+}
+
+} // namespace qcx::properties::internal

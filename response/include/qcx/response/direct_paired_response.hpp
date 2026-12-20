@@ -1,9 +1,11 @@
 #pragma once
 
 /// \file
-/// The direct paired response operator: the batched (A + B) action of a
-/// closed-shell singlet reference, answered by one many-density two-electron
-/// build per batch and the reference's own Fock blocks.
+/// The direct paired response operator: the batched coupled-perturbed action
+/// of a closed-shell or unrestricted reference, answered by one many-density
+/// two-electron build per batch and the reference's own Fock blocks. Both the
+/// symmetric plus and the antisymmetric minus combinations are served, for
+/// singlet, triplet and unrestricted spin couplings.
 
 #include "qcx/error.hpp"
 #include "qcx/integrals/accuracy.hpp"
@@ -45,25 +47,37 @@ struct DirectPairedResponseOptions {
     std::size_t maxParallelChunks = 0;
 };
 
-/// The direct paired response operator, closed-shell singlet (A + B).
+/// The direct paired response operator: the batched (A + B) and (A - B)
+/// actions of the orbital-rotation Hessian, answered by one many-density
+/// two-electron build per batch and the reference's own Fock blocks.
 ///
-/// The action on a trial vector x (flattened occupied-major, `i * v + a`) is
-/// the closed-shell singlet (A + B) combination of the orbital-rotation
-/// Hessian at the reference the class is created for:
+/// Supported couplings are the closed-shell singlet and triplet couplings
+/// (one spatial orbital set, no beta blocks) and the unrestricted coupling
+/// (independent alpha and beta rotation blocks). For a trial vector x the
+/// action of (A + B) on spin sigma is
 ///
-///     P = C_occ X C_vir^T,   Q = P + P^T,
-///     sigma = C_occ^T [ 2 J(Q) - c_x K(Q) + 1/2 V_xc(Q) ] C_vir
-///             + X F_vv^T - F_oo X,
+///     P_sigma = C_occ,sigma X_sigma C_vir,sigma^T,   Q_sigma = P_sigma + P_sigma^T,
+///     sigma_sigma = C_occ,sigma^T [ J(Q_alpha + Q_beta) - c_x K(Q_sigma) + V_xc,sigma ]
+///     C_vir,sigma
+///                   + X_sigma F_vv,sigma^T - F_oo,sigma X_sigma,
 ///
-/// with one many-density two-electron build per batch of at most 32 trial
-/// densities (the builder's request cap), the Fock blocks taken from the
-/// reference rather than from orbital energies, and, when a kernel is given,
-/// the singlet response potential V_xc(Q) from the batched XC kernel action in
-/// one grid walk per batch (the kernel action's 1/2 V is the orbital-Hessian
-/// operator's XC term of the same (A + B) convention).
+/// and the action of (A - B) is the same one-electron term with the exchange
+/// and XC parts evaluated on the antisymmetric density P_sigma - P_sigma^T
+/// (the Coulomb part and the XC kernel vanish there):
 ///
-/// Only the `(A + B)` combination of the closed-shell singlet coupling is
-/// served here; every other combination, a beta reference, a frozen core, an
+///     sigma_sigma = C_occ,sigma^T [ -c_x K(P_sigma - P_sigma^T) ] C_vir,sigma
+///                   + X_sigma F_vv,sigma^T - F_oo,sigma X_sigma.
+///
+/// The closed-shell singlet and triplet couplings use that single spatial
+/// block; the triplet drops the Coulomb term and uses the triplet XC kernel.
+/// The unrestricted coupling stacks the alpha block and the beta block in one
+/// vector. At most 32 requests go into one many-density build (three requests
+/// per trial for an unrestricted (A + B) batch, two for an unrestricted
+/// (A - B) batch), and the Fock blocks come from the reference rather than
+/// orbital energies. The XC kernel action runs once per batch for (A + B) and
+/// is never called for (A - B).
+///
+/// The Tamm-Dancoff combination, spin-flip rotations, a frozen core, an
 /// irrep-restricted space without its active-index list and a long-range
 /// exchange split are refused by name. An irrep-restricted space is served
 /// when `RotationSpace::activeIndices` names its active pairs: the operator
@@ -82,10 +96,12 @@ public:
     /// must outlive the operator, and its AO count must match the basis.
     /// \param options The builder's screening and batch settings.
     /// \returns The operator, or an Error: a named refusal for an unserved
-    /// combination, beta reference, frozen core, irrep restriction without an
-    /// active-index list or long-range exchange; kInvalidArgument for a shape mismatch, a kernel
-    /// of another AO count or a fraction outside [0, 1]; the Fock builder's
-    /// own error otherwise.
+    /// coupling (spin-flip), a beta reference on a singlet or triplet space, a
+    /// missing beta reference on an unrestricted space, a frozen core, an
+    /// irrep restriction without an active-index list or a long-range exchange
+    /// split; kInvalidArgument for a shape mismatch, a kernel of another AO
+    /// count or a fraction outside [0, 1]; the Fock builder's own error
+    /// otherwise.
     static qcx::Result<DirectPairedResponse> Create(
         const qcx::molecule::Molecule& molecule,
         const qcx::basisset::BasisSet& basisSet,
@@ -97,9 +113,9 @@ public:
     /// \returns The rotation space the operator acts in.
     [[nodiscard]] const RotationSpace& Space() const noexcept override;
 
-    /// Applies (A + B) to every trial vector in one batch.
-    /// \param symmetry Must be ResponseSymmetry::kPlus; every other value is
-    /// refused by name.
+    /// Applies (A + B) or (A - B) to every trial vector in one batch.
+    /// \param symmetry ResponseSymmetry::kPlus or ResponseSymmetry::kMinus;
+    /// kTamm (and any other value) is refused by name.
     /// \param trial The trial vectors, Space().Dimension() entries each.
     /// \param sigma Output, one entry per trial, resized and overwritten.
     /// \returns The counted work, or the operator's named refusal or a shape
@@ -110,9 +126,9 @@ public:
         std::span<std::vector<double>> sigma) const override;
 
     /// The diagonal preconditioner `F_vv(a, a) - F_oo(i, i)` in the space's
-    /// layout.
-    /// \param symmetry Must be ResponseSymmetry::kPlus; every other value is
-    /// refused by name.
+    /// layout (both spin blocks for the unrestricted coupling).
+    /// \param symmetry ResponseSymmetry::kPlus or ResponseSymmetry::kMinus;
+    /// kTamm (and any other value) is refused by name.
     /// \returns The diagonal, Space().Dimension() entries, or the refusal.
     [[nodiscard]] qcx::Result<std::vector<double>> Diagonal(
         ResponseSymmetry symmetry) const override;

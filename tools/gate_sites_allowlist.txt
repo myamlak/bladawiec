@@ -63,3 +63,12 @@ properties/tests/spin_gradient_test.cpp :: densityTolerance :: 1e-10
 # bar. The reason is above the site in fitted_gradient_test.cpp.
 properties/tests/fitted_gradient_test.cpp :: energyTolerance :: 1e-11
 properties/tests/fitted_gradient_test.cpp :: densityTolerance :: 1e-09
+
+# Declared 2026-12-20: the unrestricted-Hessian and polarizability fixtures
+# differentiate their references, so their SCF gates are tighter than the
+# ladder's tight rung; the reasons are above the sites in the fixture and the
+# stability test.
+properties/tests/spin_test_fixture.hpp :: energyTolerance :: 1e-12
+properties/tests/spin_test_fixture.hpp :: densityTolerance :: 1e-11
+properties/tests/stability_test.cpp :: energyTolerance :: 1e-12
+properties/tests/stability_test.cpp :: densityTolerance :: 1e-10

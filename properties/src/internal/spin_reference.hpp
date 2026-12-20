@@ -1,0 +1,84 @@
+#pragma once
+
+/// The spin-resolved reference state shared by the unrestricted Hessian,
+/// polarizability and stability entries.
+///
+/// Rebuilds the two spin Focks from the reference densities, evaluates the
+/// exchange-correlation potential on the run's grid (when a functional is
+/// given), applies the stationarity gate, and forms the paired-response
+/// reference with the full Fock blocks of each spin.
+
+#include "qcx/error.hpp"
+#include "qcx/grid/xc_kernel_many.hpp"
+#include "qcx/properties/gradient.hpp"
+#include "qcx/refusal.hpp"
+#include "qcx/response/paired_response.hpp"
+#include "qcx/scf/spin_gradient_reference.hpp"
+
+#include <Eigen/Core>
+#include <array>
+#include <cstddef>
+#include <memory>
+#include <optional>
+#include <string_view>
+
+namespace qcx::basisset {
+class BasisSet;
+}
+
+namespace qcx::grid {
+class XcGridEngine;
+}
+
+namespace qcx::molecule {
+class Molecule;
+}
+
+namespace qcx::properties::internal {
+
+/// The settings the spin-reference builder reads.
+struct SpinReferenceBuildOptions {
+    integrals::EriDenseOptions eri; ///< Reference Fock builder's accuracy and screen.
+    std::optional<TotalGradientXcOptions> xc; ///< Present for UKS, empty for UHF.
+    double stationarityTolerance = 1e-7; ///< Gate on each spin's max|2 F_ai|.
+    std::string_view entry = "spin response"; ///< Name the refusal messages use.
+    const qcx::RefusalInfo* restrictedRefusal =
+        nullptr; ///< Refusal for a restricted open-shell reference.
+    const qcx::RefusalInfo* stationarityRefusal =
+        nullptr; ///< Refusal for a non-stationary reference.
+};
+
+/// The built spin reference: the two Focks, their MO blocks in a paired
+/// response reference, and the grid engine a Kohn-Sham kernel reads.
+struct SpinReferenceData {
+    double exchangeFraction = 1.0; ///< c_HF of the functional, 1 on Hartree-Fock.
+    std::shared_ptr<grid::XcGridEngine> engine; ///< Null on Hartree-Fock.
+    std::array<Eigen::MatrixXd, 2> focks; ///< AO spin Focks at the reference densities.
+    response::ResponseReference response; ///< Alpha/beta blocks, densities and exchange.
+    double stationarityResidual = 0.0; ///< SpinStationarityResidual at the rebuilt Focks.
+};
+
+/// Checks the spin reference's shapes, counts and spin against the molecule.
+qcx::Result<void> ValidateSpinReference(const qcx::molecule::Molecule& molecule,
+                                        const qcx::scf::SpinGradientReference& reference);
+
+/// Builds the spin Focks and the paired-response reference.
+///
+/// Refuses a restricted open-shell reference by name
+/// (`properties.hessian-restricted-open-shell`), a non-stationary reference
+/// (`properties.response-reference-not-stationary`), and every validation or
+/// grid/builder error of the underlying entries.
+qcx::Result<SpinReferenceData> BuildSpinReferenceData(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basisSet,
+    const qcx::scf::SpinGradientReference& reference,
+    const SpinReferenceBuildOptions& options);
+
+/// Builds the unrestricted XC kernel action for a spin reference, when a
+/// functional is integrated; returns nullptr's empty optional on Hartree-Fock.
+qcx::Result<std::optional<qcx::grid::XcKernelMany>> BuildSpinKernel(
+    const qcx::scf::SpinGradientReference& reference,
+    const SpinReferenceData& data,
+    const std::optional<TotalGradientXcOptions>& xc);
+
+} // namespace qcx::properties::internal

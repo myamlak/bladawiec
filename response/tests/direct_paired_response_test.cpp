@@ -232,20 +232,24 @@ TEST(DirectPairedResponseTest, TheUnservedCombinationsAreRefusedByName) {
 
     const std::vector<std::vector<double>> trials = {{1.0}};
     std::vector<std::vector<double>> sigma(1);
+
     auto minus = built->ApplyMany(ResponseSymmetry::kMinus, trials, sigma);
-    ASSERT_FALSE(minus.has_value());
-    EXPECT_EQ(minus.error().id, refusal::kCombinationUnserved.id);
+    ASSERT_TRUE(minus.has_value()) << minus.error().message;
 
     auto tamm = built->ApplyMany(ResponseSymmetry::kTamm, trials, sigma);
     ASSERT_FALSE(tamm.has_value());
     EXPECT_EQ(tamm.error().id, refusal::kCombinationUnserved.id);
 
     auto diagonal = built->Diagonal(ResponseSymmetry::kMinus);
-    ASSERT_FALSE(diagonal.has_value());
-    EXPECT_EQ(diagonal.error().id, refusal::kCombinationUnserved.id);
+    ASSERT_TRUE(diagonal.has_value()) << diagonal.error().message;
 
-    // A frozen core, an irrep-restricted space and a long-range exchange split
-    // are refused by their own names.
+    auto diagonalTamm = built->Diagonal(ResponseSymmetry::kTamm);
+    ASSERT_FALSE(diagonalTamm.has_value());
+    EXPECT_EQ(diagonalTamm.error().id, refusal::kCombinationUnserved.id);
+
+    // A frozen core, an irrep-restricted space without its list, a long-range
+    // exchange split, a beta reference on a closed-shell space and a missing
+    // beta reference on an unrestricted space are refused by their own names.
     RotationSpace frozen = fixture.space;
     frozen.frozenCore = 1;
     auto withFrozen = DirectPairedResponse::Create(*molecule, *basis, fixture.reference, frozen);
@@ -265,18 +269,170 @@ TEST(DirectPairedResponseTest, TheUnservedCombinationsAreRefusedByName) {
     ASSERT_FALSE(withLongRange.has_value());
     EXPECT_EQ(withLongRange.error().id, refusal::kRangeSeparatedExchangeUnserved.id);
 
-    ResponseReference tripletReference = fixture.reference;
-    tripletReference.beta = fixture.reference.alpha;
+    ResponseReference betaOnClosedShell = fixture.reference;
+    betaOnClosedShell.beta = fixture.reference.alpha;
     auto withBeta =
-        DirectPairedResponse::Create(*molecule, *basis, tripletReference, fixture.space);
+        DirectPairedResponse::Create(*molecule, *basis, betaOnClosedShell, fixture.space);
     ASSERT_FALSE(withBeta.has_value());
     EXPECT_EQ(withBeta.error().id, refusal::kCombinationUnserved.id);
 
-    RotationSpace triplet = fixture.space;
-    triplet.coupling = SpinCoupling::kTriplet;
-    auto withTriplet = DirectPairedResponse::Create(*molecule, *basis, fixture.reference, triplet);
-    ASSERT_FALSE(withTriplet.has_value());
-    EXPECT_EQ(withTriplet.error().id, refusal::kCombinationUnserved.id);
+    RotationSpace unrestrictedSpace = fixture.space;
+    unrestrictedSpace.coupling = SpinCoupling::kUnrestricted;
+    unrestrictedSpace.occupiedBeta = 1;
+    unrestrictedSpace.virtualBeta = 1;
+    auto withoutBeta =
+        DirectPairedResponse::Create(*molecule, *basis, fixture.reference, unrestrictedSpace);
+    ASSERT_FALSE(withoutBeta.has_value());
+    EXPECT_EQ(withoutBeta.error().id, refusal::kCombinationUnserved.id);
+
+    RotationSpace spinFlip = fixture.space;
+    spinFlip.coupling = SpinCoupling::kSpinFlip;
+    auto withSpinFlip =
+        DirectPairedResponse::Create(*molecule, *basis, fixture.reference, spinFlip);
+    ASSERT_FALSE(withSpinFlip.has_value());
+    EXPECT_EQ(withSpinFlip.error().id, refusal::kCombinationUnserved.id);
+}
+
+TEST(DirectPairedResponseTest, TheTripletAndMinusActionsMatchTheDenseOrbitalHessian) {
+    const Fixture fixture = MakeFixture();
+    ASSERT_TRUE(fixture.ok);
+    const auto basis = qcx::testing::MakeSto3gBasis();
+    const auto molecule = qcx::testing::MakeH2Sto3g();
+    ASSERT_TRUE(basis.has_value() && molecule.has_value());
+
+    RotationSpace tripletSpace = fixture.space;
+    tripletSpace.coupling = SpinCoupling::kTriplet;
+    auto triplet = DirectPairedResponse::Create(*molecule, *basis, fixture.reference, tripletSpace);
+    ASSERT_TRUE(triplet.has_value()) << triplet.error().message;
+
+    auto singlet =
+        DirectPairedResponse::Create(*molecule, *basis, fixture.reference, fixture.space);
+    ASSERT_TRUE(singlet.has_value()) << singlet.error().message;
+
+    const double fOcc = fixture.fockOcc(0, 0);
+    const double fVir = fixture.fockVir(0, 0);
+    const double ja = Eri(fixture.moEri, 0, 1, 0, 1);
+    const double exchangeSelf = Eri(fixture.moEri, 0, 0, 1, 1);
+    const double exchangeOther = Eri(fixture.moEri, 0, 1, 1, 0);
+
+    const double denseTripletPlus = fVir - fOcc - exchangeSelf - exchangeOther;
+    const double denseMinus = fVir - fOcc - exchangeSelf + exchangeOther;
+
+    const std::vector<std::vector<double>> trials = {{1.0}};
+    std::vector<std::vector<double>> sigma(1);
+
+    auto stats = triplet->ApplyMany(ResponseSymmetry::kPlus, trials, sigma);
+    ASSERT_TRUE(stats.has_value()) << stats.error().message;
+    EXPECT_EQ(stats->builderCalls, 1u);
+    EXPECT_EQ(stats->densities, 1u);
+    EXPECT_EQ(stats->quartetPasses, 1u);
+    EXPECT_EQ(stats->kernelCalls, 0u);
+    EXPECT_NEAR(sigma[0][0], denseTripletPlus, 1e-12);
+
+    auto minusSinglet = singlet->ApplyMany(ResponseSymmetry::kMinus, trials, sigma);
+    ASSERT_TRUE(minusSinglet.has_value()) << minusSinglet.error().message;
+    EXPECT_EQ(minusSinglet->builderCalls, 1u);
+    EXPECT_EQ(minusSinglet->kernelCalls, 0u);
+    EXPECT_NEAR(sigma[0][0], denseMinus, 1e-12);
+
+    auto minusTriplet = triplet->ApplyMany(ResponseSymmetry::kMinus, trials, sigma);
+    ASSERT_TRUE(minusTriplet.has_value()) << minusTriplet.error().message;
+    EXPECT_NEAR(sigma[0][0], denseMinus, 1e-12);
+
+    auto tripletDiagonal = triplet->Diagonal(ResponseSymmetry::kPlus);
+    ASSERT_TRUE(tripletDiagonal.has_value());
+    EXPECT_NEAR((*tripletDiagonal)[0], fVir - fOcc, 1e-14);
+    auto minusDiagonal = singlet->Diagonal(ResponseSymmetry::kMinus);
+    ASSERT_TRUE(minusDiagonal.has_value());
+    EXPECT_NEAR((*minusDiagonal)[0], fVir - fOcc, 1e-14);
+
+    (void)ja;
+}
+
+TEST(DirectPairedResponseTest, TheUnrestrictedActionMatchesTheDenseOrbitalHessian) {
+    const Fixture fixture = MakeFixture();
+    ASSERT_TRUE(fixture.ok);
+    const auto basis = qcx::testing::MakeSto3gBasis();
+    const auto molecule = qcx::testing::MakeH2Sto3g();
+    ASSERT_TRUE(basis.has_value() && molecule.has_value());
+
+    ResponseReference reference = fixture.reference;
+    reference.beta = reference.alpha;
+    RotationSpace space = fixture.space;
+    space.coupling = SpinCoupling::kUnrestricted;
+    space.occupiedBeta = 1;
+    space.virtualBeta = 1;
+
+    auto built = DirectPairedResponse::Create(*molecule, *basis, reference, space);
+    ASSERT_TRUE(built.has_value()) << built.error().message;
+    EXPECT_EQ(built->Space().Dimension(), 2u);
+
+    const double fOcc = fixture.fockOcc(0, 0);
+    const double fVir = fixture.fockVir(0, 0);
+    const double ja = Eri(fixture.moEri, 0, 1, 0, 1);
+    const double exchangeSelf = Eri(fixture.moEri, 0, 0, 1, 1);
+    const double exchangeOther = Eri(fixture.moEri, 0, 1, 1, 0);
+
+    // A + B for the two spin blocks of the one-pair H2 reference:
+    //   diagonal: delta F + 2 (ia|jb) - (ij|ab) - (ib|ja);
+    //   cross:    2 (ia|jb).
+    Eigen::Matrix2d densePlus;
+    densePlus << fVir - fOcc + 2.0 * ja - exchangeSelf - exchangeOther, 2.0 * ja, 2.0 * ja,
+        fVir - fOcc + 2.0 * ja - exchangeSelf - exchangeOther;
+
+    // A - B is spin-block diagonal with delta F - (ij|ab) + (ib|ja).
+    Eigen::Matrix2d denseMinus = Eigen::Matrix2d::Zero();
+    denseMinus(0, 0) = fVir - fOcc - exchangeSelf + exchangeOther;
+    denseMinus(1, 1) = fVir - fOcc - exchangeSelf + exchangeOther;
+
+    const std::vector<std::vector<double>> trials = {{1.0, 0.0}, {0.0, 1.0}, {0.6, -0.4}};
+    std::vector<std::vector<double>> sigma(trials.size());
+
+    auto statsPlus = built->ApplyMany(ResponseSymmetry::kPlus, trials, sigma);
+    ASSERT_TRUE(statsPlus.has_value()) << statsPlus.error().message;
+    EXPECT_EQ(statsPlus->builderCalls, 1u);
+    EXPECT_EQ(statsPlus->densities, 9u);
+    EXPECT_EQ(statsPlus->quartetPasses, 1u);
+    EXPECT_EQ(statsPlus->kernelCalls, 0u);
+
+    for (std::size_t column = 0; column < trials.size(); ++column)
+    {
+        const Eigen::Vector2d x(trials[column][0], trials[column][1]);
+        const Eigen::Vector2d expected = densePlus * x;
+        EXPECT_NEAR(sigma[column][0], expected(0), 1e-12);
+        EXPECT_NEAR(sigma[column][1], expected(1), 1e-12);
+    }
+
+    auto statsMinus = built->ApplyMany(ResponseSymmetry::kMinus, trials, sigma);
+    ASSERT_TRUE(statsMinus.has_value()) << statsMinus.error().message;
+    EXPECT_EQ(statsMinus->builderCalls, 1u);
+    EXPECT_EQ(statsMinus->densities, 6u);
+    EXPECT_EQ(statsMinus->quartetPasses, 1u);
+    EXPECT_EQ(statsMinus->kernelCalls, 0u);
+
+    for (std::size_t column = 0; column < trials.size(); ++column)
+    {
+        const Eigen::Vector2d x(trials[column][0], trials[column][1]);
+        const Eigen::Vector2d expected = denseMinus * x;
+        EXPECT_NEAR(sigma[column][0], expected(0), 1e-12);
+        EXPECT_NEAR(sigma[column][1], expected(1), 1e-12);
+    }
+
+    auto diagonal = built->Diagonal(ResponseSymmetry::kPlus);
+    ASSERT_TRUE(diagonal.has_value());
+    ASSERT_EQ(diagonal->size(), 2u);
+    EXPECT_NEAR((*diagonal)[0], fVir - fOcc, 1e-14);
+    EXPECT_NEAR((*diagonal)[1], fVir - fOcc, 1e-14);
+
+    RotationSpace betaOnly = space;
+    betaOnly.irrep = 0;
+    betaOnly.activeIndices = {1};
+    auto masked = DirectPairedResponse::Create(*molecule, *basis, reference, betaOnly);
+    ASSERT_TRUE(masked.has_value()) << masked.error().message;
+    const std::vector<std::vector<double>> betaTrial = {{1.0}};
+    std::vector<std::vector<double>> betaSigma(1);
+    ASSERT_TRUE(masked->ApplyMany(ResponseSymmetry::kPlus, betaTrial, betaSigma).has_value());
+    EXPECT_NEAR(betaSigma[0][0], densePlus(1, 1), 1e-12);
 }
 
 TEST(DirectPairedResponseTest, AnIrrepRestrictedSpaceActsThroughItsActiveList) {
@@ -379,6 +535,74 @@ TEST(DirectPairedResponseTest, TheKernelTermMatchesTheKohnShamOrbitalHessian) {
     EXPECT_EQ(stats->kernelCalls, 1u);
     EXPECT_GE(stats->gridPasses, 1u);
     EXPECT_NEAR(sigma[0][0], oldResult[0], 1e-10);
+}
+
+TEST(DirectPairedResponseTest, TheTripletAndUnrestrictedKernelTermsMatchTheSpinPatterns) {
+    const Fixture fixture = MakeFixture();
+    ASSERT_TRUE(fixture.ok);
+    const auto basis = qcx::testing::MakeSto3gBasis();
+    const auto molecule = qcx::testing::MakeH2Sto3g();
+    ASSERT_TRUE(basis.has_value() && molecule.has_value());
+
+    grid::XcGridSettings settings;
+    settings.radialPoints = 20;
+    settings.angularPoints = 50;
+    settings.blockTarget = 256;
+    auto engine = grid::XcGridEngine::Create(*molecule, *basis, "pbe", settings);
+    ASSERT_TRUE(engine.has_value()) << engine.error().message;
+    const double fraction = engine->Functional().ExchangeFraction();
+
+    ResponseReference closed = fixture.reference;
+    closed.exchange.fullRange = fraction;
+    auto kernel = grid::XcKernelMany::Create(
+        *engine, 0.5 * fixture.density, 0.5 * fixture.density, grid::XcKernelSettings{-1.0});
+    ASSERT_TRUE(kernel.has_value()) << kernel.error().message;
+
+    auto singlet =
+        DirectPairedResponse::Create(*molecule, *basis, closed, fixture.space, &(*kernel));
+    ASSERT_TRUE(singlet.has_value()) << singlet.error().message;
+
+    ResponseReference unrestrictedReference = closed;
+    unrestrictedReference.beta = closed.alpha;
+    RotationSpace unrestrictedSpace = fixture.space;
+    unrestrictedSpace.coupling = SpinCoupling::kUnrestricted;
+    unrestrictedSpace.occupiedBeta = 1;
+    unrestrictedSpace.virtualBeta = 1;
+    auto unrestricted = DirectPairedResponse::Create(
+        *molecule, *basis, unrestrictedReference, unrestrictedSpace, &(*kernel));
+    ASSERT_TRUE(unrestricted.has_value()) << unrestricted.error().message;
+
+    RotationSpace tripletSpace = fixture.space;
+    tripletSpace.coupling = SpinCoupling::kTriplet;
+    auto triplet =
+        DirectPairedResponse::Create(*molecule, *basis, closed, tripletSpace, &(*kernel));
+    ASSERT_TRUE(triplet.has_value()) << triplet.error().message;
+
+    const std::vector<std::vector<double>> singletTrials = {{1.0}};
+    std::vector<std::vector<double>> singletSigma(1);
+    ASSERT_TRUE(
+        singlet->ApplyMany(ResponseSymmetry::kPlus, singletTrials, singletSigma).has_value());
+    const std::vector<std::vector<double>> unrestrictedTrials = {{1.0, 1.0}, {1.0, -1.0}};
+    std::vector<std::vector<double>> unrestrictedSigma(2);
+    ASSERT_TRUE(
+        unrestricted->ApplyMany(ResponseSymmetry::kPlus, unrestrictedTrials, unrestrictedSigma)
+            .has_value());
+    const std::vector<std::vector<double>> tripletTrials = {{1.0}};
+    std::vector<std::vector<double>> tripletSigma(1);
+    ASSERT_TRUE(
+        triplet->ApplyMany(ResponseSymmetry::kPlus, tripletTrials, tripletSigma).has_value());
+
+    EXPECT_NEAR(unrestrictedSigma[0][0], singletSigma[0][0], 1e-10);
+    EXPECT_NEAR(unrestrictedSigma[0][1], singletSigma[0][0], 1e-10);
+    EXPECT_NEAR(
+        tripletSigma[0][0], 0.5 * (unrestrictedSigma[1][0] - unrestrictedSigma[1][1]), 1e-10);
+
+    auto bareSinglet = DirectPairedResponse::Create(*molecule, *basis, closed, fixture.space);
+    ASSERT_TRUE(bareSinglet.has_value()) << bareSinglet.error().message;
+    std::vector<std::vector<double>> bareSigma(1);
+    ASSERT_TRUE(
+        bareSinglet->ApplyMany(ResponseSymmetry::kPlus, singletTrials, bareSigma).has_value());
+    EXPECT_GT(std::abs(singletSigma[0][0] - bareSigma[0][0]), 1e-5);
 }
 
 } // namespace
