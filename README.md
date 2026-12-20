@@ -33,13 +33,17 @@ and accuracy is chosen once through the `AccuracyPreset` ladder rather than per 
 ### Windows
 
 Prerequisites: Visual Studio 2026 with "Desktop development with C++", CMake 3.27 or newer, Git,
-and vcpkg. The `windows-msvc` preset expects vcpkg at `C:/vcpkg` and uses the Boost.Graph and
-HDF5 packages from it. If vcpkg is not already installed there:
+and vcpkg. Clone the repository and its submodules:
 
 ```powershell
 git clone --recurse-submodules https://github.com/myamlak/bladawiec.git
 cd bladawiec
+```
 
+The `windows-msvc` preset expects vcpkg at `C:/vcpkg` and uses the Boost.Graph and HDF5 packages
+from it. If vcpkg is not already installed there, install it:
+
+```powershell
 git clone https://github.com/microsoft/vcpkg C:/vcpkg
 C:\vcpkg\bootstrap-vcpkg.bat
 C:\vcpkg\vcpkg.exe install boost-graph:x64-windows hdf5:x64-windows
