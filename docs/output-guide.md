@@ -31,7 +31,8 @@ A run that succeeds can still write to stderr, in two shapes. Before it starts, 
 asked for a cap, the hard memory cap prints one line stating the cap it applied and how it landed;
 that line is not prefixed with `qcx: `, because it belongs to the cap mechanism rather than to the
 run's diagnostics, and it is printed once per process. Separately, a run can warn without failing —
-a builder the size ladder demoted, or a `trace_file` that recorded no rows at all. A warning carries
+a builder the size ladder demoted (a route that cannot run is skipped for the next one), or a
+`trace_file` that recorded no rows at all. A warning carries
 the `qcx: warning: ` prefix and leaves the exit code alone.
 
 Writing the report is the last thing a successful run does, and a report that cannot be written
@@ -65,8 +66,7 @@ chemist reads — carbon, hydrogen, then the remaining elements alphabetically �
 depend on the order the file wrote its rows in. The basis name, the method word and the accuracy
 preset are the file's own request; the atom and basis-function counts are the run's. The builder
 line is what the run resolved, spelled as its three axes, with the vocabulary that chose it in
-parentheses: the `[builder]` axes, the deprecated builder key, or the size ladder when the file
-named no builder at all.
+parentheses: the `[builder]` axes, or the size ladder when the file named no builder at all.
 
 The `SCF` section states the convergence verdict with the iteration count, the total energy in
 Hartree to a tenth of a millihartree, and the two residuals the convergence gate actually compared,
@@ -92,9 +92,9 @@ its line endings are LF.
 ### The JSON document
 
 The same result goes to stdout as one JSON document, indented two spaces, with its keys in
-alphabetical order. It carries `schema_version` (currently **55**), and a reader should key on
-that: the document grows as the program grows, and a consumer that ignores unknown keys keeps
-working. The opening entries of one run's document, with the entries between them left out:
+alphabetical order. It carries an integer `schema_version` (56 in this build); read that number
+and ignore keys you do not use. The opening entries of one run's document, with the entries
+between them left out:
 
 ```json
 {
@@ -111,7 +111,7 @@ working. The opening entries of one run's document, with the entries between the
   "converged": true,
   "method": "rhf",
   "molecule_units": "angstrom",
-  "schema_version": 55,
+  "schema_version": 56,
   ...
 ```
 
@@ -144,15 +144,13 @@ statement, not as a missing value.
 
 `molecule_units` is always present and names the unit the geometry was read in. `build` is always
 present and names the image's ISA identity: the tiers it carries and the one it selected on the
-host (`isa_selected`), so a record says which instruction-set lane produced its numbers. `method`
+host (`isa_selected`), so a record says which instruction-set variant produced its numbers. `method`
 is always present and names the run's own physics — the same four words `[method] type` accepts.
 `timings_ms` has two members, `total` and `scf_loop`, in milliseconds.
 
 `builder_axes` is always present and holds the builder the run resolved as its three axes, plus
-`requested_by` — the vocabulary the file used to ask, which is what tells the `[builder]` axes
-apart from the size ladder. A file written with the deprecated `[method] fock_builder` key also
-gets `legacy_spelling` and `deprecated_key` there, so the record shows which vocabulary the input
-was written in. The resolution's own reasoning lives under `resources_resolved.selection`, beside
+`requested_by` — the vocabulary the input used, which is what tells the `[builder]` axes
+apart from the size ladder. The resolution's own reasoning lives under `resources_resolved.selection`, beside
 the caps that were applied (`memory_cap_gib`, `thread_cap`, `in_process_cap_applied`, and
 `cap_note` when the in-process cap was not applied).
 
@@ -172,17 +170,17 @@ and was mapped back.
 
 `total_gradient` is present exactly when the input asked for the total analytic gradient
 (`[properties] total_gradient`) and the run converged; it is admitted on all six SCF methods — the
-closed-shell lanes (`rhf`, `rks`) take the closed-shell assembly and the open-shell lanes (`uhf`,
-`uks`, `rohf`, `roks`) take the spin assembly — and a run that did not ask carries no block rather
+closed-shell methods (`rhf`, `rks`) take the closed-shell assembly and the open-shell methods
+(`uhf`, `uks`, `rohf`, `roks`) take the spin assembly — and a run that did not ask carries no block rather
 than a zero-filled one. Its `terms` are the contributions the assembly summed — one-electron,
 nuclear repulsion, Coulomb, exchange, the exchange-correlation term on a Kohn-Sham run, the dispersion
 term when a `[dispersion]` block was written, and the orbital term — and `gradient` is their sum
-in the documented order. On schema 54 the orbital term is `terms.energy_weighted`, the
-energy-weighted density `-Tr(W dS/dR)` with `W = 1/2 D F D` at the reference's own Fock: it is
-the orbital response at a stationary point and replaces the solved `terms.response` the earlier
-schemas carried. A spin reference's block also names the reference it differentiated — schema 55's
-`reference_kind` (`"unrestricted"` or `"restricted_open_shell"`), `spin_squared` and
-`num_occupied_beta` — and those three keys are absent on a closed-shell block. A `d4` dispersion
+in the documented order. The orbital term is `terms.energy_weighted`, the energy-weighted
+density `-Tr(W dS/dR)` with `W = 1/2 D F D` at the reference's own Fock: it is the orbital
+response at a stationary point. A spin reference's block also names the reference it
+differentiated: `reference_kind` (`"unrestricted"` or `"restricted_open_shell"`),
+`spin_squared` and `num_occupied_beta`; those three keys are absent on a closed-shell block.
+A `d4` dispersion
 term names its derivative tier as
 `dispersion_tier = "charge_relaxed"`; a `d3` term has one derivative and names none. The block is
 refused by name when the SCF did not converge, when the reference is not stationary
