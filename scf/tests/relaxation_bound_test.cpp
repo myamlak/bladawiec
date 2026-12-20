@@ -1286,14 +1286,23 @@ TEST(RelaxationBoundTest, NonFiniteInputsAreRefused) {
 
 TEST(RelaxationBoundTest, Fp32FockLaneIterationsAreCoveredByTheCertificate) {
     using MoleculeBuilder = qcx::Result<qcx::molecule::Molecule> (*)();
-    const std::vector<std::pair<std::string, MoleculeBuilder>> cases{
-        {"water", MakeWater},
-        {"hydrogen fluoride", MakeHydrogenFluoride},
+
+    struct LaneCase {
+        std::string name;
+        MoleculeBuilder builder;
+        const char* basisDirectory;
     };
 
-    for (const auto& [name, builder] : cases)
+    const std::vector<LaneCase> cases{
+        {"water", MakeWater, "sto-3g"},
+        {"hydrogen fluoride", MakeHydrogenFluoride, "sto-3g"},
+        {"water 6-31G*", MakeWater, "6-31g-star"},
+    };
+
+    for (const LaneCase& laneCase : cases)
     {
-        auto system = MakeSystem(builder(), "sto-3g");
+        const std::string& name = laneCase.name;
+        auto system = MakeSystem(laneCase.builder(), laneCase.basisDirectory);
         ASSERT_TRUE(system.has_value()) << name << ": " << system.error().message;
         auto reference = RunFp64Reference(*system);
         ASSERT_TRUE(reference.has_value()) << name << ": " << reference.error().message;
