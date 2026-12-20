@@ -24,6 +24,7 @@
 #include "corpus.hpp"
 #include "large_molecules.hpp"
 #include "qcx/integrals/one_electron.hpp"
+#include "qcx/scf/refusals.hpp"
 #include "qcx/scf/rhf.hpp"
 #include "qcx/scf/symmetry_labels.hpp"
 #include "qcx/scf/uhf.hpp"
@@ -964,7 +965,8 @@ TEST(FullGroupLabelsTest, LabelVectorOffTheScfPath) {
     const auto linearRefused =
         LabelVector(Eigen::VectorXd::Zero(1), *linearMolecule, *linearBasis, linearAnalysis);
     EXPECT_FALSE(linearRefused.has_value());
-    EXPECT_NE(linearRefused.error().message.find("linear group"), std::string::npos);
+    EXPECT_EQ(linearRefused.error().code, qcx::ErrorCode::kUnimplemented);
+    EXPECT_EQ(linearRefused.error().id, qcx::scf::refusal::kSymmetryLabelsLinearGroup.id);
 }
 
 // ---------------------------------------------------------------------------

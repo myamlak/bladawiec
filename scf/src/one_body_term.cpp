@@ -4,6 +4,7 @@
 #include "qcx/scf/one_body_term.hpp"
 
 #include "qcx/memory/tensor.hpp"
+#include "qcx/scf/refusals.hpp"
 
 #include <bit>
 #include <utility>
@@ -30,16 +31,13 @@ void MixText(std::uint64_t& hash, std::string_view text) {
     }
 }
 
-qcx::Error Refusal(std::string_view id, const std::string& message) {
-    return qcx::Error{qcx::ErrorCode::kInvalidArgument, std::string(id) + ": " + message};
-}
-
 qcx::Result<void> CheckContext(const OneBodyContext& context, std::string_view term) {
     if (context.molecule == nullptr || context.basisSet == nullptr)
     {
-        return std::unexpected(
-            Refusal(kRefusalOneBodyShape,
-                    "term '" + std::string(term) + "' was called without a molecule and basis"));
+        return std::unexpected(qcx::Refuse(refusal::kOneBodyTermShape,
+                                           std::string(refusal::kOneBodyTermShape.id) + ": term '" +
+                                               std::string(term) +
+                                               "' was called without a molecule and basis"));
     }
 
     return {};
@@ -51,11 +49,11 @@ qcx::Result<void> CheckLength(std::span<const double> values,
                               std::string_view what) {
     if (values.size() != expected)
     {
-        return std::unexpected(Refusal(kRefusalOneBodyShape,
-                                       "term '" + std::string(term) + "' expects " +
-                                           std::to_string(expected) + " entries of " +
-                                           std::string(what) + ", the call carries " +
-                                           std::to_string(values.size())));
+        return std::unexpected(qcx::Refuse(
+            refusal::kOneBodyTermShape,
+            std::string(refusal::kOneBodyTermShape.id) + ": term '" + std::string(term) +
+                "' expects " + std::to_string(expected) + " entries of " + std::string(what) +
+                ", the call carries " + std::to_string(values.size())));
     }
 
     return {};
@@ -140,18 +138,21 @@ qcx::Result<void> AddMatrix(const CpuTensor2& matrix,
 qcx::Result<void> OneBodyTermList::Add(std::shared_ptr<OneBodyTerm> term) {
     if (term == nullptr)
     {
-        return std::unexpected(Refusal(kRefusalOneBodyShape, "a null term cannot be added"));
+        return std::unexpected(qcx::Refuse(refusal::kOneBodyTermShape,
+                                           std::string(refusal::kOneBodyTermShape.id) +
+                                               ": a null term cannot be added"));
     }
 
     for (const auto& present : _terms)
     {
         if (present->Name() == term->Name())
         {
-            return std::unexpected(
-                Refusal(kRefusalOneBodyDuplicate,
-                        "a term named '" + std::string(term->Name()) +
-                            "' is already in the list; merge its sources into one term so it is "
-                            "counted once"));
+            return std::unexpected(qcx::Refuse(
+                refusal::kOneBodyTermDuplicate,
+                std::string(refusal::kOneBodyTermDuplicate.id) + ": a term named '" +
+                    std::string(term->Name()) +
+                    "' is already in the list; merge its sources into one term so it is "
+                    "counted once"));
         }
     }
 
@@ -231,12 +232,12 @@ qcx::Result<OneBodyAssembly> AssembleCoreHamiltonian(const qcx::molecule::Molecu
     {
         if (term->Dependence() == OneBodyDependence::kDensityDependent)
         {
-            return std::unexpected(qcx::Error{
-                qcx::ErrorCode::kUnimplemented,
-                std::string(kRefusalOneBodyDensityDependent) + ": term '" +
+            return std::unexpected(qcx::Refuse(
+                refusal::kOneBodyTermDensityDependent,
+                std::string(refusal::kOneBodyTermDensityDependent.id) + ": term '" +
                     std::string(term->Name()) +
                     "' depends on the density; the Phase 2 SCF assembles static terms into the "
-                    "core Hamiltonian only, and the per-iteration call is owned by Phase 8"});
+                    "core Hamiltonian only, and the per-iteration call is owned by Phase 8"));
         }
 
         auto added = term->AddFock(context, termMatrix);
@@ -267,12 +268,12 @@ qcx::Result<void> CheckOneBodyResponseAdmission(const OneBodyTermList& terms) {
     {
         if (term->Response() == OneBodyResponse::kUnstated)
         {
-            return std::unexpected(qcx::Error{
-                qcx::ErrorCode::kUnimplemented,
-                std::string(kRefusalOneBodyResponseUnstated) + ": term '" +
+            return std::unexpected(qcx::Refuse(
+                refusal::kOneBodyTermResponseUnstated,
+                std::string(refusal::kOneBodyTermResponseUnstated.id) + ": term '" +
                     std::string(term->Name()) +
                     "' does not state its contribution to the response operator, so a response "
-                    "solved without it would describe another Hamiltonian"});
+                    "solved without it would describe another Hamiltonian"));
         }
     }
 

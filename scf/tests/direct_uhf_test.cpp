@@ -29,6 +29,7 @@
 #include "qcx/integrals/one_electron.hpp"
 #include "qcx/scf/symmetry_reduction.hpp"
 #include "qcx/scf/uhf.hpp"
+#include "symmetry_blocks.hpp"
 #include "tensor_conversions.hpp"
 
 #include <Eigen/Dense>
@@ -210,7 +211,7 @@ qcx::Result<qcx::scf::UhfResult> RunDirectUhfWithSymmetry(
     bool* symmetryEngagedOut = nullptr) {
     auto reduction = qcx::scf::BuildSymmetryReduction(molecule, basisSet);
 
-    if (!reduction.has_value() && reduction.error().code != qcx::ErrorCode::kUnimplemented)
+    if (!reduction.has_value() && !qcx::scf::internal::IsSymmetryUnavailable(reduction.error()))
     {
         return std::unexpected(reduction.error());
     }

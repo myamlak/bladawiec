@@ -91,9 +91,8 @@ using CertifiedEriBatchEngineFn =
     std::function<qcx::Result<CertifiedBatch>(const std::vector<ShellQuartet>&)>;
 
 /// The engine pair a decorated factory hands back: the engines the builder
-/// calls for every request after Create. An empty member leaves that lane
-/// unimplemented (kUnimplemented on its call), exactly as an empty injected
-/// engine does today.
+/// calls for every request after Create. An empty member refuses that lane
+/// (kInvalidArgument on its call), exactly as an empty injected engine does today.
 /// \ingroup qcx-integrals
 struct DecoratedEngines {
     EriBatchEngineFn fp64; ///< The decorated fp64 lane.
@@ -160,11 +159,11 @@ public:
     /// \param pairList The system's canonical pair list (BuildShellPairs);
     /// BORROWED - the pair list must outlive the cache. The direct
     /// builder's State owns both, so the cache dies with the State.
-    /// \param engine The fp64 lane engine; an empty std::function leaves the
-    /// lane unimplemented (kUnimplemented on ComputeEriBatch).
+    /// \param engine The fp64 lane engine; an empty std::function refuses the
+    /// lane (kInvalidArgument on ComputeEriBatch).
     /// \param certifiedEngine The certified fp32 lane engine; an empty
-    /// std::function leaves the certified lane unimplemented (kUnimplemented
-    /// on ComputeEriBatchCertified).
+    /// std::function refuses the certified lane (kInvalidArgument on
+    /// ComputeEriBatchCertified).
     /// \returns The cache, or an Error.
     static qcx::Result<EriBatchCache> Create(std::size_t maxCacheBytes,
                                              const ShellPairList& pairList,
@@ -189,7 +188,7 @@ public:
     /// direct certified engine call).
     /// \param quartets The request, in any form (empty = Error, as above).
     /// \param options Accepted for API compatibility and ignored (as above).
-    /// \returns The certified batch, or an Error (kUnimplemented when no
+    /// \returns The certified batch, or an Error (kInvalidArgument when no
     /// certified engine was injected).
     qcx::Result<CertifiedBatch> ComputeEriBatchCertified(const std::vector<ShellQuartet>& quartets,
                                                          const EriBatchOptions& options = {});

@@ -9,6 +9,10 @@
 
 namespace qcx::scf {
 
+bool IsSymmetryUnavailable(const qcx::Error& error) {
+    return internal::IsSymmetryUnavailable(error);
+}
+
 qcx::Result<qcx::integrals::SymmetryReduction> BuildSymmetryReduction(
     const qcx::molecule::Molecule& molecule, const qcx::basisset::BasisSet& basisSet) {
     const qcx::symmetry::SymmetryAnalysis analysis = qcx::symmetry::DetectPointGroup(molecule);

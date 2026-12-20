@@ -17,6 +17,7 @@
 #include "qcx/integrals/one_electron.hpp"
 #include "qcx/integrals/shell_pairs.hpp"
 #include "qcx/integrals/symmetry_reduction.hpp"
+#include "qcx/scf/refusals.hpp"
 #include "qcx/scf/symmetry_reduction.hpp"
 #include "tensor_conversions.hpp"
 
@@ -727,6 +728,8 @@ TEST(SymmetryReductionTest, FullyRotatedWaterStillFallsBackToPlainPath) {
     const auto reductionResult = qcx::scf::BuildSymmetryReduction(*moleculeResult, *basisResult);
     ASSERT_FALSE(reductionResult.has_value());
     EXPECT_EQ(reductionResult.error().code, qcx::ErrorCode::kUnimplemented);
+    EXPECT_EQ(reductionResult.error().id,
+              qcx::scf::refusal::kSymmetryBlocksAoActionNotSignedPermutation.id);
 }
 
 TEST(SymmetryReductionTest, RotatedBenzeneFallsBackToC2h) {

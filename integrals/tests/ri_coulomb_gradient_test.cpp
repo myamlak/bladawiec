@@ -34,6 +34,7 @@
 #include "qcx/integrals/eri_batch.hpp"
 #include "qcx/integrals/limits.hpp"
 #include "qcx/integrals/one_electron.hpp"
+#include "qcx/integrals/refusals.hpp"
 #include "qcx/integrals/ri_gradient.hpp"
 #include "qcx/integrals/shell_pairs.hpp"
 #include "qcx/memory/tensor.hpp"
@@ -1620,6 +1621,7 @@ TEST(RiCoulombGradientTest, TheDerivativeEntryNamesItsRefusals) {
             fixture->molecule, fixture->basisSet, *jfit, fixture->densityTensor);
         ASSERT_FALSE(refused.has_value());
         EXPECT_EQ(refused.error().code, qcx::ErrorCode::kUnimplemented);
+        EXPECT_EQ(refused.error().id, qcx::integrals::refusal::kShellAngularMomentumCap.id);
         EXPECT_NE(refused.error().message.find("kMaxEngineL"), std::string::npos)
             << refused.error().message;
     }

@@ -8,6 +8,7 @@
 #include "qcx/storage/cached_eri_batch_engine.hpp"
 
 #include "qcx/storage/fingerprint.hpp"
+#include "qcx/storage/refusals.hpp"
 
 #include <chrono>
 #include <cstdint>
@@ -283,8 +284,8 @@ qcx::Result<CertifiedBatch> CachedEriBatchEngine::ComputeEriBatchCertified(
 
     if (!_certifiedEngine)
     {
-        return std::unexpected(
-            qcx::Error{qcx::ErrorCode::kUnimplemented, "no certified engine was injected"});
+        return std::unexpected(qcx::Refuse(refusal::kCachedEriBatchNoCertifiedEngine,
+                                           "no certified engine was injected"));
     }
 
     const auto t0 = std::chrono::steady_clock::now();

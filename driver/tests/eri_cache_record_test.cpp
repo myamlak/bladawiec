@@ -28,6 +28,7 @@
 // record) and its rows are the ones that must move together with its schema
 // number.
 
+#include "qcx/driver/refusals.hpp"
 #include "qcx/driver/run_driver.hpp"
 #include "qcx/io/parse_input.hpp"
 #include "qcx/io/result_json.hpp"
@@ -315,11 +316,7 @@ eri_cache_bytes = 1048576
     const auto run = RunInputText(toml);
     ASSERT_FALSE(run.has_value());
     EXPECT_EQ(run.error().code, qcx::ErrorCode::kUnimplemented);
-    EXPECT_NE(run.error().message.find("method.eri_cache_bytes resolves to fock_builder = "
-                                       "\"ri_j_link\""),
-              std::string::npos)
-        << "message: " << run.error().message;
-    EXPECT_NE(run.error().message.find("maxCacheBytes"), std::string::npos)
+    EXPECT_EQ(run.error().id, qcx::driver::refusal::kEriCacheBudgetRouteAbsent.id)
         << "message: " << run.error().message;
 
     // The lean member is the ladder's default at this size: it builds
@@ -332,7 +329,7 @@ eri_cache_bytes = 1048576
 )");
     ASSERT_FALSE(lean.has_value());
     EXPECT_EQ(lean.error().code, qcx::ErrorCode::kUnimplemented);
-    EXPECT_NE(lean.error().message.find("the direct family's LEAN member"), std::string::npos)
+    EXPECT_EQ(lean.error().id, qcx::driver::refusal::kEriCacheBudgetRouteAbsent.id)
         << "message: " << lean.error().message;
 }
 

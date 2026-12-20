@@ -16,3 +16,7 @@ QcxRefusal(NocvRestrictedOpenShell, "properties.nocv.restricted-open-shell", kUn
            "ETS-NOCV on a restricted open-shell determinant is not served")
 QcxRefusal(AufbauTableRange, "properties.aufbau.table-range", kUnimplemented, kPhase7,
            "the Nalewajski-Mrozek and NOCV Aufbau table covers Z = 1..19")
+QcxRefusal(GradientSpinFittedRoute, "properties.spin-gradient-fitted-route", kUnimplemented, kPhase3,
+           "the open-shell gradient differentiates the four-index two-electron energy only; a fitted-route open-shell reference is not served")
+QcxRefusal(GradientRiTwoParticle, "properties.gradient-ri-two-particle", kUnimplemented, kPhase3,
+           "the non-separable RI two-particle gradient term (three-index and metric derivatives) is not served before Phase 3")

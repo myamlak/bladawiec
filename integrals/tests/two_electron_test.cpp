@@ -2,6 +2,7 @@
 // the 8-fold permutational symmetry of (uv|ws), and both rejection paths.
 #include "h2_sto3g.hpp"
 #include "h2_sto3g_fixture.hpp"
+#include "qcx/integrals/refusals.hpp"
 #include "qcx/integrals/two_electron.hpp"
 
 #include <gtest/gtest.h>
@@ -86,6 +87,7 @@ TEST(TwoElectronTest, NonSShellIsUnimplemented) {
     auto tensor = qcx::integrals::BuildEriTensor(*molecule, *basis);
     ASSERT_FALSE(tensor.has_value());
     EXPECT_EQ(tensor.error().code, qcx::ErrorCode::kUnimplemented);
+    EXPECT_EQ(tensor.error().id, qcx::integrals::refusal::kNonSShell.id);
 }
 
 TEST(TwoElectronTest, MissingElementIsInvalidArgument) {

@@ -1,5 +1,7 @@
 #include "qcx/grid/xc_third_derivative.hpp"
 
+#include "qcx/grid/refusals.hpp"
+
 #include <expected>
 #include <string>
 
@@ -17,9 +19,9 @@ qcx::Result<void> EvaluateXcKernelThirdDerivativeContraction(
     if (status != excgrid::KernelStatus::kOk)
     {
         return std::unexpected(
-            qcx::Error{qcx::ErrorCode::kUnimplemented,
-                       std::string("EvaluateXcKernelThirdDerivativeContraction: the functional ") +
-                           std::string(excgrid::DescribeStatus(status))});
+            qcx::Refuse(refusal::kXcFunctionalRefused,
+                        std::string("EvaluateXcKernelThirdDerivativeContraction: the functional ") +
+                            std::string(excgrid::DescribeStatus(status))));
     }
 
     return {};

@@ -2,6 +2,7 @@
 
 #include "internal/xc_point_assembly.hpp"
 #include "qcx/grid/geometry_translation.hpp"
+#include "qcx/grid/refusals.hpp"
 #include "qcx/grid/shell_screening.hpp"
 
 #include <Eigen/Core>
@@ -184,9 +185,9 @@ qcx::Result<excgrid::XcKernelValue> EvaluateKernel(
 
     if (status != excgrid::KernelStatus::kOk)
     {
-        return std::unexpected(qcx::Error{qcx::ErrorCode::kUnimplemented,
-                                          std::string(operation) + ": the functional " +
-                                              std::string(excgrid::DescribeStatus(status))});
+        return std::unexpected(qcx::Refuse(refusal::kXcFunctionalRefused,
+                                           std::string(operation) + ": the functional " +
+                                               std::string(excgrid::DescribeStatus(status))));
     }
 
     excgrid::XcKernelValue kernel;
@@ -299,10 +300,10 @@ qcx::Result<XcGridEngine> XcGridEngine::Create(const qcx::molecule::Molecule& mo
     if (unsupplied.bits != 0)
     {
         return std::unexpected(
-            qcx::Error{qcx::ErrorCode::kUnimplemented,
-                       "XcGridEngine::Create: functional '" + std::string(functionalName) +
-                           "' requires components this engine does not supply: " +
-                           ComponentNames(unsupplied)});
+            qcx::Refuse(refusal::kXcEngineComponents,
+                        "XcGridEngine::Create: functional '" + std::string(functionalName) +
+                            "' requires components this engine does not supply: " +
+                            ComponentNames(unsupplied)));
     }
 
     auto geometry = ToExcgridGeometry(molecule);

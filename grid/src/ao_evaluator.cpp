@@ -1,6 +1,7 @@
 #include "qcx/grid/ao_evaluator.hpp"
 
 #include "qcx/grid/internal/solid_harmonics.hpp"
+#include "qcx/grid/refusals.hpp"
 
 #include <cmath>
 #include <string>
@@ -314,11 +315,11 @@ Result<AoEvaluator> AoEvaluator::Create(const qcx::molecule::Molecule& molecule,
         {
             if (shell.angularMomentum > internal::kMaxSolidHarmonicL)
             {
-                return std::unexpected(
-                    Error{ErrorCode::kUnimplemented,
-                          "AoEvaluator: angular momentum " + std::to_string(shell.angularMomentum) +
-                              " is not supported (max " +
-                              std::to_string(internal::kMaxSolidHarmonicL) + ")"});
+                return std::unexpected(qcx::Refuse(
+                    refusal::kAoAngularMomentum,
+                    "AoEvaluator: angular momentum " + std::to_string(shell.angularMomentum) +
+                        " is not supported (max " + std::to_string(internal::kMaxSolidHarmonicL) +
+                        ")"));
             }
 
             ShellData data;

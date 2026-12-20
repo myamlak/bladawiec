@@ -11,6 +11,7 @@
 // deliberately not reused here.
 
 #include "qcx/basisset/basis_set.hpp"
+#include "qcx/error.hpp"
 #include "qcx/integrals/symmetry_reduction.hpp"
 #include "qcx/molecule/molecule.hpp"
 #include "qcx/scf/symmetry_labels.hpp"
@@ -22,6 +23,11 @@
 #include <vector>
 
 namespace qcx::scf::internal {
+
+// Whether error is one of the symmetry analysis's unavailable-path refusals:
+// the twelve named refusals of the symmetry-blocks and symmetry-labels rows
+// that let the caller fall back to the plain path.
+bool IsSymmetryUnavailable(const qcx::Error& error);
 
 // The AO-space symmetry decomposition of one molecule.
 //

@@ -18,6 +18,7 @@
 #include "h2o_sto3g.hpp"
 #include "qcx/basisset/basis_set.hpp"
 #include "qcx/integrals/limits.hpp"
+#include "qcx/integrals/refusals.hpp"
 #include "qcx/integrals/ri_engine.hpp"
 #include "qcx/integrals/ri_full_fock.hpp"
 #include "qcx/integrals/symmetry_reduction.hpp"
@@ -81,14 +82,14 @@ TEST(SymmetryParityRefusalTest, RiFullFockRefusesARequestedReduction) {
         RiFullFockBuilder::Create(*molecule, *basis, *aux, *core, orbitalOnly);
     ASSERT_FALSE(refusedOrbital.has_value());
     EXPECT_EQ(refusedOrbital.error().code, qcx::ErrorCode::kUnimplemented);
-    EXPECT_NE(refusedOrbital.error().message.find("point-group reduction"), std::string::npos)
-        << refusedOrbital.error().message;
+    EXPECT_EQ(refusedOrbital.error().id, qcx::integrals::refusal::kRiFullFockSymmetryReduction.id);
 
     qcx::integrals::RiEngineOptions auxOnly;
     auxOnly.auxSymmetryReduction = &reduction;
     const auto refusedAux = RiFullFockBuilder::Create(*molecule, *basis, *aux, *core, auxOnly);
     ASSERT_FALSE(refusedAux.has_value());
     EXPECT_EQ(refusedAux.error().code, qcx::ErrorCode::kUnimplemented);
+    EXPECT_EQ(refusedAux.error().id, qcx::integrals::refusal::kRiFullFockSymmetryReduction.id);
     // The refusal must NAME the thing refused, not only the cause: this
     // builder receives TWO reduction fields and either one alone refuses, so a
     // message that named only "the reduction" would leave the caller guessing

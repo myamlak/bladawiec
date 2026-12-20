@@ -1368,7 +1368,8 @@ TEST(ResponseStateTest, TheBandsRefuseEachOthersRebaseAndMismatchedDerivatives) 
     auto denseRebase = state->Rebase(MakeStateReference(*reference), *screening);
     ASSERT_FALSE(denseRebase.has_value());
     EXPECT_EQ(denseRebase.error().code, qcx::ErrorCode::kInvalidArgument);
-    EXPECT_NE(denseRebase.error().message.find("matrix-free band"), std::string::npos);
+    EXPECT_NE(denseRebase.error().message.find("this state is on the matrix-free band"),
+              std::string::npos);
     EXPECT_TRUE(state->Identity() == identityBefore);
 
     // A missing derivative is a refusal, not a fallback to the dense band.

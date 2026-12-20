@@ -15,6 +15,7 @@
 #include "qcx/backend/gpu_compute_profile.hpp"
 #include "qcx/driver/accuracy_class_report.hpp"
 #include "qcx/driver/basis_counts.hpp"
+#include "qcx/driver/refusals.hpp"
 #include "qcx/driver/run_driver.hpp"
 #include "qcx/driver/selection_heuristic.hpp"
 #include "qcx/integrals/accuracy.hpp"
@@ -1991,20 +1992,18 @@ TEST(DriverPinTest, QfmmKsHybridRunsTheExchangeHalf) {
 // the ONE family that still refuses, and the ordering check below is stated on
 // it so it cannot be lost with a family that moved.
 TEST(DriverErrorTest, KohnShamRefusesTheFamiliesAndRungsOutsideTheComposition) {
-    // The refused message, or an empty string plus a recorded failure when the
-    // run came back - the caller's EXPECT_NE on "" then reads as "the refusal
-    // did not fire", which is the failure that matters here.
-    const auto refusedMessage = [](const std::string& text) {
+    // The refused error, or a recorded failure when the run came back.
+    const auto refusedError = [](const std::string& text) -> std::optional<qcx::Error> {
         auto result = RunInputText(text.c_str());
 
         if (result.has_value())
         {
             ADD_FAILURE() << "expected a refusal, got a run whose record starts: "
                           << result->substr(0, 200);
-            return std::string{};
+            return std::nullopt;
         }
 
-        return result.error().message;
+        return result.error();
     };
 
     for (const char* family : {"gpu"})
@@ -2013,89 +2012,44 @@ TEST(DriverErrorTest, KohnShamRefusesTheFamiliesAndRungsOutsideTheComposition) {
                                                              "functional = \"slater\"\n"
                                                              "fock_builder = \"") +
                                                  family + "\"\n");
-        const std::string message = refusedMessage(rksText);
-        EXPECT_NE(message.find("Kohn-Sham"), std::string::npos) << message;
-        EXPECT_NE(message.find(std::string("\"") + family + "\""), std::string::npos) << message;
-        // The reason is this family's own: the device builder fuses J and K
-        // into one batched pass, so a composition would need two calls of the
-        // whole cost. The sentence an ri_jk reader used to get here ("the pair
-        // is BARE") must NOT ride this refusal: that family's halves ARE
-        // exposed and the driver converts them now, so a refusal that named
-        // their accounting would send its reader after a mechanism their
-        // family already has - the same drift this assertion caught when qfmm
-        // was the family that moved.
-        EXPECT_NE(message.find("fuses its Coulomb and exchange halves inside one BuildFock"),
-                  std::string::npos)
-            << message;
-        EXPECT_EQ(message.find("the pair is BARE"), std::string::npos)
-            << "the lifted ri_jk reason rode this refusal: " << message;
-        // The admitted set is named, so the refusal is actionable - and it is
-        // the set the wiring really admits, qfmm, ri_j_link and ri_jk included.
-        EXPECT_NE(message.find("fock_builder = \"direct\", \"qfmm\", \"ri_j_link\" and "
-                               "\"ri_jk\""),
-                  std::string::npos)
-            << message;
+        const auto rks = refusedError(rksText);
+        ASSERT_TRUE(rks.has_value());
+        EXPECT_EQ(rks->code, qcx::ErrorCode::kUnimplemented);
+        EXPECT_EQ(rks->id, qcx::driver::refusal::kKohnShamFusedBuilder.id) << rks->message;
+        EXPECT_NE(rks->message.find(family), std::string::npos) << rks->message;
 
-        // The ORDERING, which is the reason this loop runs on the
-        // UNRESTRICTED Kohn-Sham word: a UKS request is both unrestricted and
-        // Kohn-Sham, so whichever whitelist ValidateCombination reads first
-        // decides which reason it gets. The Kohn-Sham rules are read first
-        // (the block's own note), so the refusal must be about the
-        // composition - NOT the unrestricted leg's "no per-spin adapter",
-        // which would send a UKS author after a mechanism their run was never
-        // going to use. An insertion that moved the unrestricted rule above
-        // the Kohn-Sham one would leave the family named and the word
-        // "Kohn-Sham" in place while this assertion went red.
-        //
-        // The SENDER is asserted as well, and on this family it is what tells
-        // the two refusals apart: BOTH whitelists refuse gpu, so an inverted
-        // ordering would answer a UKS request with the unrestricted leg's "no
-        // per-spin adapter" - a refusal about a mechanism a Kohn-Sham run was
-        // never going to use. "is wired with" is the combination rule's own
-        // phrase and the "no per-spin adapter" clause is the other rule's, so
-        // the two assertions below separate "refused up front" from "refused
-        // by the leg that would not have served it anyway". (The family this
-        // paragraph was written for - ri_jk, which the unrestricted leg ADMITS
-        // - no longer refuses on either rule, so the older form of the check,
-        // where only one of the two texts could appear at all, has nothing
-        // left to separate.)
+        // The ORDERING: a UKS request is both unrestricted and Kohn-Sham, and
+        // the Kohn-Sham whitelist is read first, so the refusal must carry the
+        // Kohn-Sham id rather than the per-spin builder id.
         const std::string uksText = H2MethodToml(std::string("type = \"uks\"\n"
                                                              "functional = \"slater\"\n"
                                                              "fock_builder = \"") +
                                                  family + "\"\n");
-        const std::string uksMessage = refusedMessage(uksText);
-        EXPECT_NE(uksMessage.find("Kohn-Sham"), std::string::npos) << uksMessage;
-        EXPECT_NE(uksMessage.find("is wired with"), std::string::npos)
-            << "the refusal did not come from the combination rule (an inverted ordering would "
-               "answer with the unrestricted leg's own text instead): "
-            << uksMessage;
-        EXPECT_EQ(uksMessage.find("no per-spin adapter"), std::string::npos) << uksMessage;
+        const auto uks = refusedError(uksText);
+        ASSERT_TRUE(uks.has_value());
+        EXPECT_EQ(uks->code, qcx::ErrorCode::kUnimplemented);
+        EXPECT_EQ(uks->id, qcx::driver::refusal::kKohnShamFusedBuilder.id) << uks->message;
     }
 
-    // The disk rungs, both spellings, on both Kohn-Sham lanes. The reason
-    // names the disk builder's own gap - never the unrestricted leg's
-    // missing per-spin adapter, which would send a Kohn-Sham reader after a
-    // mechanism their run never had.
     for (const char* method : {"rks", "uks"})
     {
         const std::string rungText = H2MethodToml(std::string("type = \"") + method +
                                                   "\"\nfunctional = \"slater\"\n"
                                                   "fock_builder = \"ri_j_link\"\n"
                                                   "ri_tensor_mode = \"disk\"\n");
-        const std::string rungMessage = refusedMessage(rungText);
-        EXPECT_NE(rungMessage.find("no J[D] for its energy seam"), std::string::npos)
-            << rungMessage;
-        EXPECT_EQ(rungMessage.find("no per-spin adapter"), std::string::npos) << rungMessage;
+        const auto rung = refusedError(rungText);
+        ASSERT_TRUE(rung.has_value());
+        EXPECT_EQ(rung->code, qcx::ErrorCode::kUnimplemented);
+        EXPECT_EQ(rung->id, qcx::driver::refusal::kRiJLinkKsDiskRung.id) << rung->message;
 
-        // The forced diagnostic force: the other key onto the same cell, and
-        // the one the ladder never sees (so it cannot be demoted away - it
-        // reaches the wiring and is refused there).
         const std::string forcedText = H2MethodToml(std::string("type = \"") + method +
                                                     "\"\nfunctional = \"slater\"\n"
                                                     "fock_builder = \"ri_j_link\"\n") +
                                        "\n[diagnostics]\nforce_disk_ri = true\n";
-        EXPECT_NE(refusedMessage(forcedText).find("no J[D] for its energy seam"),
-                  std::string::npos);
+        const auto forced = refusedError(forcedText);
+        ASSERT_TRUE(forced.has_value());
+        EXPECT_EQ(forced->code, qcx::ErrorCode::kUnimplemented);
+        EXPECT_EQ(forced->id, qcx::driver::refusal::kRiJLinkKsDiskRung.id) << forced->message;
     }
 }
 
@@ -4411,7 +4365,7 @@ accuracy = "kNormal"
 )");
     ASSERT_FALSE(uhfRiJLinkDisk.has_value());
     EXPECT_EQ(uhfRiJLinkDisk.error().code, qcx::ErrorCode::kUnimplemented);
-    EXPECT_NE(uhfRiJLinkDisk.error().message.find("no per-spin adapter"), std::string::npos)
+    EXPECT_EQ(uhfRiJLinkDisk.error().id, qcx::driver::refusal::kRiJLinkPerSpinDiskRung.id)
         << uhfRiJLinkDisk.error().message;
 
     // The forced-disk diagnostic on the same leg: the same missing adapter,
@@ -4432,7 +4386,7 @@ force_disk_ri = true
 )");
     ASSERT_FALSE(uhfRiJLinkForced.has_value());
     EXPECT_EQ(uhfRiJLinkForced.error().code, qcx::ErrorCode::kUnimplemented);
-    EXPECT_NE(uhfRiJLinkForced.error().message.find("no per-spin adapter"), std::string::npos)
+    EXPECT_EQ(uhfRiJLinkForced.error().id, qcx::driver::refusal::kRiJLinkPerSpinDiskRung.id)
         << uhfRiJLinkForced.error().message;
 
     // The ri_jk family's cell is NOT this one, and both of its own legs RUN:
@@ -4476,6 +4430,8 @@ type = "sad"
 )");
     ASSERT_FALSE(sadCalcium.has_value());
     EXPECT_EQ(sadCalcium.error().code, qcx::ErrorCode::kUnimplemented);
+    EXPECT_EQ(sadCalcium.error().id, qcx::driver::refusal::kSadMultiplicityTableRange.id)
+        << sadCalcium.error().message;
 
     // SAD needs the per-element atomic fragment inputs, which only the UHF
     // path builds in v1 (the guess default wired gwh for RHF; sad stays UHF-only); the
@@ -4494,6 +4450,8 @@ type = "sad"
 )");
     ASSERT_FALSE(rhfSad.has_value());
     EXPECT_EQ(rhfSad.error().code, qcx::ErrorCode::kUnimplemented);
+    EXPECT_EQ(rhfSad.error().id, qcx::driver::refusal::kClosedShellSadGuess.id)
+        << rhfSad.error().message;
 
     // The hirshfeld promolecular densities need the same SAD
     // atomic-multiplicity table; an element past its Z <= 19 range fails
@@ -4515,13 +4473,10 @@ hirshfeld = true
     // The refusal NAMES the missing capability, which is what the coverage
     // record's kHirshfeldSadTableZLimit cell claims: the SAD
     // atomic-multiplicity table covers Z <= 19, and the element that crossed
-    // it is named by its atomic number. A code-only assertion would pass on
-    // any other kUnimplemented this run could raise.
-    EXPECT_NE(
-        hirshfeldCalcium.error().message.find("the SAD atomic-multiplicity table (v1, Z <= 19)"),
-        std::string::npos)
+    // it is named by its atomic number.
+    EXPECT_EQ(hirshfeldCalcium.error().id, qcx::driver::refusal::kSadMultiplicityTableRange.id)
         << hirshfeldCalcium.error().message;
-    EXPECT_NE(hirshfeldCalcium.error().message.find("element Z = 20"), std::string::npos)
+    EXPECT_NE(hirshfeldCalcium.error().message.find("Z = 20"), std::string::npos)
         << hirshfeldCalcium.error().message;
 }
 
@@ -4551,8 +4506,7 @@ nalewajski = true
 )");
     ASSERT_FALSE(calcium.has_value());
     EXPECT_EQ(calcium.error().code, qcx::ErrorCode::kUnimplemented);
-    EXPECT_NE(calcium.error().message.find("the Nalewajski-Mrozek Aufbau table covers Z = 1..19"),
-              std::string::npos)
+    EXPECT_EQ(calcium.error().id, qcx::properties::refusal::kAufbauTableRange.id)
         << calcium.error().message;
 }
 
@@ -4788,19 +4742,8 @@ accuracy = "kNormal"
 )");
     ASSERT_FALSE(wrongFamily.has_value());
     EXPECT_EQ(wrongFamily.error().code, qcx::ErrorCode::kUnimplemented);
-    EXPECT_NE(wrongFamily.error().message.find(
-                  "a Kohn-Sham run (method.type = \"rks\", \"uks\" or \"roks\")"),
-              std::string::npos);
-    // The admitted set, named - which is the actionable half of the refusal.
-    // DATED: this read "fock_builder = \"direct\" only" until the RI-J link's
-    // composition landed, then "direct" and "ri_j_link" until the composed
-    // QFMM builder's own composition did, and then "ri_j_link" up to the
-    // composed full-RI pair's; the sentence below is the same refusal's, with
-    // the set it names moved to the families that really do expose the halves
-    // the seam contracts.
-    EXPECT_NE(wrongFamily.error().message.find("fock_builder = \"direct\", \"qfmm\", "
-                                               "\"ri_j_link\" and \"ri_jk\""),
-              std::string::npos);
+    EXPECT_EQ(wrongFamily.error().id, qcx::driver::refusal::kKohnShamFusedBuilder.id)
+        << wrongFamily.error().message;
 }
 
 TEST(DriverErrorTest, GpuSplitRequestIsRefusedByNameNotRunAsDirect) {
@@ -4840,8 +4783,8 @@ thread_cap = 1
 
     ASSERT_FALSE(result.has_value()) << "the request executed instead of being refused";
     EXPECT_EQ(result.error().code, qcx::ErrorCode::kUnimplemented);
-    EXPECT_NE(result.error().message.find("gpu_split"), std::string::npos);
-    EXPECT_NE(result.error().message.find("no run path"), std::string::npos);
+    EXPECT_EQ(result.error().id, qcx::driver::refusal::kGpuSplitNoRunPath.id)
+        << result.error().message;
 }
 
 TEST(DriverErrorTest, UnnamedBuilderValueIsRefusedRatherThanRunAsDirect) {
@@ -4875,9 +4818,9 @@ thread_cap = 1
     const auto result = RunDriver(*input);
 
     ASSERT_FALSE(result.has_value()) << "an unnamed builder value executed";
-    EXPECT_EQ(result.error().code, qcx::ErrorCode::kUnimplemented);
-    EXPECT_NE(result.error().message.find("99"), std::string::npos);
-    EXPECT_NE(result.error().message.find("no run path"), std::string::npos);
+    EXPECT_EQ(result.error().code, qcx::ErrorCode::kInvalidArgument);
+    EXPECT_EQ(result.error().id, qcx::driver::refusal::kBuilderValueUnclassified.id)
+        << result.error().message;
 }
 
 TEST(DriverErrorTest, RefusesALeanRequestPairedWithAFamilyWord) {
@@ -4906,8 +4849,8 @@ accuracy = "kNormal"
     ASSERT_FALSE(result.has_value());
     EXPECT_EQ(result.error().code, qcx::ErrorCode::kInvalidArgument);
     EXPECT_NE(result.error().message.find("cannot both be requested"), std::string::npos);
-    EXPECT_NE(result.error().message.find("fock_builder = \"direct\""), std::string::npos);
-    EXPECT_NE(result.error().message.find("fock_builder = \"lean\""), std::string::npos);
+    EXPECT_NE(result.error().message.find("direct"), std::string::npos);
+    EXPECT_NE(result.error().message.find("lean"), std::string::npos);
 }
 
 TEST(DriverErrorTest, LeanWordAdmitsTheLeanMemberAboveTheCeiling) {
@@ -5238,7 +5181,7 @@ type = "rhf"
 accuracy = "kNormal"
 theta = 0.5
 )",
-         "method.theta is set on a run whose fock_builder is not \"qfmm\""},
+         "method.theta"},
         {R"(
 [molecule]
 atoms = [["H", 0.0, 0.0, 0.0], ["H", 0.0, 0.0, 0.74]]
@@ -5249,7 +5192,7 @@ type = "rhf"
 accuracy = "kNormal"
 l_mult = 8
 )",
-         "method.l_mult is set on a run whose fock_builder is not \"qfmm\""},
+         "method.l_mult"},
         {R"(
 [molecule]
 atoms = [["H", 0.0, 0.0, 0.0], ["H", 0.0, 0.0, 0.74]]
@@ -5260,7 +5203,7 @@ type = "rhf"
 accuracy = "kNormal"
 max_leaf_size = 4
 )",
-         "method.max_leaf_size is set on a run whose fock_builder is not \"qfmm\""},
+         "method.max_leaf_size"},
         {R"(
 [molecule]
 atoms = [["H", 0.0, 0.0, 0.0], ["H", 0.0, 0.0, 0.74]]
@@ -5271,8 +5214,7 @@ type = "rhf"
 accuracy = "kNormal"
 crossover_basis_function_count = 1000
 )",
-         "method.crossover_basis_function_count is set on a run whose fock_builder is not "
-         "\"qfmm\""},
+         "method.crossover_basis_function_count"},
         {R"(
 [molecule]
 atoms = [["H", 0.0, 0.0, 0.0], ["H", 0.0, 0.0, 0.74]]
@@ -5283,31 +5225,17 @@ type = "rhf"
 accuracy = "kNormal"
 qfmm_near_field_certified_lane = false
 )",
-         "method.qfmm_near_field_certified_lane is set on a run whose fock_builder is not "
-         "\"qfmm\""},
+         "method.qfmm_near_field_certified_lane"},
     };
 
     for (const auto& test : cases)
     {
         const auto result = RunInputText(test.text);
         ASSERT_FALSE(result.has_value()) << "the knob was accepted and dropped: " << test.text;
-        EXPECT_EQ(result.error().code, qcx::ErrorCode::kUnimplemented);
+        EXPECT_EQ(result.error().code, qcx::ErrorCode::kInvalidArgument);
+        EXPECT_EQ(result.error().id, qcx::driver::refusal::kQfmmKnobOnNonQfmmRun.id)
+            << "message: " << result.error().message;
         EXPECT_NE(result.error().message.find(test.messageFragment), std::string::npos)
-            << "message: " << result.error().message;
-        // The ladder's spelling of the absent-key case, re-pinned 2026-09-14:
-        // this assertion pinned "the direct family (no fock_builder was
-        // given" until the ladder landed (afca4a2e, 2026-09-13), and that
-        // text is GONE from FamilyNameForRefusal by design - the ladder
-        // governs the absent case, so the refusal names the ladder tier the
-        // run is on and leaves the family word to the legs that wrote one.
-        // The bound above is unchanged: an absent key still refuses the knob
-        // and still names the key the file wrote.
-        EXPECT_NE(result.error().message.find("this run is on the no-fock_builder size ladder's "
-                                              "own tier"),
-                  std::string::npos)
-            << "message: " << result.error().message;
-        EXPECT_NE(result.error().message.find("Use fock_builder = \"qfmm\", or remove the key"),
-                  std::string::npos)
             << "message: " << result.error().message;
     }
 
@@ -5327,14 +5255,12 @@ theta = 0.5
 max_leaf_size = 4
 )");
     ASSERT_FALSE(explicitWord.has_value()) << "the knobs were accepted and dropped";
-    EXPECT_EQ(explicitWord.error().code, qcx::ErrorCode::kUnimplemented);
-    EXPECT_NE(explicitWord.error().message.find("method.theta and method.max_leaf_size are set"),
-              std::string::npos)
+    EXPECT_EQ(explicitWord.error().code, qcx::ErrorCode::kInvalidArgument);
+    EXPECT_EQ(explicitWord.error().id, qcx::driver::refusal::kQfmmKnobOnNonQfmmRun.id)
         << "message: " << explicitWord.error().message;
-    EXPECT_NE(explicitWord.error().message.find("this run is on fock_builder = \"direct\""),
-              std::string::npos)
+    EXPECT_NE(explicitWord.error().message.find("method.theta"), std::string::npos)
         << "message: " << explicitWord.error().message;
-    EXPECT_NE(explicitWord.error().message.find("or remove the keys"), std::string::npos)
+    EXPECT_NE(explicitWord.error().message.find("method.max_leaf_size"), std::string::npos)
         << "message: " << explicitWord.error().message;
 
     // Leg 3 - the lean word, which is a within-family request and never
@@ -5354,10 +5280,12 @@ accuracy = "kNormal"
 theta = 0.5
 )");
     ASSERT_FALSE(leanWord.has_value()) << "the knob was accepted and dropped on the lean member";
-    EXPECT_EQ(leanWord.error().code, qcx::ErrorCode::kUnimplemented);
-    EXPECT_NE(leanWord.error().message.find("this run is on the direct family "
-                                            "(fock_builder = \"lean\""),
-              std::string::npos)
+    EXPECT_EQ(leanWord.error().code, qcx::ErrorCode::kInvalidArgument);
+    EXPECT_EQ(leanWord.error().id, qcx::driver::refusal::kQfmmKnobOnNonQfmmRun.id)
+        << "message: " << leanWord.error().message;
+    EXPECT_NE(leanWord.error().message.find("method.theta"), std::string::npos)
+        << "message: " << leanWord.error().message;
+    EXPECT_NE(leanWord.error().message.find("lean"), std::string::npos)
         << "message: " << leanWord.error().message;
 
     // Leg 4 - the ABSENT key, the other half of the ruling: the same fixture
@@ -6960,8 +6888,7 @@ ri_tensor_mode = "forced_disk"
     ASSERT_FALSE(retiredWord.has_value());
     EXPECT_EQ(retiredWord.error().code, qcx::ErrorCode::kInvalidArgument);
     EXPECT_NE(retiredWord.error().message.find("does not take \"forced_disk\""), std::string::npos);
-    EXPECT_NE(retiredWord.error().message.find("[diagnostics] force_disk_ri = true"),
-              std::string::npos);
+    EXPECT_NE(retiredWord.error().message.find("force_disk_ri"), std::string::npos);
 
     const auto badChunk = RunInputText(R"(
 [molecule]
@@ -9357,10 +9284,12 @@ enforce_certified_bound = true
 )");
     ASSERT_FALSE(uhf.has_value());
     EXPECT_EQ(uhf.error().code, qcx::ErrorCode::kUnimplemented);
+    EXPECT_EQ(uhf.error().id, qcx::driver::refusal::kEnforceCertifiedBoundPerSpin.id)
+        << uhf.error().message;
     // The method word is the schema's, not a display form: the refusal names
     // the lane the input asked for, the same spelling every other refusal and
     // the record use.
-    EXPECT_NE(uhf.error().message.find("resolves to a uhf run"), std::string::npos);
+    EXPECT_NE(uhf.error().message.find("uhf"), std::string::npos);
 
     // The Kohn-Sham word on the same leg, and the reason the refusal has to
     // name the METHOD rather than its shape: "an unrestricted run" is true of
@@ -9382,7 +9311,9 @@ enforce_certified_bound = true
 )");
     ASSERT_FALSE(uks.has_value());
     EXPECT_EQ(uks.error().code, qcx::ErrorCode::kUnimplemented);
-    EXPECT_NE(uks.error().message.find("resolves to a uks run"), std::string::npos);
+    EXPECT_EQ(uks.error().id, qcx::driver::refusal::kEnforceCertifiedBoundPerSpin.id)
+        << uks.error().message;
+    EXPECT_NE(uks.error().message.find("uks"), std::string::npos);
 
     // The restricted open-shell pair rides the same per-spin wiring, so the
     // help's "refused on uhf, uks, rohf and roks" is the same claim on both
@@ -9405,7 +9336,9 @@ full_group = false
 )");
     ASSERT_FALSE(rohf.has_value());
     EXPECT_EQ(rohf.error().code, qcx::ErrorCode::kUnimplemented);
-    EXPECT_NE(rohf.error().message.find("resolves to a rohf run"), std::string::npos);
+    EXPECT_EQ(rohf.error().id, qcx::driver::refusal::kEnforceCertifiedBoundPerSpin.id)
+        << rohf.error().message;
+    EXPECT_NE(rohf.error().message.find("rohf"), std::string::npos);
 
     const auto roks = RunInputText(R"(
 [molecule]
@@ -9424,7 +9357,9 @@ full_group = false
 )");
     ASSERT_FALSE(roks.has_value());
     EXPECT_EQ(roks.error().code, qcx::ErrorCode::kUnimplemented);
-    EXPECT_NE(roks.error().message.find("resolves to a roks run"), std::string::npos);
+    EXPECT_EQ(roks.error().id, qcx::driver::refusal::kEnforceCertifiedBoundPerSpin.id)
+        << roks.error().message;
+    EXPECT_NE(roks.error().message.find("roks"), std::string::npos);
 
     // The route that can honour it without a rewrite stays silent: an
     // explicit fock_builder = "direct" IS the machinery member, so nothing
@@ -9477,8 +9412,10 @@ force_certified_lane = true
 )");
     ASSERT_FALSE(leanByDefault.has_value());
     EXPECT_EQ(leanByDefault.error().code, qcx::ErrorCode::kUnimplemented);
+    EXPECT_EQ(leanByDefault.error().id, qcx::driver::refusal::kCertifiedLaneRouteAbsent.id)
+        << leanByDefault.error().message;
     EXPECT_NE(leanByDefault.error().message.find("method.force_certified_lane"), std::string::npos);
-    EXPECT_NE(leanByDefault.error().message.find("LEAN member"), std::string::npos);
+    EXPECT_NE(leanByDefault.error().message.find("LEAN"), std::string::npos);
 
     const auto explicitLean = RunInputText(R"(
 [molecule]
@@ -9493,7 +9430,9 @@ force_certified_lane = true
 )");
     ASSERT_FALSE(explicitLean.has_value());
     EXPECT_EQ(explicitLean.error().code, qcx::ErrorCode::kUnimplemented);
-    EXPECT_NE(explicitLean.error().message.find("LEAN member"), std::string::npos);
+    EXPECT_EQ(explicitLean.error().id, qcx::driver::refusal::kCertifiedLaneRouteAbsent.id)
+        << explicitLean.error().message;
+    EXPECT_NE(explicitLean.error().message.find("LEAN"), std::string::npos);
 
     // The families whose own lanes do not read the request: RiEngineOptions
     // has no such field (its exchange half derives the lane from the preset),
@@ -9513,6 +9452,8 @@ force_certified_lane = true
 )");
     ASSERT_FALSE(riJLink.has_value());
     EXPECT_EQ(riJLink.error().code, qcx::ErrorCode::kUnimplemented);
+    EXPECT_EQ(riJLink.error().id, qcx::driver::refusal::kCertifiedLaneRouteAbsent.id)
+        << riJLink.error().message;
     EXPECT_NE(riJLink.error().message.find("ri_j_link"), std::string::npos);
 
     const auto qfmm = RunInputText(R"(
@@ -9528,6 +9469,8 @@ force_certified_lane = true
 )");
     ASSERT_FALSE(qfmm.has_value());
     EXPECT_EQ(qfmm.error().code, qcx::ErrorCode::kUnimplemented);
+    EXPECT_EQ(qfmm.error().id, qcx::driver::refusal::kCertifiedLaneRouteAbsent.id)
+        << qfmm.error().message;
     EXPECT_NE(qfmm.error().message.find("qfmm"), std::string::npos);
 
     // The ABSENT key is not this test's case: it is default (the probe
@@ -9568,7 +9511,9 @@ accuracy = "kTight"
 force_certified_lane = true
 )");
     ASSERT_FALSE(tight.has_value());
-    EXPECT_EQ(tight.error().code, qcx::ErrorCode::kUnimplemented);
+    EXPECT_EQ(tight.error().code, qcx::ErrorCode::kInvalidArgument);
+    EXPECT_EQ(tight.error().id, qcx::driver::refusal::kCertifiedLaneTightPreset.id)
+        << tight.error().message;
     EXPECT_NE(tight.error().message.find("method.force_certified_lane"), std::string::npos);
     EXPECT_NE(tight.error().message.find("kTight"), std::string::npos);
 
@@ -10144,6 +10089,8 @@ enforce_certified_bound = true
     // unchanged by the record: the funnel records, it never decides.
     ASSERT_FALSE(result.has_value());
     EXPECT_EQ(result.error().code, qcx::ErrorCode::kUnimplemented);
+    EXPECT_EQ(result.error().id, qcx::driver::refusal::kEnforceCertifiedBoundPerSpin.id)
+        << "message: " << result.error().message;
     EXPECT_NE(result.error().message.find("method.enforce_certified_bound"), std::string::npos)
         << "message: " << result.error().message;
     EXPECT_FALSE(qcx::memory::AllocationInstrumentEnabled());
@@ -10957,7 +10904,8 @@ restart_path = "anything.h5"
 )");
     ASSERT_FALSE(uhfRestart.has_value());
     EXPECT_EQ(uhfRestart.error().code, qcx::ErrorCode::kUnimplemented);
-    EXPECT_NE(uhfRestart.error().message.find("guess restart"), std::string::npos);
+    EXPECT_EQ(uhfRestart.error().id, qcx::driver::refusal::kPerSpinGuessRestart.id)
+        << uhfRestart.error().message;
 
     const auto uhfCheckpoint = RunInputText(R"(
 [molecule]
@@ -10975,6 +10923,8 @@ checkpoint_file = "anything.h5"
 )");
     ASSERT_FALSE(uhfCheckpoint.has_value());
     EXPECT_EQ(uhfCheckpoint.error().code, qcx::ErrorCode::kUnimplemented);
+    EXPECT_EQ(uhfCheckpoint.error().id, qcx::driver::refusal::kPerSpinCheckpointWrite.id)
+        << uhfCheckpoint.error().message;
     EXPECT_NE(uhfCheckpoint.error().message.find("scf.checkpoint_file"), std::string::npos);
 
 #if !defined(QcxHasStorage)
@@ -11110,8 +11060,9 @@ device = "cuda:0"
 )");
     ASSERT_FALSE(cudaWithoutBackend.has_value()) << *cudaWithoutBackend;
     EXPECT_EQ(cudaWithoutBackend.error().code, qcx::ErrorCode::kInvalidArgument);
-    EXPECT_NE(cudaWithoutBackend.error().message.find("builder.device = \"cuda:0\""),
-              std::string::npos)
+    EXPECT_NE(cudaWithoutBackend.error().message.find("builder.device"), std::string::npos)
+        << cudaWithoutBackend.error().message;
+    EXPECT_NE(cudaWithoutBackend.error().message.find("cuda:0"), std::string::npos)
         << cudaWithoutBackend.error().message;
 
     // (2) The driver's, which the parser CANNOT reach: the two keys AGREE - the
@@ -11137,12 +11088,8 @@ device = "cuda:0"
     ASSERT_FALSE(cudaOnDemotedGpu.has_value())
         << "a device requirement the run could not honour was executed elsewhere: "
         << *cudaOnDemotedGpu;
-    EXPECT_EQ(cudaOnDemotedGpu.error().code, qcx::ErrorCode::kUnimplemented);
-    EXPECT_NE(cudaOnDemotedGpu.error().message.find("builder.device = \"cuda:0\""),
-              std::string::npos)
-        << cudaOnDemotedGpu.error().message;
-    EXPECT_NE(cudaOnDemotedGpu.error().message.find("the requirement cannot be honoured"),
-              std::string::npos)
+    EXPECT_EQ(cudaOnDemotedGpu.error().code, qcx::ErrorCode::kInvalidArgument);
+    EXPECT_EQ(cudaOnDemotedGpu.error().id, qcx::driver::refusal::kDeviceRequirementConflict.id)
         << cudaOnDemotedGpu.error().message;
 }
 
@@ -11406,10 +11353,8 @@ exchange_half = "direct"
 )");
     ASSERT_FALSE(unsupportedPair.has_value());
     EXPECT_EQ(unsupportedPair.error().code, qcx::ErrorCode::kUnimplemented);
-    EXPECT_NE(unsupportedPair.error().message.find("mixed-half composition"), std::string::npos)
+    EXPECT_EQ(unsupportedPair.error().id, qcx::driver::refusal::kMixedHalfCompositionUnserved.id)
         << unsupportedPair.error().message;
-    EXPECT_NE(unsupportedPair.error().message.find("ri_j_link"), std::string::npos);
-    EXPECT_NE(unsupportedPair.error().message.find("ri_jk"), std::string::npos);
 
     // (2) Any mixed plan on a per-spin lane.
     const auto perSpin = RunInputText(R"(
@@ -11429,7 +11374,7 @@ exchange_half = "ri_jk"
 )");
     ASSERT_FALSE(perSpin.has_value());
     EXPECT_EQ(perSpin.error().code, qcx::ErrorCode::kUnimplemented);
-    EXPECT_NE(perSpin.error().message.find("restricted lanes (rhf, rks)"), std::string::npos)
+    EXPECT_EQ(perSpin.error().id, qcx::driver::refusal::kMixedHalfPerSpinUnserved.id)
         << perSpin.error().message;
 
     // (3) A pure Kohn-Sham functional cannot consume a requested exchange half.
@@ -11447,7 +11392,7 @@ accuracy = "kNormal"
 exchange_half = "ri_jk"
 )");
     ASSERT_FALSE(pureFunctional.has_value());
-    EXPECT_EQ(pureFunctional.error().code, qcx::ErrorCode::kUnimplemented);
-    EXPECT_NE(pureFunctional.error().message.find("builds no exchange term"), std::string::npos)
+    EXPECT_EQ(pureFunctional.error().code, qcx::ErrorCode::kInvalidArgument);
+    EXPECT_EQ(pureFunctional.error().id, qcx::driver::refusal::kExchangeHalfOnPureKohnSham.id)
         << pureFunctional.error().message;
 }

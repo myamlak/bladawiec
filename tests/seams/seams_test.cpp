@@ -12,19 +12,26 @@
 // calculation_seam_test.cpp; the S14 export rule is checked by
 // tools/check_export_surface.py on the shared build.
 
+#include "qcx/dispersion/refusals.hpp"
 #include "qcx/driver/calculation.hpp"
 #include "qcx/driver/calculation_surface.hpp"
 #include "qcx/driver/refusals.hpp"
+#include "qcx/grid/refusals.hpp"
 #include "qcx/integrals/jk_many.hpp"
 #include "qcx/integrals/point_charges.hpp"
+#include "qcx/integrals/refusals.hpp"
 #include "qcx/integrals/two_electron_kernel.hpp"
+#include "qcx/io/refusals.hpp"
 #include "qcx/memory/dense_view.hpp"
 #include "qcx/molecule/harmonic.hpp"
 #include "qcx/properties/refusals.hpp"
 #include "qcx/refusal.hpp"
+#include "qcx/response/refusals.hpp"
 #include "qcx/response/response_state.hpp"
 #include "qcx/scf/gradient_densities.hpp"
 #include "qcx/scf/one_body_term.hpp"
+#include "qcx/scf/refusals.hpp"
+#include "qcx/storage/refusals.hpp"
 #include "qcx/tensorstore/refusals.hpp"
 
 #include <algorithm>
@@ -110,8 +117,15 @@ struct ModuleTable {
 };
 
 const std::array kModuleTables{
-    ModuleTable{"tensorstore", qcx::tensorstore::refusal::kAll},
+    ModuleTable{"dispersion", qcx::dispersion::refusal::kAll},
+    ModuleTable{"grid", qcx::grid::refusal::kAll},
+    ModuleTable{"integrals", qcx::integrals::refusal::kAll},
+    ModuleTable{"io", qcx::io::refusal::kAll},
     ModuleTable{"properties", qcx::properties::refusal::kAll},
+    ModuleTable{"response", qcx::response::refusal::kAll},
+    ModuleTable{"scf", qcx::scf::refusal::kAll},
+    ModuleTable{"storage", qcx::storage::refusal::kAll},
+    ModuleTable{"tensorstore", qcx::tensorstore::refusal::kAll},
     ModuleTable{"driver", qcx::driver::refusal::kAll},
 };
 
@@ -127,11 +141,9 @@ struct PlannedRefusal {
 
 constexpr std::array kPlannedRefusals{
     PlannedRefusal{"scf.double-hybrid-provider-absent", OwningPhase::kPhase3, "S2"},
-    PlannedRefusal{"properties.gradient-ri-two-particle", OwningPhase::kPhase3, "S3"},
     PlannedRefusal{"response.minus-not-served", OwningPhase::kPhase4, "S4"},
     PlannedRefusal{"integrals.jk-antisymmetric-density", OwningPhase::kPhase4, "S5"},
     PlannedRefusal{"properties.rohf-total-hessian", OwningPhase::kPhase4, "the rotation space"},
-    PlannedRefusal{"integrals.kernel-kind-unserved", OwningPhase::kPhase5, "S6"},
     PlannedRefusal{"integrals.qfmm-device", OwningPhase::kPhase5, "the device QFMM path"},
     PlannedRefusal{"integrals.scalar-relativity-x2c", OwningPhase::kPhase8, "S9"},
     PlannedRefusal{"integrals.nuclear-model-gaussian", OwningPhase::kPhase8, "S9"},

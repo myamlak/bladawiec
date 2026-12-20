@@ -35,6 +35,7 @@
 /// builds, the accounting it returns, and its capabilities; the wiring builds
 /// the adapter from that declaration.
 
+#include "qcx/driver/refusals.hpp"
 #include "qcx/error.hpp"
 #include "qcx/io/run_input.hpp"
 
@@ -441,10 +442,10 @@ inline FockHalfPlan MakeHalfPlan(const FockHalfProvider& provider,
 /// scope.
 /// \param request The half families and the run context.
 /// \param providers The provider table the plan chooses from.
-/// \returns The plan, or an Error (kInvalidArgument for an unregistered half,
-/// kUnimplemented for a constraint no provider pair satisfies) whose message
-/// names the constraint, the half, and the providers that could have supplied
-/// it.
+/// \returns The plan, or a named refusal whose code is kInvalidArgument for a
+/// contract gate (an unregistered or invalid half request) and kUnimplemented
+/// for a constraint no provider pair satisfies, with a message naming the
+/// constraint, the half, and the providers that could have supplied it.
 /// \ingroup qcx-driver
 inline qcx::Result<FockBuildPlan> PlanFockBuild(const FockPlanRequest& request,
                                                 std::span<const FockHalfProvider> providers) {
@@ -478,8 +479,8 @@ inline qcx::Result<FockBuildPlan> PlanFockBuild(const FockPlanRequest& request,
 
     if (!request.exchangeRequired && request.exchangeFamily.has_value())
     {
-        return std::unexpected(detail::PlanError(
-            qcx::ErrorCode::kUnimplemented,
+        return std::unexpected(qcx::Refuse(
+            refusal::kExchangeHalfOnPureKohnSham,
             "builder.exchange_half = \"" + std::string(qcx::io::ToString(*request.exchangeFamily)) +
                 "\" was requested, but this run builds no exchange term (a pure Kohn-Sham "
                 "functional carries no exact-exchange fraction), so the half would never be "
@@ -488,16 +489,16 @@ inline qcx::Result<FockBuildPlan> PlanFockBuild(const FockPlanRequest& request,
 
     if (request.exchangeRequired && !exchange.has_value())
     {
-        return std::unexpected(detail::PlanError(
-            qcx::ErrorCode::kUnimplemented,
-            "the exchange half is required by this run and no provider supplies it: " +
-                (request.exchangeFamily.has_value()
-                     ? "builder.exchange_half = \"" +
-                           std::string(qcx::io::ToString(*request.exchangeFamily)) +
-                           "\" names a family with no exchange half"
-                     : std::string("the resolved family supplies no exchange half")) +
-                " (the registered exchange halves are " +
-                detail::RoleProviderList(providers, FockHalfRole::kExchange) + ")"));
+        return std::unexpected(
+            qcx::Refuse(refusal::kExchangeHalfProviderAbsent,
+                        "the exchange half is required by this run and no provider supplies it: " +
+                            (request.exchangeFamily.has_value()
+                                 ? "builder.exchange_half = \"" +
+                                       std::string(qcx::io::ToString(*request.exchangeFamily)) +
+                                       "\" names a family with no exchange half"
+                                 : std::string("the resolved family supplies no exchange half")) +
+                            " (the registered exchange halves are " +
+                            detail::RoleProviderList(providers, FockHalfRole::kExchange) + ")"));
     }
 
     FockBuildPlan plan;
@@ -512,8 +513,8 @@ inline qcx::Result<FockBuildPlan> PlanFockBuild(const FockPlanRequest& request,
 
         if (!coulomb->capabilities.exposesHalf)
         {
-            return std::unexpected(detail::PlanError(
-                qcx::ErrorCode::kUnimplemented,
+            return std::unexpected(qcx::Refuse(
+                refusal::kKohnShamCoulombHalfUnserved,
                 "the Kohn-Sham energy seam needs the Coulomb matrix J[D] separately from the "
                 "Fock, and builder.coulomb_half = \"" +
                     std::string(qcx::io::ToString(coulomb->family)) +
@@ -533,11 +534,11 @@ inline qcx::Result<FockBuildPlan> PlanFockBuild(const FockPlanRequest& request,
         {
             const char* const half = !coulomb->capabilities.perSpinAdapter ? "coulomb" : "exchange";
 
-            return std::unexpected(detail::PlanError(
-                qcx::ErrorCode::kUnimplemented,
-                "this run builds its Focks per spin, and the " + std::string(half) +
-                    " half's provider has no per-spin adapter: the halved composition "
-                    "cannot be stated for this pair, so the run is refused"));
+            return std::unexpected(
+                qcx::Refuse(refusal::kPerSpinHalfAdapterAbsent,
+                            "this run builds its Focks per spin, and the " + std::string(half) +
+                                " half's provider has no per-spin adapter: the halved composition "
+                                "cannot be stated for this pair, so the run is refused"));
         }
     }
 
@@ -548,8 +549,8 @@ inline qcx::Result<FockBuildPlan> PlanFockBuild(const FockPlanRequest& request,
 
     if (coulomb->capabilities.auxiliaryRequired && !request.coulombAuxBasis.has_value())
     {
-        return std::unexpected(detail::PlanError(
-            qcx::ErrorCode::kUnimplemented,
+        return std::unexpected(qcx::Refuse(
+            refusal::kFittedHalfAuxiliaryBasisAbsent,
             "the Coulomb half's provider (builder.coulomb_half = \"" +
                 std::string(qcx::io::ToString(coulomb->family)) +
                 "\") fits its integrals through an auxiliary basis, and no auxiliary basis "
@@ -559,8 +560,8 @@ inline qcx::Result<FockBuildPlan> PlanFockBuild(const FockPlanRequest& request,
     if (exchange.has_value() && exchange->capabilities.auxiliaryRequired &&
         !request.exchangeAuxBasis.has_value())
     {
-        return std::unexpected(detail::PlanError(
-            qcx::ErrorCode::kUnimplemented,
+        return std::unexpected(qcx::Refuse(
+            refusal::kFittedHalfAuxiliaryBasisAbsent,
             "the exchange half's provider (builder.exchange_half = \"" +
                 std::string(qcx::io::ToString(exchange->family)) +
                 "\") fits its integrals through an auxiliary basis, and no auxiliary basis "
@@ -593,8 +594,8 @@ inline qcx::Result<FockBuildPlan> PlanFockBuild(const FockPlanRequest& request,
 
         if (diskHalfRequested)
         {
-            return std::unexpected(detail::PlanError(
-                qcx::ErrorCode::kUnimplemented,
+            return std::unexpected(qcx::Refuse(
+                refusal::kDiskRungRiJLinkHalf,
                 "the RI disk rung was requested (method.ri_tensor_mode = \"disk\" or "
                 "[diagnostics] force_disk_ri), and a half of this plan is supplied by the "
                 "RI-J link family whose disk route exposes no per-iteration half: the run "
@@ -608,8 +609,8 @@ inline qcx::Result<FockBuildPlan> PlanFockBuild(const FockPlanRequest& request,
         // key were absent.
         if (mixed)
         {
-            return std::unexpected(detail::PlanError(
-                qcx::ErrorCode::kUnimplemented,
+            return std::unexpected(qcx::Refuse(
+                refusal::kDiskRungMixedPlan,
                 "the RI disk rung was requested (method.ri_tensor_mode = \"disk\" or "
                 "[diagnostics] force_disk_ri), and this plan draws its halves from two "
                 "providers: the rung is one whole-family builder's storage route, and a "
@@ -624,8 +625,8 @@ inline qcx::Result<FockBuildPlan> PlanFockBuild(const FockPlanRequest& request,
     {
         plan.constraintsChecked.emplace_back("device_boundary");
 
-        return std::unexpected(detail::PlanError(
-            qcx::ErrorCode::kUnimplemented,
+        return std::unexpected(qcx::Refuse(
+            refusal::kDeviceHalfRequestUnserved,
             "builder.execution_backend = \"" + std::string(qcx::io::ToString(request.backend)) +
                 "\" names the device path, whose builder exposes no Fock half: a half "
                 "request cannot be served on the device. Drop the half keys and request the "
@@ -641,8 +642,8 @@ inline qcx::Result<FockBuildPlan> PlanFockBuild(const FockPlanRequest& request,
 
     if (mixed && request.orbitExpansionRequested)
     {
-        return std::unexpected(detail::PlanError(
-            qcx::ErrorCode::kUnimplemented,
+        return std::unexpected(qcx::Refuse(
+            refusal::kMixedPlanOrbitExpansion,
             "method.ri_orbit_expansion configures a whole RI family builder's task grid, and "
             "this plan draws its halves from two providers: there is no single grid to "
             "expand. Drop the key, or request the whole ri_jk family"));
@@ -650,8 +651,8 @@ inline qcx::Result<FockBuildPlan> PlanFockBuild(const FockPlanRequest& request,
 
     if (mixed && request.eriStoreRequested)
     {
-        return std::unexpected(detail::PlanError(
-            qcx::ErrorCode::kUnimplemented,
+        return std::unexpected(qcx::Refuse(
+            refusal::kMixedPlanEriStore,
             "method.eri_cache_store decorates the direct family's engine pair and binds the "
             "system fingerprint through that family's auxiliary selection; a mixed-half plan "
             "has no single pair to decorate. Drop the key, or request the whole direct "

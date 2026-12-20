@@ -8,6 +8,7 @@
 #include "internal/md_batch.hpp"
 #include "internal/md_engine.hpp"
 #include "qcx/integrals/limits.hpp"
+#include "qcx/integrals/refusals.hpp"
 
 #include <cstddef>
 #include <utility>
@@ -23,8 +24,8 @@ qcx::Result<void> ValidateL(const ShellPairList& pairList) {
         if (!SupportsL(shell.angularMomentum))
         {
             return std::unexpected(
-                qcx::Error{qcx::ErrorCode::kUnimplemented,
-                           "shell angular momentum exceeds kMaxEngineL of this build"});
+                qcx::Refuse(refusal::kShellAngularMomentumCap,
+                            "shell angular momentum exceeds kMaxEngineL of this build"));
         }
     }
 
@@ -114,8 +115,8 @@ qcx::Result<CertifiedBatch> ComputeEriBatchCertified(const qcx::molecule::Molecu
                                                      const std::vector<ShellQuartet>& quartets,
                                                      const EriBatchOptions& options) {
 #if !QcxIntegralsF32
-    return std::unexpected(qcx::Error{qcx::ErrorCode::kUnimplemented,
-                                      "this build has no fp32 pipeline (QCX_INTEGRALS_F32=OFF)"});
+    return std::unexpected(qcx::Refuse(refusal::kF32PipelineAbsent,
+                                       "this build has no fp32 pipeline (QCX_INTEGRALS_F32=OFF)"));
 #else
     if (options.maxBatchBytes == 0)
     {
