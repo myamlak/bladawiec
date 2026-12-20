@@ -12,6 +12,7 @@
 #include "curvature_certificate.hpp"
 #include "qcx/basisset/basis_set.hpp"
 #include "qcx/integrals/eri_dense.hpp"
+#include "qcx/integrals/fp32_fock_lane.hpp"
 #include "qcx/integrals/one_electron.hpp"
 #include "qcx/molecule/molecule.hpp"
 #include "qcx/scf/mixed_energy.hpp"
@@ -1281,6 +1282,85 @@ TEST(RelaxationBoundTest, NonFiniteInputsAreRefused) {
                                               options);
     ASSERT_FALSE(result.has_value());
     EXPECT_EQ(result.error().code, qcx::ErrorCode::kInvalidArgument);
+}
+
+TEST(RelaxationBoundTest, Fp32FockLaneIterationsAreCoveredByTheCertificate) {
+    using MoleculeBuilder = qcx::Result<qcx::molecule::Molecule> (*)();
+    const std::vector<std::pair<std::string, MoleculeBuilder>> cases{
+        {"water", MakeWater},
+        {"hydrogen fluoride", MakeHydrogenFluoride},
+    };
+
+    for (const auto& [name, builder] : cases)
+    {
+        auto system = MakeSystem(builder(), "sto-3g");
+        ASSERT_TRUE(system.has_value()) << name << ": " << system.error().message;
+        auto reference = RunFp64Reference(*system);
+        ASSERT_TRUE(reference.has_value()) << name << ": " << reference.error().message;
+        ASSERT_TRUE(reference->converged);
+        auto coreTensor = BuildCoreHamiltonian(system->molecule, system->basis);
+        ASSERT_TRUE(coreTensor.has_value()) << name << ": " << coreTensor.error().message;
+
+        // The iteration Fock builder: the reduced fp32 lane, fed the SCF's
+        // spin-summed density as the spatial density rho = D / 2.
+        qcx::scf::FockBuilderFn fp32Builder =
+            [&system, &coreTensor](const Eigen::MatrixXd& density) -> qcx::Result<Eigen::MatrixXd> {
+            auto spatial = qcx::testing::ToTensor(0.5 * density);
+
+            if (!spatial.has_value())
+            {
+                return std::unexpected(spatial.error());
+            }
+
+            qcx::integrals::FockLaneOptions laneOptions;
+            auto built = qcx::integrals::BuildFockLane(system->molecule,
+                                                       system->basis,
+                                                       *coreTensor,
+                                                       *spatial,
+                                                       qcx::integrals::FockLanePrecision::kFp32,
+                                                       laneOptions);
+
+            if (!built.has_value())
+            {
+                return std::unexpected(built.error());
+            }
+
+            return qcx::testing::ToMatrix(built->fock);
+        };
+        // The reduced lane's density leg settles at the default gate; its
+        // energy trace carries the fp32 Fock's rounding noise (about 1e-6
+        // Eh), above the default energy leg, so the loop's converged flag is
+        // not required here: the certificate is the accuracy gate of the
+        // returned projector, converged or not.
+        qcx::scf::RhfOptions scfOptions;
+        auto reduced = qcx::scf::RunRhfScf(system->molecule,
+                                           system->input.overlap,
+                                           system->input.coreHamiltonian,
+                                           scfOptions,
+                                           fp32Builder);
+        ASSERT_TRUE(reduced.has_value()) << name << ": " << reduced.error().message;
+        EXPECT_LT(reduced->achievedRmsDensityChange, 1e-5)
+            << name << " iterations=" << reduced->iterations
+            << " dE=" << reduced->achievedEnergyDelta
+            << " rmsD=" << reduced->achievedRmsDensityChange;
+        const std::size_t occupied = OccupiedCount(system->molecule);
+        const Eigen::MatrixXd occupiedOrbitals =
+            reduced->coefficients.leftCols(static_cast<Eigen::Index>(occupied));
+        qcx::scf::RelaxationBoundOptions options;
+        auto certificate = qcx::scf::CertifyRelaxationBound(system->molecule,
+                                                            system->basis,
+                                                            system->input.overlap,
+                                                            system->input.coreHamiltonian,
+                                                            occupiedOrbitals,
+                                                            options);
+        ASSERT_TRUE(certificate.has_value()) << name << ": " << certificate.error().message;
+        EXPECT_EQ(certificate->status, qcx::scf::RelaxationBoundStatus::kCertified) << name;
+        const double observedRelaxation = certificate->totalEnergy - reference->totalEnergy;
+        EXPECT_GE(observedRelaxation, 0.0) << name;
+        EXPECT_GE(certificate->totalBound, observedRelaxation) << name;
+        EXPECT_LT(observedRelaxation, 1e-8) << name;
+        EXPECT_LT(certificate->orbitalGradientNorm, 1e-2) << name;
+    }
 }
 
 TEST(RelaxationBoundTest, MisShapedInputsAreRefused) {

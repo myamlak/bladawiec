@@ -16,6 +16,7 @@ add_library(qcx-grid ${QCX_MODULE_LIBRARY_TYPE}
   src/ao_evaluator.cpp
   src/geometry_translation.cpp
   src/xc_grid_engine.cpp
+  src/xc_fp32_lane.cpp
   src/xc_gradient.cpp
   src/xc_kernel_action.cpp
   src/xc_kernel_many.cpp
@@ -57,7 +58,8 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
         tests/quadrature_cross_validation_test.cpp
         tests/synthetic_fixture.cpp
         tests/synthetic_fixture_test.cpp
-        tests/xc_screening_test.cpp)
+        tests/xc_screening_test.cpp
+        tests/xc_fp32_lane_test.cpp)
     target_link_libraries(qcx-grid-tests PRIVATE ${QCX_LINK_grid} qcx-test-fixtures gtest gtest_main)
 
     qcx_apply_asan_runtime(qcx-grid-tests)

@@ -170,6 +170,7 @@ add_library(qcx-integrals ${QCX_MODULE_LIBRARY_TYPE}
   src/eri_gradient.cpp
   src/fock_build.cpp
   src/fock_contract_simd.cpp
+  src/fp32_fock_lane.cpp
   src/lean_fock_build.cpp
   src/incremental_fock.cpp
   src/precision_policy.cpp
@@ -583,6 +584,7 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
         tests/screening_pair_bounds_test.cpp
         tests/screening_quartet_derivative_test.cpp
         tests/eri_batch_test.cpp
+        tests/fp32_fock_lane_test.cpp
         tests/eri_cache_test.cpp
         tests/fock_build_test.cpp
         tests/fock_contract_body_test.cpp
