@@ -37,7 +37,7 @@ and vcpkg. The `windows-msvc` preset expects vcpkg at `C:/vcpkg` and uses the Bo
 HDF5 packages from it:
 
 ```powershell
-git clone --recurse-submodules git@github.com:myamlak/bladawiec.git
+git clone --recurse-submodules https://github.com/myamlak/bladawiec.git
 cd bladawiec
 
 git clone https://github.com/microsoft/vcpkg C:/vcpkg
