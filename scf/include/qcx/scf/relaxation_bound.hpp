@@ -35,8 +35,9 @@
 /// is the margin. Zero negative eigenvalues of the block-diagonal D certify
 /// lambda_min(H) >= tau - ||E||, and mu = tau - ||E||, where ||E|| bounds the
 /// factorisation residual in double precision. A factorisation that counts a
-/// negative eigenvalue retries once from a fresh start vector and is then
-/// refused by name (`scf.curvature-certificate-unavailable`).
+/// negative eigenvalue retries once from a fresh start vector; a second
+/// negative count refuses by name (`scf.curvature-certificate-unavailable`),
+/// recording the negative pivot count and the two attempts.
 ///
 /// Everything in the bound is evaluated in double precision at P~. The
 /// occupied orbitals are re-orthonormalised in the overlap metric
@@ -44,8 +45,19 @@
 /// in which the orbital Hessian and its blocks are formed; the two-electron
 /// integrals are the exact double-precision shell-quartet integrals
 /// (un-screened), so no screening co-term enters the bound.
+///
+/// Implementation limits: the certificate currently uses the dense,
+/// un-screened double-precision ERI tensor, which the integral engine admits
+/// within its 2 GiB dense-tensor cap (about 100 basis functions for a
+/// contracted basis, a rotation dimension of a few thousand). A basis whose
+/// dense tensor estimate exceeds the cap is refused by name
+/// (`scf.relaxation-bound-dense-limit`). The direct-builder or matrix-free
+/// Hessian route, and the bound conditional on the lowest eigenvalue above
+/// the rotation-dimension ceiling, are not implemented yet; the ceiling
+/// option therefore guards the dense factorisation only.
 
 #include "qcx/error.hpp"
+#include "qcx/integrals/eri_dense.hpp"
 #include "qcx/scf/mixed_energy.hpp"
 
 #include <Eigen/Core>
@@ -90,7 +102,14 @@ enum class RelaxationBoundControl : std::uint8_t {
 struct RelaxationBoundOptions {
     /// The dimension (o * v) ceiling of the dense curvature certificate; a
     /// rotation space larger than this is refused rather than formed densely.
+    /// The dense ERI route bounds the rotation dimension well below this in
+    /// practice; the limit that bites first is denseEriByteCap.
     std::size_t certificateDimensionCeiling = 20000;
+    /// The byte cap on the exact un-screened double-precision ERI tensor of
+    /// the dense certificate route; the default is the integral engine's
+    /// dense-tensor cap. A basis whose dense tensor estimate exceeds the cap
+    /// is refused by name (`scf.relaxation-bound-dense-limit`).
+    std::size_t denseEriByteCap = qcx::integrals::kDenseEriTensorByteCap;
     /// The slack m of the one-shot shift
     /// tau = theta - ||r|| - m max(1, |theta|).
     double curvatureMargin = 1e-6;
@@ -136,7 +155,11 @@ struct RelaxationBound {
     std::size_t mixedTailQuartets = 0;
     /// Certified bound on |reported energy - exact double-precision E(P~)|:
     /// the summation term, plus the mixed tail bound and one-electron
-    /// summation term when the mixed evaluation ran.
+    /// summation term when the mixed evaluation ran. In the mixed mode the
+    /// summation term includes the orbit-weight construction, the products
+    /// and the accumulation at the given density matrix; the rounding of
+    /// building the density matrix from the occupied orbitals is outside it,
+    /// as it is for the exact-mode energy.
     double evaluationBound = 0.0;
 
     /// The shape of the reference state.
@@ -208,8 +231,9 @@ struct RelaxationBound {
 /// Hessian is not positive or the radius condition fails; the named refusal
 /// `scf.curvature-certificate-unavailable` when the inertia certificate
 /// counts a negative direction on both attempts; the named refusal
-/// `scf.mixed-evaluation-budget` from the mixed evaluation; the integral
-/// engine's own errors otherwise.
+/// `scf.relaxation-bound-dense-limit` when the dense ERI tensor estimate
+/// exceeds the byte cap; the named refusal `scf.mixed-evaluation-budget` from
+/// the mixed evaluation; the integral engine's own errors otherwise.
 /// \ingroup qcx-scf
 qcx::Result<RelaxationBound> CertifyRelaxationBound(const qcx::molecule::Molecule& molecule,
                                                     const qcx::basisset::BasisSet& basisSet,

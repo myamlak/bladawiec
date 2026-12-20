@@ -1,9 +1,11 @@
 #include "qcx/scf/relaxation_bound.hpp"
 
 #include "internal/bunch_kaufman.hpp"
+#include "internal/curvature_certificate.hpp"
 #include "internal/scf_common.hpp"
 #include "qcx/basisset/basis_set.hpp"
 #include "qcx/integrals/eri_dense.hpp"
+#include "qcx/integrals/shell_pairs.hpp"
 #include "qcx/linalg/dense_ops.hpp"
 #include "qcx/molecule/mass_properties.hpp"
 #include "qcx/scf/refusals.hpp"
@@ -447,6 +449,71 @@ double BisectSignChange(Function function, double low, double high, bool rising)
 
 } // namespace
 
+namespace internal {
+
+qcx::Result<CurvatureCertificate> CertifyCurvature(const Eigen::MatrixXd& hessian,
+                                                   const RelaxationBoundOptions& options) {
+    const Eigen::Index dimension = hessian.rows();
+    CurvatureCertificate certificate;
+    LowestModeResult lowest =
+        LowestModeLanczos(hessian, options.lowestModeMaxIterations, options.lowestModeTolerance, 1);
+    certificate.lowestModeValue = lowest.value;
+    certificate.lowestModeResidual = lowest.residualNorm;
+    certificate.lowestModeProducts = lowest.products;
+
+    if (options.control == RelaxationBoundControl::kUncertifiedLowestMode)
+    {
+        certificate.status = RelaxationBoundStatus::kConditional;
+        certificate.mu = lowest.value;
+        return certificate;
+    }
+
+    for (std::size_t attempt = 0; attempt < 2; ++attempt)
+    {
+        const double margin = options.curvatureMargin * std::max(1.0, std::abs(lowest.value));
+        const double shiftedPivot = lowest.value - lowest.residualNorm - margin;
+        const Eigen::MatrixXd shifted =
+            hessian - shiftedPivot * Eigen::MatrixXd::Identity(dimension, dimension);
+        const BunchKaufmanFactorisation factorisation = FactoriseBunchKaufman(shifted);
+        certificate.lowestModeValue = lowest.value;
+        certificate.lowestModeResidual = lowest.residualNorm;
+        certificate.lowestModeProducts = lowest.products;
+        certificate.curvatureMargin = margin;
+        certificate.shiftedPivot = shiftedPivot;
+        certificate.negativePivots = factorisation.negativeCount;
+        certificate.factorisationResidual = factorisation.residualBound;
+        certificate.certificateAttempts = attempt + 1;
+
+        if (factorisation.negativeCount == 0)
+        {
+            certificate.mu = shiftedPivot - factorisation.residualBound;
+            return certificate;
+        }
+
+        if (attempt + 1 == 2)
+        {
+            return std::unexpected(
+                qcx::Refuse(refusal::kCurvatureCertificateUnavailable,
+                            "scf relaxation bound: the inertia certificate of H - tau I counted " +
+                                std::to_string(factorisation.negativeCount) +
+                                " negative direction(s) on attempt " + std::to_string(attempt + 1) +
+                                "; the lowest-mode estimate theta = " + FormatNumber(lowest.value) +
+                                " with residual " + FormatNumber(lowest.residualNorm) +
+                                " is not certified as the bottom of the orbital Hessian"));
+        }
+
+        // Retry once from a fresh start vector.
+        lowest = LowestModeLanczos(hessian,
+                                   options.lowestModeMaxIterations,
+                                   options.lowestModeTolerance,
+                                   static_cast<std::uint64_t>(attempt) + 2);
+    }
+
+    return certificate;
+}
+
+} // namespace internal
+
 qcx::Result<RelaxationBound> CertifyRelaxationBound(const qcx::molecule::Molecule& molecule,
                                                     const qcx::basisset::BasisSet& basisSet,
                                                     const Eigen::MatrixXd& overlap,
@@ -463,6 +530,13 @@ qcx::Result<RelaxationBound> CertifyRelaxationBound(const qcx::molecule::Molecul
 
     const auto nSigned = overlap.rows();
     const std::size_t n = static_cast<std::size_t>(nSigned);
+
+    if (!overlap.allFinite())
+    {
+        return std::unexpected(
+            qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                       "scf relaxation bound: the overlap matrix must be finite"});
+    }
 
     if ((overlap - overlap.transpose()).norm() > 1e-10 * std::max(1.0, overlap.norm()))
     {
@@ -489,13 +563,29 @@ qcx::Result<RelaxationBound> CertifyRelaxationBound(const qcx::molecule::Molecul
                 std::to_string(occupiedOrbitals.cols())});
     }
 
-    if (options.certificateDimensionCeiling == 0 || options.curvatureMargin < 0.0 ||
-        options.lowestModeTolerance <= 0.0 || options.lowestModeMaxIterations == 0)
+    if (!coreHamiltonian.allFinite())
+    {
+        return std::unexpected(
+            qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                       "scf relaxation bound: the core Hamiltonian must be finite"});
+    }
+
+    if (!occupiedOrbitals.allFinite())
+    {
+        return std::unexpected(
+            qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                       "scf relaxation bound: the occupied orbitals must be finite"});
+    }
+
+    if (options.certificateDimensionCeiling == 0 || options.denseEriByteCap == 0 ||
+        !std::isfinite(options.curvatureMargin) || options.curvatureMargin < 0.0 ||
+        !std::isfinite(options.lowestModeTolerance) || options.lowestModeTolerance <= 0.0 ||
+        options.lowestModeMaxIterations == 0)
     {
         return std::unexpected(qcx::Error{
             qcx::ErrorCode::kInvalidArgument,
-            "scf relaxation bound: the ceiling and iteration cap must be positive, the margin "
-            "non-negative and the lowest-mode tolerance positive"});
+            "scf relaxation bound: the ceiling, byte cap and iteration cap must be positive, the "
+            "margin non-negative and finite, and the lowest-mode tolerance positive and finite"});
     }
 
     const std::size_t o = static_cast<std::size_t>(occupiedOrbitals.cols());
@@ -559,9 +649,42 @@ qcx::Result<RelaxationBound> CertifyRelaxationBound(const qcx::molecule::Molecul
     const Eigen::MatrixXd virtualBasis = fullBasis.rightCols(static_cast<Eigen::Index>(v));
 
     // The exact, un-screened double-precision two-electron integrals in the
-    // orthonormal basis.
+    // orthonormal basis. The dense route's byte cap is checked before the
+    // engine so an oversize basis is refused by name, not by an allocation
+    // failure deep in the build.
+    auto pairList = qcx::integrals::BuildShellPairs(molecule, basisSet);
+
+    if (!pairList.has_value())
+    {
+        return std::unexpected(qcx::WithContext(pairList.error(), "scf relaxation bound: "));
+    }
+
+    if (pairList->functionCount != n)
+    {
+        return std::unexpected(qcx::Error{
+            qcx::ErrorCode::kInvalidArgument,
+            "scf relaxation bound: the basis has " + std::to_string(pairList->functionCount) +
+                " functions but the overlap matrix has " + std::to_string(n)});
+    }
+
+    const std::size_t denseEstimate =
+        qcx::integrals::DenseEriTensorEstimateBytes(n, pairList->pairs.size());
+
+    if (denseEstimate > options.denseEriByteCap)
+    {
+        return std::unexpected(qcx::Refuse(
+            refusal::kRelaxationBoundDenseLimit,
+            "scf relaxation bound: the exact double-precision ERI tensor of the dense certificate "
+            "route needs an estimated " +
+                std::to_string(denseEstimate) + " bytes (" + std::to_string(n) +
+                " basis functions, " + std::to_string(pairList->pairs.size()) +
+                " shell pairs), above the cap " + std::to_string(options.denseEriByteCap) +
+                " bytes; the large-system direct-builder route is not implemented"));
+    }
+
     qcx::integrals::EriDenseOptions denseOptions;
     denseOptions.screen = false;
+    denseOptions.maxTensorBytes = options.denseEriByteCap;
     auto eriAo = qcx::integrals::BuildEriTensorGeneral(molecule, basisSet, denseOptions);
 
     if (!eriAo.has_value())
@@ -717,72 +840,26 @@ qcx::Result<RelaxationBound> CertifyRelaxationBound(const qcx::molecule::Molecul
     const double gamma = std::max(2.0 * lambdaMaxCoulomb, lambdaMaxExchange);
 
     // The lowest-mode solve and the curvature certificate.
-    const auto dimSigned = static_cast<Eigen::Index>(rotationDimension);
-    std::size_t attempts = 0;
-    std::size_t negativePivots = 0;
-    double factorisationResidual = 0.0;
-    double shiftedPivot = 0.0;
-    double margin = 0.0;
-    double mu = 0.0;
-    LowestModeResult lowest = LowestModeLanczos(
-        symmetricHessian, options.lowestModeMaxIterations, options.lowestModeTolerance, 1);
-    RelaxationBoundStatus status = RelaxationBoundStatus::kCertified;
+    auto curvature = internal::CertifyCurvature(symmetricHessian, options);
 
-    if (options.control == RelaxationBoundControl::kUncertifiedLowestMode)
+    if (!curvature.has_value())
     {
-        attempts = 1;
-        status = RelaxationBoundStatus::kConditional;
-        mu = lowest.value;
-    } else
-    {
-        for (std::size_t attempt = 0; attempt < 2; ++attempt)
-        {
-            ++attempts;
-            margin = options.curvatureMargin * std::max(1.0, std::abs(lowest.value));
-            shiftedPivot = lowest.value - lowest.residualNorm - margin;
-            const Eigen::MatrixXd shifted =
-                symmetricHessian - shiftedPivot * Eigen::MatrixXd::Identity(dimSigned, dimSigned);
-            const internal::BunchKaufmanFactorisation factorisation =
-                internal::FactoriseBunchKaufman(shifted);
-            negativePivots = factorisation.negativeCount;
-            factorisationResidual = factorisation.residualBound;
-
-            if (negativePivots == 0)
-            {
-                mu = shiftedPivot - factorisationResidual;
-                break;
-            }
-
-            if (lowest.value <= 0.0 || attempt + 1 == 2)
-            {
-                return std::unexpected(qcx::Refuse(
-                    refusal::kCurvatureCertificateUnavailable,
-                    "scf relaxation bound: the inertia certificate of H - tau I counted " +
-                        std::to_string(negativePivots) + " negative direction(s) on attempt " +
-                        std::to_string(attempts) +
-                        "; the lowest-mode estimate theta = " + FormatNumber(lowest.value) +
-                        " with residual " + FormatNumber(lowest.residualNorm) +
-                        " is not certified as the bottom of the orbital Hessian"));
-            }
-
-            // Retry once from a fresh start vector.
-            lowest = LowestModeLanczos(symmetricHessian,
-                                       options.lowestModeMaxIterations,
-                                       options.lowestModeTolerance,
-                                       static_cast<std::uint64_t>(attempt) + 2);
-        }
+        return std::unexpected(curvature.error());
     }
+
+    const double mu = curvature->mu;
 
     if (mu <= 0.0)
     {
-        return std::unexpected(qcx::Refuse(
-            refusal::kRelaxationBoundUnavailable,
-            "scf relaxation bound: the orbital Hessian is not positive (" +
-                std::string(status == RelaxationBoundStatus::kCertified ? "certified lower bound "
-                                                                        : "lowest-mode estimate ") +
-                "mu = " + FormatNumber(mu) +
-                " <= 0); the point is not a local minimum of the "
-                "double-precision energy"));
+        return std::unexpected(
+            qcx::Refuse(refusal::kRelaxationBoundUnavailable,
+                        "scf relaxation bound: the orbital Hessian is not positive (" +
+                            std::string(curvature->status == RelaxationBoundStatus::kCertified
+                                            ? "certified lower bound "
+                                            : "lowest-mode estimate ") +
+                            "mu = " + FormatNumber(mu) +
+                            " <= 0); the point is not a local minimum of the "
+                            "double-precision energy"));
     }
 
     // The certified radius s1 and the two bounds.
@@ -856,7 +933,7 @@ qcx::Result<RelaxationBound> CertifyRelaxationBound(const qcx::molecule::Molecul
     const double summationBound = internal::GammaRounding(3 * n * n + 16) * termSum;
 
     RelaxationBound bound;
-    bound.status = status;
+    bound.status = curvature->status;
     bound.control = options.control;
     bound.nuclearRepulsion = nuclearRepulsion;
     bound.numBasisFunctions = n;
@@ -868,15 +945,15 @@ qcx::Result<RelaxationBound> CertifyRelaxationBound(const qcx::molecule::Molecul
     bound.gamma = gamma;
     bound.lambdaMaxCoulomb = lambdaMaxCoulomb;
     bound.lambdaMaxExchange = lambdaMaxExchange;
-    bound.lowestModeValue = lowest.value;
-    bound.lowestModeResidual = lowest.residualNorm;
-    bound.curvatureMargin = margin;
-    bound.shiftedPivot = shiftedPivot;
-    bound.lowestModeProducts = lowest.products;
-    bound.factorisationResidual = factorisationResidual;
-    bound.negativePivots = negativePivots;
-    bound.certificateAttempts = attempts;
-    bound.mu = mu;
+    bound.lowestModeValue = curvature->lowestModeValue;
+    bound.lowestModeResidual = curvature->lowestModeResidual;
+    bound.curvatureMargin = curvature->curvatureMargin;
+    bound.shiftedPivot = curvature->shiftedPivot;
+    bound.lowestModeProducts = curvature->lowestModeProducts;
+    bound.factorisationResidual = curvature->factorisationResidual;
+    bound.negativePivots = curvature->negativePivots;
+    bound.certificateAttempts = curvature->certificateAttempts;
+    bound.mu = curvature->mu;
     bound.radius = radius;
     bound.basicBound = basicBound;
     bound.refinedBound = refinedBound;

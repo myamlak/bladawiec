@@ -9,6 +9,7 @@
 // double-precision run.
 
 #include "bunch_kaufman.hpp"
+#include "curvature_certificate.hpp"
 #include "qcx/basisset/basis_set.hpp"
 #include "qcx/integrals/eri_dense.hpp"
 #include "qcx/integrals/one_electron.hpp"
@@ -25,7 +26,7 @@
 #include <cstddef>
 #include <gtest/gtest.h>
 #include <initializer_list>
-#include <iostream>
+#include <limits>
 #include <string>
 #include <utility>
 #include <vector>
@@ -886,6 +887,13 @@ TEST(MixedEnergyTest, MisShapedOrInvalidInputsAreRefused) {
         qcx::scf::EvaluateMixedEnergy(system->molecule, system->basis, reference->density, options);
     ASSERT_FALSE(result.has_value());
     EXPECT_EQ(result.error().code, qcx::ErrorCode::kInvalidArgument);
+
+    options.relativeBound.reset();
+    Eigen::MatrixXd nonFinite = reference->density;
+    nonFinite(0, 0) = std::numeric_limits<double>::quiet_NaN();
+    result = qcx::scf::EvaluateMixedEnergy(system->molecule, system->basis, nonFinite, options);
+    ASSERT_FALSE(result.has_value());
+    EXPECT_EQ(result.error().code, qcx::ErrorCode::kInvalidArgument);
 }
 
 TEST(RelaxationBoundTest, ConvergedFp64StateIsCertifiedWithASmallBound) {
@@ -1162,6 +1170,117 @@ TEST(RelaxationBoundTest, MixedEnergyModeReportsTheCertifiedEnergy) {
     EXPECT_NEAR(mixed->gamma, exact->gamma, 1e-12);
     EXPECT_NEAR(mixed->relaxationBound, exact->relaxationBound, 1e-15);
     EXPECT_NEAR(mixed->totalBound, mixed->relaxationBound + mixed->evaluationBound, 1e-18);
+}
+
+TEST(RelaxationBoundTest, FailedCurvatureCertificateIsRefusedByName) {
+    // A nearly degenerate spectrum with a one-iteration lowest-mode solve:
+    // the first Ritz shift lands above the smallest eigenvalue on both start
+    // vectors, so both factorisations count a negative pivot and the
+    // certificate refuses after the retry.
+    Eigen::MatrixXd hessian = Eigen::MatrixXd::Zero(3, 3);
+    hessian(0, 0) = 3.0;
+    hessian(1, 1) = 3.01;
+    hessian(2, 2) = 3.01;
+    qcx::scf::RelaxationBoundOptions options;
+    options.lowestModeMaxIterations = 1;
+    const auto certificate = qcx::scf::internal::CertifyCurvature(hessian, options);
+    ASSERT_FALSE(certificate.has_value());
+    EXPECT_EQ(certificate.error().id, qcx::scf::refusal::kCurvatureCertificateUnavailable.id);
+    EXPECT_EQ(certificate.error().code, qcx::ErrorCode::kConvergenceFailure);
+
+    // A flat spectrum certifies in one attempt: the margin shifts tau just
+    // below the repeated eigenvalue.
+    const Eigen::MatrixXd flat = 3.0 * Eigen::MatrixXd::Identity(3, 3);
+    const auto flatCertificate = qcx::scf::internal::CertifyCurvature(flat, options);
+    ASSERT_TRUE(flatCertificate.has_value()) << flatCertificate.error().message;
+    EXPECT_EQ(flatCertificate->status, qcx::scf::RelaxationBoundStatus::kCertified);
+    EXPECT_EQ(flatCertificate->negativePivots, 0U);
+    EXPECT_EQ(flatCertificate->certificateAttempts, 1U);
+    EXPECT_NEAR(flatCertificate->mu, 3.0, 1e-5);
+    EXPECT_LE(flatCertificate->mu, 3.0);
+}
+
+TEST(RelaxationBoundTest, DenseEriCapIsRefusedByName) {
+    auto system = MakeSystem(MakeWater(), "sto-3g");
+    ASSERT_TRUE(system.has_value()) << system.error().message;
+    auto reference = RunFp64Reference(*system);
+    ASSERT_TRUE(reference.has_value()) << reference.error().message;
+    const std::size_t occupied = OccupiedCount(system->molecule);
+    const Eigen::MatrixXd occupiedOrbitals =
+        reference->coefficients.leftCols(static_cast<Eigen::Index>(occupied));
+    qcx::scf::RelaxationBoundOptions options;
+    options.denseEriByteCap = 1024;
+    const auto certificate = qcx::scf::CertifyRelaxationBound(system->molecule,
+                                                              system->basis,
+                                                              system->input.overlap,
+                                                              system->input.coreHamiltonian,
+                                                              occupiedOrbitals,
+                                                              options);
+    ASSERT_FALSE(certificate.has_value());
+    EXPECT_EQ(certificate.error().id, qcx::scf::refusal::kRelaxationBoundDenseLimit.id);
+    EXPECT_EQ(certificate.error().code, qcx::ErrorCode::kUnimplemented);
+}
+
+TEST(RelaxationBoundTest, NonFiniteInputsAreRefused) {
+    auto system = MakeSystem(MakeWater(), "sto-3g");
+    ASSERT_TRUE(system.has_value()) << system.error().message;
+    auto reference = RunFp64Reference(*system);
+    ASSERT_TRUE(reference.has_value()) << reference.error().message;
+    const std::size_t occupied = OccupiedCount(system->molecule);
+    const Eigen::MatrixXd occupiedOrbitals =
+        reference->coefficients.leftCols(static_cast<Eigen::Index>(occupied));
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    qcx::scf::RelaxationBoundOptions options;
+
+    Eigen::MatrixXd badOverlap = system->input.overlap;
+    badOverlap(0, 0) = nan;
+    auto result = qcx::scf::CertifyRelaxationBound(system->molecule,
+                                                   system->basis,
+                                                   badOverlap,
+                                                   system->input.coreHamiltonian,
+                                                   occupiedOrbitals,
+                                                   options);
+    ASSERT_FALSE(result.has_value());
+    EXPECT_EQ(result.error().code, qcx::ErrorCode::kInvalidArgument);
+
+    Eigen::MatrixXd badCore = system->input.coreHamiltonian;
+    badCore(0, 0) = nan;
+    result = qcx::scf::CertifyRelaxationBound(
+        system->molecule, system->basis, system->input.overlap, badCore, occupiedOrbitals, options);
+    ASSERT_FALSE(result.has_value());
+    EXPECT_EQ(result.error().code, qcx::ErrorCode::kInvalidArgument);
+
+    Eigen::MatrixXd badOrbitals = occupiedOrbitals;
+    badOrbitals(0, 0) = nan;
+    result = qcx::scf::CertifyRelaxationBound(system->molecule,
+                                              system->basis,
+                                              system->input.overlap,
+                                              system->input.coreHamiltonian,
+                                              badOrbitals,
+                                              options);
+    ASSERT_FALSE(result.has_value());
+    EXPECT_EQ(result.error().code, qcx::ErrorCode::kInvalidArgument);
+
+    options.curvatureMargin = nan;
+    result = qcx::scf::CertifyRelaxationBound(system->molecule,
+                                              system->basis,
+                                              system->input.overlap,
+                                              system->input.coreHamiltonian,
+                                              occupiedOrbitals,
+                                              options);
+    ASSERT_FALSE(result.has_value());
+    EXPECT_EQ(result.error().code, qcx::ErrorCode::kInvalidArgument);
+
+    options.curvatureMargin = 1e-6;
+    options.lowestModeTolerance = nan;
+    result = qcx::scf::CertifyRelaxationBound(system->molecule,
+                                              system->basis,
+                                              system->input.overlap,
+                                              system->input.coreHamiltonian,
+                                              occupiedOrbitals,
+                                              options);
+    ASSERT_FALSE(result.has_value());
+    EXPECT_EQ(result.error().code, qcx::ErrorCode::kInvalidArgument);
 }
 
 TEST(RelaxationBoundTest, MisShapedInputsAreRefused) {

@@ -7,6 +7,8 @@ QcxRefusal(RelaxationBoundUnavailable, "scf.relaxation-bound-unavailable", kInva
            "the orbital Hessian is not positive or the orbital gradient is too large for the certified radius; no relaxation-error bound is offered")
 QcxRefusal(CurvatureCertificateUnavailable, "scf.curvature-certificate-unavailable",
            kConvergenceFailure, kContract,
-           "the one-shot inertia certificate found a negative direction twice; the lowest-mode estimate was not the bottom of the orbital Hessian")
+           "both one-shot inertia factorisations counted a negative pivot; the lowest-mode estimate was not certified as the bottom of the orbital Hessian")
 QcxRefusal(MixedEvaluationBudget, "scf.mixed-evaluation-budget", kInvalidArgument, kContract,
            "the mixed-precision energy evaluation cannot meet its target within the double-precision fraction cap")
+QcxRefusal(RelaxationBoundDenseLimit, "scf.relaxation-bound-dense-limit", kUnimplemented, kPhase2,
+           "the exact double-precision ERI tensor of the dense certificate route exceeds its dense tensor cap; the large-system route is not implemented")

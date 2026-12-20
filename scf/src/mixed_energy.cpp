@@ -55,9 +55,20 @@ double WeightOf(const Eigen::MatrixXd& density, const std::array<std::size_t, 4>
 // representative, the sum of w over the distinct AO tuples of its symmetry
 // orbit, and the orbit's summed |w|.
 struct QuartetOrbit {
-    /// (packed block offset, signed orbit weight) for each orbit
-    /// representative in the canonical block.
-    std::vector<std::pair<std::size_t, double>> representatives;
+    /// One orbit representative: its packed block offset, the signed sum of
+    /// its orbit's tuple weights, the orbit's summed |tuple weight|, and the
+    /// orbit's summed absolute product-and-difference terms
+    /// (|0.5 D_pq D_rs| + |0.25 D_pr D_qs|), which bound the rounding of the
+    /// weight construction.
+    struct Representative {
+        std::size_t offset = 0;
+        double weight = 0.0;
+        double absoluteWeight = 0.0;
+        double productAbsoluteSum = 0.0;
+    };
+
+    /// One entry per orbit representative in the canonical block.
+    std::vector<Representative> representatives;
     /// The summed |w| over every AO tuple of the quartet's symmetry class.
     double absoluteWeightSum = 0.0;
 };
@@ -102,6 +113,7 @@ QuartetOrbit BuildQuartetOrbit(const qcx::integrals::ShellPairList& pairList,
                     std::size_t distinctCount = 0;
                     double signedWeight = 0.0;
                     double absoluteWeight = 0.0;
+                    double productAbsoluteSum = 0.0;
 
                     for (const auto& permutation : kOrbitPermutations)
                     {
@@ -127,8 +139,14 @@ QuartetOrbit BuildQuartetOrbit(const qcx::integrals::ShellPairList& pairList,
                             distinct[distinctCount] = tuple;
                             ++distinctCount;
                             const double weight = WeightOf(density, tuple);
+                            const auto p = static_cast<Eigen::Index>(tuple[0]);
+                            const auto q = static_cast<Eigen::Index>(tuple[1]);
+                            const auto r = static_cast<Eigen::Index>(tuple[2]);
+                            const auto s = static_cast<Eigen::Index>(tuple[3]);
                             signedWeight += weight;
                             absoluteWeight += std::abs(weight);
+                            productAbsoluteSum += 0.5 * std::abs(density(p, q) * density(r, s)) +
+                                                  0.25 * std::abs(density(p, r) * density(q, s));
                         }
 
                         // Mark the block element this image falls on when its
@@ -158,7 +176,8 @@ QuartetOrbit BuildQuartetOrbit(const qcx::integrals::ShellPairList& pairList,
                         }
                     }
 
-                    orbit.representatives.emplace_back(offset, signedWeight);
+                    orbit.representatives.push_back(QuartetOrbit::Representative{
+                        offset, signedWeight, absoluteWeight, productAbsoluteSum});
                     orbit.absoluteWeightSum += absoluteWeight;
                 }
             }
@@ -214,6 +233,12 @@ qcx::Result<MixedEnergy> EvaluateMixedEnergy(const qcx::molecule::Molecule& mole
         return std::unexpected(
             qcx::Error{qcx::ErrorCode::kInvalidArgument,
                        "mixed energy: the density must be square and non-empty"});
+    }
+
+    if (!density.allFinite())
+    {
+        return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                                          "mixed energy: the density must be finite"});
     }
 
     if ((density - density.transpose()).norm() > 1e-10 * std::max(1.0, density.norm()))
@@ -355,7 +380,8 @@ qcx::Result<MixedEnergy> EvaluateMixedEnergy(const qcx::molecule::Molecule& mole
 
     std::vector<double> contributionBounds(quartetCount, 0.0);
     double termSum = 0.0;
-    std::size_t termCount = 0;
+    double weightErrorSum = 0.0;
+    std::size_t representativeCount = 0;
 
     for (std::size_t index = 0; index < quartetCount; ++index)
     {
@@ -366,19 +392,28 @@ qcx::Result<MixedEnergy> EvaluateMixedEnergy(const qcx::molecule::Molecule& mole
         contributionBounds[index] = bound;
         double absoluteValueWeight = 0.0;
 
-        for (const auto& [offset, orbitWeight] : orbits[index].representatives)
+        for (const QuartetOrbit::Representative& representative : orbits[index].representatives)
         {
             const double value =
-                static_cast<double>(certified->values[valueOffsets[index] + offset]);
-            absoluteValueWeight +=
-                (std::abs(value) + certified->errorBounds[index]) * std::abs(orbitWeight);
+                static_cast<double>(certified->values[valueOffsets[index] + representative.offset]);
+            const double valueMagnitude = std::abs(value) + certified->errorBounds[index];
+            absoluteValueWeight += valueMagnitude * std::abs(representative.weight);
+            // The orbit weight is built from its tuples' products (two
+            // multiplications and a subtraction per tuple, gamma_3 on the
+            // absolute product terms) and the orbit's sum of at most eight
+            // tuple weights (gamma_8 on the summed absolute weights). The
+            // rounding does not cancel when the signed weights do.
+            weightErrorSum += (internal::GammaRounding(3) * representative.productAbsoluteSum +
+                               internal::GammaRounding(8) * representative.absoluteWeight) *
+                              valueMagnitude;
+            ++representativeCount;
         }
 
         termSum += absoluteValueWeight;
-        termCount += 2 * orbits[index].representatives.size() + 2;
     }
 
-    const double summationBound = internal::GammaRounding(termCount + 16) * termSum;
+    const double accumulationBound = internal::GammaRounding(representativeCount + 1) * termSum;
+    const double summationBound = accumulationBound + weightErrorSum;
     const double tailAllowance = options.target - summationBound;
 
     // Rank the quartets by their contribution bound, descending, and take the
@@ -494,9 +529,10 @@ qcx::Result<MixedEnergy> EvaluateMixedEnergy(const qcx::molecule::Molecule& mole
             const QuartetOrbit& orbit = orbits[found->second];
             double contribution = 0.0;
 
-            for (const auto& [offset, orbitWeight] : orbit.representatives)
+            for (const QuartetOrbit::Representative& representative : orbit.representatives)
             {
-                contribution += fp64Batch->values[fp64Offsets[index] + offset] * orbitWeight;
+                contribution += fp64Batch->values[fp64Offsets[index] + representative.offset] *
+                                representative.weight;
             }
 
             twoElectronEnergy += contribution;
@@ -516,10 +552,11 @@ qcx::Result<MixedEnergy> EvaluateMixedEnergy(const qcx::molecule::Molecule& mole
         const QuartetOrbit& orbit = orbits[index];
         double contribution = 0.0;
 
-        for (const auto& [offset, orbitWeight] : orbit.representatives)
+        for (const QuartetOrbit::Representative& representative : orbit.representatives)
         {
-            contribution +=
-                static_cast<double>(certified->values[valueOffsets[index] + offset]) * orbitWeight;
+            contribution += static_cast<double>(
+                                certified->values[valueOffsets[index] + representative.offset]) *
+                            representative.weight;
         }
 
         twoElectronEnergy += contribution;

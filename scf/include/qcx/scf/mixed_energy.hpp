@@ -72,11 +72,17 @@ struct MixedEnergy {
     /// Schwarz product Q_bra Q_ket), each weighted by the summed |w|
     /// contribution of that quartet's symmetry orbit.
     double tailBound = 0.0;
-    /// Certified bound on the double-precision summation: gamma_N * sum |terms|
-    /// over the accumulated terms.
+    /// Certified bound on the rounding of the double-precision evaluation:
+    /// the orbit-weight construction (gamma_3 on each tuple weight's absolute
+    /// product-and-difference terms, plus gamma_8 on the summed absolute tuple
+    /// weights per orbit, which does not cancel when the signed weights do),
+    /// the products with the integral values and their accumulation
+    /// (gamma_N * sum |terms|).
     double summationBound = 0.0;
     /// The fixed-density bound on the reported energy: tailBound +
-    /// summationBound.
+    /// summationBound. The density matrix is taken as given input; the
+    /// rounding of constructing it from occupied orbitals is outside this
+    /// bound.
     double errorBound = 0.0;
     /// Whether the tail bound used a relative-error model, and the relative
     /// bound it used (zero when the lane's certified bounds were used).
@@ -105,7 +111,10 @@ struct MixedEnergy {
 /// `options.target` is recomputed with the fp64 pipeline and replaces the
 /// fp32 values. The reported energy is the double-precision prefix plus the
 /// fp32 tail, contracted over each quartet's symmetry orbit; `errorBound`
-/// bounds its distance from E2(D).
+/// bounds its distance from E2(D), covering the weight construction, the
+/// products and the summation in double precision as well as the tail bound.
+/// The density matrix is taken as given input data; the rounding of building
+/// it from occupied orbitals is outside the bound.
 /// \param molecule The molecule; coordinates in Bohr.
 /// \param basisSet The basis the density is expressed in.
 /// \param density The SPIN-SUMMED closed-shell AO density D = 2 C_occ
