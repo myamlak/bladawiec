@@ -352,6 +352,10 @@ void CheckSymmetryAdaptedMatches(const Molecule& molecule,
 
     const double difference = (cartesian->hessian - symmetric->hessian).cwiseAbs().maxCoeff();
     EXPECT_LE(difference, 1e-10);
+    EXPECT_NEAR(symmetric->rightHandSideSkeletonNorm, cartesian->rightHandSideSkeletonNorm, 1e-12);
+    EXPECT_NEAR(symmetric->rightHandSideOrbitalNorm, cartesian->rightHandSideOrbitalNorm, 1e-12);
+    EXPECT_NEAR(symmetric->rightHandSideDensityNorm, cartesian->rightHandSideDensityNorm, 1e-12);
+    EXPECT_GT(symmetric->rightHandSideSkeletonNorm, 0.0);
     const double offBlock = MaxOffBlock(symmetric->hessianSalc, symmetric->irrepBlockSizes);
     EXPECT_LE(offBlock, 1e-10);
 
@@ -981,6 +985,39 @@ TEST(TotalHessianTest, AnOpenShellReferenceIsRefusedByName) {
     const auto refused = ComputeTotalHessian(*molecule, *basis, emptyReference, options);
     ASSERT_FALSE(refused.has_value());
     EXPECT_EQ(refused.error().id, qcx::properties::refusal::kHessianOpenShell.id);
+}
+
+TEST(TotalHessianTest, AnUnknownOrbitalIrrepRefusesTheSymmetryPath) {
+    auto basis = LoadSto3gBasis({"N", "H"});
+    ASSERT_TRUE(basis.has_value()) << basis.error().message;
+    auto molecule = qcx::symmetry::testing::MakeAmmonia();
+    ASSERT_TRUE(molecule.has_value());
+    auto reference = MakeReference(*molecule, *basis);
+    ASSERT_TRUE(reference.has_value()) << reference.error().message;
+
+    // Mix two degenerate occupied columns so the orbital basis is no longer
+    // symmetry-pure; the density is unchanged, so the reference stays
+    // stationary.
+    const Eigen::Index n = reference->coefficients.rows();
+    ASSERT_GT(n, 3);
+    const double cosine = std::cos(0.3);
+    const double sine = std::sin(0.3);
+    Eigen::MatrixXd mixing = Eigen::MatrixXd::Identity(n, n);
+    mixing(2, 2) = cosine;
+    mixing(2, 3) = -sine;
+    mixing(3, 2) = sine;
+    mixing(3, 3) = cosine;
+    ScfGradientReference mixed = *reference;
+    mixed.coefficients = reference->coefficients * mixing;
+
+    TotalHessianOptions options;
+    options.eri.accuracy = qcx::integrals::AccuracyPreset::kTight;
+    options.eri.screen = false;
+    options.useDensityScreening = false;
+    options.symmetryAdapted = true;
+    const auto refused = ComputeTotalHessian(*molecule, *basis, mixed, options);
+    ASSERT_FALSE(refused.has_value());
+    EXPECT_EQ(refused.error().id, qcx::properties::refusal::kHessianOrbitalIrrepUnknown.id);
 }
 
 } // namespace

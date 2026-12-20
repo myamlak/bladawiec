@@ -448,6 +448,31 @@ qcx::Result<TotalHessian> ComputeTotalHessianCore(
             coefficients.transpose() * (*responseOfOverlapDensity)[coordinate] * coefficients;
     }
 
+    // The named right-hand-side contributions' column norms, in the Cartesian
+    // basis: invariant under the SALC change of basis, so both response paths
+    // record the same quantities.
+    double cartesianSkeletonNorm = 0.0;
+    double cartesianOrbitalNorm = 0.0;
+    double cartesianDensityNorm = 0.0;
+
+    for (std::size_t coordinate = 0; coordinate < displacements; ++coordinate)
+    {
+        double skeletonSquared = 0.0;
+
+        for (std::size_t k = 0; k < dimension; ++k)
+        {
+            skeletonSquared += rawRightHandSide[coordinate][k] * rawRightHandSide[coordinate][k];
+        }
+
+        const Eigen::MatrixXd orbitalMatrix =
+            -overlapDerivative[coordinate].block(occupied, 0, virtuals, occupied) * referenceOcc;
+        const Eigen::MatrixXd densityBlock =
+            responseOverlapMono[coordinate].block(occupied, 0, virtuals, occupied);
+        cartesianSkeletonNorm = std::max(cartesianSkeletonNorm, std::sqrt(skeletonSquared));
+        cartesianOrbitalNorm = std::max(cartesianOrbitalNorm, orbitalMatrix.norm());
+        cartesianDensityNorm = std::max(cartesianDensityNorm, densityBlock.norm());
+    }
+
     // The symmetry-adapted path: when the computational group is not C1 and
     // the flag is on, the Cartesian derivative blocks are transformed to
     // SALCs and the coupled-perturbed solves run per irrep block.
@@ -837,9 +862,9 @@ qcx::Result<TotalHessian> ComputeTotalHessianCore(
             }
 
             result.stationarityResidual = pairedReference->stationarityResidual;
-            result.rightHandSideSkeletonNorm = 0.0;
-            result.rightHandSideOrbitalNorm = 0.0;
-            result.rightHandSideDensityNorm = 0.0;
+            result.rightHandSideSkeletonNorm = cartesianSkeletonNorm;
+            result.rightHandSideOrbitalNorm = cartesianOrbitalNorm;
+            result.rightHandSideDensityNorm = cartesianDensityNorm;
             result.responseIterations = std::move(iterations);
             result.responseResiduals = std::move(residuals);
             result.counts = counts;
