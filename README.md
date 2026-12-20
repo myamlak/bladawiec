@@ -61,7 +61,8 @@ The command-line program is `build\windows-msvc\driver\Release\qcx.exe`.
 
 ### Linux and WSL
 
-Install the dependencies (Debian/Ubuntu shown), then configure and build with Ninja:
+Prerequisites: CMake 3.27 or newer, Git and a C++23 compiler (g++ shown). Install the compiled
+dependencies (Debian/Ubuntu shown), then configure and build with Ninja:
 
 ```sh
 sudo apt-get install -y ninja-build g++ libboost-dev libboost-graph-dev libhdf5-dev
