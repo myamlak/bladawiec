@@ -298,7 +298,9 @@ grid, and writing this block on one is refused.
 | `block_target` | integer | `1024` | points per spatial block; at least 1 |
 
 The Lebedev sizes this build carries are 6, 14, 26, 38, 50, 74, 86, 110, 146, 170, 194, 230, 266,
-302, 350 and 434. An unknown size is refused with that list.
+302, 350 and 434. An unknown size is refused with that list. The Becke partitioning needs a
+Bragg-Slater radius; the table covers Z = 1..46 and a heavier atom is refused by name
+(`grid.becke-partition.bragg-slater-radius`).
 
 ### `[dispersion]`
 
@@ -338,10 +340,11 @@ adds it to `total_energy_hartree`; the electronic energy, the convergence criter
 residuals are untouched. The result records the resolved set that was used — see the
 `dispersion` block in `docs/qcx-run-schema.md` §3.4.
 
-Two limits belong to the tables, not to the interface. Both forms cover elements up to radon
-(Z = 86; a higher element is refused by name). D4 evaluates its electronegativity-equilibration
-charges at the molecule's own total charge, so a charged molecule is evaluated at that charge
-rather than refused; `form = "d3"` is charge-independent.
+Two limits belong to the tables, not to the interface. D3 covers elements Z = 1..94 (a higher
+element is refused by name); D4 covers Z = 1..85 and refuses radon and heavier elements by
+name. D4 evaluates its electronegativity-equilibration charges at the
+molecule's own total charge, so a charged molecule is evaluated at that charge rather than
+refused; `form = "d3"` is charge-independent.
 
 ```toml
 [dispersion]

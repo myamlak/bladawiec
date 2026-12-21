@@ -12,7 +12,7 @@
 // lanes, the functional name on the Kohn-Sham lanes), a named preset, and the
 // refusals the contract states by name.
 //
-// The D4 caffeine reference ratio (0.997913) lives in the module's own suite
+// The D4 caffeine reference ratio (0.999193) lives in the module's own suite
 // (`dispersion/tests/dispersion_test.cpp`), where the published geometry and
 // number are compared without an SCF in the way; this file drives the same D4
 // arm through the input-file leg on the water fixture.
@@ -190,12 +190,18 @@ TEST(DispersionInputTest, D3InputFileRunMatchesTheLibraryCall) {
     const auto preset = excgrid::D3Preset("hf");
     ASSERT_TRUE(preset.has_value());
     EXPECT_EQ(result.dispersion->parameters.size(), 6u);
-    EXPECT_DOUBLE_EQ(result.dispersion->parameters.at("s6"), preset->s6);
-    EXPECT_DOUBLE_EQ(result.dispersion->parameters.at("s8"), preset->s8);
-    EXPECT_DOUBLE_EQ(result.dispersion->parameters.at("rs6"), preset->rs6);
-    EXPECT_DOUBLE_EQ(result.dispersion->parameters.at("alpha6"), preset->alpha6);
-    EXPECT_DOUBLE_EQ(result.dispersion->parameters.at("rs8"), preset->rs8);
-    EXPECT_DOUBLE_EQ(result.dispersion->parameters.at("alpha8"), preset->alpha8);
+    EXPECT_DOUBLE_EQ(result.dispersion->parameters.at("s6"),
+                     std::get<excgrid::D3ZeroDampingParameters>(*preset).s6);
+    EXPECT_DOUBLE_EQ(result.dispersion->parameters.at("s8"),
+                     std::get<excgrid::D3ZeroDampingParameters>(*preset).s8);
+    EXPECT_DOUBLE_EQ(result.dispersion->parameters.at("rs6"),
+                     std::get<excgrid::D3ZeroDampingParameters>(*preset).rs6);
+    EXPECT_DOUBLE_EQ(result.dispersion->parameters.at("alpha6"),
+                     std::get<excgrid::D3ZeroDampingParameters>(*preset).alpha6);
+    EXPECT_DOUBLE_EQ(result.dispersion->parameters.at("rs8"),
+                     std::get<excgrid::D3ZeroDampingParameters>(*preset).rs8);
+    EXPECT_DOUBLE_EQ(result.dispersion->parameters.at("alpha8"),
+                     std::get<excgrid::D3ZeroDampingParameters>(*preset).alpha8);
 
     // The library's own call on the same geometry: the record's number is the
     // kernel's number, not a second evaluation with other parameters.
@@ -203,7 +209,7 @@ TEST(DispersionInputTest, D3InputFileRunMatchesTheLibraryCall) {
     ASSERT_TRUE(molecule.has_value()) << molecule.error().message;
     auto geometry = qcx::grid::ToExcgridGeometry(*molecule);
     ASSERT_TRUE(geometry.has_value()) << geometry.error().message;
-    auto direct = excgrid::GrimmeD3Energy(*geometry, *preset);
+    auto direct = excgrid::GrimmeD3Energy(*geometry, excgrid::AsLegacyD3Parameters(*preset));
     ASSERT_TRUE(direct.has_value());
     EXPECT_NEAR(result.dispersion->energyHartree, *direct, 1e-12);
     EXPECT_LT(*direct, 0.0);
@@ -331,7 +337,7 @@ functional = "b3lyp"
     ASSERT_TRUE(molecule.has_value()) << molecule.error().message;
     auto geometry = qcx::grid::ToExcgridGeometry(*molecule);
     ASSERT_TRUE(geometry.has_value()) << geometry.error().message;
-    auto direct = excgrid::GrimmeD3Energy(*geometry, *preset);
+    auto direct = excgrid::GrimmeD3Energy(*geometry, excgrid::AsLegacyD3Parameters(*preset));
     ASSERT_TRUE(direct.has_value());
     EXPECT_NEAR(result.dispersion->energyHartree, *direct, 1e-12);
 }
@@ -348,9 +354,9 @@ TEST(DispersionInputTest, ARequestTheContractRefusesStopsTheRunByName) {
     EXPECT_NE(crossForm.error().message.find("does not take a1"), std::string::npos)
         << "message: " << crossForm.error().message;
 
-    // D4 above its table (the parameterization ends at radon, Z = 86): the
-    // module refuses francium (Z = 87), and the refusal reaches the caller
-    // instead of a number from a partial table.
+    // D4 above its table (the data end at Z = 85): the module refuses
+    // francium (Z = 87), and the refusal reaches the caller instead of a
+    // number from a partial table.
     const char* const franciumToml = R"(
 [molecule]
 multiplicity = 2

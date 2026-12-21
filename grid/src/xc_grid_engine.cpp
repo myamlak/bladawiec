@@ -19,12 +19,19 @@ namespace qcx::grid {
 
 namespace {
 
-// The registry's names, comma-separated, for the unknown-name message.
+// The full-range names qcx can build, comma-separated, for the unknown-name
+// message. The range-separated names are refused by their own row and are
+// not advertised as usable here.
 std::string ShippedFunctionalNames() {
     std::string names;
 
     for (const std::string_view name : excgrid::FunctionalNames())
     {
+        if (excgrid::FindFunctional(name) == nullptr)
+        {
+            continue;
+        }
+
         if (!names.empty())
         {
             names += ", ";
@@ -281,15 +288,25 @@ qcx::Result<XcGridEngine> XcGridEngine::Create(const qcx::molecule::Molecule& mo
                                                const qcx::basisset::BasisSet& basis,
                                                std::string_view functionalName,
                                                const XcGridSettings& settings) {
-    const excgrid::XcFunctional* functional = excgrid::FindFunctional(functionalName);
+    const auto resolved = excgrid::ResolveFunctional(functionalName, excgrid::ConsumerSupport{});
 
-    if (functional == nullptr)
+    if (!resolved.has_value())
     {
+        if (resolved.error() == excgrid::ErrorCode::kUnsupported)
+        {
+            return std::unexpected(qcx::Refuse(
+                refusal::kXcRangeSeparatedExchange,
+                "XcGridEngine::Create: functional '" + std::string(functionalName) +
+                    "' needs range-separated exact exchange, which qcx does not build yet"));
+        }
+
         return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
                                           "XcGridEngine::Create: unknown XC functional '" +
                                               std::string(functionalName) +
                                               "'; shipped names: " + ShippedFunctionalNames()});
     }
+
+    const excgrid::XcFunctional* functional = *resolved;
 
     // The refusal is keyed on the functional's declared inputs, not on its
     // name, so the next functional that reaches past the engine's components

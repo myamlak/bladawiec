@@ -21,6 +21,7 @@
 // is excgrid's own "slater" rather than a function written down here.
 #include "h2_sto3g.hpp"
 #include "internal/ks_composition.hpp"
+#include "qcx/grid/refusals.hpp"
 #include "qcx/grid/xc_grid_engine.hpp"
 #include "qcx/integrals/fock_build.hpp"
 #include "qcx/integrals/lean_fock_build.hpp"
@@ -214,6 +215,14 @@ TEST(KsCompositionTest, ResolvesAShippedFunctionalAndRefusesAnUnknownOne) {
     EXPECT_EQ(unknown.error().code, qcx::ErrorCode::kInvalidArgument);
     EXPECT_NE(unknown.error().message.find("b3lyp"), std::string::npos);
     EXPECT_NE(unknown.error().message.find("pbe"), std::string::npos);
+
+    // A shipped range-separated name is refused by its own row, not treated
+    // as unknown and never built with full-range exchange only.
+    const auto rangeSeparated = ResolveKsFunctional("cam_b3lyp");
+    ASSERT_FALSE(rangeSeparated.has_value());
+    EXPECT_EQ(rangeSeparated.error().code, qcx::ErrorCode::kUnimplemented);
+    EXPECT_EQ(rangeSeparated.error().id, qcx::grid::refusal::kXcRangeSeparatedExchange.id);
+    EXPECT_NE(rangeSeparated.error().message.find("cam_b3lyp"), std::string::npos);
 }
 
 TEST(KsCompositionTest, RksPlacesEveryTermAndScalesTheExchangeByTheFraction) {

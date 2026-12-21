@@ -29,7 +29,7 @@ target_compile_features(qcx-grid PUBLIC cxx_std_23)
 # geometry/block/kernel types, so those include paths travel with the link -
 # PRIVATE would only be correct if the engine header hid every excgrid type.
 target_link_libraries(qcx-grid
-  PUBLIC qcx-core qcx-molecule qcx-basisset qcx-symmetry eigen excgrid::excgrid)
+  PUBLIC qcx-core qcx-molecule qcx-basisset qcx-symmetry eigen excgrid::grid excgrid::xc)
 
 # PCH is mandatory on every first-party target.
 target_precompile_headers(qcx-grid PRIVATE

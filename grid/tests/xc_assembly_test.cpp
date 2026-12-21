@@ -11,6 +11,7 @@
 #include "h2_sto3g.hpp"
 #include "qcx/grid/ao_evaluator.hpp"
 #include "qcx/grid/geometry_translation.hpp"
+#include "qcx/grid/refusals.hpp"
 #include "qcx/grid/xc_grid_engine.hpp"
 
 #include <Eigen/Core>
@@ -497,6 +498,15 @@ TEST(XcGridEngineTest, UnknownFunctionalIsRejected) {
     EXPECT_NE(engine.error().message.find("slater"), std::string::npos);
 }
 
+TEST(XcGridEngineTest, RangeSeparatedFunctionalIsRefusedByName) {
+    const auto engine = MakeEngine("cam_b3lyp");
+    ASSERT_FALSE(engine.has_value());
+    EXPECT_EQ(engine.error().code, qcx::ErrorCode::kUnimplemented);
+    EXPECT_EQ(engine.error().id, refusal::kXcRangeSeparatedExchange.id);
+    EXPECT_NE(engine.error().message.find("cam_b3lyp"), std::string::npos);
+    EXPECT_NE(engine.error().message.find("range-separated"), std::string::npos);
+}
+
 TEST(XcGridEngineTest, DensityShapeIsChecked) {
     const auto engine = MakeEngine("slater");
     ASSERT_TRUE(engine.has_value());
@@ -549,6 +559,32 @@ TEST(GeometryTranslationTest, MapsExcgridErrorCodes) {
 
     const qcx::Error mapped = TranslateExcgridError(excgrid::ErrorCode::kUnsupported, "probe");
     EXPECT_NE(mapped.message.find("probe"), std::string::npos);
+}
+
+// excgrid 0.17.0's grid-build errors: the radius refusal is named, and the two
+// level errors (qcx sets no levels) are a broken seam, not a user request.
+TEST(GeometryTranslationTest, MapsTheGridBuildErrorsByName) {
+    const qcx::Error radius =
+        TranslateExcgridError(excgrid::ErrorCode::kMissingBraggSlaterRadius, "probe");
+    EXPECT_EQ(radius.code, qcx::ErrorCode::kUnimplemented);
+    EXPECT_EQ(radius.id, refusal::kBraggSlaterRadiusMissing.id);
+
+    EXPECT_EQ(TranslateExcgridError(excgrid::ErrorCode::kUnknownLevel, "probe").code,
+              qcx::ErrorCode::kInternalError);
+    EXPECT_EQ(TranslateExcgridError(excgrid::ErrorCode::kAngularSizeUnavailable, "probe").code,
+              qcx::ErrorCode::kInternalError);
+    EXPECT_EQ(TranslateExcgridError(excgrid::ErrorCode::kUnknownFunctional, "probe").code,
+              qcx::ErrorCode::kInvalidArgument);
+}
+
+// A KS grid over an atom past Z = 46 is refused by that name (excgrid 0.17.0);
+// the v0.14.0 pin built it with an invented 1.0 Angstrom radius.
+TEST(GeometryTranslationTest, AHeavyAtomGridIsRefusedByName) {
+    const excgrid::Geometry geometry{{{47, {0.0, 0.0, 0.0}}, {1, {0.0, 0.0, 3.0}}}};
+    auto grid = excgrid::BlockGrid::Create(geometry);
+    ASSERT_FALSE(grid.has_value());
+    const qcx::Error mapped = TranslateExcgridError(grid.error(), "probe");
+    EXPECT_EQ(mapped.id, refusal::kBraggSlaterRadiusMissing.id);
 }
 
 } // namespace qcx::grid
