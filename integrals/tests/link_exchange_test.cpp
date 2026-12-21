@@ -25,6 +25,7 @@
 #include <cstdint>
 #include <expected>
 #include <gtest/gtest.h>
+#include <iostream>
 #include <span>
 #include <utility>
 #include <vector>
@@ -554,6 +555,63 @@ TEST(LinkExchangeTest, AsymmetricLinkMatchesTheDenseKernel) {
         EXPECT_LE(noneDifference, 1e-12) << "none vs dense " << noneDifference;
         EXPECT_LE(linkDifference, 1e-10) << "link vs dense " << linkDifference;
     }
+}
+
+TEST(LinkExchangeTest, GeneralExchangeOnlyPanelDoesNotSymmetrizeTheDensity) {
+    auto systemResult = MakeWaterSystem();
+    ASSERT_TRUE(systemResult.has_value()) << systemResult.error().message;
+    System& system = *systemResult;
+    const Eigen::MatrixXd density = MakeTransitionDensity(system.nFunctions);
+    const Eigen::MatrixXd symmetrized = 0.5 * (density + density.transpose());
+    EXPECT_GT(MaxAbsDiff(density, density.transpose()), 1e-3)
+        << "the general transition density fixture must be non-symmetric";
+
+    EriDenseOptions eriOptions;
+    eriOptions.screen = false;
+    auto eri = BuildEriTensorGeneral(system.molecule, system.basis, eriOptions);
+    ASSERT_TRUE(eri.has_value()) << eri.error().message;
+    const Eigen::MatrixXd reference = DenseKMatrix(*eri, density);
+    const Eigen::MatrixXd symmetrizedReference = DenseKMatrix(*eri, symmetrized);
+    EXPECT_GE(MaxAbsDiff(symmetrizedReference, reference), 1e-3)
+        << "negative control: symmetrizing P must move K(P) by more than 1e-3";
+
+    FockBuildOptions linkOptions;
+    linkOptions.accuracy = AccuracyPreset::kTight;
+    linkOptions.exchangeScreen = ExchangeScreen::kLink;
+    linkOptions.useCertifiedMixedPrecision = false;
+    linkOptions.maxParallelChunks = 1;
+    auto builder =
+        DirectJkFockBuilder::Create(system.molecule, system.basis, system.core, linkOptions);
+    ASSERT_TRUE(builder.has_value()) << builder.error().message;
+    auto densityTensor = ToTensor(density);
+    ASSERT_TRUE(densityTensor.has_value()) << densityTensor.error().message;
+
+    constexpr std::size_t kPanel = 32;
+    std::vector<JkRequest> requests(
+        kPanel, JkRequest{&*densityTensor, DensitySymmetry::kAsymmetric, false, true});
+    auto result = builder->BuildJkMany(requests);
+    ASSERT_TRUE(result.has_value()) << result.error().message;
+    EXPECT_EQ(result->stats.densities, kPanel);
+    EXPECT_EQ(result->stats.parts, kPanel);
+    EXPECT_EQ(result->stats.linkParts, kPanel);
+    EXPECT_EQ(result->stats.quartetPasses, 1u);
+    EXPECT_EQ(result->stats.quartetsEvaluated, result->stats.unionQuartets);
+    ASSERT_EQ(result->matrices.size(), kPanel);
+
+    for (const qcx::integrals::JkMatrices& matrices : result->matrices)
+    {
+        EXPECT_FALSE(matrices.coulomb.has_value())
+            << "coulomb_builds must be zero on an exchange-only panel";
+        ASSERT_TRUE(matrices.exchange.has_value());
+        EXPECT_LE(MaxAbsDiff(ToMatrix(*matrices.exchange), reference), 1e-10)
+            << "the general exchange contraction must match K(P) with P unsymmetrized";
+    }
+
+    std::cout << "[general exchange] density_symmetry=general coulomb_builds=0 trials=" << kPanel
+              << " passes=" << result->stats.quartetPasses
+              << " union=" << result->stats.unionQuartets
+              << " max_diff=" << MaxAbsDiff(ToMatrix(*result->matrices[0].exchange), reference)
+              << "\n";
 }
 
 TEST(LinkExchangeTest, CanonicalBlockOnlyScreenIsTheNegativeControl) {
