@@ -1302,6 +1302,9 @@ The errors below are what a user actually sees when a limit is tripped.
   shell-degeneracy table:
   `the Nalewajski-Mrozek Aufbau table covers Z = 1..19` /
   `the Aufbau table covers Z = 1..19`
+- **Becke partition: Z <= 46.** The Bragg-Slater radii are tabulated for
+  Z = 1..46; a heavier atom is refused by name
+  (`grid.becke-partition.bragg-slater-radius`).
 - **Dispersion: D3 Z = 1..94, D4 Z = 1..85.** The D3 reference-data table covers
   Z = 1..94 and excgrid refuses elements above it (translated to `kUnimplemented`
   with the dispersion context); D4 refuses radon and heavier elements by name:

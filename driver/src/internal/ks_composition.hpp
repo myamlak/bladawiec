@@ -132,9 +132,11 @@ inline std::string ShippedFunctionalNames() {
 
 /// Resolves a `method.functional` name against excgrid's shipped registry.
 /// \param name The requested functional name.
-/// \returns The resolved functional, or an Error (kInvalidArgument) naming
-/// the shipped set - never a fallback to some other functional, because a
-/// silently substituted functional is an energy the input did not ask for.
+/// \returns The resolved functional, or an Error: kInvalidArgument naming the
+/// shipped set for an unknown name; kUnimplemented
+/// (`grid.xc.range-separated-exchange`) for a shipped range-separated name -
+/// never a fallback to some other functional, because a silently substituted
+/// functional is an energy the input did not ask for.
 /// \ingroup qcx-driver
 inline qcx::Result<KsFunctional> ResolveKsFunctional(std::string_view name) {
     const auto resolved = excgrid::ResolveFunctional(name, excgrid::ConsumerSupport{});

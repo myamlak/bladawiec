@@ -12,7 +12,7 @@
 // lanes, the functional name on the Kohn-Sham lanes), a named preset, and the
 // refusals the contract states by name.
 //
-// The D4 caffeine reference ratio (0.997913) lives in the module's own suite
+// The D4 caffeine reference ratio (0.999193) lives in the module's own suite
 // (`dispersion/tests/dispersion_test.cpp`), where the published geometry and
 // number are compared without an SCF in the way; this file drives the same D4
 // arm through the input-file leg on the water fixture.

@@ -298,7 +298,9 @@ grid, and writing this block on one is refused.
 | `block_target` | integer | `1024` | points per spatial block; at least 1 |
 
 The Lebedev sizes this build carries are 6, 14, 26, 38, 50, 74, 86, 110, 146, 170, 194, 230, 266,
-302, 350 and 434. An unknown size is refused with that list.
+302, 350 and 434. An unknown size is refused with that list. The Becke partitioning needs a
+Bragg-Slater radius; the table covers Z = 1..46 and a heavier atom is refused by name
+(`grid.becke-partition.bragg-slater-radius`).
 
 ### `[dispersion]`
 

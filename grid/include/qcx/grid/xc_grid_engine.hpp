@@ -171,8 +171,10 @@ public:
     /// \param basis The basis set; must contain every element of the molecule.
     /// \param functionalName A functional name resolved by
     /// excgrid::ResolveFunctional with the default consumer support
-    /// (excgrid::ConsumerSupport{}); known names whose interval or derivative
-    /// tier is absent are refused by name.
+    /// (excgrid::ConsumerSupport{}); unknown names are kInvalidArgument,
+    /// range-separated names are refused by their own name, and a functional
+    /// whose RequiredMask() names a component the engine does not supply is
+    /// refused at Create.
     /// \param settings The grid build parameters.
     /// \returns The engine, or an Error: kInvalidArgument for an unknown
     /// functional name, a molecule whose coordinates are unusable, or grid

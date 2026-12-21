@@ -734,7 +734,7 @@ endif()
 # install rules. The vendored trees stay static in both link modes: the normal
 # variable set here wins over the subproject's option (CMP0077). EXCLUDE_FROM_ALL
 # keeps the umbrella-only targets (the xc-device stub) out of the qcx build and
-# stop excgrid's install rules from attaching to qcx, which has none.
+# stops excgrid's install rules from attaching to qcx, which has none.
 set(BUILD_SHARED_LIBS OFF)
 add_subdirectory(${EXCGRID_ROOT} external/excgrid EXCLUDE_FROM_ALL)
 
