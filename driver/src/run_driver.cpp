@@ -9216,13 +9216,15 @@ qcx::Result<WiredFockBuilder> WireMixedHalfRestrictedFockBuilder(
     if (!((plan.coulomb.provider == "direct" &&
            (plan.exchange->provider == "ri_j_link" || plan.exchange->provider == "ri_jk" ||
             plan.exchange->provider == "direct")) ||
-          (plan.coulomb.provider == "ri_j_link" && plan.exchange->provider == "direct")))
+          ((plan.coulomb.provider == "ri_j_link" || plan.coulomb.provider == "qfmm") &&
+           plan.exchange->provider == "direct")))
     {
         return std::unexpected(
             qcx::Refuse(refusal::kMixedHalfCompositionUnserved,
                         "the mixed-half composition is wired for a direct Coulomb half against an "
-                        "ri_j_link, ri_jk or separate direct exchange half, or an ri_j_link "
-                        "Coulomb half against a separate direct exchange half: this plan joins \"" +
+                        "ri_j_link, ri_jk or separate direct exchange half, or an ri_j_link or "
+                        "qfmm Coulomb half against a separate direct exchange half: this plan "
+                        "joins \"" +
                             plan.coulomb.provider + "\" and \"" + plan.exchange->provider +
                             "\", so it is refused rather than built by the wrong adapters"));
     }
@@ -9266,8 +9268,59 @@ qcx::Result<WiredFockBuilder> WireMixedHalfRestrictedFockBuilder(
     qcx::driver::internal::HalfFockFn coulombHalf;
     std::optional<qcx::integrals::FockModeInfo> coulombModeInfo;
     std::optional<qcx::integrals::RiJkFockBuilder> riJkBuilder;
+    std::optional<qcx::integrals::QfmmModelRecord> qfmmModel;
 
-    if (plan.coulomb.provider == "ri_j_link")
+    if (plan.coulomb.provider == "qfmm")
+    {
+        // The QFMM Coulomb half on its own; the plan pairs it with a separate
+        // direct exchange half (the LinK or exact screen).
+        qcx::integrals::QfmmOptions qfmmOptions;
+        qfmmOptions.accuracy = input.method.accuracy;
+
+        if (input.method.theta.has_value())
+        {
+            qfmmOptions.theta = *input.method.theta;
+        }
+
+        if (input.method.lMult.has_value())
+        {
+            qfmmOptions.lMult = *input.method.lMult;
+        }
+
+        if (input.method.maxLeafSize.has_value())
+        {
+            qfmmOptions.maxLeafSize = *input.method.maxLeafSize;
+        }
+
+        if (input.method.crossoverBasisFunctionCount.has_value())
+        {
+            qfmmOptions.crossoverBasisFunctionCount = *input.method.crossoverBasisFunctionCount;
+        }
+
+        qfmmOptions.useCertifiedMixedPrecision = input.method.qfmmNearFieldCertifiedLane.value_or(
+            qcx::integrals::QfmmOptions{}.useCertifiedMixedPrecision);
+        qfmmOptions.exchangeScreen =
+            input.builder.exchangeScreen.value_or(qcx::integrals::ExchangeScreen::kQuartet);
+        qfmmOptions.workspaceBudget = workspaceBudget.get();
+
+        auto builder =
+            qcx::integrals::QfmmHfFockBuilder::Create(molecule, basis, coreTensor, qfmmOptions);
+
+        if (!builder.has_value())
+        {
+            if (workspaceBudget != nullptr)
+            {
+                return std::unexpected(qcx::WithContext(
+                    builder.error(), "", qcx::driver::DirectReinstatementClause()));
+            }
+
+            return std::unexpected(builder.error());
+        }
+
+        coulombHalf = MakeQfmmKsHalf(*builder, QfmmKsHalf::kCoulomb);
+        coulombModeInfo = builder->ModeInfo();
+        qfmmModel = builder->ModelRecord();
+    } else if (plan.coulomb.provider == "ri_j_link")
     {
         auto auxName = AuxNameInEffect(input, qcx::io::BuilderKind::kRiJLink);
 
@@ -9602,6 +9655,7 @@ qcx::Result<WiredFockBuilder> WireMixedHalfRestrictedFockBuilder(
     wired.exchangeModeInfo = exchangeModeInfo;
     wired.riJkModeInfo = riJkModeInfo;
     wired.riJkBuilder = std::move(riJkBuilder);
+    wired.qfmmModel = std::move(qfmmModel);
     return wired;
 }
 
@@ -11889,14 +11943,15 @@ qcx::Result<RunOutcome> RunDriverOutcome(const qcx::io::RunInput& input,
                    (fockPlan->exchange->provider == "ri_j_link" ||
                     fockPlan->exchange->provider == "ri_jk" ||
                     fockPlan->exchange->provider == "direct")) ||
-                  (fockPlan->coulomb.provider == "ri_j_link" &&
+                  ((fockPlan->coulomb.provider == "ri_j_link" ||
+                    fockPlan->coulomb.provider == "qfmm") &&
                    fockPlan->exchange->provider == "direct")))
             {
                 return refuse(qcx::Refuse(
                     refusal::kMixedHalfCompositionUnserved,
                     "the mixed-half composition is wired for a direct Coulomb half against an "
-                    "ri_j_link, ri_jk or separate direct exchange half, or an ri_j_link Coulomb "
-                    "half against a separate direct exchange half: this plan joins \"" +
+                    "ri_j_link, ri_jk or separate direct exchange half, or an ri_j_link or qfmm "
+                    "Coulomb half against a separate direct exchange half: this plan joins \"" +
                         fockPlan->coulomb.provider + "\" and \"" +
                         (fockPlan->exchange.has_value() ? fockPlan->exchange->provider
                                                         : std::string("none")) +

@@ -201,9 +201,9 @@ for the exchange half from sorted shell lists at the preset's density threshold,
 without a Schwarz neighbour list, and keeps exactly the quartets the default
 exchange screen keeps. It needs the exchange half on the direct kernel and an
 exchange-only build paired with a separate Coulomb half: the wired pairings are
-`coulomb_half = "ri_j_link"` with `exchange_half = "direct"`, or a separate direct
-J and direct K (`coulomb_half = "direct"` with `exchange_half = "direct"`). A
-fused J+K request is refused by name
+`coulomb_half = "ri_j_link"` or `"qfmm"` with `exchange_half = "direct"`, or a
+separate direct J and direct K (`coulomb_half = "direct"` with `exchange_half =
+"direct"`). A fused J+K request is refused by name
 (`integrals.link-coulomb-unserved`), as are the device builder
 (`integrals.link-device-unserved`), the LightPath and precision-ladder routes
 (`integrals.link-route-unserved`) and exchange kernels other than Coulomb
