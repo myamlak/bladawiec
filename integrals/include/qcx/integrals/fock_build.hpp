@@ -1140,7 +1140,9 @@ public:
     /// Served on the plain FastPath (no symmetry class table, no LightPath);
     /// the other routes refuse by name. The certified fp32 lane is not
     /// engaged here (JkManyStats::certifiedLaneDemoted records it) and the
-    /// ERI cache is bypassed; the contraction runs the parts in parallel and
+    /// ERI cache is bypassed - no stored Coulomb block is read or written for
+    /// a kernel walk, and both cache tiers refuse a non-pure kernel by name;
+    /// the contraction runs the parts in parallel and
     /// each part serially, so the result does not depend on the thread count.
     /// \param requests The densities, at most 32 (each has up to two parts;
     /// the masks are 64 bits).

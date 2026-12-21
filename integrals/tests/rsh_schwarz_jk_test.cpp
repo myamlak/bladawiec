@@ -4,12 +4,15 @@
 // BuildJkMany contracts a Coulomb J with a combined-kernel K, each on its own
 // Schwarz bounds.
 
+#include "h2_sto3g.hpp"
 #include "h2o_sto3g.hpp"
 #include "qcx/basisset/basis_set.hpp"
 #include "qcx/integrals/eri_batch.hpp"
+#include "qcx/integrals/eri_cache.hpp"
 #include "qcx/integrals/fock_build.hpp"
 #include "qcx/integrals/jk_many.hpp"
 #include "qcx/integrals/refusals.hpp"
+#include "qcx/integrals/ri_engine.hpp"
 #include "qcx/integrals/screening.hpp"
 #include "qcx/integrals/shell_pairs.hpp"
 #include "qcx/integrals/two_electron_kernel.hpp"
@@ -311,6 +314,115 @@ TEST(RshJkTest, BuildJkManyContractsCombinedExchangeOnItsOwnBounds) {
     auto refusedCone = builder->BuildJkMany(std::span<const JkRequest>(&kOnly, 1), &*outsideCone);
     ASSERT_FALSE(refusedCone.has_value());
     EXPECT_EQ(refusedCone.error().id, qcx::integrals::refusal::kKernelKindUnserved.id);
+}
+
+TEST(RshJkTest, RiJLinkRoutesAttenuatedExchangeThroughTheDirectKernel) {
+    auto molecule = qcx::testing::MakeH2Sto3g();
+    ASSERT_TRUE(molecule.has_value()) << molecule.error().message;
+    auto basis = qcx::testing::MakeSto3gBasis();
+    ASSERT_TRUE(basis.has_value()) << basis.error().message;
+    auto pairList = qcx::integrals::BuildShellPairs(*molecule, *basis);
+    ASSERT_TRUE(pairList.has_value()) << pairList.error().message;
+    const std::size_t n = pairList->functionCount;
+    const CpuTensor2 core = AsTensor(MakeMatrix(n, true, 3U) +
+                                     0.5 * Eigen::MatrixXd::Identity(static_cast<Eigen::Index>(n),
+                                                                     static_cast<Eigen::Index>(n)));
+    const CpuTensor2 density = AsTensor(MakeMatrix(n, true, 7U));
+    const TwoElectronKernel cam = KernelOf(
+        {KernelTerm{KernelKind::kCoulomb, 0.19, 0.0}, KernelTerm{KernelKind::kErf, 0.46, 0.33}});
+
+    qcx::integrals::RiEngineOptions options;
+    options.accuracy = qcx::integrals::AccuracyPreset::kTight;
+    auto baseline =
+        qcx::integrals::RiJkFockBuilder::Create(*molecule, *basis, *basis, core, options);
+    ASSERT_TRUE(baseline.has_value()) << baseline.error().message;
+    qcx::integrals::RiEngineOptions attenuated = options;
+    attenuated.exchangeKernel = cam;
+    auto ri = qcx::integrals::RiJkFockBuilder::Create(*molecule, *basis, *basis, core, attenuated);
+    ASSERT_TRUE(ri.has_value()) << ri.error().message;
+
+    auto jBaseline = baseline->BuildCoulombOnly(density);
+    auto jAttenuated = ri->BuildCoulombOnly(density);
+    ASSERT_TRUE(jBaseline.has_value() && jAttenuated.has_value());
+    EXPECT_EQ(MaxAbsDiff(*jAttenuated, *jBaseline), 0.0) << "RI-J stays pure Coulomb";
+
+    auto direct = MakeBuilder(*molecule, *basis, n);
+    ASSERT_TRUE(direct.has_value()) << direct.error().message;
+    const JkRequest kOnly{&density, DensitySymmetry::kSymmetric, false, true};
+    auto directK = direct->BuildJkMany(std::span<const JkRequest>(&kOnly, 1), &cam);
+    ASSERT_TRUE(directK.has_value()) << directK.error().message;
+    const Eigen::MatrixXd expectedHalf =
+        qcx::testing::ToMatrix(core) - qcx::testing::ToMatrix(*directK->matrices[0].exchange);
+    auto exchangeHalf = ri->BuildExchangeOnly(density);
+    ASSERT_TRUE(exchangeHalf.has_value()) << exchangeHalf.error().message;
+    EXPECT_LE(MaxAbsDiff(*exchangeHalf, expectedHalf), 1e-12);
+
+    auto fused = ri->BuildFock(density);
+    ASSERT_TRUE(fused.has_value()) << fused.error().message;
+    const Eigen::MatrixXd splitSum =
+        qcx::testing::ToMatrix(*exchangeHalf) + qcx::testing::ToMatrix(*jAttenuated);
+    EXPECT_LE(MaxAbsDiff(*fused, splitSum), 1e-13);
+
+    qcx::integrals::RiEngineOptions pureOptions = options;
+    pureOptions.exchangeKernel = TwoElectronKernel::Coulomb();
+    auto pure =
+        qcx::integrals::RiJkFockBuilder::Create(*molecule, *basis, *basis, core, pureOptions);
+    ASSERT_TRUE(pure.has_value()) << pure.error().message;
+    auto pureHalf = pure->BuildExchangeOnly(density);
+    auto baselineHalf = baseline->BuildExchangeOnly(density);
+    ASSERT_TRUE(pureHalf.has_value() && baselineHalf.has_value());
+    EXPECT_EQ(MaxAbsDiff(*pureHalf, *baselineHalf), 0.0);
+
+    qcx::integrals::RiEngineOptions badOptions = options;
+    badOptions.exchangeKernel = KernelOf({KernelTerm{KernelKind::kGaussianR2, 1.0, 1.0}});
+    auto refused =
+        qcx::integrals::RiJkFockBuilder::Create(*molecule, *basis, *basis, core, badOptions);
+    ASSERT_FALSE(refused.has_value());
+    EXPECT_EQ(refused.error().code, qcx::ErrorCode::kUnimplemented);
+    EXPECT_EQ(refused.error().id, qcx::integrals::refusal::kKernelKindUnserved.id);
+}
+
+TEST(RshJkTest, TheEriValueCachesRefuseANonCoulombKernel) {
+    auto molecule = qcx::testing::MakeH2Sto3g();
+    ASSERT_TRUE(molecule.has_value()) << molecule.error().message;
+    auto basis = qcx::testing::MakeSto3gBasis();
+    ASSERT_TRUE(basis.has_value()) << basis.error().message;
+    auto pairList = qcx::integrals::BuildShellPairs(*molecule, *basis);
+    ASSERT_TRUE(pairList.has_value()) << pairList.error().message;
+
+    std::size_t fp64Calls = 0;
+    qcx::integrals::EriBatchCache::UnderlyingEngine engine =
+        [&](const std::vector<ShellQuartet>& request) -> qcx::Result<qcx::integrals::EriBatch> {
+        ++fp64Calls;
+        return qcx::integrals::ComputeEriBatch(*molecule, *basis, request);
+    };
+    qcx::integrals::EriBatchCache::UnderlyingCertifiedEngine certifiedEngine =
+        [&](const std::vector<ShellQuartet>& request)
+        -> qcx::Result<qcx::integrals::CertifiedBatch> {
+        return qcx::integrals::ComputeEriBatchCertified(*molecule, *basis, request);
+    };
+    auto cache = qcx::integrals::EriBatchCache::Create(
+        std::size_t{1024} * 1024, *pairList, engine, certifiedEngine);
+    ASSERT_TRUE(cache.has_value()) << cache.error().message;
+
+    const std::vector<ShellQuartet> quartets = {ShellQuartet{0, 0, 0, 0}};
+    const TwoElectronKernel erf = KernelOf({KernelTerm{KernelKind::kErf, 1.0, 0.33}});
+    EriBatchOptions options;
+    options.kernel = erf;
+    auto refused = cache->ComputeEriBatch(quartets, options);
+    ASSERT_FALSE(refused.has_value());
+    EXPECT_EQ(refused.error().code, qcx::ErrorCode::kUnimplemented);
+    EXPECT_EQ(refused.error().id, qcx::integrals::refusal::kKernelKindUnserved.id);
+    auto refusedCertified = cache->ComputeEriBatchCertified(quartets, options);
+    ASSERT_FALSE(refusedCertified.has_value());
+    EXPECT_EQ(refusedCertified.error().id, qcx::integrals::refusal::kKernelKindUnserved.id);
+    EXPECT_EQ(fp64Calls, 0U) << "the refusal must precede any engine or stored-value read";
+
+    EriBatchOptions pureOptions;
+    pureOptions.kernel = TwoElectronKernel::Coulomb();
+    auto served = cache->ComputeEriBatch(quartets, pureOptions);
+    ASSERT_TRUE(served.has_value()) << served.error().message;
+    EXPECT_EQ(fp64Calls, 1U);
 }
 
 } // namespace

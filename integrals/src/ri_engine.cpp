@@ -10,6 +10,7 @@
 
 #include "internal/fock_screen.hpp"
 #include "internal/footprint.hpp"
+#include "internal/kernel_validation.hpp"
 #include "internal/light_footprint.hpp"
 #include "internal/md_attribution.hpp"
 #include "internal/md_batch.hpp"
@@ -1742,6 +1743,16 @@ qcx::Result<RiJkFockBuilder> RiJkFockBuilder::Create(
             qcx::Error{qcx::ErrorCode::kInvalidArgument, "maxBatchBytes must be positive"});
     }
 
+    if (options.exchangeKernel.has_value() && !options.exchangeKernel->IsPureCoulomb())
+    {
+        auto admitted = internal::ValidateServedKernel(*options.exchangeKernel);
+
+        if (!admitted.has_value())
+        {
+            return std::unexpected(admitted.error());
+        }
+    }
+
     auto orbitCheck = ValidateRiOrbitExpansion(options);
 
     if (!orbitCheck.has_value())
@@ -2461,7 +2472,7 @@ qcx::Result<qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>> RiJkFockBuilde
     // The optional per-call stats sink forwards to the exchange half (the
     // RI contractions contribute no quartets); null keeps the zero-cost
     // path of the nested builder.
-    auto exchangeFock = state._exchange.BuildFock(density, nullptr, statsOut);
+    auto exchangeFock = BuildExchangeHalf(density, statsOut);
 
     if (!exchangeFock.has_value())
     {
@@ -2535,7 +2546,52 @@ RiJkFockBuilder::BuildExchangeOnly(
     // the shared workspace budget and its Create-time reservation). What is
     // exposed here is the SAME builder the fused BuildFock calls, so an
     // unrestricted run's K half IS the restricted run's K half.
-    return _state->_exchange.BuildFock(density, nullptr, statsOut);
+    return BuildExchangeHalf(density, statsOut);
+}
+
+qcx::Result<qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>>
+RiJkFockBuilder::BuildExchangeHalf(
+    const qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>& density,
+    FockBuildStats* statsOut) const {
+    const State& state = *_state;
+
+    if (!state._options.exchangeKernel.has_value() ||
+        state._options.exchangeKernel->IsPureCoulomb())
+    {
+        return state._exchange.BuildFock(density, nullptr, statsOut);
+    }
+
+    // The kernel-aware exchange half: K from the direct builder's one-walk
+    // kernel BuildJkMany (Q^K Schwarz bounds and kernel neighbour list), then
+    // H - K with the same core Hamiltonian the direct exchange-only BuildFock
+    // carries - the RI-J half contributes no H, so this is the sole H carrier.
+    const JkRequest request{&density, DensitySymmetry::kSymmetric, false, true};
+    auto built = state._exchange.BuildJkMany(std::span<const JkRequest>(&request, 1),
+                                             &*state._options.exchangeKernel);
+
+    if (!built.has_value())
+    {
+        return std::unexpected(built.error());
+    }
+
+    if (!built->matrices[0].exchange.has_value())
+    {
+        return std::unexpected(qcx::Error{qcx::ErrorCode::kInternalError,
+                                          "ri_j_link: the exchange build returned no K"});
+    }
+
+    const Eigen::MatrixXd core = internal::TensorToEigen(state._exchange.CoreHamiltonian());
+    const Eigen::MatrixXd exchange = internal::TensorToEigen(*built->matrices[0].exchange);
+    const Eigen::MatrixXd half = core - exchange;
+
+    if (statsOut != nullptr)
+    {
+        FockBuildStats stats;
+        stats.fp64QuartetCount = built->stats.quartetsEvaluated;
+        *statsOut = stats;
+    }
+
+    return internal::EigenToTensor(half);
 }
 
 qcx::Result<qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>> RiJkFockBuilder::BuildCoulombOnly(
