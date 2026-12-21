@@ -222,7 +222,8 @@ vcpkg on Windows, system packages on Linux. `QCX_ENABLE_IO` (HDF5) is ON by defa
   gradients are admitted on all six methods. Geometry optimisation and analytic Hessians are not
   yet part of the driver.
 - Some property tables cover a limited element range: the SAD and Hirshfeld atomic tables stop at
-  Z = 19, as do the Nalewajski–Mrozek and NOCV Aufbau tables; the dispersion tables end at radon.
+  Z = 19, as do the Nalewajski–Mrozek and NOCV Aufbau tables; the D3 dispersion table covers
+  Z = 1..94 and the D4 table Z = 1..85.
 - The input reference lists the exact refusals for unsupported combinations and keys.
 
 ## Documentation

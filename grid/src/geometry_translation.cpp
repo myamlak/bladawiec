@@ -20,12 +20,35 @@ qcx::Error TranslateExcgridError(excgrid::ErrorCode code, std::string_view conte
     case excgrid::ErrorCode::kInvalidArgument:
         return qcx::Error{qcx::ErrorCode::kInvalidArgument,
                           std::string(context) + ": invalid argument"};
+
+    // excgrid 0.17.0 named three grid-build errors. qcx passes no level set,
+    // so the two level errors cannot reach it: one arriving is a broken seam,
+    // not a user's request.
+    case excgrid::ErrorCode::kUnknownLevel:
+    case excgrid::ErrorCode::kAngularSizeUnavailable:
+        return qcx::Error{
+            qcx::ErrorCode::kInternalError,
+            std::string(context) +
+                ": excgrid reported a grid-level error to a caller that sets no levels"};
+
+    case excgrid::ErrorCode::kMissingBraggSlaterRadius:
+        return qcx::Refuse(refusal::kBraggSlaterRadiusMissing,
+                           std::string(context) +
+                               ": an atom has no tabulated Bragg-Slater radius (Z = 1..46 are "
+                               "tabulated)");
+
+    case excgrid::ErrorCode::kUnknownFunctional:
+        return qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                          std::string(context) + ": unknown functional"};
     }
 
-    // Unreachable for a shipped code: the switch above is exhaustive, and GCC
-    // and Clang report a missing enumerator the moment excgrid grows a third
-    // one. This tail exists only because MSVC cannot rule out an out-of-range
-    // value at compile time and warns about the missing return otherwise.
+    // Unreachable for a shipped code: the switch above is exhaustive. No build
+    // configuration reports a missing-enumerator warning (qcx's GCC and Clang
+    // flags do not enable -Wswitch, and MSVC's C4062 is off by default;
+    // measured at the 0.26.1 pin, where excgrid's three new codes compiled
+    // silently into this tail), so grid/tests/xc_assembly_test.cpp maps every
+    // code by name instead. The tail exists because MSVC cannot rule out an
+    // out-of-range value.
     return qcx::Error{qcx::ErrorCode::kInvalidArgument,
                       std::string(context) + ": unrecognized excgrid error code"};
 }

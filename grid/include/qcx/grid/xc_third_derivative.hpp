@@ -9,12 +9,16 @@ namespace qcx::grid {
 
 /// Evaluates one point through excgrid's third-derivative seam.
 ///
-/// No third-derivative tier is built yet: every shipped functional inherits
-/// the seam's default refusal, and this tree has no contraction arithmetic to
-/// contribute. The path exists so a caller reaches the seam through qcx's error
-/// type today and needs no change when a tier is shipped; a refusal is an
-/// error, never a zero-filled contraction. The layout of `contracted` is the
-/// tier's, defined with the tier.
+/// excgrid 0.30.0 ships the tier for a tranche of functionals (slater, vwn5,
+/// svwn, becke88, sr_becke88_w033, pbe_x, pbe_c, lyp and the pbe, pbe0, b3lyp
+/// and cam_b3lyp recipes); every other functional keeps the seam's default
+/// refusal. qcx's full-range engine still refuses cam_b3lyp as range-separated
+/// before this seam is reached. This tree contributes no contraction
+/// arithmetic of its own: a refusal is an error, never a zero-filled
+/// contraction. The layout is excgrid's pair form: `rightHandSide`
+/// holds K pairs (u_k, v_k) back to back, each of length m (the active
+/// components), and `contracted` receives K*m values; any other size is
+/// refused by excgrid as kRefusedUnsupportedCombination.
 /// \param functional The functional kernel. It must outlive the call.
 /// \param inputs The point's components and the mask naming them.
 /// \param rightHandSide The vector to contract with, by active component.

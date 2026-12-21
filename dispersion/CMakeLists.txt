@@ -19,7 +19,7 @@ target_compile_features(qcx-dispersion PUBLIC cxx_std_23)
 # the excgrid kernels and grid's translation seam, so those travel with the
 # link. molecule is public because EvaluateDispersion takes a Molecule.
 target_link_libraries(qcx-dispersion
-  PUBLIC qcx-core qcx-molecule qcx-grid excgrid::excgrid)
+  PUBLIC qcx-core qcx-molecule qcx-grid excgrid::dispersion)
 
 # PCH is mandatory on every first-party target.
 target_precompile_headers(qcx-dispersion PRIVATE

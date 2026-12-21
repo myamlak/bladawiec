@@ -16,3 +16,8 @@ QcxRefusal(XcEngineComponents, "grid.xc.engine-missing-components", kUnimplement
            "the functional requires components the grid engine does not supply")
 QcxRefusal(XcDerivativeProvider, "grid.xc.derivative-provider-missing", kUnimplemented, kPhase2,
            "the derivative provider supplies no first-order derivatives")
+
+QcxRefusal(BraggSlaterRadiusMissing, "grid.becke-partition.bragg-slater-radius", kUnimplemented, kPhase3,
+           "excgrid tabulates Bragg-Slater radii for Z = 1..46; a heavier atom's Becke partition is refused, never given a default radius")
+QcxRefusal(XcRangeSeparatedExchange, "grid.xc.range-separated-exchange", kUnimplemented, kPhase2,
+           "a range-separated functional needs the long-range exact-exchange operator, which qcx does not build yet")

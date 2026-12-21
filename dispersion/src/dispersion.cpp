@@ -13,6 +13,7 @@
 #include <optional>
 #include <string>
 #include <utility>
+#include <variant>
 
 namespace qcx::dispersion {
 namespace {
@@ -122,9 +123,10 @@ D4ParameterValues ToValues(const D4ParameterRequest& request) {
     return D4ParameterValues{*request.s6, *request.s8, *request.a1, *request.a2, 1.0, 16.0};
 }
 
-// The D4 arm's molecule contract: the published parameterization ends at
-// radon. The charge is no longer a refusal - the kernel evaluates the EEQ
-// model at the molecule's own total charge.
+// The D4 arm's molecule contract: the transcribed data cover Z = 1..85, so
+// radon (Z = 86) and above are refused by name (excgrid's
+// D4CoversElement answers false for them). The charge is no longer a refusal -
+// the kernel evaluates the EEQ model at the molecule's own total charge.
 std::optional<qcx::Error> D4ElementRefusal(const molecule::Molecule& molecule) {
     for (const auto& atom : molecule.Atoms())
     {
@@ -133,7 +135,7 @@ std::optional<qcx::Error> D4ElementRefusal(const molecule::Molecule& molecule) {
             return qcx::Refuse(refusal::kD4ElementNotCovered,
                                "dispersion: form \"d4\" does not cover element Z = " +
                                    std::to_string(atom.atomicNumber) +
-                                   " (the published parameterization ends at radon, Z = 86)");
+                                   " (the D4 data cover Z = 1..85)");
         }
     }
 
@@ -263,12 +265,17 @@ qcx::Result<ResolvedDispersion> ResolveDispersion(const DispersionOptions& optio
 
             resolved.source = DispersionParameterSource::kPreset;
             resolved.parameterSet = *options.preset;
-            resolved.parameters = D3ParameterValues{parameters->s6,
-                                                    parameters->s8,
-                                                    parameters->rs6,
-                                                    parameters->alpha6,
-                                                    parameters->rs8,
-                                                    parameters->alpha8};
+            const auto* zero = std::get_if<excgrid::D3ZeroDampingParameters>(&*parameters);
+
+            if (zero == nullptr)
+            {
+                return std::unexpected(MakeError(
+                    "dispersion.preset = \"" + *options.preset +
+                    "\" did not resolve to the zero-damping family the d3 form evaluates"));
+            }
+
+            resolved.parameters = D3ParameterValues{
+                zero->s6, zero->s8, zero->rs6, zero->alpha6, zero->rs8, zero->alpha8};
             return resolved;
         }
 
@@ -319,12 +326,17 @@ qcx::Result<ResolvedDispersion> ResolveDispersion(const DispersionOptions& optio
 
         resolved.source = DispersionParameterSource::kMethod;
         resolved.parameterSet = std::string(methodFamily);
-        resolved.parameters = D3ParameterValues{parameters->s6,
-                                                parameters->s8,
-                                                parameters->rs6,
-                                                parameters->alpha6,
-                                                parameters->rs8,
-                                                parameters->alpha8};
+        const auto* zero = std::get_if<excgrid::D3ZeroDampingParameters>(&*parameters);
+
+        if (zero == nullptr)
+        {
+            return std::unexpected(
+                MakeError("dispersion: the run method's family \"" + std::string(methodFamily) +
+                          "\" did not resolve to the zero-damping family the d3 form evaluates"));
+        }
+
+        resolved.parameters =
+            D3ParameterValues{zero->s6, zero->s8, zero->rs6, zero->alpha6, zero->rs8, zero->alpha8};
         return resolved;
     }
 
@@ -368,9 +380,9 @@ qcx::Result<double> EvaluateDispersion(const molecule::Molecule& molecule,
                 MakeError("dispersion: the resolved values do not match form \"d3\""));
         }
 
-        const excgrid::D3Parameters parameters{
-            values->s6, values->s8, values->rs6, values->alpha6, values->rs8, values->alpha8};
-        auto energy = excgrid::GrimmeD3Energy(*geometry, parameters);
+        const excgrid::D3ParameterSet parameters{excgrid::D3ZeroDampingParameters{
+            values->s6, values->s8, values->rs6, values->alpha6, values->rs8, values->alpha8}};
+        auto energy = excgrid::D3Evaluate(*geometry, parameters, excgrid::D3Request{0});
 
         if (!energy.has_value())
         {
@@ -378,7 +390,7 @@ qcx::Result<double> EvaluateDispersion(const molecule::Molecule& molecule,
                 qcx::grid::TranslateExcgridError(energy.error(), "dispersion: the d3 kernel"));
         }
 
-        return *energy;
+        return energy->energy;
     }
 
     const auto* values = std::get_if<D4ParameterValues>(&resolved.parameters);
@@ -467,9 +479,9 @@ qcx::Result<DispersionGradient> EvaluateDispersionGradient(const molecule::Molec
             MakeError("dispersion: the resolved values do not match form \"d3\""));
     }
 
-    const excgrid::D3Parameters parameters{
-        values->s6, values->s8, values->rs6, values->alpha6, values->rs8, values->alpha8};
-    auto result = excgrid::GrimmeD3(*geometry, parameters);
+    const excgrid::D3ParameterSet parameters{excgrid::D3ZeroDampingParameters{
+        values->s6, values->s8, values->rs6, values->alpha6, values->rs8, values->alpha8}};
+    auto result = excgrid::D3Evaluate(*geometry, parameters, excgrid::D3Request{1});
 
     if (!result.has_value())
     {
@@ -514,10 +526,9 @@ qcx::Result<DispersionHessian> EvaluateDispersionHessian(const molecule::Molecul
                 MakeError("dispersion: the resolved values do not match form \"d3\""));
         }
 
-        const excgrid::D3Parameters parameters{
-            values->s6, values->s8, values->rs6, values->alpha6, values->rs8, values->alpha8};
-        auto evaluated = excgrid::D3Evaluate(
-            *geometry, parameters, excgrid::D3Damping::kZero, excgrid::D3Request{2});
+        const excgrid::D3ParameterSet parameters{excgrid::D3ZeroDampingParameters{
+            values->s6, values->s8, values->rs6, values->alpha6, values->rs8, values->alpha8}};
+        auto evaluated = excgrid::D3Evaluate(*geometry, parameters, excgrid::D3Request{2});
 
         if (!evaluated.has_value())
         {

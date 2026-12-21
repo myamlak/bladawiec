@@ -1302,13 +1302,12 @@ The errors below are what a user actually sees when a limit is tripped.
   shell-degeneracy table:
   `the Nalewajski-Mrozek Aufbau table covers Z = 1..19` /
   `the Aufbau table covers Z = 1..19`
-- **Dispersion, both forms: Z <= 86.** The D3 reference-data table ends at
-  radon and excgrid refuses above it (translated to `kUnimplemented` with the
-  dispersion context); D4 refuses by name:
-  `dispersion: form "d4" does not cover element Z = <N> (the published
-  parameterization ends at radon, Z = 86)`. The limit is a table's end, not a
-  design boundary — a higher element is refused rather than answered from a
-  partial table.
+- **Dispersion: D3 Z = 1..94, D4 Z = 1..85.** The D3 reference-data table covers
+  Z = 1..94 and excgrid refuses elements above it (translated to `kUnimplemented`
+  with the dispersion context); D4 refuses radon and heavier elements by name:
+  `dispersion: form "d4" does not cover element Z = <N> (the D4 data cover
+  Z = 1..85)`. The limit is a table's end, not a design boundary — a higher
+  element is refused rather than answered from a partial table.
 
 **Dispersion limits:**
 

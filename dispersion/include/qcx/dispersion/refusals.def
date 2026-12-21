@@ -5,4 +5,4 @@
 // No include guard: this file is an X-macro table, included once per expansion.
 
 QcxRefusal(D4ElementNotCovered, "dispersion.d4.element-not-covered", kUnimplemented, kOutOfScope,
-           "the D4 parametrization covers the elements up to radon (Z = 86); a heavier element needs a newer parametrization")
+           "the D4 parametrization covers the elements Z = 1..85; radon and heavier elements need a newer parametrization")

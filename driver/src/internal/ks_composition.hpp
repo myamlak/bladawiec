@@ -59,6 +59,7 @@
 // a basis, or a grid, which is how the arithmetic above is pinned.
 
 #include "qcx/error.hpp"
+#include "qcx/grid/refusals.hpp"
 #include "qcx/grid/xc_grid_engine.hpp"
 #include "qcx/scf/rhf.hpp"
 #include "qcx/scf/uhf.hpp"
@@ -113,6 +114,11 @@ inline std::string ShippedFunctionalNames() {
 
     for (const std::string_view candidate : excgrid::FunctionalNames())
     {
+        if (excgrid::FindFunctional(candidate) == nullptr)
+        {
+            continue;
+        }
+
         if (!shipped.empty())
         {
             shipped += ", ";
@@ -131,10 +137,19 @@ inline std::string ShippedFunctionalNames() {
 /// silently substituted functional is an energy the input did not ask for.
 /// \ingroup qcx-driver
 inline qcx::Result<KsFunctional> ResolveKsFunctional(std::string_view name) {
-    const excgrid::XcFunctional* functional = excgrid::FindFunctional(name);
+    const auto resolved = excgrid::ResolveFunctional(name, excgrid::ConsumerSupport{});
 
-    if (functional == nullptr)
+    if (!resolved.has_value())
     {
+        if (resolved.error() == excgrid::ErrorCode::kUnsupported)
+        {
+            return std::unexpected(qcx::Refuse(
+                qcx::grid::refusal::kXcRangeSeparatedExchange,
+                "method.functional = \"" + std::string(name) +
+                    "\" needs range-separated exact exchange, which qcx does not build yet; "
+                    "the run is refused rather than built with full-range exchange only"));
+        }
+
         return std::unexpected(
             Err(qcx::ErrorCode::kInvalidArgument,
                 "method.functional = \"" + std::string(name) +
@@ -144,6 +159,7 @@ inline qcx::Result<KsFunctional> ResolveKsFunctional(std::string_view name) {
                     ShippedFunctionalNames()));
     }
 
+    const excgrid::XcFunctional* functional = *resolved;
     return KsFunctional{
         std::string(name), functional->ExchangeFraction(), functional->UsesGradient()};
 }
