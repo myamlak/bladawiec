@@ -37,6 +37,7 @@
 
 #include "qcx/driver/refusals.hpp"
 #include "qcx/error.hpp"
+#include "qcx/integrals/refusals.hpp"
 #include "qcx/io/run_input.hpp"
 
 #include <array>
@@ -237,6 +238,10 @@ struct FockPlanRequest {
     /// absent and the run needs an exchange, the resolved family supplied no K
     /// half and the planner refuses by name.
     std::optional<qcx::io::IntegralFamily> exchangeFamily;
+    /// The exchange screen requested: kQuartet (the default), kLink (the LinK
+    /// sorted-list walk on the exact direct exchange kernel), or kNone (the
+    /// exact unscreened reference).
+    qcx::integrals::ExchangeScreen exchangeScreen = qcx::integrals::ExchangeScreen::kQuartet;
     /// True when the run builds an exchange term at all: always on Hartree-Fock,
     /// and on a Kohn-Sham run exactly when the functional carries a non-zero
     /// exact-exchange fraction.
@@ -298,6 +303,12 @@ struct FockBuildPlan {
     /// True when the two halves come from different providers. The halves are
     /// then separate builders and share no intermediate.
     bool mixed = false;
+    /// The exchange screen the plan runs: "quartet" | "link" | "none".
+    std::string exchangeScreen = "quartet";
+    /// True when the two direct halves run as two builders (separate direct J
+    /// and direct exchange with the LinK or exact screen) rather than one
+    /// fused direct builder.
+    bool separateDirectHalves = false;
     /// The constraints the planner evaluated, in check order, machine words:
     /// "coulomb_matrix", "per_spin_adapter", "auxiliary_basis", "disk_rung",
     /// "device_boundary", "option_scope", "exchange_capability".
@@ -501,8 +512,67 @@ inline qcx::Result<FockBuildPlan> PlanFockBuild(const FockPlanRequest& request,
                             detail::RoleProviderList(providers, FockHalfRole::kExchange) + ")"));
     }
 
+    const bool customExchangeScreen =
+        request.exchangeScreen != qcx::integrals::ExchangeScreen::kQuartet;
+
+    if (customExchangeScreen && request.leanMemberRequested)
+    {
+        return std::unexpected(detail::PlanError(
+            qcx::ErrorCode::kInvalidArgument,
+            "builder.exchange_screen = \"" +
+                std::string(qcx::io::ToString(request.exchangeScreen)) +
+                "\" needs the direct family's machinery member: the lean member has no "
+                "alternative exchange screen, so drop storage_tier = \"lean\" or use the quartet "
+                "screen"));
+    }
+
+    if (customExchangeScreen && !request.exchangeRequired)
+    {
+        return std::unexpected(qcx::Refuse(
+            refusal::kExchangeHalfOnPureKohnSham,
+            "builder.exchange_screen = \"" +
+                std::string(qcx::io::ToString(request.exchangeScreen)) +
+                "\" was requested, but this run builds no exchange term (a pure Kohn-Sham "
+                "functional carries no exact-exchange fraction), so the screen would never be "
+                "used: the request is refused rather than dropped"));
+    }
+
+    if (customExchangeScreen && exchange.has_value())
+    {
+        const bool exactExchangeKernel = exchange->family == qcx::io::IntegralFamily::kDirect ||
+                                         exchange->family == qcx::io::IntegralFamily::kRiJLink;
+
+        if (!exactExchangeKernel)
+        {
+            return std::unexpected(detail::PlanError(
+                qcx::ErrorCode::kInvalidArgument,
+                "builder.exchange_screen = \"" +
+                    std::string(qcx::io::ToString(request.exchangeScreen)) +
+                    "\" needs the direct exchange kernel (exchange_half = \"direct\", or "
+                    "\"ri_j_link\" whose exchange is the nested direct kernel), and the plan's "
+                    "exchange half is \"" +
+                    std::string(qcx::io::ToString(exchange->family)) + "\""));
+        }
+
+        if (coulomb->family == qcx::io::IntegralFamily::kRiJk)
+        {
+            return std::unexpected(qcx::Refuse(
+                qcx::integrals::refusal::kLinkCoulombUnserved,
+                "LinK screens the exchange half; pair it with a Coulomb half (ri_j_link, qfmm, "
+                "or a separate direct J): builder.coulomb_half = \"ri_jk\" is not a supported "
+                "Coulomb half beside exchange_screen = \"" +
+                    std::string(qcx::io::ToString(request.exchangeScreen)) + "\""));
+        }
+    }
+
     FockBuildPlan plan;
-    plan.constraintsChecked.reserve(7);
+    plan.constraintsChecked.reserve(8);
+    plan.exchangeScreen = std::string(qcx::io::ToString(request.exchangeScreen));
+
+    if (customExchangeScreen)
+    {
+        plan.constraintsChecked.emplace_back("exchange_screen");
+    }
 
     // The Kohn-Sham energy seam contracts J[D] separately from the Fock, so the
     // Coulomb half must be callable on its own. This is the constraint the
@@ -577,7 +647,17 @@ inline qcx::Result<FockBuildPlan> PlanFockBuild(const FockPlanRequest& request,
     // here rather than after the device check because the disk-rung rule below
     // needs it - the rung is one whole-family builder's storage route, and a
     // mixed plan has no single builder to put on it.
-    const bool mixed = exchange.has_value() && exchange->family != coulomb->family;
+    // A custom exchange screen on the direct exchange kernel needs an
+    // exchange-only build; when both halves are the direct family the plan
+    // therefore runs two builders (a separate direct J and direct K) on the
+    // restricted lanes. The per-spin lanes already build the direct halves
+    // separately, so they keep the same-provider answer.
+    const bool separateDirectHalves = customExchangeScreen && exchange.has_value() &&
+                                      exchange->family == qcx::io::IntegralFamily::kDirect &&
+                                      coulomb->family == qcx::io::IntegralFamily::kDirect &&
+                                      !request.perSpin;
+    const bool mixed =
+        exchange.has_value() && (exchange->family != coulomb->family || separateDirectHalves);
 
     // The disk rung is a rung of the RI-J link family, and the driver's disk
     // route exposes no per-iteration half to either the energy seam or the
@@ -670,6 +750,7 @@ inline qcx::Result<FockBuildPlan> PlanFockBuild(const FockPlanRequest& request,
 
     plan.sameProvider = exchange.has_value() && !mixed;
     plan.mixed = mixed;
+    plan.separateDirectHalves = separateDirectHalves;
     plan.reasoning =
         "builder.coulomb_half = \"" + plan.coulomb.provider + "\", builder.exchange_half = \"" +
         (plan.exchange.has_value() ? plan.exchange->provider : std::string("none")) +

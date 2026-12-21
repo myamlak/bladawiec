@@ -21,6 +21,7 @@
 
 #include "qcx/dispersion/options.hpp"
 #include "qcx/integrals/accuracy.hpp"
+#include "qcx/integrals/fock_build.hpp"
 
 #include <optional>
 #include <string>
@@ -1092,6 +1093,13 @@ std::string_view ToString(StorageTier tier) noexcept;
 /// \ingroup qcx-io
 std::string_view ToString(ExecutionBackend backend) noexcept;
 
+/// The axis word for one exchange screen; the inverse of the parser mapping
+/// (parse_input.cpp ParseExchangeScreen).
+/// \param screen The exchange screen.
+/// \returns "quartet" | "link" | "none".
+/// \ingroup qcx-io
+std::string_view ToString(qcx::integrals::ExchangeScreen screen) noexcept;
+
 /// The `[builder]` block: the orthogonal axis vocabulary that replaces the
 /// deprecated `[method] fock_builder` key.
 ///
@@ -1177,6 +1185,12 @@ struct RunBuilderInput {
     /// exchange (a pure Kohn-Sham functional), a written exchange half is
     /// still a request and the planner refuses it rather than dropping it.
     std::optional<IntegralFamily> exchangeHalf;
+    /// `[builder] exchange_screen`: "quartet" | "link" | "none" - which
+    /// screen decides the exchange quartet set. Absent = the builder default
+    /// ("quartet", the density-weighted gate over the Schwarz neighbour list).
+    /// "link" is the LinK sorted-list candidate walk on the exact exchange
+    /// direct kernel; "none" is the exact unscreened exchange reference.
+    std::optional<qcx::integrals::ExchangeScreen> exchangeScreen;
 };
 
 /// The full run description, parsed from one TOML file.

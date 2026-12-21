@@ -753,6 +753,22 @@ std::string_view ToString(ExecutionBackend backend) noexcept {
     return "cpu";
 }
 
+std::string_view ToString(qcx::integrals::ExchangeScreen screen) noexcept {
+    switch (screen)
+    {
+    case qcx::integrals::ExchangeScreen::kQuartet:
+        return "quartet";
+
+    case qcx::integrals::ExchangeScreen::kLink:
+        return "link";
+
+    case qcx::integrals::ExchangeScreen::kNone:
+        return "none";
+    }
+
+    return "quartet";
+}
+
 std::string DeviceSelectorText(const RunDeviceRequest& request) {
     if (request.target == DeviceTarget::kHost)
     {
@@ -848,6 +864,27 @@ qcx::Result<IntegralFamily> ParseIntegralFamily(std::string_view name) {
     return std::unexpected(Err(qcx::ErrorCode::kInvalidArgument,
                                "unknown builder.integral_family \"" + std::string(name) +
                                    "\" (direct | ri_j_link | ri_jk | qfmm)"));
+}
+
+qcx::Result<qcx::integrals::ExchangeScreen> ParseExchangeScreen(std::string_view name) {
+    if (name == "quartet")
+    {
+        return qcx::integrals::ExchangeScreen::kQuartet;
+    }
+
+    if (name == "link")
+    {
+        return qcx::integrals::ExchangeScreen::kLink;
+    }
+
+    if (name == "none")
+    {
+        return qcx::integrals::ExchangeScreen::kNone;
+    }
+
+    return std::unexpected(Err(qcx::ErrorCode::kInvalidArgument,
+                               "unknown builder.exchange_screen \"" + std::string(name) +
+                                   "\" (quartet | link | none)"));
 }
 
 // "lean" and "in_memory" are the two tiers the BUILDER SELECTION owns, which is
@@ -1104,6 +1141,25 @@ qcx::Result<void> ResolveBuilderBlock(RunInput& input, toml::table& table) {
         return std::unexpected(exchangeHalfName.error());
     }
 
+    auto exchangeScreenName = ReadString(builder, "builder.exchange_screen");
+
+    if (!exchangeScreenName.has_value())
+    {
+        return std::unexpected(exchangeScreenName.error());
+    }
+
+    if (exchangeScreenName->has_value())
+    {
+        auto parsed = ParseExchangeScreen(**exchangeScreenName);
+
+        if (!parsed.has_value())
+        {
+            return std::unexpected(parsed.error());
+        }
+
+        input.builder.exchangeScreen = *parsed;
+    }
+
     auto deviceName = ReadString(builder, "builder.device");
 
     if (!deviceName.has_value())
@@ -1130,8 +1186,9 @@ qcx::Result<void> ResolveBuilderBlock(RunInput& input, toml::table& table) {
     }
 
     const bool halvesGiven = coulombHalfName->has_value() || exchangeHalfName->has_value();
-    const bool axesGiven =
-        familyName->has_value() || tierName->has_value() || backendName->has_value() || halvesGiven;
+    const bool screenGiven = exchangeScreenName->has_value();
+    const bool axesGiven = familyName->has_value() || tierName->has_value() ||
+                           backendName->has_value() || halvesGiven || screenGiven;
 
     if (!axesGiven)
     {

@@ -2817,6 +2817,25 @@ TEST(ParseInputTest, TheHalfKeysRefineTheFamilyAxisPerHalf) {
         << "message: " << unknown.error().message;
 }
 
+TEST(ParseInputTest, TheExchangeScreenKeyIsParsedAndRefusedByName) {
+    const auto link =
+        ParseRunInput(BuilderSelectionToml("", "[builder]\nexchange_screen = \"link\"\n"));
+    ASSERT_TRUE(link.has_value()) << link.error().message;
+    ASSERT_TRUE(link->builder.exchangeScreen.has_value());
+    EXPECT_EQ(*link->builder.exchangeScreen, qcx::integrals::ExchangeScreen::kLink);
+    EXPECT_FALSE(link->builder.integralFamily.has_value())
+        << "the screen key refines the selection and names no whole family";
+
+    const auto unknown =
+        ParseRunInput(BuilderSelectionToml("", "[builder]\nexchange_screen = \"linK\"\n"));
+    ASSERT_FALSE(unknown.has_value());
+    EXPECT_EQ(unknown.error().code, qcx::ErrorCode::kInvalidArgument);
+    EXPECT_NE(unknown.error().message.find("builder.exchange_screen"), std::string::npos)
+        << "message: " << unknown.error().message;
+    EXPECT_NE(unknown.error().message.find("quartet | link | none"), std::string::npos)
+        << "message: " << unknown.error().message;
+}
+
 // The lean tier is the direct family's member, so it is legal exactly when a
 // direct family supplies a half of the plan - a non-direct family axis beside a
 // direct half is a coherent request, and a family axis with no direct half is

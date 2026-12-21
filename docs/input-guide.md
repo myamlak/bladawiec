@@ -168,6 +168,7 @@ response is solved.
 | `execution_backend` | string | — | `cpu`, or `gpu` to run the direct family on the device |
 | `coulomb_half` | string | — | the family whose half adapter supplies the Coulomb half |
 | `exchange_half` | string | — | the family whose half adapter supplies the exchange half |
+| `exchange_screen` | string | `quartet` | `quartet`, `link` or `none` — the screen that chooses the exchange quartets |
 
 The three axes are one request: write at most one word per axis, and the result's
 `builder_axes` block records the triple that ran. `[method] fock_builder` is also accepted
@@ -194,6 +195,21 @@ exchange_half = "ri_jk"
 ```
 
 The decision is recorded in the result's `fock_plan` block.
+
+`exchange_screen = "link"` selects the LinK exchange screen: it builds the quartets
+for the exchange half from sorted shell lists at the preset's density threshold,
+without a Schwarz neighbour list, and keeps exactly the quartets the default
+exchange screen keeps. It needs the exchange half on the direct kernel and an
+exchange-only build paired with a separate Coulomb half: the wired pairings are
+`coulomb_half = "ri_j_link"` with `exchange_half = "direct"`, or a separate direct
+J and direct K (`coulomb_half = "direct"` with `exchange_half = "direct"`). A
+fused J+K request is refused by name
+(`integrals.link-coulomb-unserved`), as are the device builder
+(`integrals.link-device-unserved`), the LightPath and precision-ladder routes
+(`integrals.link-route-unserved`) and exchange kernels other than Coulomb
+(`integrals.link-kernel-unserved`). `exchange_screen = "none"` is the exact
+unscreened exchange reference used to check the screen. The default, `quartet`,
+is the density-weighted gate over the Schwarz neighbour list.
 
 A few further axis words exist but cannot be asked for at these keys, and each is refused by name
 rather than quietly resolved to something else. `storage_tier = "disk"` is refused with the key

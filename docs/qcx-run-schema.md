@@ -1169,7 +1169,8 @@ kLoose, C24 kNormal — each to the number its own run recorded):
 ### 3.11 `fock_plan`
 
 The Fock-build planner's decision, present exactly when the input wrote
-`[builder] coulomb_half` or `[builder] exchange_half` (§8.6):
+`[builder] coulomb_half`, `[builder] exchange_half` (§8.6) or
+`[builder] exchange_screen` (§8.7):
 
 ```json
 "fock_plan": {
@@ -1609,6 +1610,10 @@ Always present, at the top level beside `method` and `functional`:
 | `requested_by` | string | `axes` \| `fock_builder` \| `ladder` — which input form produced it |
 | `legacy_spelling` | string | the single-word `[method] fock_builder` setting when that form was used; absent otherwise |
 | `deprecated_key` | string | `method.fock_builder`; present exactly with `legacy_spelling` |
+| `exchange_screen` | string | `quartet` \| `link` \| `none` — the exchange screen the run used |
+| `link_threshold` | number | present for `link`: the preset's density threshold tau |
+| `link_walk_threshold` | number | present for `link`: tau/4, the LinK walk's internal threshold |
+| `link_quartets` | integer | present when the LinK screen ran: the run's total kept canonical quartets |
 
 All members are read from the resolved selection, not from the input. The rung
 records under `resources_resolved` report the disk and blocked tiers; this
@@ -1650,6 +1655,44 @@ Kohn-Sham J[D] energy seam, a per-spin lane whose provider has no per-spin
 adapter, a fitted half with no auxiliary basis, the RI disk rung, the device
 backend, and the whole-builder keys `method.ri_orbit_expansion` and
 `method.eri_cache_store` on a mixed plan. Mixed pairs run only on the
-restricted lanes (`rhf`, `rks`), and only for `direct` with `ri_j_link` or
-`ri_jk`; other mixed pairs are refused by name rather than substituted. The
-record's `fock_plan` block (§3.11) states the resolved plan.
+restricted lanes (`rhf`, `rks`): a `direct` Coulomb half against a `ri_j_link`,
+`ri_jk` or separate `direct` exchange half, or an `ri_j_link` Coulomb half
+against a separate `direct` exchange half; other mixed pairs are refused by
+name rather than substituted. The record's `fock_plan` block (§3.11) states the
+resolved plan.
+
+### 8.7 The exchange screen key: `exchange_screen`
+
+| key | values | default | meaning |
+|---|---|---|---|
+| `[builder] exchange_screen` | `quartet` \| `link` \| `none` | `quartet` | the screen that chooses the exchange quartets |
+
+`quartet` is the density-weighted gate over the Schwarz neighbour list (the
+direct builder's default). `link` is the LinK exchange screen: the sorted
+shell-list candidate walk over the exchange-only density gate, whose kept
+quartet set equals the default exchange-only gate's and whose routing is
+unchanged. It needs the direct exchange kernel (`exchange_half = "direct"` or
+`"ri_j_link"`, whose exchange is the nested direct kernel) and pairs with a
+separate Coulomb half: `coulomb_half = "ri_j_link"`, `"qfmm"`, or a separate
+direct J (`coulomb_half = "direct"` with `exchange_half = "direct"` runs two
+direct builders on the restricted lanes). The v1 restricted-lane wiring executes
+the `ri_j_link` and separate-direct pairings; the `qfmm` Coulomb pairing is
+planned (the halves are kept apart) and refused by the wiring. A fused J+K
+request is refused with
+`integrals.link-coulomb-unserved`; the device builder with
+`integrals.link-device-unserved`; the LightPath chunk loop and the precision
+ladder with `integrals.link-route-unserved`; and attenuated or Gaussian exchange
+kernels with `integrals.link-kernel-unserved`. `none` is the exact unscreened
+exchange reference on an exchange-only build (the general kernel's comparison
+arm). A custom screen on a pure Kohn-Sham functional that builds no exchange is
+refused (`driver.fock-plan.exchange-half-on-pure-kohn-sham`), and `storage_tier =
+"lean"` is refused with it because the lean member has no alternative exchange
+screen.
+
+The record's `builder_axes` block carries `exchange_screen` (the screen actually
+used) and, for `link`, `link_threshold` (the preset's density threshold tau),
+`link_walk_threshold` (tau/4, the walk's internal threshold) and
+`link_quartets` (the run's total kept canonical quartets over its exchange
+builds). The per-call `.stats` trace line carries `exchange_screen`,
+`link_quartets`, `link_walk_visits`, `link_emitted`, `link_list_entries` and
+`link_density_kind` (`full` or `increment`).
