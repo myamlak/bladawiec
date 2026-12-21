@@ -588,6 +588,7 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
         tests/fock_contract_body_test.cpp
         tests/link_walk_test.cpp
         tests/link_exchange_test.cpp
+        tests/link_scale_test.cpp
         tests/jk_many_test.cpp
         tests/distributed_fock_test.cpp
         tests/lean_direct_fock_builder_test.cpp

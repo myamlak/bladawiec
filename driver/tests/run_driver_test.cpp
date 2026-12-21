@@ -11337,19 +11337,18 @@ use_diis = true
 // the per-spin lane, and the pure functional that cannot consume an exchange
 // half. Each is a named kUnimplemented refusal, never a substitution.
 TEST(DriverErrorTest, FockPlanRefusesTheUnwiredHalfRequestsByName) {
-    // (1) A mixed pair other than direct + ri_j_link/ri_jk.
+    // (1) A mixed pair outside the wired list (direct Coulomb + QFMM exchange).
     const auto unsupportedPair = RunInputText(R"(
 [molecule]
 atoms = [["H", 0.0, 0.0, 0.0], ["H", 0.74084809526419992, 0.0, 0.0]]
 [basis]
 orbital = "sto-3g"
-aux = "def2-universal-jfit"
 [method]
 type = "rhf"
 accuracy = "kNormal"
 [builder]
-coulomb_half = "ri_j_link"
-exchange_half = "direct"
+coulomb_half = "direct"
+exchange_half = "qfmm"
 )");
     ASSERT_FALSE(unsupportedPair.has_value());
     EXPECT_EQ(unsupportedPair.error().code, qcx::ErrorCode::kUnimplemented);
