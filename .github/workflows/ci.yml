@@ -97,17 +97,15 @@ name: CI
 #   windows-arm64 msvc Release  WRITTEN, NOT RUN, on the same basis. The arm64
 #                         MSVC toolchain and the arm64 vcpkg triplet are the
 #                         runner image's own.
-#   macos arm64 / x64     WRITTEN, NOT RUN. This pair differs from every other
-#                         leg in one way, stated at the step: AppleClang ships
+#   macos x64             WRITTEN, NOT RUN. This leg differs from every other
+#                         one in one way, stated at the step: AppleClang ships
 #                         no OpenMP runtime and the backend requires OpenMP, so
 #                         the leg installs one and hands CMake its flags and
 #                         library path. Boost comes from the same package
 #                         manager, because molecule's find_package needs its
-#                         CMake config files. The runner labels are the sibling
-#                         repos' pair, and both run there on every push. A third
-#                         entry, macOS Debug on Apple Silicon, joined them: the
-#                         job's own note carries the argument for the build type
-#                         and for stopping at one architecture.
+#                         CMake config files. The runner is macos-15-intel; the
+#                         Apple Silicon (macos-latest) lanes were removed because
+#                         GitHub-hosted macOS arm64 runners are unavailable.
 #
 # TWO MORE LEGS, ADDED LATER THE SAME DAY: `linux-x86 clang Release` and
 # `windows-msvc Debug`. Neither has reported either - the same sentence applies
@@ -166,10 +164,10 @@ name: CI
 #
 # DEBUG COVERAGE IS ONE LEG PER SYSTEM, AND NO ARM64 LEG HAS ONE. Linux carries
 # gcc and clang Debug (both names are branch-protection checks), Windows carries
-# Debug, and macOS gained a Debug entry on Apple Silicon alone, for the reason
-# stated at that job. The two arm64 legs stay Release-only: one Debug leg per
-# system is what the compiled-out assertion class needs, and a second one on
-# arm64 would buy the cross-product rather than more of the check.
+# Debug, and the macOS leg is Release-only. The two arm64 legs stay
+# Release-only: one Debug leg per system is what the compiled-out assertion
+# class needs, and a second one on arm64 would buy the cross-product rather
+# than more of the check.
 #
 # EVERY LEG RUNS TESTS. The Debug legs run the fast subset - the heavy cases
 # self-skip in a Debug build, which is the only reason that limit exists and
@@ -181,9 +179,8 @@ name: CI
 # THE ARM64 LEGS RUN THAT SELECTION SERIALLY (`-j 1`), and they are the only
 # legs that do: arm64 runners are slower per core than the x86 ones and the
 # test harness is not reliable there when its cases run concurrently. That
-# covers the two arm64 jobs and the macOS job's Apple Silicon entries, because
-# `macos-latest` is arm64 - while `macos-15-intel` is x86-64 and takes the
-# runner's count like every other x86 leg. The limit is on the TESTS only:
+# covers the two arm64 jobs; the macOS lane is x64 (macos-15-intel) and takes
+# the runner's count like every other x86 leg. The limit is on the TESTS only:
 # every build step, arm64 included, parallelizes like every other leg's.
 #
 # THIS FILE IS THE WHOLE PER-PUSH MATRIX. Three legs that used to run on a
@@ -238,7 +235,7 @@ name: CI
 #     pins the presets state. `wsl-gcc`/`wsl-clang` are ordinary Linux presets
 #     (Ninja, g++/clang++-21), NOT WSL - CI reproduces the preset, not WSL.
 #   * an arm64 target compile for the two arm64 legs, and the whole macOS
-#     configure for the two macOS legs. Both are stated per leg above; the
+#     configure for the macOS leg. Both are stated per leg above; the
 #     tests they run are the same selection as every other Release leg.
 #
 # ACTION PINS follow the sibling public repos (external/boys, external/excgrid)
@@ -1297,9 +1294,9 @@ jobs:
         run: ctest --test-dir build/windows-arm64-ci -LE large -j 1 --output-on-failure
 
   # -------------------------------------------------------------------------
-  # macOS, both architectures: macos-latest is Apple Silicon and macos-15-intel
-  # is the x64 runner (the sibling repositories' pair). The two things this OS
-  # needs stated, on every entry below:
+  # macOS, AppleClang: macos-15-intel is the x64 runner. The Apple Silicon
+  # (macos-latest) lanes were removed because GitHub-hosted macOS arm64
+  # runners are unavailable. The things this OS needs stated:
   #
   #   * the backend requires OpenMP and AppleClang ships no OpenMP runtime.
   #     The leg installs one and hands CMake its flags, its library name and
@@ -1310,39 +1307,14 @@ jobs:
   #     the Windows legs and the HighFive smoke test is covered on the Linux
   #     ones, where the library is a plain package.
   #
-  # WHY THERE IS A DEBUG ENTRY, AND WHY IT IS ONE ARCHITECTURE AND NOT TWO.
-  # Debug is not a slower copy of Release here; it is the only build type that
-  # can see a whole class of check. `assert` is governed by NDEBUG, so a
-  # Release build compiles every bare assertion in the sources out entirely -
-  # the BuildFock precondition assertions in integrals/src/fock_build.cpp among
-  # them, whose own comment says they are checked in Debug builds. A
-  # Release-only macOS leg cannot see that class at all, and AppleClang with
-  # libc++ is a genuinely different toolchain from the GCC and MSVC ones the
-  # Linux and Windows Debug legs already cover, so it is not a duplicate of
-  # them either. The entry is on macos-latest (Apple Silicon) alone, and that
-  # is the whole of the architecture choice: it carries the newer AppleClang,
-  # one Debug leg per system is the rule, and a second architecture would
-  # re-cover the same toolchain and buy only the cross-product. Debug mostly
-  # runs the fast subset by construction rather than by a flag below: the heavy
-  # numerical cases GTEST_SKIP themselves through the fast-mode gate the build
-  # system defines for $<CONFIG:Debug>, and the two footprint cases take that
-  # gate too, so the Debug entry runs the fast subset whole.
-  #
-  # The timeout is per entry for the same reason it is on the Windows job: an
-  # unoptimised Debug build takes substantially longer than the Release one,
-  # and a cap sized for Release would end that entry as a platform timeout - a
-  # red leg carrying no diagnostic. The Debug cap stays at 180, its value
-  # before the ceiling change: the shipped matrix adds the two footprint cases
-  # to the Release entries only, because the gate skips them in Debug; their
-  # measurements are on the windows-msvc Configure note.
-  #
-  # The architecture probe is asserted per line, so this job states both of the
-  # probe's answers: OFF on Apple Silicon, ON on Intel.
+  # The architecture probe is asserted per line, so this job states the x64
+  # answer: ON on Intel. The runner has AVX2, so the footprint cases run too;
+  # their measurements are on the windows-msvc Configure note.
   # -------------------------------------------------------------------------
   macos:
     name: macos ${{ matrix.arch }} ${{ matrix.build_type }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: ${{ matrix.build_type == 'Debug' && 180 || 120 }}
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -1351,26 +1323,11 @@ jobs:
           # parsers and a string in others, and this value is compared as a
           # string in the step below.
           #
-          # No entry names a QCX_INTEGRALS_LMAX: all three take the value
-          # integrals/CMakeLists.txt ships (6, the 154-class matrix), so a
-          # macOS leg builds the program that ships. The Debug entry used to
-          # pin 2; its two slow footprint cases now carry the fast-mode gate,
-          # and the measurements behind the old pin are on the windows-msvc
-          # Configure note.
-          - runner: macos-latest
-            arch: arm64
-            build_type: Release
-            expect_x86_64: 'OFF'
+          # The leg takes the shipped initial max of 6 (the 154-class matrix).
           - runner: macos-15-intel
             arch: x64
             build_type: Release
             expect_x86_64: 'ON'
-          # The Debug lane: Apple Silicon, the fast subset, and the reason it
-          # exists is in the job note above.
-          - runner: macos-latest
-            arch: arm64
-            build_type: Debug
-            expect_x86_64: 'OFF'
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -1378,9 +1335,8 @@ jobs:
 
       - name: Install toolchain
         run: brew install ninja boost libomp
-      # The build directory carries the build type, so a Debug entry and a
-      # Release entry can never be read as each other's tree. No entry names an
-      # integral ceiling: every one takes the shipped default, 6.
+      # The build directory carries the build type. No entry names an integral
+      # ceiling: the leg takes the shipped default, 6.
       - name: Configure
         run: |
           cmake -S . -B build/macos-ci-${{ matrix.build_type }} -G Ninja -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} -DQCX_ENABLE_IO=OFF \
@@ -1405,21 +1361,10 @@ jobs:
         run: python3 tools/check_header_dag.py
       - name: Check docs-gate coverage
         run: python3 tools/check_docs_gate.py
-      # One command, two selections: the Debug entry's heavy numerical cases
-      # GTEST_SKIP themselves under the fast-mode gate the build attaches to
-      # $<CONFIG:Debug>, so no filter here names either selection.
-      #
-      # SERIAL ON THE APPLE SILICON ENTRIES. `macos-latest` is arm64, and the
-      # ruling that arm64 test steps do not parallelize covers it: those
-      # runners are slower per core and the harness is not reliable there when
-      # its cases run concurrently. The Intel entry is x86-64 and keeps the
-      # runner's own count, as every Build step above does for every entry.
-      - name: Test (routine selection, large excluded; Debug runs the fast subset)
-        if: matrix.arch == 'x64'
+      # One command: the routine selection, large excluded. The x64 runner
+      # keeps its own processor count, as every Build step above does.
+      - name: Test (routine selection, large excluded)
         run: ctest --test-dir build/macos-ci-${{ matrix.build_type }} -LE large -j"$(sysctl -n hw.ncpu)" --output-on-failure
-      - name: Test (routine selection, large excluded; serial on arm64; Debug runs the fast subset)
-        if: matrix.arch == 'arm64'
-        run: ctest --test-dir build/macos-ci-${{ matrix.build_type }} -LE large -j 1 --output-on-failure
 
   # -------------------------------------------------------------------------
   # The zero-warning Doxygen gate, as its own blocking leg on every push and

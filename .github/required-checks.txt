@@ -39,7 +39,7 @@
 #
 # Other green legs on that run are deliberately NOT required: `linux-mpi
 # openmpi Release` is extended and required with the C1 driver work (it runs
-# today, but not the distributed Fock test); the arm64 and macOS pairs and the
+# today, but not the distributed Fock test); the arm64 and macOS legs and the
 # sanitizer leg are platform coverage; clang-tidy and the weekly peak-memory
 # tripwire are cadence-bound or alert-only. The dispatch legs are added by the
 # ISA change and are required only after one of them reports on main.
