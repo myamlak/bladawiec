@@ -189,6 +189,7 @@ add_library(qcx-integrals ${QCX_MODULE_LIBRARY_TYPE}
   src/internal/qfmm_multipole.cpp
   src/qfmm_fock_build.cpp
   src/qfmm_hf_build.cpp
+  src/snk_exchange.cpp
 )
 target_include_directories(qcx-integrals PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
@@ -208,7 +209,7 @@ target_compile_features(qcx-integrals PUBLIC cxx_std_23)
 # <boys/...> includes resolve in every consumer TU.
 target_link_libraries(qcx-integrals
   PUBLIC qcx-core qcx-molecule qcx-basisset qcx-memory qcx-boys-route
-  PRIVATE eigen qcx-linalg qcx-backend)
+  PRIVATE eigen qcx-linalg qcx-backend qcx-grid)
 # In a dispatch build every client and the baseline units announce the
 # baseline tier by statement, not by the compiler's feature macros (see the
 # tier interfaces above); PUBLIC carries it to every consumer of this module.
@@ -589,6 +590,7 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
         tests/link_walk_test.cpp
         tests/link_exchange_test.cpp
         tests/link_scale_test.cpp
+        tests/snk_exchange_test.cpp
         tests/jk_many_test.cpp
         tests/distributed_fock_test.cpp
         tests/lean_direct_fock_builder_test.cpp
@@ -627,7 +629,7 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
     # qcx-backend is named explicitly: it is PRIVATE on qcx-integrals, so the
     # execution context header distributed_fock_test.cpp includes would not
     # otherwise reach this target's compile.
-    target_link_libraries(qcx-integrals-tests PRIVATE ${QCX_LINK_integrals} ${QCX_LINK_linalg} qcx-backend gtest gtest_main qcx-test-fixtures)
+    target_link_libraries(qcx-integrals-tests PRIVATE ${QCX_LINK_integrals} ${QCX_LINK_linalg} qcx-backend qcx-grid gtest gtest_main qcx-test-fixtures)
     # qcx-linalg is PRIVATE on qcx-integrals but its headers are required
     # at compile time here: screening_test.cpp reaches md_transform.hpp's
     # qcx/linalg/batched_ops.hpp through internal/fock_screen.hpp (the same
