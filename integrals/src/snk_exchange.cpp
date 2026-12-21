@@ -1,0 +1,376 @@
+// Semi-numerical exchange (sn-K / COSX) on a fixed quadrature point set.
+// The equations are those of Q-711 section 1 (derived there from the energy
+// quadratic form): with X_gm = chi_m(r_g), S_num = X^T W X, the symmetric
+// overlap fit is Y = X Q_s, Q_s = (I + S_num^{-1} S)/2; F = Y D,
+// G_g = A(g) F_g and K_sn(D) = Y^T W G. The potential A(g) is the
+// nuclear-attraction operator with a unit point charge at r_g, whose block
+// carries the nuclear-attraction sign -A_ns, so the contraction negates it.
+#include "qcx/integrals/snk_exchange.hpp"
+
+#include "internal/footprint.hpp"
+#include "internal/md_batch.hpp"
+#include "internal/md_one_electron.hpp"
+#include "qcx/grid/ao_evaluator.hpp"
+#include "qcx/integrals/one_electron.hpp"
+#include "qcx/integrals/shell_pairs.hpp"
+
+#include <Eigen/Dense>
+#include <Eigen/Eigenvalues>
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <utility>
+#include <vector>
+
+namespace qcx::integrals {
+namespace {
+
+using CpuTensor2 = qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>;
+
+constexpr std::size_t kPairPrepChunkBytes = internal::kPairChunkBytes;
+
+std::size_t NextPairChunk(const qcx::molecule::Molecule& molecule,
+                          const qcx::basisset::BasisSet& basisSet,
+                          const ShellPairList& pairList,
+                          std::size_t start,
+                          std::vector<std::size_t>& chunkPairs) {
+    chunkPairs.clear();
+    std::size_t chunkPayloadBytes = 0;
+    std::size_t end = start;
+
+    while (end < pairList.pairs.size())
+    {
+        const std::size_t payload =
+            internal::ChunkPairPayloadBytes(molecule, basisSet, pairList, end);
+
+        if (end > start && chunkPayloadBytes + payload > kPairPrepChunkBytes)
+        {
+            break;
+        }
+
+        chunkPayloadBytes += payload;
+        chunkPairs.push_back(end);
+        ++end;
+    }
+
+    return end;
+}
+
+qcx::Result<Eigen::MatrixXd> TensorToDense(const CpuTensor2& tensor, std::size_t n) {
+    if (tensor.Shape()[0] != n || tensor.Shape()[1] != n)
+    {
+        return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                                          "density must be n x n with n the AO count"});
+    }
+
+    Eigen::MatrixXd matrix(static_cast<Eigen::Index>(n), static_cast<Eigen::Index>(n));
+
+    for (std::size_t i = 0; i < n; ++i)
+    {
+        for (std::size_t j = 0; j < n; ++j)
+        {
+            matrix(static_cast<Eigen::Index>(i), static_cast<Eigen::Index>(j)) = tensor(i, j);
+        }
+    }
+
+    return matrix;
+}
+
+// The symmetric overlap fit: Q_s = (I + Q)/2 with Q = S_num^{-1} S. The
+// smallest eigenvalue of S^{-1/2} S_num S^{-1/2} is the fit metric; a grid
+// too coarse for the first-order fit drives it below the floor.
+qcx::Result<Eigen::MatrixXd> SymmetricOverlapFit(const Eigen::MatrixXd& overlaps,
+                                                 const Eigen::MatrixXd& x,
+                                                 const Eigen::VectorXd& weights,
+                                                 SnkExchangeStats* statsOut,
+                                                 double* maxAbsDeviationOut) {
+    const Eigen::Index n = overlaps.rows();
+    const Eigen::MatrixXd weighted = x.transpose() * weights.asDiagonal() * x;
+    const Eigen::MatrixXd sNum = 0.5 * (weighted + weighted.transpose());
+    const Eigen::LLT<Eigen::MatrixXd> factor(sNum);
+
+    if (factor.info() != Eigen::Success)
+    {
+        return std::unexpected(qcx::Error{
+            qcx::ErrorCode::kInvalidArgument,
+            "sn-K symmetric overlap fit: the numerical overlap matrix is not positive definite "
+            "on this grid"});
+    }
+
+    const Eigen::MatrixXd q = factor.solve(overlaps);
+    const Eigen::MatrixXd qs = 0.5 * (Eigen::MatrixXd::Identity(n, n) + q);
+
+    if (statsOut != nullptr)
+    {
+        const Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> overlapSolver(overlaps);
+
+        if (overlapSolver.info() == Eigen::Success)
+        {
+            const Eigen::VectorXd eigenvalues = overlapSolver.eigenvalues();
+            const Eigen::MatrixXd vectors = overlapSolver.eigenvectors();
+            Eigen::MatrixXd inverseSqrt = Eigen::MatrixXd::Zero(n, n);
+
+            for (Eigen::Index a = 0; a < n; ++a)
+            {
+                if (eigenvalues(a) > 0.0)
+                {
+                    inverseSqrt +=
+                        vectors.col(a) * vectors.col(a).transpose() / std::sqrt(eigenvalues(a));
+                }
+            }
+
+            const Eigen::MatrixXd metric = inverseSqrt * sNum * inverseSqrt;
+            const Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> metricSolver(metric);
+
+            if (metricSolver.info() == Eigen::Success)
+            {
+                statsOut->fitMetricMinEigenvalue = metricSolver.eigenvalues().minCoeff();
+            }
+        }
+    }
+
+    *maxAbsDeviationOut = (qs - Eigen::MatrixXd::Identity(n, n)).cwiseAbs().maxCoeff();
+    return qs;
+}
+
+} // namespace
+
+qcx::Result<CpuTensor2> BuildSnkExchangeMatrix(const qcx::molecule::Molecule& molecule,
+                                               const qcx::basisset::BasisSet& basisSet,
+                                               const CpuTensor2& density,
+                                               const SnkGrid& grid,
+                                               const SnkOptions& options,
+                                               SnkExchangeStats* statsOut) {
+    if (grid.points.size() != grid.weights.size())
+    {
+        return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                                          "sn-K grid: points and weights must have equal size"});
+    }
+
+    if (!grid.pointAtoms.empty() && grid.pointAtoms.size() != grid.points.size())
+    {
+        return std::unexpected(
+            qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                       "sn-K grid: pointAtoms must be empty or one atom index per point"});
+    }
+
+    if (!(options.trimWeight >= 0.0) || !std::isfinite(options.trimWeight))
+    {
+        return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                                          "sn-K options: trimWeight must be finite and >= 0"});
+    }
+
+    auto pairList = BuildShellPairs(molecule, basisSet);
+
+    if (!pairList.has_value())
+    {
+        return std::unexpected(pairList.error());
+    }
+
+    auto shells = internal::FlattenShells(molecule, basisSet, *pairList);
+
+    if (!shells.has_value())
+    {
+        return std::unexpected(shells.error());
+    }
+
+    const std::size_t n = pairList->functionCount;
+    auto dense = TensorToDense(density, n);
+
+    if (!dense.has_value())
+    {
+        return std::unexpected(dense.error());
+    }
+
+    auto evaluator = qcx::grid::AoEvaluator::Create(molecule, basisSet);
+
+    if (!evaluator.has_value())
+    {
+        return std::unexpected(evaluator.error());
+    }
+
+    std::vector<std::array<double, 3>> points;
+    std::vector<double> weights;
+    points.reserve(grid.points.size());
+    weights.reserve(grid.weights.size());
+
+    for (std::size_t p = 0; p < grid.points.size(); ++p)
+    {
+        const double weight = grid.weights[p];
+
+        if (!std::isfinite(weight) || std::abs(weight) < options.trimWeight)
+        {
+            continue;
+        }
+
+        if (!std::isfinite(grid.points[p][0]) || !std::isfinite(grid.points[p][1]) ||
+            !std::isfinite(grid.points[p][2]))
+        {
+            return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                                              "sn-K grid: point coordinates must be finite"});
+        }
+
+        points.push_back(grid.points[p]);
+        weights.push_back(weight);
+    }
+
+    SnkExchangeStats stats;
+    stats.gridPoints = grid.points.size();
+    stats.keptPoints = points.size();
+    stats.potentialBlocks = points.size() * pairList->pairs.size();
+
+    const Eigen::Index en = static_cast<Eigen::Index>(n);
+    Eigen::MatrixXd x(static_cast<Eigen::Index>(points.size()), en);
+    std::vector<double> row(n);
+
+    for (std::size_t p = 0; p < points.size(); ++p)
+    {
+        evaluator->Evaluate(points[p], row);
+
+        for (std::size_t m = 0; m < n; ++m)
+        {
+            x(static_cast<Eigen::Index>(p), static_cast<Eigen::Index>(m)) = row[m];
+        }
+    }
+
+    Eigen::MatrixXd y = x;
+
+    if (options.overlapFit == SnkOverlapFit::kSymmetric)
+    {
+        auto overlapTensor = BuildOverlapMatrix(molecule, basisSet);
+
+        if (!overlapTensor.has_value())
+        {
+            return std::unexpected(overlapTensor.error());
+        }
+
+        const Eigen::MatrixXd overlaps = *TensorToDense(*overlapTensor, n);
+        Eigen::VectorXd weightVector(static_cast<Eigen::Index>(points.size()));
+
+        for (std::size_t p = 0; p < points.size(); ++p)
+        {
+            weightVector(static_cast<Eigen::Index>(p)) = weights[p];
+        }
+
+        double maxAbsDeviation = 0.0;
+        auto fit = SymmetricOverlapFit(overlaps, x, weightVector, &stats, &maxAbsDeviation);
+
+        if (!fit.has_value())
+        {
+            return std::unexpected(fit.error());
+        }
+
+        stats.fitMaxAbsDeviation = maxAbsDeviation;
+        y = x * *fit;
+    }
+
+    const Eigen::MatrixXd f = y * *dense;
+    Eigen::MatrixXd k = Eigen::MatrixXd::Zero(en, en);
+    std::vector<internal::MdPairData> store(pairList->pairs.size());
+    internal::FillPairGeometry(store, *shells, *pairList);
+    std::vector<std::size_t> chunkPairs;
+    const std::size_t nPairs = pairList->pairs.size();
+
+    for (std::size_t start = 0; start < nPairs;)
+    {
+        const std::size_t end = NextPairChunk(molecule, basisSet, *pairList, start, chunkPairs);
+        internal::BuildChunkPairData(store, *shells, *pairList, chunkPairs);
+        std::size_t maxPairFuncs = 0;
+
+        for (const std::size_t pairIdx : chunkPairs)
+        {
+            maxPairFuncs = std::max(maxPairFuncs, store[pairIdx].nFuncs);
+        }
+
+        std::vector<double> block(maxPairFuncs);
+
+        for (std::size_t p = 0; p < points.size(); ++p)
+        {
+            std::vector<Eigen::Vector3d> center{
+                Eigen::Vector3d(points[p][0], points[p][1], points[p][2])};
+            Eigen::VectorXd g = Eigen::VectorXd::Zero(en);
+
+            for (const std::size_t pairIdx : chunkPairs)
+            {
+                const ShellPairIndex& pairIndex = pairList->pairs[pairIdx];
+                const internal::MdPairData& pair = store[pairIdx];
+                const std::size_t oI = pairList->shells[pairIndex.i].functionOffset;
+                const std::size_t oJ = pairList->shells[pairIndex.j].functionOffset;
+                const bool diagonal = pairIndex.i == pairIndex.j;
+                internal::BuildNuclearPair(pair, {1.0}, center, block.data());
+
+                if (diagonal)
+                {
+                    for (std::size_t fa = 0; fa < pair.nFuncsA; ++fa)
+                    {
+                        double sum = 0.0;
+
+                        for (std::size_t fb = 0; fb < pair.nFuncsB; ++fb)
+                        {
+                            sum += block[fa * pair.nFuncsB + fb] * f(p, oJ + fb);
+                        }
+
+                        g(oI + fa) -= sum;
+                    }
+                } else
+                {
+                    for (std::size_t fa = 0; fa < pair.nFuncsA; ++fa)
+                    {
+                        double sum = 0.0;
+
+                        for (std::size_t fb = 0; fb < pair.nFuncsB; ++fb)
+                        {
+                            sum += block[fa * pair.nFuncsB + fb] * f(p, oJ + fb);
+                        }
+
+                        g(oI + fa) -= sum;
+                    }
+
+                    for (std::size_t fb = 0; fb < pair.nFuncsB; ++fb)
+                    {
+                        double sum = 0.0;
+
+                        for (std::size_t fa = 0; fa < pair.nFuncsA; ++fa)
+                        {
+                            sum += block[fa * pair.nFuncsB + fb] * f(p, oI + fa);
+                        }
+
+                        g(oJ + fb) -= sum;
+                    }
+                }
+            }
+
+            k += weights[p] * (y.row(static_cast<Eigen::Index>(p)).transpose() * g.transpose());
+        }
+
+        internal::ReleaseChunkPairData(store, chunkPairs);
+        start = end;
+    }
+
+    auto matrix = CpuTensor2::Create({n, n});
+
+    if (!matrix.has_value())
+    {
+        return std::unexpected(matrix.error());
+    }
+
+    for (std::size_t i = 0; i < n; ++i)
+    {
+        for (std::size_t j = 0; j < n; ++j)
+        {
+            (*matrix)(i, j) = k(static_cast<Eigen::Index>(i), static_cast<Eigen::Index>(j));
+        }
+    }
+
+    matrix->MarkHostDirty();
+
+    if (statsOut != nullptr)
+    {
+        *statsOut = stats;
+    }
+
+    return std::move(*matrix);
+}
+
+} // namespace qcx::integrals
