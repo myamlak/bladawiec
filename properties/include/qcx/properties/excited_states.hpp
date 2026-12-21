@@ -2,20 +2,22 @@
 
 /// \file
 /// Excited states at a converged closed-shell or unrestricted reference:
-/// Tamm-Dancoff (CIS for Hartree-Fock, TDA for Kohn-Sham) excitation
-/// energies, the excitation vectors, and the transition properties of every
-/// state (length and velocity transition dipoles, oscillator strengths,
-/// natural transition orbitals, `<S^2>` and dominant-pair labels).
+/// Tamm-Dancoff (CIS for Hartree-Fock, TDA for Kohn-Sham) and random phase
+/// approximation (TDHF/TDDFT) excitation energies, the excitation vectors,
+/// and the transition properties of every state (length and velocity
+/// transition dipoles, oscillator strengths, natural transition orbitals,
+/// `<S^2>` and dominant-pair labels).
 ///
 /// A closed-shell reference (RHF or RKS) serves the singlet-adapted and
-/// triplet-adapted channels (`SpinCoupling::kSinglet` and `kTriplet`, the
-/// `kTamm` action of the paired response operator) as well as the
-/// unrestricted channel. An unrestricted reference (UHF or UKS) serves the
-/// unrestricted channel only; one solve gives the spin-mixed states and each
-/// state's `<S^2>` is recorded. A restricted open-shell reference is refused
-/// by name (`properties.excitation-restricted-open-shell`), and spin-flip
-/// rotations are refused by the paired operator
-/// (`response.combination-unserved`).
+/// triplet-adapted channels (`SpinCoupling::kSinglet` and `kTriplet`) as well
+/// as the unrestricted channel. An unrestricted reference (UHF or UKS)
+/// serves the unrestricted channel only; one solve gives the spin-mixed
+/// states and each Tamm-Dancoff state's `<S^2>` is recorded. The excitation
+/// method selects the Tamm-Dancoff approximation (`ExcitationMethod::kTda`)
+/// or the random phase approximation (`ExcitationMethod::kRpa`). A
+/// restricted open-shell reference is refused by name
+/// (`properties.excitation-restricted-open-shell`), and spin-flip rotations
+/// are refused by the paired operator (`response.combination-unserved`).
 
 #include "qcx/error.hpp"
 #include "qcx/properties/gradient.hpp"
@@ -54,6 +56,8 @@ struct ExcitedStatesOptions {
     std::optional<TotalGradientXcOptions> xc;
     /// Stationarity gate on the rebuilt reference Fock residual.
     double stationarityTolerance = 1e-7;
+    /// The excitation method: Tamm-Dancoff or random phase approximation.
+    response::ExcitationMethod method = response::ExcitationMethod::kTda;
     /// Number of roots wanted.
     std::size_t roots = 5;
     /// Extra roots carried in the subspace to protect the wanted ones.
@@ -98,6 +102,8 @@ struct ExcitedStateRecord {
 struct ExcitedStatesResult {
     /// The converged states, ascending in energy.
     std::vector<ExcitedStateRecord> states;
+    /// The excitation method the spectrum was solved with.
+    response::ExcitationMethod method = response::ExcitationMethod::kTda;
     /// The spin coupling the spectrum was solved in.
     response::SpinCoupling coupling = response::SpinCoupling::kSinglet;
     /// Davidson iterations taken.
@@ -116,15 +122,16 @@ struct ExcitedStatesResult {
 };
 
 /// \ingroup qcx-properties
-/// Computes the lowest Tamm-Dancoff excitations at a converged closed-shell
-/// reference.
+/// Computes the lowest Tamm-Dancoff or random phase approximation excitations
+/// at a converged closed-shell reference.
 ///
 /// The reference is the closed-shell RHF or RKS state; the coupling selects
 /// the spin-adapted singlet (`kSinglet`) or triplet (`kTriplet`) channel, or
 /// the unrestricted channel (`kUnrestricted`, the spin-orbital states with
-/// the two spin blocks of the closed-shell reference). `kSpinFlip` is
-/// refused by the paired operator. A non-stationary reference is refused by
-/// name (`properties.response-reference-not-stationary`).
+/// the two spin blocks of the closed-shell reference); the method selects
+/// the Tamm-Dancoff approximation (`kTda`) or the random phase approximation
+/// (`kRpa`). `kSpinFlip` is refused by the paired operator. A non-stationary
+/// reference is refused by name (`properties.response-reference-not-stationary`).
 /// \param molecule The reference molecule, coordinates in Bohr.
 /// \param basisSet The basis the reference was run in.
 /// \param reference The converged closed-shell reference.
@@ -144,8 +151,8 @@ qcx::Result<ExcitedStatesResult> ComputeExcitedStates(
     const ExcitedStatesOptions& options = {});
 
 /// \ingroup qcx-properties
-/// Computes the lowest Tamm-Dancoff excitations at a converged spin-resolved
-/// reference.
+/// Computes the lowest Tamm-Dancoff or random phase approximation excitations
+/// at a converged spin-resolved reference.
 ///
 /// An unrestricted reference (UHF or UKS) is solved in the unrestricted
 /// coupling; the closed-shell singlet and triplet couplings need one spatial
@@ -154,7 +161,9 @@ qcx::Result<ExcitedStatesResult> ComputeExcitedStates(
 /// closed-shell overload. A restricted open-shell reference is refused by
 /// name (`properties.excitation-restricted-open-shell`), and an all-alpha
 /// unrestricted reference with an empty beta occupied block is refused
-/// (`properties.empty-beta-block`). Each state's `<S^2>` is recorded.
+/// (`properties.empty-beta-block`). Each Tamm-Dancoff state's `<S^2>` is
+/// recorded; an unrestricted RPA state carries Y amplitudes and leaves
+/// `spinSquaredComputed` false.
 /// \param molecule The reference molecule, coordinates in Bohr.
 /// \param basisSet The basis the reference was run in.
 /// \param reference The converged spin-resolved reference.

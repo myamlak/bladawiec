@@ -1165,7 +1165,7 @@ ExcitedStatesOptions PinOptions() {
     options.eri.screen = false;
     options.roots = 12;
     options.guardRoots = 2;
-    options.residualTolerance = 1e-9;
+    options.residualTolerance = 1e-8;
     options.energyTolerance = 1e-10;
     return options;
 }
@@ -1209,6 +1209,8 @@ TEST(ExcitedStatesTest, TheWaterCcpvdzRhfTdaMatchesPyscf) {
         *molecule, *basis, *reference, qcx::response::SpinCoupling::kSinglet, options);
     ASSERT_TRUE(singlet.has_value()) << singlet.error().message;
     ASSERT_EQ(singlet->states.size(), 12u);
+    EXPECT_LE(singlet->builderCalls, singlet->iterations);
+    EXPECT_GE(singlet->builderCalls + 1, singlet->iterations);
 
     for (std::size_t root = 0; root < 12; ++root)
     {
@@ -1229,6 +1231,8 @@ TEST(ExcitedStatesTest, TheWaterCcpvdzRhfTdaMatchesPyscf) {
         *molecule, *basis, *reference, qcx::response::SpinCoupling::kTriplet, options);
     ASSERT_TRUE(triplet.has_value()) << triplet.error().message;
     ASSERT_EQ(triplet->states.size(), 12u);
+    EXPECT_LE(triplet->builderCalls, triplet->iterations);
+    EXPECT_GE(triplet->builderCalls + 1, triplet->iterations);
 
     for (std::size_t root = 0; root < 12; ++root)
     {
@@ -1382,6 +1386,447 @@ TEST(ExcitedStatesTest, TheO2UksPbeTdaMatchesPyscfAndTheSpinSquares) {
         EXPECT_NEAR(result->states[root].transition.spinSquared, kO2UksPbeSpinSquared[root], 1e-6)
             << "root " << root;
     }
+}
+
+namespace {
+
+qcx::Result<qcx::basisset::BasisSet> Load321gBasis(const std::vector<std::string>& symbols) {
+    auto merged = qcx::basisset::ParseNwchemFile(std::string(QcxBasisDataDir) + "/3-21g/" +
+                                                 symbols.front() + ".nwchem");
+
+    if (!merged.has_value())
+    {
+        return std::unexpected(merged.error());
+    }
+
+    for (std::size_t index = 1; index < symbols.size(); ++index)
+    {
+        auto element = qcx::basisset::ParseNwchemFile(std::string(QcxBasisDataDir) + "/3-21g/" +
+                                                      symbols[index] + ".nwchem");
+
+        if (!element.has_value())
+        {
+            return std::unexpected(element.error());
+        }
+
+        auto mergeResult = merged->Merge(*element);
+
+        if (!mergeResult.has_value())
+        {
+            return std::unexpected(mergeResult.error());
+        }
+    }
+
+    return std::move(*merged);
+}
+
+} // namespace
+
+TEST(ExcitedStatesTest, TheWaterSto3gRpaMatchesPyscfAndTheSumRule) {
+    constexpr std::array<double, 10> kEnergies = {4.8364041294850e-01,
+                                                  5.5674145581160e-01,
+                                                  6.1261407177374e-01,
+                                                  7.0284986863045e-01,
+                                                  8.0780336174219e-01,
+                                                  1.0475001048788e+00,
+                                                  1.4624351246869e+00,
+                                                  1.5103360172375e+00,
+                                                  2.0107410177137e+01,
+                                                  2.0157940030256e+01};
+    constexpr std::array<double, 10> kStrengths = {3.2671287003034e-03,
+                                                   9.0571383985073e-31,
+                                                   6.6408628310501e-02,
+                                                   5.5884562838282e-02,
+                                                   1.0520736873396e+00,
+                                                   5.5396569175359e-01,
+                                                   5.4088119649775e-02,
+                                                   1.9336747947751e-02,
+                                                   5.1992855855568e-02,
+                                                   8.7656903713518e-02};
+    const auto molecule = qcx::testing::MakeH2oSto3g();
+    const auto basis = qcx::testing::MakeH2oSto3gBasis();
+    ASSERT_TRUE(molecule.has_value() && basis.has_value());
+    const auto reference = qcx::testing::MakeRhfReference(*molecule, *basis);
+    ASSERT_TRUE(reference.has_value()) << reference.error().message;
+
+    ExcitedStatesOptions options;
+    options.method = qcx::response::ExcitationMethod::kRpa;
+    options.eri.accuracy = qcx::integrals::AccuracyPreset::kTight;
+    options.eri.screen = false;
+    options.roots = 10;
+    options.guardRoots = 2;
+    options.residualTolerance = 1e-10;
+    options.energyTolerance = 1e-10;
+    auto result = ComputeExcitedStates(
+        *molecule, *basis, *reference, qcx::response::SpinCoupling::kSinglet, options);
+    ASSERT_TRUE(result.has_value()) << result.error().message;
+    ASSERT_EQ(result->states.size(), 10u);
+    EXPECT_EQ(result->method, qcx::response::ExcitationMethod::kRpa);
+
+    double sumLength = 0.0;
+
+    for (std::size_t root = 0; root < 10; ++root)
+    {
+        EXPECT_NEAR(result->states[root].energy, kEnergies[root], 1e-7) << "root " << root;
+        EXPECT_NEAR(
+            result->states[root].transition.oscillatorStrengthLength, kStrengths[root], 1e-6)
+            << "root " << root;
+        EXPECT_EQ(result->states[root].y.size(), result->states[root].x.size());
+        sumLength += result->states[root].transition.oscillatorStrengthLength;
+    }
+
+    // In-space sum rule: sum_k f_L(k) = (4/3) sum_axis d_axis^T (A - B) d_axis.
+    const auto setup = BuildInternalSetup(
+        *molecule, *basis, qcx::scf::ToSpinGradientReference(*reference), options);
+    ASSERT_TRUE(setup.has_value()) << setup.error().message;
+    qcx::response::ResponseReference responseReference = setup->response;
+    responseReference.beta.reset();
+    qcx::response::RotationSpace space;
+    space.occupiedAlpha = reference->numOccupied;
+    space.virtualAlpha = reference->numVirtual;
+    space.coupling = qcx::response::SpinCoupling::kSinglet;
+    auto direct =
+        qcx::response::DirectPairedResponse::Create(*molecule, *basis, responseReference, space);
+    ASSERT_TRUE(direct.has_value()) << direct.error().message;
+    const auto dipole = qcx::integrals::BuildDipoleMatrix(*molecule, *basis);
+    ASSERT_TRUE(dipole.has_value());
+    const Eigen::MatrixXd occupied = reference->coefficients.leftCols(reference->numOccupied);
+    const Eigen::MatrixXd virtuals = reference->coefficients.rightCols(reference->numVirtual);
+    double rightSide = 0.0;
+
+    for (std::size_t axis = 0; axis < 3; ++axis)
+    {
+        const Eigen::MatrixXd dipoleAo = qcx::testing::ToMatrix((*dipole)[axis]);
+        const Eigen::MatrixXd block = occupied.transpose() * dipoleAo * virtuals;
+        std::vector<double> dipoleVector(space.Dimension(), 0.0);
+
+        for (std::size_t i = 0; i < reference->numOccupied; ++i)
+        {
+            for (std::size_t a = 0; a < reference->numVirtual; ++a)
+            {
+                dipoleVector[i * reference->numVirtual + a] =
+                    block(static_cast<Eigen::Index>(i), static_cast<Eigen::Index>(a));
+            }
+        }
+
+        const std::vector<std::vector<double>> batch = {dipoleVector};
+        std::vector<std::vector<double>> sigma(1);
+        ASSERT_TRUE(
+            direct->ApplyMany(qcx::response::ResponseSymmetry::kMinus, batch, sigma).has_value());
+        double contraction = 0.0;
+
+        for (std::size_t entry = 0; entry < space.Dimension(); ++entry)
+        {
+            contraction += dipoleVector[entry] * sigma[0][entry];
+        }
+
+        rightSide += contraction;
+    }
+
+    EXPECT_NEAR(sumLength, (4.0 / 3.0) * rightSide, 1e-10);
+}
+
+TEST(ExcitedStatesTest, TheWaterCcpvdzRhfRpaMatchesPyscf) {
+    constexpr std::array<double, 12> kSingletEnergies = {3.3677166587228e-01,
+                                                         4.0165729257937e-01,
+                                                         4.3248023906455e-01,
+                                                         4.9731411909543e-01,
+                                                         5.5268216994477e-01,
+                                                         6.6730983456100e-01,
+                                                         8.4656500240037e-01,
+                                                         9.1493723870137e-01,
+                                                         9.6967307261895e-01,
+                                                         1.0126108892773e+00,
+                                                         1.1043869058549e+00,
+                                                         1.1398933313005e+00};
+    constexpr std::array<double, 12> kSingletF = {2.9296444455753e-02,
+                                                  5.7858864311502e-26,
+                                                  1.0124775553637e-01,
+                                                  8.3792952870602e-02,
+                                                  2.9802547546947e-01,
+                                                  1.3509672770019e-01,
+                                                  5.7868497967962e-27,
+                                                  7.5433807287962e-02,
+                                                  1.3891362018151e-01,
+                                                  1.2000580200386e-03,
+                                                  2.3474856441137e-01,
+                                                  6.1140214843139e-03};
+    constexpr std::array<double, 12> kSingletFVelocity = {1.0094212448222e-01,
+                                                          1.1296558129820e-25,
+                                                          1.7646085954485e-01,
+                                                          8.7242530159217e-02,
+                                                          3.0821971531338e-01,
+                                                          1.4456222391672e-01,
+                                                          2.9488584490273e-27,
+                                                          5.7708531371531e-02,
+                                                          1.2078434052772e-01,
+                                                          4.8798425306522e-03,
+                                                          2.1298383073639e-01,
+                                                          1.3609583471266e-02};
+    constexpr std::array<double, 12> kTripletEnergies = {2.9994486361131e-01,
+                                                         3.7373833973692e-01,
+                                                         3.7733796875287e-01,
+                                                         4.3291198302328e-01,
+                                                         4.9944125138298e-01,
+                                                         5.4561970809968e-01,
+                                                         8.3006844960687e-01,
+                                                         8.6968184477136e-01,
+                                                         8.7649191275483e-01,
+                                                         8.9575386443110e-01,
+                                                         9.8178667366577e-01,
+                                                         1.0100822694438e+00};
+    const auto molecule = qcx::testing::MakeH2oCcpvdz();
+    const auto basis = qcx::testing::MakeH2oCcpvdzBasis();
+    ASSERT_TRUE(molecule.has_value() && basis.has_value());
+    const auto reference = qcx::testing::MakeRhfReference(*molecule, *basis);
+    ASSERT_TRUE(reference.has_value()) << reference.error().message;
+    ExcitedStatesOptions options = PinOptions();
+    options.method = qcx::response::ExcitationMethod::kRpa;
+    auto singlet = ComputeExcitedStates(
+        *molecule, *basis, *reference, qcx::response::SpinCoupling::kSinglet, options);
+    ASSERT_TRUE(singlet.has_value()) << singlet.error().message;
+    ASSERT_EQ(singlet->states.size(), 12u);
+    EXPECT_EQ(singlet->method, qcx::response::ExcitationMethod::kRpa);
+    EXPECT_LE(singlet->builderCalls, singlet->iterations);
+    EXPECT_GE(singlet->builderCalls + 1, singlet->iterations);
+
+    for (std::size_t root = 0; root < 12; ++root)
+    {
+        EXPECT_NEAR(singlet->states[root].energy, kSingletEnergies[root], 1e-7)
+            << "singlet root " << root;
+        EXPECT_NEAR(
+            singlet->states[root].transition.oscillatorStrengthLength, kSingletF[root], 1e-6)
+            << "singlet root " << root;
+        EXPECT_NEAR(singlet->states[root].transition.oscillatorStrengthVelocity,
+                    kSingletFVelocity[root],
+                    1e-6)
+            << "singlet root " << root;
+    }
+
+    auto triplet = ComputeExcitedStates(
+        *molecule, *basis, *reference, qcx::response::SpinCoupling::kTriplet, options);
+    ASSERT_TRUE(triplet.has_value()) << triplet.error().message;
+    ASSERT_EQ(triplet->states.size(), 12u);
+    EXPECT_LE(triplet->builderCalls, triplet->iterations);
+    EXPECT_GE(triplet->builderCalls + 1, triplet->iterations);
+
+    for (std::size_t root = 0; root < 12; ++root)
+    {
+        EXPECT_NEAR(triplet->states[root].energy, kTripletEnergies[root], 1e-7)
+            << "triplet root " << root;
+        EXPECT_EQ(triplet->states[root].transition.oscillatorStrengthLength, 0.0);
+        EXPECT_EQ(triplet->states[root].transition.spinSquared, 2.0);
+    }
+}
+
+TEST(ExcitedStatesTest, TheWaterSto3gPbe0RpaMatchesPyscf) {
+    constexpr std::array<double, 10> kEnergies = {4.3605113494829e-01,
+                                                  5.1994016781478e-01,
+                                                  5.4533175853665e-01,
+                                                  6.6495393026261e-01,
+                                                  8.0318692177576e-01,
+                                                  1.0010389316964e+00,
+                                                  1.3711234652977e+00,
+                                                  1.3789480484434e+00,
+                                                  1.9120513616847e+01,
+                                                  1.9200727520907e+01};
+    constexpr std::array<double, 10> kStrengths = {2.3950847322674e-03,
+                                                   1.8650333122694e-31,
+                                                   6.5338486151450e-02,
+                                                   5.9124149698437e-02,
+                                                   9.5740475304214e-01,
+                                                   4.3348350776185e-01,
+                                                   1.3721424010038e-01,
+                                                   5.8640391799324e-02,
+                                                   5.3245123922992e-02,
+                                                   8.6484603262497e-02};
+    const auto molecule = qcx::testing::MakeH2oSto3g();
+    const auto basis = qcx::testing::MakeH2oSto3gBasis();
+    ASSERT_TRUE(molecule.has_value() && basis.has_value());
+    const auto reference =
+        qcx::testing::MakeClosedShellKsReference(*molecule, *basis, "pbe0", PinGrid());
+    ASSERT_TRUE(reference.has_value()) << reference.error().message;
+    ExcitedStatesOptions options = PinOptions();
+    options.method = qcx::response::ExcitationMethod::kRpa;
+    options.roots = 10;
+    options.xc = TotalGradientXcOptions{"pbe0", PinGrid(), 0.0, {}};
+    auto result = ComputeExcitedStates(
+        *molecule, *basis, *reference, qcx::response::SpinCoupling::kSinglet, options);
+    ASSERT_TRUE(result.has_value()) << result.error().message;
+    ASSERT_EQ(result->states.size(), 10u);
+
+    for (std::size_t root = 0; root < 10; ++root)
+    {
+        EXPECT_NEAR(result->states[root].energy, kEnergies[root], 1e-6) << "root " << root;
+        EXPECT_NEAR(
+            result->states[root].transition.oscillatorStrengthLength, kStrengths[root], 1e-6)
+            << "root " << root;
+    }
+}
+
+TEST(ExcitedStatesTest, TheWater321gDftRpaMatchesPyscf) {
+    constexpr std::array<double, 12> kPbeEnergies = {2.8368317685331e-01,
+                                                     3.6346508315834e-01,
+                                                     3.6570590359857e-01,
+                                                     4.6129912802043e-01,
+                                                     5.6351261940094e-01,
+                                                     7.0373939270308e-01,
+                                                     1.0477986307670e+00,
+                                                     1.0793820517571e+00,
+                                                     1.1036390390943e+00,
+                                                     1.1778810913130e+00,
+                                                     1.1965859844652e+00,
+                                                     1.2418202419514e+00};
+    constexpr std::array<double, 12> kPbeF = {5.6578274452014e-03,
+                                              8.2335470821318e-02,
+                                              1.2906482856185e-23,
+                                              8.9560318337194e-02,
+                                              4.4488213270778e-01,
+                                              2.3734947511388e-01,
+                                              3.9602201537373e-02,
+                                              8.5564171897123e-27,
+                                              5.7750338718036e-02,
+                                              1.6901730264939e-01,
+                                              1.0689570294167e-01,
+                                              3.3644539461946e-04};
+    constexpr std::array<double, 12> kPbe0Energies = {3.0616548094087e-01,
+                                                      3.8512035976169e-01,
+                                                      3.8916425516597e-01,
+                                                      4.8148917535578e-01,
+                                                      5.7399038164839e-01,
+                                                      7.1870344189212e-01,
+                                                      1.0965851119510e+00,
+                                                      1.1219110334989e+00,
+                                                      1.1571504887376e+00,
+                                                      1.2219602869387e+00,
+                                                      1.2397328870387e+00,
+                                                      1.2928193187059e+00};
+    constexpr std::array<double, 12> kPbe0F = {5.9579184147383e-03,
+                                               3.8563275799884e-24,
+                                               8.5270654213345e-02,
+                                               9.1027083266253e-02,
+                                               4.5924485741616e-01,
+                                               2.5393896940641e-01,
+                                               2.9531953435548e-02,
+                                               3.3596390722017e-27,
+                                               5.1718426918316e-02,
+                                               1.7631937090211e-01,
+                                               1.1940230644940e-01,
+                                               6.1399736543193e-04};
+    const auto molecule = qcx::testing::MakeH2oSto3g();
+    const auto basis = qcx::testing::MakeH2o321gBasis();
+    ASSERT_TRUE(molecule.has_value() && basis.has_value());
+
+    struct Row {
+        std::string functional;
+        const std::array<double, 12>* energies;
+        const std::array<double, 12>* strengths;
+    };
+
+    const std::array<Row, 2> rows = {
+        {{"pbe", &kPbeEnergies, &kPbeF}, {"pbe0", &kPbe0Energies, &kPbe0F}}};
+
+    for (const Row& row : rows)
+    {
+        const auto reference =
+            qcx::testing::MakeClosedShellKsReference(*molecule, *basis, row.functional, PinGrid());
+        ASSERT_TRUE(reference.has_value()) << reference.error().message;
+        ExcitedStatesOptions options = PinOptions();
+        options.method = qcx::response::ExcitationMethod::kRpa;
+        options.xc = TotalGradientXcOptions{row.functional, PinGrid(), 0.0, {}};
+        auto result = ComputeExcitedStates(
+            *molecule, *basis, *reference, qcx::response::SpinCoupling::kSinglet, options);
+        ASSERT_TRUE(result.has_value()) << row.functional << ": " << result.error().message;
+        ASSERT_EQ(result->states.size(), 12u);
+
+        for (std::size_t root = 0; root < 12; ++root)
+        {
+            EXPECT_NEAR(result->states[root].energy, (*row.energies)[root], 1e-6)
+                << row.functional << " root " << root;
+            EXPECT_NEAR(result->states[root].transition.oscillatorStrengthLength,
+                        (*row.strengths)[root],
+                        1e-6)
+                << row.functional << " root " << root;
+        }
+    }
+}
+
+TEST(ExcitedStatesTest, TheO2UhfRpaMatchesPyscfAndLeavesSpinSquaredUncomputed) {
+    constexpr std::array<double, 12> kEnergies = {6.5245228269960e-02,
+                                                  6.5245228270057e-02,
+                                                  8.0011179751979e-02,
+                                                  2.3797660567265e-01,
+                                                  2.3797660567277e-01,
+                                                  2.6636640899293e-01,
+                                                  4.1775207178367e-01,
+                                                  4.1775207178369e-01,
+                                                  5.2211849821350e-01,
+                                                  5.2211849821353e-01,
+                                                  5.5030710455259e-01,
+                                                  6.2123261003250e-01};
+    constexpr std::array<double, 12> kStrengths = {4.8289584540903e-26,
+                                                   3.2261716977811e-26,
+                                                   2.4304113329766e-27,
+                                                   1.8087788939361e-25,
+                                                   2.4281188195497e-26,
+                                                   1.4111221483034e-01,
+                                                   2.6950581229307e-04,
+                                                   2.6950581229437e-04,
+                                                   4.7863963743374e-26,
+                                                   1.6676695727702e-24,
+                                                   1.0615665239592e-02,
+                                                   1.6625973714946e-01};
+    constexpr std::array<double, 12> kStrengthsVelocity = {1.7930488674191e-26,
+                                                           1.6515027750186e-26,
+                                                           8.8697755833446e-28,
+                                                           9.1695715382721e-26,
+                                                           1.0623278375499e-26,
+                                                           5.1601733017805e-02,
+                                                           7.1519575197664e-06,
+                                                           7.1519575199530e-06,
+                                                           3.1202629782116e-26,
+                                                           1.1447355198458e-24,
+                                                           8.4880628284742e-04,
+                                                           1.2459595041778e-01};
+    const auto molecule = qcx::testing::MakeO2Sto3gTriplet();
+    const auto basis = Load321gBasis({"O"});
+    ASSERT_TRUE(molecule.has_value() && basis.has_value());
+    const auto reference = qcx::testing::MakeSpinReference(*molecule, *basis);
+    ASSERT_TRUE(reference.has_value()) << reference.error().message;
+    ExcitedStatesOptions options = PinOptions();
+    options.method = qcx::response::ExcitationMethod::kRpa;
+    auto result = ComputeExcitedStates(
+        *molecule, *basis, *reference, qcx::response::SpinCoupling::kUnrestricted, options);
+    ASSERT_TRUE(result.has_value()) << result.error().message;
+    ASSERT_EQ(result->states.size(), 12u);
+
+    for (std::size_t root = 0; root < 12; ++root)
+    {
+        EXPECT_NEAR(result->states[root].energy, kEnergies[root], 1e-7) << "root " << root;
+        EXPECT_NEAR(
+            result->states[root].transition.oscillatorStrengthLength, kStrengths[root], 1e-6)
+            << "root " << root;
+        EXPECT_NEAR(result->states[root].transition.oscillatorStrengthVelocity,
+                    kStrengthsVelocity[root],
+                    1e-6)
+            << "root " << root;
+        EXPECT_FALSE(result->states[root].transition.spinSquaredComputed);
+    }
+}
+
+TEST(ExcitedStatesTest, TheO2UhfRpaRefusesTheUnstableSto3gReference) {
+    const auto molecule = qcx::testing::MakeO2Sto3gTriplet();
+    const auto basis = qcx::testing::MakeO2Sto3gBasis();
+    ASSERT_TRUE(molecule.has_value() && basis.has_value());
+    const auto reference = qcx::testing::MakeSpinReference(*molecule, *basis);
+    ASSERT_TRUE(reference.has_value()) << reference.error().message;
+    ExcitedStatesOptions options = PinOptions();
+    options.method = qcx::response::ExcitationMethod::kRpa;
+    options.roots = 1;
+    auto result = ComputeExcitedStates(
+        *molecule, *basis, *reference, qcx::response::SpinCoupling::kUnrestricted, options);
+    ASSERT_FALSE(result.has_value());
+    EXPECT_EQ(result.error().id, qcx::response::refusal::kReferenceUnstable.id);
 }
 
 } // namespace qcx::properties

@@ -312,8 +312,7 @@ qcx::Result<ExcitedStatesResult> ComputeExcitedStatesSpin(
     excitationOptions.energyTolerance = options.energyTolerance;
     excitationOptions.maxIterations = options.maxIterations;
     excitationOptions.maxSubspace = options.maxSubspace;
-    auto solved = qcx::response::SolveExcitations(
-        *paired, qcx::response::ExcitationMethod::kTda, excitationOptions);
+    auto solved = qcx::response::SolveExcitations(*paired, options.method, excitationOptions);
 
     if (!solved.has_value())
     {
@@ -321,6 +320,7 @@ qcx::Result<ExcitedStatesResult> ComputeExcitedStatesSpin(
     }
 
     ExcitedStatesResult result;
+    result.method = options.method;
     result.coupling = coupling;
     result.iterations = solved->iterations;
     result.guesses = solved->guesses;
