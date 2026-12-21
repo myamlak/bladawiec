@@ -28,3 +28,6 @@ QcxRefusal(CphfStagnated, "response.cphf-stagnated", kConvergenceFailure, kContr
            "the block CPHF solve stagnated or did not converge")
 QcxRefusal(DavidsonNotConverged, "response.davidson-not-converged", kConvergenceFailure, kContract,
            "the lowest-eigenvalue solver did not converge within its iteration budget")
+QcxRefusal(ExcitationNotConverged, "response.excitation-not-converged", kConvergenceFailure,
+           kContract,
+           "the excitation solver did not converge within its iteration budget")

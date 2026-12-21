@@ -21,6 +21,8 @@ QcxRefusal(PolarizabilityRestrictedOpenShell, "properties.polarizability-restric
            "the static polarizability serves closed-shell and unrestricted references; a restricted open-shell reference is not served")
 QcxRefusal(StabilityRestrictedOpenShell, "properties.stability-restricted-open-shell", kUnimplemented, kPhase2,
            "the stability analysis serves closed-shell and unrestricted references; a restricted open-shell reference is not served")
+QcxRefusal(ExcitationRestrictedOpenShell, "properties.excitation-restricted-open-shell", kUnimplemented, kPhase4,
+           "the excitation entries serve closed-shell and unrestricted references; a restricted open-shell reference is not served")
 QcxRefusal(EmptyBetaBlock, "properties.empty-beta-block", kUnimplemented, kPhase2,
            "the unrestricted spin-resolved entries need a non-empty beta occupied block; an all-alpha reference is not served")
 QcxRefusal(HessianOrbitalIrrepUnknown, "properties.hessian-orbital-irrep-unknown", kUnimplemented, kPhase2,
