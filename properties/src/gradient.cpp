@@ -1804,6 +1804,154 @@ qcx::Result<TotalGradient> ComputeTotalGradient(const qcx::molecule::Molecule& m
     return result;
 }
 
+qcx::Result<response::ResponseReference> BuildResponseReference(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basisSet,
+    const qcx::scf::ScfGradientReference& reference,
+    const TotalGradientOptions& options,
+    std::optional<ResponseReferenceKohnSham> kohnSham) {
+    if (!(options.stationarityTolerance > 0.0))
+    {
+        return std::unexpected(
+            Invalid("paired response reference: the stationarity tolerance must be positive; "
+                    "the request states " +
+                    std::to_string(options.stationarityTolerance)));
+    }
+
+    if (options.route != TwoElectronGradientRoute::kExact)
+    {
+        return std::unexpected(qcx::Refuse(
+            refusal::kResponseReferenceRouteUnserved,
+            "paired response reference: the exact two-electron route is the one the response "
+            "operator builds; a fitted route is not served"));
+    }
+
+    auto validated = ValidateClosedShellReference(molecule, reference);
+
+    if (!validated.has_value())
+    {
+        return std::unexpected(validated.error());
+    }
+
+    auto termsChecked = CheckOneBodyTerms(options.oneBodyTerms, reference.oneBodyTermDigest);
+
+    if (!termsChecked.has_value())
+    {
+        return std::unexpected(termsChecked.error());
+    }
+
+    const std::size_t numBasis = reference.numBasisFunctions;
+    const Eigen::Index basis = static_cast<Eigen::Index>(numBasis);
+    const Eigen::Index occupied = static_cast<Eigen::Index>(reference.numOccupied);
+    const Eigen::Index virtuals = static_cast<Eigen::Index>(reference.numVirtual);
+
+    std::optional<OneBodyGradientPart> oneBody;
+
+    if (options.oneBodyTerms != nullptr && !options.oneBodyTerms->Empty())
+    {
+        auto evaluated = EvaluateOneBodyTerms(molecule,
+                                              basisSet,
+                                              *options.oneBodyTerms,
+                                              0.5 * reference.density,
+                                              0.5 * reference.density);
+
+        if (!evaluated.has_value())
+        {
+            return std::unexpected(evaluated.error());
+        }
+
+        oneBody = std::move(*evaluated);
+    }
+
+    double exchangeFraction = 1.0;
+    const Eigen::MatrixXd* potential = nullptr;
+
+    if (kohnSham.has_value())
+    {
+        if (kohnSham->potential.rows() != basis || kohnSham->potential.cols() != basis)
+        {
+            return std::unexpected(
+                Invalid("paired response reference: the Kohn-Sham potential must be numBasis x "
+                        "numBasis = " +
+                        std::to_string(numBasis) + " x " + std::to_string(numBasis) +
+                        "; the route carries " + std::to_string(kohnSham->potential.rows()) +
+                        " x " + std::to_string(kohnSham->potential.cols())));
+        }
+
+        if (!(kohnSham->exchangeFraction >= 0.0 && kohnSham->exchangeFraction <= 1.0))
+        {
+            return std::unexpected(Invalid(
+                "paired response reference: the exact-exchange fraction must be in [0, 1]"));
+        }
+
+        exchangeFraction = kohnSham->exchangeFraction;
+        potential = &kohnSham->potential;
+    }
+
+    auto fock = BuildReferenceFock(molecule,
+                                   basisSet,
+                                   reference,
+                                   options.eri,
+                                   potential,
+                                   exchangeFraction,
+                                   oneBody.has_value() ? &oneBody->termMatrix : nullptr);
+
+    if (!fock.has_value())
+    {
+        return std::unexpected(fock.error());
+    }
+
+    const response::ResponseLayout layout{reference.numOccupied, reference.numVirtual};
+    const Eigen::MatrixXd moFock =
+        reference.coefficients.transpose() * (*fock) * reference.coefficients;
+    std::vector<double> orbitalGradient(layout.Dimension(), 0.0);
+    auto extracted = response::OrbitalGradient(RowMajor(moFock), layout, orbitalGradient);
+
+    if (!extracted.has_value())
+    {
+        return std::unexpected(extracted.error());
+    }
+
+    const double stationarityResidual = LargestMagnitude(orbitalGradient);
+
+    if (stationarityResidual > options.stationarityTolerance)
+    {
+        return std::unexpected(qcx::Refuse(
+            refusal::kResponseReferenceNotStationary,
+            "paired response reference: the reference is not stationary - max|2 F_ai| = " +
+                std::to_string(stationarityResidual) + " exceeds the tolerance " +
+                std::to_string(options.stationarityTolerance) +
+                " - the SCF setting records an achieved energy delta of " +
+                std::to_string(reference.achievedEnergyDelta) + " and an RMS density change of " +
+                std::to_string(reference.achievedRmsDensityChange) +
+                "; converge the reference tighter, or pass the tolerance the run needs"));
+    }
+
+    const std::vector<double> coordinates = CoordinatesRowMajor(molecule);
+    const std::vector<double> density = RowMajor(reference.density);
+    auto identity = response::MakeResponseReferenceIdentity(coordinates, density);
+
+    if (!identity.has_value())
+    {
+        return std::unexpected(identity.error());
+    }
+
+    response::SpinBlocks blocks;
+    blocks.occupied = reference.coefficients.leftCols(occupied);
+    blocks.virtuals = reference.coefficients.rightCols(virtuals);
+    blocks.fockOcc = blocks.occupied.transpose() * (*fock) * blocks.occupied;
+    blocks.fockVir = blocks.virtuals.transpose() * (*fock) * blocks.virtuals;
+
+    response::ResponseReference built;
+    built.alpha = std::move(blocks);
+    built.densityAlpha = 0.5 * reference.density;
+    built.densityBeta = 0.5 * reference.density;
+    built.exchange = response::ExactExchangeSplit{exchangeFraction, 0.0, 0.0};
+    built.stationarityResidual = stationarityResidual;
+    built.identity = *identity;
+    return built;
+}
+
 namespace {
 
 // The reference's two spin Focks at its spin densities, by the direct

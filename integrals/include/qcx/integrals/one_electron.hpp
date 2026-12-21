@@ -548,6 +548,12 @@ struct OneElectronFockDerivative {
     /// orbital numOccupied + a and i the occupied orbital i. Displacement-
     /// major, one row block per flat coordinate.
     Eigen::MatrixXd occupiedVirtual;
+    /// dH/dR in the occupied-occupied block: row
+    /// (3 * atom + axis) * numOccupied + j, column i, with i and j occupied
+    /// orbitals. Displacement-major like occupiedVirtual. The Hessian
+    /// assembly contracts it with the derivative of the reference density's
+    /// occupied-occupied metric.
+    Eigen::MatrixXd occupiedOccupied;
     /// The counted cost of this assembly.
     OneElectronFockDerivativeCounts counts;
 };

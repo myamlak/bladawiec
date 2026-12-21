@@ -807,9 +807,19 @@ TEST(TwoElectronFockDerivativeTest, TheBlocksAreFiniteDifferences) {
                                                                        options);
 
     ASSERT_TRUE(derivative.has_value()) << derivative.error().message;
+    ASSERT_EQ(derivative->coulombOccupiedOccupied.rows(),
+              static_cast<Eigen::Index>(3 * fixture->molecule.AtomCount() * fixture->numOccupied));
+    ASSERT_EQ(derivative->coulombOccupiedOccupied.cols(),
+              static_cast<Eigen::Index>(fixture->numOccupied));
+    ASSERT_EQ(derivative->exchangeOccupiedOccupied.rows(),
+              static_cast<Eigen::Index>(3 * fixture->molecule.AtomCount() * fixture->numOccupied));
+    ASSERT_EQ(derivative->exchangeOccupiedOccupied.cols(),
+              static_cast<Eigen::Index>(fixture->numOccupied));
 
     double worstCoulomb = 0.0;
     double worstExchange = 0.0;
+    double worstOccupiedCoulomb = 0.0;
+    double worstOccupiedExchange = 0.0;
     std::size_t worstCoordinate = 0;
 
     for (std::size_t flat = 0; flat < 3 * fixture->molecule.AtomCount(); ++flat)
@@ -853,13 +863,36 @@ TEST(TwoElectronFockDerivativeTest, TheBlocksAreFiniteDifferences) {
 
         worstCoulomb = std::max(worstCoulomb, coulombDeviation);
         worstExchange = std::max(worstExchange, exchangeDeviation);
+
+        for (std::size_t row = 0; row < fixture->numOccupied; ++row)
+        {
+            for (std::size_t column = 0; column < fixture->numOccupied; ++column)
+            {
+                const Eigen::Index storedRow =
+                    static_cast<Eigen::Index>(flat * fixture->numOccupied + row);
+                const Eigen::Index r = static_cast<Eigen::Index>(row);
+                const Eigen::Index c = static_cast<Eigen::Index>(column);
+                worstOccupiedCoulomb =
+                    std::max(worstOccupiedCoulomb,
+                             std::abs(derivative->coulombOccupiedOccupied(storedRow, c) -
+                                      coulombNumeric(r, c)));
+                worstOccupiedExchange =
+                    std::max(worstOccupiedExchange,
+                             std::abs(derivative->exchangeOccupiedOccupied(storedRow, c) -
+                                      exchangeNumeric(r, c)));
+            }
+        }
     }
 
     RecordProperty("worst_coulomb", ShortDouble(worstCoulomb));
     RecordProperty("worst_exchange", ShortDouble(worstExchange));
+    RecordProperty("worst_occupied_coulomb", ShortDouble(worstOccupiedCoulomb));
+    RecordProperty("worst_occupied_exchange", ShortDouble(worstOccupiedExchange));
     RecordProperty("worst_coordinate", std::to_string(worstCoordinate));
     EXPECT_LT(worstCoulomb, kFiniteDifferenceTolerance);
     EXPECT_LT(worstExchange, kFiniteDifferenceTolerance);
+    EXPECT_LT(worstOccupiedCoulomb, kFiniteDifferenceTolerance);
+    EXPECT_LT(worstOccupiedExchange, kFiniteDifferenceTolerance);
 }
 
 /// Translating every atom together changes no integral, so each MO block and

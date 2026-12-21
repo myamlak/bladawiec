@@ -18,6 +18,7 @@ add_library(qcx-grid ${QCX_MODULE_LIBRARY_TYPE}
   src/xc_grid_engine.cpp
   src/xc_gradient.cpp
   src/xc_kernel_action.cpp
+  src/xc_kernel_many.cpp
   src/xc_kernel_gradient.cpp
   src/xc_third_derivative.cpp
 )
@@ -49,6 +50,7 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
         tests/xc_gradient_hessian_test.cpp
         tests/xc_hessian_exactness_test.cpp
         tests/xc_kernel_action_test.cpp
+        tests/xc_kernel_many_test.cpp
         tests/xc_kernel_gradient_test.cpp
         tests/xc_third_derivative_test.cpp
         tests/tau_reference_test.cpp
