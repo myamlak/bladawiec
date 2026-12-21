@@ -78,6 +78,13 @@ struct JkMatrices {
 struct JkManyStats {
     std::size_t densities = 0; ///< Requests in the call.
     std::size_t parts = 0; ///< Screened (request, J-or-K) parts: one screen each.
+    /// The density parts requesting J: one per J part built, so
+    /// coulombParts + exchangeParts == parts. An antisymmetric density's J is
+    /// exact zero and builds no part. Parts, not builder calls.
+    std::size_t coulombParts = 0;
+    /// The density parts requesting K: one per exchange part built. Parts, not
+    /// builder calls (one BuildJkMany call can build many parts).
+    std::size_t exchangeParts = 0;
     std::size_t candidateQuartets = 0; ///< The Schwarz neighbor list's quartets (per screen).
     /// Per part, the quartets its own density-weighted screen kept, in part
     /// order (request order; J before K within a request).

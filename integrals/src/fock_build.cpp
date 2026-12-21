@@ -5058,12 +5058,14 @@ qcx::Result<JkManyResult> DirectJkFockBuilder::BuildJkMany(
         if (request.coulomb && request.symmetry != DensitySymmetry::kAntisymmetric)
         {
             parts.push_back(JkManyPart{r, false, false, {}, {}});
+            ++result.stats.coulombParts;
         }
 
         if (request.exchange)
         {
             parts.push_back(
                 JkManyPart{r, true, request.symmetry != DensitySymmetry::kSymmetric, {}, {}});
+            ++result.stats.exchangeParts;
         }
     }
 

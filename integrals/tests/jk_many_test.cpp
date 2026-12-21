@@ -336,12 +336,63 @@ TEST(JkManyTest, TheCountersShowOnePass) {
                 stats.blockVisits);
     EXPECT_EQ(stats.quartetPasses, 1U);
     EXPECT_EQ(stats.parts, stats.partQuartets.size());
+    EXPECT_EQ(stats.coulombParts + stats.exchangeParts, stats.parts);
     EXPECT_EQ(stats.quartetsEvaluated, stats.unionQuartets);
     EXPECT_EQ(stats.blockVisits, partSum);
     EXPECT_GE(stats.unionQuartets, partMax);
     EXPECT_LE(stats.unionQuartets, partSum);
     EXPECT_LE(stats.unionQuartets, stats.candidateQuartets);
     EXPECT_FALSE(stats.certifiedLaneDemoted);
+}
+
+TEST(JkManyTest, CoulombAndExchangePartsCountTheDensityParts) {
+    const Fixture fixture = MakeFixture();
+    auto builder = MakeBuilder(fixture, false, false, false);
+    ASSERT_TRUE(builder.has_value());
+    const CpuTensor2 density = AsTensor(MakeDensity(fixture.n, DensitySymmetry::kSymmetric, 17U));
+    const JkRequest exchangeOnly{&density, DensitySymmetry::kSymmetric, false, true};
+    auto exchangeResult = builder->BuildJkMany(std::span<const JkRequest>(&exchangeOnly, 1));
+    ASSERT_TRUE(exchangeResult.has_value()) << exchangeResult.error().message;
+    EXPECT_EQ(exchangeResult->stats.densities, 1U);
+    EXPECT_EQ(exchangeResult->stats.parts, 1U);
+    EXPECT_EQ(exchangeResult->stats.coulombParts, 0U);
+    EXPECT_EQ(exchangeResult->stats.exchangeParts, 1U);
+    EXPECT_FALSE(exchangeResult->matrices[0].coulomb.has_value());
+    EXPECT_TRUE(exchangeResult->matrices[0].exchange.has_value());
+
+    const JkRequest coulombOnly{&density, DensitySymmetry::kSymmetric, true, false};
+    auto coulombResult = builder->BuildJkMany(std::span<const JkRequest>(&coulombOnly, 1));
+    ASSERT_TRUE(coulombResult.has_value()) << coulombResult.error().message;
+    EXPECT_EQ(coulombResult->stats.parts, 1U);
+    EXPECT_EQ(coulombResult->stats.coulombParts, 1U);
+    EXPECT_EQ(coulombResult->stats.exchangeParts, 0U);
+    EXPECT_TRUE(coulombResult->matrices[0].coulomb.has_value());
+    EXPECT_FALSE(coulombResult->matrices[0].exchange.has_value());
+
+    const JkRequest both{&density, DensitySymmetry::kSymmetric, true, true};
+    const std::array<JkRequest, 3> mixed = {coulombOnly, exchangeOnly, both};
+    auto mixedResult = builder->BuildJkMany(mixed);
+    ASSERT_TRUE(mixedResult.has_value()) << mixedResult.error().message;
+    EXPECT_EQ(mixedResult->stats.densities, 3U);
+    EXPECT_EQ(mixedResult->stats.parts, 4U);
+    EXPECT_EQ(mixedResult->stats.coulombParts, 2U);
+    EXPECT_EQ(mixedResult->stats.exchangeParts, 2U);
+    EXPECT_EQ(mixedResult->stats.coulombParts + mixedResult->stats.exchangeParts,
+              mixedResult->stats.parts);
+
+    // An antisymmetric density's J is exact zero, so its J request builds no
+    // part; its K request does.
+    const CpuTensor2 antisymmetric =
+        AsTensor(MakeDensity(fixture.n, DensitySymmetry::kAntisymmetric, 18U));
+    const JkRequest antisymmetricBoth{&antisymmetric, DensitySymmetry::kAntisymmetric, true, true};
+    auto antisymmetricResult =
+        builder->BuildJkMany(std::span<const JkRequest>(&antisymmetricBoth, 1));
+    ASSERT_TRUE(antisymmetricResult.has_value()) << antisymmetricResult.error().message;
+    EXPECT_EQ(antisymmetricResult->stats.parts, 1U);
+    EXPECT_EQ(antisymmetricResult->stats.coulombParts, 0U);
+    EXPECT_EQ(antisymmetricResult->stats.exchangeParts, 1U);
+    EXPECT_TRUE(antisymmetricResult->matrices[0].coulomb.has_value());
+    EXPECT_TRUE(antisymmetricResult->matrices[0].exchange.has_value());
 }
 
 TEST(JkManyTest, EverySymmetryMatchesTheDenseReference) {
