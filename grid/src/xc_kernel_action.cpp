@@ -2,6 +2,7 @@
 
 #include "internal/xc_kernel_common.hpp"
 #include "internal/xc_point_assembly.hpp"
+#include "qcx/grid/refusals.hpp"
 
 #include <algorithm>
 #include <array>

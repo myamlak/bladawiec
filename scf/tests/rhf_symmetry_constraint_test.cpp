@@ -219,7 +219,7 @@ qcx::Result<System> OpenSystem(const qcx::molecule::Molecule& molecule,
     const auto analysis = qcx::symmetry::DetectPointGroup(molecule);
     auto built = qcx::scf::internal::BuildSymmetryBlocks(molecule, basis, analysis);
 
-    if (!built.has_value() && built.error().code != qcx::ErrorCode::kUnimplemented)
+    if (!built.has_value() && !qcx::scf::internal::IsSymmetryUnavailable(built.error()))
     {
         return std::unexpected(built.error());
     }

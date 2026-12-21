@@ -3,6 +3,7 @@
 #include "internal/xc_kernel_gradient_checks.hpp"
 #include "internal/xc_point_assembly.hpp"
 #include "qcx/grid/ao_evaluator.hpp"
+#include "qcx/grid/refusals.hpp"
 #include "qcx/grid/shell_screening.hpp"
 #include "qcx/grid/xc_grid_engine.hpp"
 

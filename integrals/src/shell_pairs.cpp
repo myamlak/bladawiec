@@ -8,6 +8,7 @@
 #include "internal/md_defs.hpp"
 #include "qcx/integrals/eri_batch.hpp"
 #include "qcx/integrals/limits.hpp"
+#include "qcx/integrals/refusals.hpp"
 
 #include <algorithm>
 #include <cstddef>
@@ -38,8 +39,8 @@ qcx::Result<ShellPairList> BuildShellPairs(const qcx::molecule::Molecule& molecu
             if (shell.angularMomentum > internal::kMaxShellL)
             {
                 return std::unexpected(
-                    qcx::Error{qcx::ErrorCode::kUnimplemented,
-                               "shell angular momentum beyond the parser cap (6)"});
+                    qcx::Refuse(refusal::kParserAngularMomentumCap,
+                                "shell angular momentum beyond the parser cap (6)"));
             }
 
             ShellInfo info{};
@@ -129,8 +130,8 @@ qcx::Result<std::vector<CanonicalQuartetInfo>> CanonicalizeQuartetOrder(
         if (lKet > 2 * kMaxEngineL)
         {
             return std::unexpected(
-                qcx::Error{qcx::ErrorCode::kUnimplemented,
-                           "quartet total angular momentum exceeds kMaxEngineL of this build"});
+                qcx::Refuse(refusal::kQuartetAngularMomentumCap,
+                            "quartet total angular momentum exceeds kMaxEngineL of this build"));
         }
 
         const ShellInfo& braI = pairList.shells[canonical.i];

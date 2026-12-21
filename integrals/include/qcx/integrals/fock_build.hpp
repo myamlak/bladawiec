@@ -1145,13 +1145,34 @@ public:
     /// Coulomb kernel are served; any other term list is refused
     /// ([integrals.kernel-kind-unserved]) - the attenuated kinds wait for
     /// their engine, the Gaussian kinds are phase 5.
+    /// \param executionContext Optional execution context
+    /// (backend/execution_context.hpp). Null, or a context whose Size() is 1,
+    /// runs the serial build unchanged - the same code path, byte for byte.
+    /// With more ranks the call distributes: the screening is replicated on
+    /// every rank, the sorted union quartet list is cut ONCE across the ranks
+    /// with the static dispatcher, each rank contracts its slice into
+    /// zero-start per-part accumulators (in the same canonical order), and one
+    /// dense sum all-reduce per part, in part order
+    /// (ExecutionContext::AllReduceSumInPlace), forms the call's matrices on
+    /// every rank. A rank always receives work or the call refuses before its
+    /// first collective: the union count is replicated, so the refusal
+    /// (kInvalidArgument) carries the static dispatcher's message unchanged on
+    /// every rank. JkManyStats under distribution: the screening counters
+    /// (densities, parts, candidateQuartets, partQuartets, unionQuartets,
+    /// quartetPasses) are the replicated full-call values on every rank, and
+    /// the contraction-side counters (quartetsEvaluated, batches, blockVisits)
+    /// describe this rank's slice - their sum over the ranks is the serial
+    /// call's value (one pass over the union, each quartet evaluated by exactly
+    /// one rank).
     /// \returns J and K per request plus the call's counters, or an Error:
     /// kInvalidArgument for a null or mis-shaped density, a density that
     /// breaks its asserted symmetry ([integrals.jk-density-symmetry]), an
     /// empty request list or one past 32 requests; kUnimplemented for the
     /// unserved routes and kernels.
-    qcx::Result<JkManyResult> BuildJkMany(std::span<const JkRequest> requests,
-                                          const TwoElectronKernel* exchangeKernel = nullptr) const;
+    qcx::Result<JkManyResult> BuildJkMany(
+        std::span<const JkRequest> requests,
+        const TwoElectronKernel* exchangeKernel = nullptr,
+        const qcx::backend::ExecutionContext* executionContext = nullptr) const;
 
     /// The core Hamiltonian this builder was constructed with (H in
     /// F = H + 2J(rho) - K(rho)). Exposed for callers that need to combine

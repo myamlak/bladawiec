@@ -12,6 +12,7 @@
 #include "qcx/backend/cpu_backend.hpp"
 #include "qcx/integrals/eri_batch.hpp"
 #include "qcx/integrals/limits.hpp"
+#include "qcx/integrals/refusals.hpp"
 #include "qcx/memory/first_touch.hpp"
 
 #include <algorithm>
@@ -984,8 +985,8 @@ qcx::Result<void> RunBatches(const std::vector<MdClassBatch>& batches, std::size
         if ((batch.outF64 != nullptr && !fp64) || (batch.outF32 != nullptr && !fp32))
         {
             return std::unexpected(
-                qcx::Error{qcx::ErrorCode::kUnimplemented,
-                           "no instantiated class kernel for this build's QcxIntegralsLMax"});
+                qcx::Refuse(refusal::kMdClassUninstantiated,
+                            "no instantiated class kernel for this build's QcxIntegralsLMax"));
         }
     }
 

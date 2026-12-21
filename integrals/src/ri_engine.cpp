@@ -19,6 +19,7 @@
 #include "qcx/backend/cpu_backend.hpp"
 #include "qcx/integrals/eri_batch.hpp"
 #include "qcx/integrals/limits.hpp"
+#include "qcx/integrals/refusals.hpp"
 #include "qcx/integrals/screening.hpp"
 #include "qcx/integrals/shell_pairs.hpp"
 #include "qcx/linalg/dense_ops.hpp"
@@ -75,8 +76,8 @@ qcx::Result<void> CheckSupported(const ShellPairList& pairList) {
         if (!SupportsL(shell.angularMomentum))
         {
             return std::unexpected(
-                qcx::Error{qcx::ErrorCode::kUnimplemented,
-                           "shell angular momentum exceeds kMaxEngineL of this build"});
+                qcx::Refuse(refusal::kShellAngularMomentumCap,
+                            "shell angular momentum exceeds kMaxEngineL of this build"));
         }
     }
 
@@ -402,10 +403,10 @@ qcx::Result<void> ValidateRiOrbitActionWidth(const ShellPairList& pairList,
                                              const ShellPairList& auxPairList) {
     if (!internal::RiOrbitActionSupports(pairList, auxPairList))
     {
-        return std::unexpected(qcx::Error{
-            qcx::ErrorCode::kUnimplemented,
+        return std::unexpected(qcx::Refuse(
+            refusal::kRiOrbitShellWidth,
             "the symmetry orbit expansion supports shells of up to 64 functions (its per-axis "
-            "image maps are fixed-size); this basis carries a wider shell"});
+            "image maps are fixed-size); this basis carries a wider shell"));
     }
 
     return {};
@@ -2177,7 +2178,7 @@ qcx::Result<RiJkFockBuilder> RiJkFockBuilder::Create(
                         }
 
                         return std::unexpected(
-                            qcx::Error{qcx::ErrorCode::kUnimplemented, std::move(message)});
+                            qcx::Refuse(refusal::kRiLightRungBudgetFit, std::move(message)));
                     }
 
                     modeInfo = blockedAttempt.info;
@@ -2211,11 +2212,11 @@ qcx::Result<RiJkFockBuilder> RiJkFockBuilder::Create(
     // that selects the light rung under an engaged flag reaches this too.
     if (lightRung && RiOrbitExpansionEngaged(options))
     {
-        return std::unexpected(qcx::Error{
-            qcx::ErrorCode::kUnimplemented,
+        return std::unexpected(qcx::Refuse(
+            refusal::kRiOrbitLightRung,
             "symmetryOrbitExpansion is not wired on the light rung (the per-iteration 3c "
             "recompute): it engages on the fast path's materialized tensor pass only - drop "
-            "the flag or the workspace budget that selected the rung"});
+            "the flag or the workspace budget that selected the rung"));
     }
 
     // The fast path's n^2 x nAux Eigen copy of the (uv|P) tensor (rows

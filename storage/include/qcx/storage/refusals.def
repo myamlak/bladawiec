@@ -1,0 +1,8 @@
+// The storage module's named refusals. One row per refusal:
+//   QcxRefusal(Name, "storage.slug", kCode, kPhaseN | kContract | kOutOfScope, "summary")
+// See properties/include/qcx/properties/refusals.def for the row rules; the
+// expansion in refusals.hpp static_asserts every row.
+// No include guard: this file is an X-macro table, included once per expansion.
+
+QcxRefusal(CachedEriBatchNoCertifiedEngine, "storage.cached-eri-batch.no-certified-engine", kInvalidArgument, kContract,
+           "a cached ERI batch engine must be constructed with a certified engine")

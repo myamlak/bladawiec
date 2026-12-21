@@ -17,6 +17,7 @@
 #include "internal/ri_derivative.hpp"
 #include "qcx/integrals/eri_block_layout.hpp"
 #include "qcx/integrals/limits.hpp"
+#include "qcx/integrals/refusals.hpp"
 #include "qcx/integrals/ri_engine.hpp"
 #include "qcx/integrals/shell_pairs.hpp"
 
@@ -54,8 +55,8 @@ qcx::Result<ShellPairList> CheckedPairs(const qcx::molecule::Molecule& molecule,
         if (!SupportsL(shell.angularMomentum))
         {
             return std::unexpected(
-                qcx::Error{qcx::ErrorCode::kUnimplemented,
-                           "shell angular momentum exceeds kMaxEngineL of this build"});
+                qcx::Refuse(refusal::kShellAngularMomentumCap,
+                            "shell angular momentum exceeds kMaxEngineL of this build"));
         }
     }
 

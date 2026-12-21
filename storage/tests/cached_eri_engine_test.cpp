@@ -7,6 +7,7 @@
 #include "h2o_sto3g.hpp"
 #include "qcx/integrals/eri_batch.hpp"
 #include "qcx/storage/cached_eri_batch_engine.hpp"
+#include "qcx/storage/refusals.hpp"
 #include "temp_store.hpp"
 
 #include <algorithm>
@@ -505,7 +506,7 @@ TEST(CachedEriEngineTest, StoredBoundRecheckedByConsumer) {
     EXPECT_TRUE(refused) << "every stored bound must exceed the tiny budget";
 }
 
-TEST(CachedEriEngineTest, CertifiedWithoutEngineIsUnimplemented) {
+TEST(CachedEriEngineTest, CertifiedWithoutEngineIsRefused) {
     const auto molecule = MakeH2oSto3g();
     ASSERT_TRUE(molecule.has_value()) << molecule.error().message;
     const auto basis = MakeH2oSto3gBasis();
@@ -528,7 +529,8 @@ TEST(CachedEriEngineTest, CertifiedWithoutEngineIsUnimplemented) {
 
     const auto result = cached->ComputeEriBatchCertified(quartets);
     ASSERT_FALSE(result.has_value());
-    EXPECT_EQ(result.error().code, qcx::ErrorCode::kUnimplemented);
+    EXPECT_EQ(result.error().code, qcx::ErrorCode::kInvalidArgument);
+    EXPECT_EQ(result.error().id, qcx::storage::refusal::kCachedEriBatchNoCertifiedEngine.id);
 }
 
 #endif // QcxIntegralsF32

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "qcx/error.hpp"
+#include "qcx/grid/refusals.hpp"
 #include "qcx/grid/xc_grid_engine.hpp"
 
 #include <excgrid/grid_derivatives.hpp>
@@ -14,8 +15,8 @@ inline qcx::Result<void> CheckKernelDerivativeProvider(
     if (provider.MaxOrder() < excgrid::DerivativeOrder::kFirst)
     {
         return std::unexpected(
-            qcx::Error{qcx::ErrorCode::kUnimplemented,
-                       std::string(label) + ": the provider supplies no first-order derivatives"});
+            qcx::Refuse(refusal::kXcDerivativeProvider,
+                        std::string(label) + ": the provider supplies no first-order derivatives"));
     }
 
     return {};
@@ -27,7 +28,7 @@ inline qcx::Result<void> CheckKernelDerivativeTier(const excgrid::XcFunctional& 
     if (!refusal.empty())
     {
         return std::unexpected(
-            qcx::Error{qcx::ErrorCode::kUnimplemented, std::string(label) + ": " + refusal});
+            qcx::Refuse(refusal::kXcTierRefused, std::string(label) + ": " + refusal));
     }
 
     (void)functional;

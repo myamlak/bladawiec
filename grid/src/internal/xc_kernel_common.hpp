@@ -105,7 +105,7 @@ inline std::string TierRefusal(const excgrid::XcFunctional& functional) {
 /// Admits a functional's second-derivative tier or builds its refusal error.
 /// \param functional The functional kernel.
 /// \param action The entry's name for the message ("XcKernelAction", ...).
-/// \returns Success, or kUnimplemented carrying the named refusal.
+/// \returns Success, or the named refusal for a functional whose tier cannot serve it.
 inline qcx::Result<void> CheckKernelTier(const excgrid::XcFunctional& functional,
                                          const char* action) {
     const std::string refusal = TierRefusal(functional);
@@ -113,7 +113,7 @@ inline qcx::Result<void> CheckKernelTier(const excgrid::XcFunctional& functional
     if (!refusal.empty())
     {
         return std::unexpected(
-            qcx::Error{qcx::ErrorCode::kUnimplemented, std::string(action) + ": " + refusal});
+            qcx::Refuse(refusal::kXcTierRefused, std::string(action) + ": " + refusal));
     }
 
     return {};

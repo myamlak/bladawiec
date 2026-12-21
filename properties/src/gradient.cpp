@@ -2134,11 +2134,11 @@ qcx::Result<TotalGradient> ComputeTotalGradient(const qcx::molecule::Molecule& m
     // gradient is refused by name rather than evaluated on another energy.
     if (options.route != TwoElectronGradientRoute::kExact)
     {
-        return std::unexpected(qcx::Error{
-            qcx::ErrorCode::kUnimplemented,
+        return std::unexpected(qcx::Refuse(
+            refusal::kGradientSpinFittedRoute,
             "total gradient [properties.spin-gradient-fitted-route]: the open-shell gradient "
             "differentiates the four-index two-electron energy only; an ri_j_link or ri_jk "
-            "open-shell reference is not served yet (owning phase 3)"});
+            "open-shell reference is not served yet (owning phase 3)"));
     }
 
     auto validated = ValidateSpinReference(molecule, reference);
@@ -2426,11 +2426,11 @@ qcx::Result<qcx::integrals::TwoElectronSkeletonGradient> ComputeTwoElectronGradi
     // number with its non-separable term silently missing.
     if (densities.ri.has_value())
     {
-        return std::unexpected(qcx::Error{
-            qcx::ErrorCode::kUnimplemented,
+        return std::unexpected(qcx::Refuse(
+            refusal::kGradientRiTwoParticle,
             "properties.gradient-ri-two-particle: the non-separable RI two-particle gradient "
             "term (three-index and metric derivatives) is not served before Phase 3; only "
-            "density pairs are contracted"});
+            "density pairs are contracted"));
     }
 
     if (densities.pairs.empty())

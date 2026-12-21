@@ -8,6 +8,7 @@
 
 #include "qcx/basisset/basis_set.hpp"
 #include "qcx/error.hpp"
+#include "qcx/integrals/refusals.hpp"
 #include "qcx/molecule/molecule.hpp"
 
 #include <Eigen/Core>
@@ -58,9 +59,9 @@ inline qcx::Result<std::vector<FlatSFunction>> FlattenSFunctions(
             if (shell.angularMomentum != 0)
             {
                 return std::unexpected(
-                    qcx::Error{qcx::ErrorCode::kUnimplemented,
-                               "non-s shells are not implemented (angular momentum " +
-                                   std::to_string(shell.angularMomentum) + ")"});
+                    qcx::Refuse(refusal::kNonSShell,
+                                "non-s shells are not implemented (angular momentum " +
+                                    std::to_string(shell.angularMomentum) + ")"));
             }
 
             for (std::size_t row = 0; row < shell.coefficients.size(); ++row)

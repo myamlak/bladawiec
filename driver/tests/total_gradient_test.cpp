@@ -22,6 +22,7 @@
 // central difference of the run's own total energy - the gradient
 // differentiates the energy the run reports.
 
+#include "qcx/driver/refusals.hpp"
 #include "qcx/driver/run_driver.hpp"
 #include "qcx/io/parse_input.hpp"
 #include "qcx/io/result_json.hpp"
@@ -658,8 +659,7 @@ fock_builder = "qfmm"
                                         kRequest));
     ASSERT_FALSE(outcome.has_value()) << "a qfmm reference was differentiated";
     EXPECT_EQ(outcome.error().code, qcx::ErrorCode::kUnimplemented);
-    EXPECT_NE(outcome.error().message.find("properties.gradient-builder-unserved"),
-              std::string::npos)
+    EXPECT_EQ(outcome.error().id, qcx::driver::refusal::kQfmmGradientBuilderUnserved.id)
         << outcome.error().message;
 }
 
@@ -675,8 +675,7 @@ fock_builder = "ri_j_link"
                                         kRequest));
     ASSERT_FALSE(outcome.has_value()) << "a fitted open-shell reference was differentiated";
     EXPECT_EQ(outcome.error().code, qcx::ErrorCode::kUnimplemented);
-    EXPECT_NE(outcome.error().message.find("properties.spin-gradient-fitted-route"),
-              std::string::npos)
+    EXPECT_EQ(outcome.error().id, qcx::properties::refusal::kGradientSpinFittedRoute.id)
         << outcome.error().message;
 }
 
@@ -691,8 +690,7 @@ fock_builder = "qfmm"
                                         kRequest));
     ASSERT_FALSE(outcome.has_value()) << "a qfmm open-shell reference was differentiated";
     EXPECT_EQ(outcome.error().code, qcx::ErrorCode::kUnimplemented);
-    EXPECT_NE(outcome.error().message.find("properties.gradient-builder-unserved"),
-              std::string::npos)
+    EXPECT_EQ(outcome.error().id, qcx::driver::refusal::kQfmmGradientBuilderUnserved.id)
         << outcome.error().message;
 }
 

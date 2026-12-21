@@ -5,7 +5,7 @@
 //   - the budget behavior: exhaustion leaves correctness untouched (only
 //     the hit rate suffers), a zero budget is kInvalidArgument at Create,
 //     an empty request reproduces the engine's error, and a missing engine
-//     (either lane) is kUnimplemented,
+//     (either lane) is kInvalidArgument,
 //   - the builder level: a DirectJkFockBuilder with the cache engaged is
 //     bit-identical to the uncached builder on the same densities (the
 //     serial fallback pin - ParallelReduce's parallel combine order is
@@ -22,6 +22,7 @@
 #include "qcx/integrals/eri_cache.hpp"
 #include "qcx/integrals/fock_build.hpp"
 #include "qcx/integrals/one_electron.hpp"
+#include "qcx/integrals/refusals.hpp"
 #include "tensor_conversions.hpp"
 
 #include <Eigen/Dense>
@@ -394,7 +395,7 @@ TEST(EriCacheTest, EmptyRequestMatchesEngineError) {
     EXPECT_EQ(counting.calls, 0u) << "the error must be produced without the engine";
 }
 
-TEST(EriCacheTest, CertifiedWithoutEngineIsUnimplemented) {
+TEST(EriCacheTest, CertifiedWithoutEngineIsRefused) {
     auto molecule = MakeH2oSto3g();
 
     ASSERT_TRUE(molecule.has_value());
@@ -414,10 +415,11 @@ TEST(EriCacheTest, CertifiedWithoutEngineIsUnimplemented) {
     const auto result = cache->ComputeEriBatchCertified(AllCanonicalQuartets(*pairList));
 
     ASSERT_FALSE(result.has_value());
-    EXPECT_EQ(result.error().code, qcx::ErrorCode::kUnimplemented);
+    EXPECT_EQ(result.error().code, qcx::ErrorCode::kInvalidArgument);
+    EXPECT_EQ(result.error().id, qcx::integrals::refusal::kEriCacheNoCertifiedEngine.id);
 }
 
-TEST(EriCacheTest, Fp64WithoutEngineIsUnimplemented) {
+TEST(EriCacheTest, Fp64WithoutEngineIsRefused) {
     auto molecule = MakeH2oSto3g();
 
     ASSERT_TRUE(molecule.has_value());
@@ -437,7 +439,8 @@ TEST(EriCacheTest, Fp64WithoutEngineIsUnimplemented) {
     const auto result = cache->ComputeEriBatch(AllCanonicalQuartets(*pairList));
 
     ASSERT_FALSE(result.has_value());
-    EXPECT_EQ(result.error().code, qcx::ErrorCode::kUnimplemented);
+    EXPECT_EQ(result.error().code, qcx::ErrorCode::kInvalidArgument);
+    EXPECT_EQ(result.error().id, qcx::integrals::refusal::kEriCacheNoEngine.id);
 }
 
 TEST(EriCacheTest, ZeroBudgetCreateFailsWithoutEngineCall) {

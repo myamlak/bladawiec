@@ -10,10 +10,19 @@
 /// reduction type.
 
 #include "qcx/basisset/basis_set.hpp"
+#include "qcx/error.hpp"
 #include "qcx/integrals/symmetry_reduction.hpp"
 #include "qcx/molecule/molecule.hpp"
 
 namespace qcx::scf {
+
+/// Whether error is one of the symmetry analysis's unavailable-path refusals:
+/// the twelve named refusals of the symmetry-blocks and symmetry-labels rows
+/// that let the caller fall back to the plain path.
+/// \param error An error returned by BuildSymmetryReduction.
+/// \returns True when the caller takes the plain-path fallback.
+/// \ingroup qcx-scf
+bool IsSymmetryUnavailable(const qcx::Error& error);
 
 /// Builds the AO-space symmetry reduction of a molecule's basis.
 ///

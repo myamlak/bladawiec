@@ -17,6 +17,7 @@
 #include "internal/md_vrr_3c.hpp"
 #include "qcx/integrals/accuracy.hpp"
 #include "qcx/integrals/limits.hpp"
+#include "qcx/integrals/refusals.hpp"
 #include "qcx/integrals/ri_engine.hpp"
 #include "qcx/integrals/screening.hpp"
 #include "qcx/integrals/shell_pairs.hpp"
@@ -37,8 +38,8 @@ qcx::Result<void> CheckSupportedChunk(const ShellPairList& pairList) {
         if (!SupportsL(shell.angularMomentum))
         {
             return std::unexpected(
-                qcx::Error{qcx::ErrorCode::kUnimplemented,
-                           "shell angular momentum exceeds kMaxEngineL of this build"});
+                qcx::Refuse(refusal::kShellAngularMomentumCap,
+                            "shell angular momentum exceeds kMaxEngineL of this build"));
         }
     }
 
@@ -81,13 +82,13 @@ qcx::Result<Eigen::MatrixXd> BuildRiTensorChunk(const qcx::molecule::Molecule& m
     if (options.symmetryReduction != nullptr || options.auxSymmetryReduction != nullptr)
     {
         return std::unexpected(
-            qcx::Error{qcx::ErrorCode::kUnimplemented,
-                       "BuildRiTensorChunk does not implement the point-group reduction, so a "
-                       "non-null symmetryReduction (or auxSymmetryReduction) cannot be honoured: "
-                       "the chunked 3-center build evaluates its chunk-scoped task list and has "
-                       "no orbit expansion, so the fields would be accepted and silently ignored. "
-                       "Clear both fields for this entry point - the reduction is the ri_j_link "
-                       "family's in-memory option set (ri_engine.hpp RiJkFockBuilder)"});
+            qcx::Refuse(refusal::kRiChunkSymmetryReduction,
+                        "BuildRiTensorChunk does not implement the point-group reduction, so a "
+                        "non-null symmetryReduction (or auxSymmetryReduction) cannot be honoured: "
+                        "the chunked 3-center build evaluates its chunk-scoped task list and has "
+                        "no orbit expansion, so the fields would be accepted and silently ignored. "
+                        "Clear both fields for this entry point - the reduction is the ri_j_link "
+                        "family's in-memory option set (ri_engine.hpp RiJkFockBuilder)"));
     }
 
     auto pairList = BuildShellPairs(molecule, basisSet);

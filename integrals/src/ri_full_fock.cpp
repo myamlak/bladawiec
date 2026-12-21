@@ -4,6 +4,7 @@
 #include "internal/footprint.hpp"
 #include "internal/tensor_eigen_bridge.hpp"
 #include "qcx/backend/cpu_backend.hpp"
+#include "qcx/integrals/refusals.hpp"
 #include "qcx/integrals/ri_occ_k.hpp"
 #include "qcx/integrals/screening.hpp"
 #include "qcx/integrals/shell_pairs.hpp"
@@ -369,12 +370,12 @@ qcx::Result<RiFullFockBuilder> RiFullFockBuilder::Create(
     if (options.forceLightRung)
     {
         return std::unexpected(
-            qcx::Error{qcx::ErrorCode::kUnimplemented,
-                       "RiFullFockBuilder does not implement the per-iteration 3-center recompute "
-                       "rung, so forceLightRung cannot be honoured: the rung that runs here is "
-                       "the block-batched one (RiFullFockRung::kBlocked), selected by a "
-                       "workspaceBudget, and it still retains the metric-transformed tensor. "
-                       "Leave the flag false and pass a budget for the memory-bounded rung"});
+            qcx::Refuse(refusal::kRiFullFockForceLightRung,
+                        "RiFullFockBuilder does not implement the per-iteration 3-center recompute "
+                        "rung, so forceLightRung cannot be honoured: the rung that runs here is "
+                        "the block-batched one (RiFullFockRung::kBlocked), selected by a "
+                        "workspaceBudget, and it still retains the metric-transformed tensor. "
+                        "Leave the flag false and pass a budget for the memory-bounded rung"));
     }
 
     // The point-group reduction, refused by name for the same reason as the
@@ -388,13 +389,13 @@ qcx::Result<RiFullFockBuilder> RiFullFockBuilder::Create(
     if (options.symmetryReduction != nullptr || options.auxSymmetryReduction != nullptr)
     {
         return std::unexpected(
-            qcx::Error{qcx::ErrorCode::kUnimplemented,
-                       "RiFullFockBuilder does not implement the point-group reduction, so a "
-                       "non-null symmetryReduction (or auxSymmetryReduction) cannot be honoured: "
-                       "the 3-center tensor here is counted but never reduced, and the fields "
-                       "would be accepted and silently ignored. Clear both fields for this "
-                       "builder (the reduction is the RI-J path's option set, ri_engine.hpp "
-                       "RiJkFockBuilder)"});
+            qcx::Refuse(refusal::kRiFullFockSymmetryReduction,
+                        "RiFullFockBuilder does not implement the point-group reduction, so a "
+                        "non-null symmetryReduction (or auxSymmetryReduction) cannot be honoured: "
+                        "the 3-center tensor here is counted but never reduced, and the fields "
+                        "would be accepted and silently ignored. Clear both fields for this "
+                        "builder (the reduction is the RI-J path's option set, ri_engine.hpp "
+                        "RiJkFockBuilder)"));
     }
 
     // The screen and the batched traversal are ALTERNATIVES here, refused
@@ -407,17 +408,17 @@ qcx::Result<RiFullFockBuilder> RiFullFockBuilder::Create(
     if (screenOptions.threshold > 0.0 && batchOptions.blockTargetBytes != 0)
     {
         return std::unexpected(
-            qcx::Error{qcx::ErrorCode::kUnimplemented,
-                       "RiFullFockBuilder cannot combine the auxiliary-pair density screen "
-                       "(threshold " +
-                           std::to_string(screenOptions.threshold) +
-                           ") with the batched contraction traversal (blockTargetBytes " +
-                           std::to_string(batchOptions.blockTargetBytes) +
-                           "): the batched traversal partitions the AUXILIARY index and reads "
-                           "the whole 3-center tensor per block, so it does not carry the "
-                           "screen's surviving (pair, aux shell) structure - accepting both "
-                           "would silently drop the screen. Ask for one: the screen with "
-                           "blockTargetBytes 0, or the batched traversal with threshold 0"});
+            qcx::Refuse(refusal::kRiFullFockScreenBatchAlternative,
+                        "RiFullFockBuilder cannot combine the auxiliary-pair density screen "
+                        "(threshold " +
+                            std::to_string(screenOptions.threshold) +
+                            ") with the batched contraction traversal (blockTargetBytes " +
+                            std::to_string(batchOptions.blockTargetBytes) +
+                            "): the batched traversal partitions the AUXILIARY index and reads "
+                            "the whole 3-center tensor per block, so it does not carry the "
+                            "screen's surviving (pair, aux shell) structure - accepting both "
+                            "would silently drop the screen. Ask for one: the screen with "
+                            "blockTargetBytes 0, or the batched traversal with threshold 0"));
     }
 
     if (coreHamiltonian.Shape()[0] != coreHamiltonian.Shape()[1])
@@ -677,12 +678,12 @@ qcx::Result<RiFullFockBuilder> RiFullFockBuilder::Create(
                 // numbers are the floor for this budget and not an artifact of
                 // the caller's batch cap.
                 const std::size_t unitArenaBytes = teamSize;
-                return std::unexpected(qcx::Error{
-                    qcx::ErrorCode::kUnimplemented,
+                return std::unexpected(qcx::Refuse(
+                    refusal::kRiFullFockLadderBudgetFit,
                     LadderRefusal(batchIndependentBytes + unitArenaBytes + 2 * tensorBytes,
                                   batchIndependentBytes + unitArenaBytes + tensorBytes,
                                   remaining,
-                                  bytesPerFunction)});
+                                  bytesPerFunction)));
             }
 
             // The blocked rung: its arena is the clamped one, and the slice and
@@ -702,11 +703,11 @@ qcx::Result<RiFullFockBuilder> RiFullFockBuilder::Create(
                 const std::size_t firstEnd = ChunkShellEnd(*auxPairs, 0, 1);
                 const std::size_t sliceBytes =
                     bytesPerFunction * ChunkFunctionWidth(*auxPairs, 0, firstEnd);
-                return std::unexpected(qcx::Error{qcx::ErrorCode::kUnimplemented,
-                                                  LadderRefusal(fixedBytes + tensorBytes,
-                                                                fixedBytes + 2 * sliceBytes,
-                                                                remaining,
-                                                                sliceBytes)});
+                return std::unexpected(qcx::Refuse(refusal::kRiFullFockLadderBudgetFit,
+                                                   LadderRefusal(fixedBytes + tensorBytes,
+                                                                 fixedBytes + 2 * sliceBytes,
+                                                                 remaining,
+                                                                 sliceBytes)));
             }
 
             const std::size_t allowance = remaining - fixedBytes;
@@ -722,11 +723,11 @@ qcx::Result<RiFullFockBuilder> RiFullFockBuilder::Create(
                 // fit: the blocked rung's quantization is a whole shell (a task
                 // block spans a shell), so there is no smaller
                 // rung to fall to and the ladder's refusal is the answer.
-                return std::unexpected(qcx::Error{qcx::ErrorCode::kUnimplemented,
-                                                  LadderRefusal(fixedBytes + tensorBytes,
-                                                                fixedBytes + 2 * sliceBytes,
-                                                                remaining,
-                                                                sliceBytes)});
+                return std::unexpected(qcx::Refuse(refusal::kRiFullFockLadderBudgetFit,
+                                                   LadderRefusal(fixedBytes + tensorBytes,
+                                                                 fixedBytes + 2 * sliceBytes,
+                                                                 remaining,
+                                                                 sliceBytes)));
             }
 
             outputBlockFunctions =
@@ -748,12 +749,12 @@ qcx::Result<RiFullFockBuilder> RiFullFockBuilder::Create(
         if (!budget->Reserve(modeInfo.predictedBytes))
         {
             return std::unexpected(
-                qcx::Error{qcx::ErrorCode::kUnimplemented,
-                           "RiFullFockBuilder: the workspace budget moved between the rung "
-                           "decision and its reservation - " +
-                               std::to_string(modeInfo.predictedBytes >> 20) +
-                               " MiB of the engaged rung no longer fits. Retry with an "
-                               "uncontended budget"});
+                qcx::Refuse(refusal::kBudgetMoved,
+                            "RiFullFockBuilder: the workspace budget moved between the rung "
+                            "decision and its reservation - " +
+                                std::to_string(modeInfo.predictedBytes >> 20) +
+                                " MiB of the engaged rung no longer fits. Retry with an "
+                                "uncontended budget"));
         }
 
         modeInfo.reservedBytes = modeInfo.predictedBytes;
