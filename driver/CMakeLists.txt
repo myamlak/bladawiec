@@ -101,6 +101,7 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
         tests/run_input_help_test.cpp
         tests/dispersion_input_test.cpp
         tests/total_gradient_test.cpp
+        tests/link_driver_test.cpp
         tests/ecp_run_test.cpp
         tests/distributed_driver_test.cpp)
     # src PRIVATE: ks_composition_test.cpp includes the driver-internal

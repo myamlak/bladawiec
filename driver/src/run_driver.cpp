@@ -832,6 +832,9 @@ struct UhfRun {
     /// from the seam's collector when a Kohn-Sham run wired one, empty on
     /// every Hartree-Fock run.
     std::optional<qcx::io::RunXcScreening> xcScreening;
+    /// The run's total LinK kept canonical quartets over its recorded calls
+    /// (the per-call stats stream's sum), filled by the shared UHF tail.
+    std::size_t linkQuartetsTotal = 0;
 };
 
 qcx::Result<UhfRun> RunDirectUhfScf(
@@ -4986,6 +4989,7 @@ qcx::Result<UhfRun> RunUhfScfWithBuilder(
     // wrapper the loop received). Empty on every Hartree-Fock run, which
     // wired no collector.
     run.xcScreening = SnapshotXcScreening(wired.xcCounts);
+    run.linkQuartetsTotal = statsStream.LinkQuartetsTotal();
     return run;
 }
 
@@ -12823,6 +12827,11 @@ qcx::Result<RunOutcome> RunDriverOutcome(const qcx::io::RunInput& input,
             {
                 return refuse(outcome.error());
             }
+
+            if (exchangeScreen == qcx::integrals::ExchangeScreen::kLink)
+            {
+                result.builderAxes.linkQuartets = run->linkQuartetsTotal;
+            }
         } else if (selection->kind == qcx::io::BuilderKind::kRiJk)
         {
             // The unrestricted composed-full-RI path (the per-spin adapter):
@@ -12922,6 +12931,11 @@ qcx::Result<RunOutcome> RunDriverOutcome(const qcx::io::RunInput& input,
             {
                 return refuse(outcome.error());
             }
+
+            if (exchangeScreen == qcx::integrals::ExchangeScreen::kLink)
+            {
+                result.builderAxes.linkQuartets = run->linkQuartetsTotal;
+            }
         } else if (selection->kind == qcx::io::BuilderKind::kQfmm)
         {
             // The composed-QFMM UHF path: F_sigma = H + J(P_tot) -
@@ -12999,6 +13013,11 @@ qcx::Result<RunOutcome> RunDriverOutcome(const qcx::io::RunInput& input,
             if (!outcome.has_value())
             {
                 return refuse(outcome.error());
+            }
+
+            if (exchangeScreen == qcx::integrals::ExchangeScreen::kLink)
+            {
+                result.builderAxes.linkQuartets = run->linkQuartetsTotal;
             }
         } else
         {
@@ -13089,6 +13108,11 @@ qcx::Result<RunOutcome> RunDriverOutcome(const qcx::io::RunInput& input,
             if (!outcome.has_value())
             {
                 return refuse(outcome.error());
+            }
+
+            if (exchangeScreen == qcx::integrals::ExchangeScreen::kLink)
+            {
+                result.builderAxes.linkQuartets = run->linkQuartetsTotal;
             }
         }
     } else
