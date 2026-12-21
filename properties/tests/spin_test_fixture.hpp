@@ -581,11 +581,12 @@ inline qcx::Result<qcx::scf::SpinGradientReference> MakeSpinReference(
         // controls the fixture loop lacks; seed it with an unpolarised density
         // (the open-shell O2 reference converges from an unpolarised start,
         // and the polarised core start stalls in a degenerate-orbital
-        // oscillation).
+        // oscillation). The tolerances match the fixture loop's own tight
+        // rung so the returned reference is stationary for the gradient gate.
         qcx::scf::UhfOptions options;
         options.maxIterations = 400;
-        options.energyTolerance = 1e-10;
-        options.densityTolerance = 1e-8;
+        options.energyTolerance = 1e-12;
+        options.densityTolerance = 1e-11;
         auto guess = qcx::scf::BuildGwhGuess(
             operands->overlap, core, static_cast<int>(numAlpha), static_cast<int>(numBeta));
 
