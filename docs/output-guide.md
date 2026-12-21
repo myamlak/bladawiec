@@ -145,12 +145,13 @@ statement, not as a missing value.
 `molecule_units` is always present and names the unit the geometry was read in. `build` is always
 present and names the image's ISA identity: the tiers it carries and the one it selected on the
 host (`isa_selected`), so a record says which instruction-set variant produced its numbers. `method`
-is always present and names the run's own physics — the same four words `[method] type` accepts.
+is always present and names the run's own physics — the same six method words `[method] type` accepts.
 `timings_ms` has two members, `total` and `scf_loop`, in milliseconds.
 
 `builder_axes` is always present and holds the builder the run resolved as its three axes, plus
 `requested_by` — the vocabulary the input used, which is what tells the `[builder]` axes
-apart from the size ladder. The resolution's own reasoning lives under `resources_resolved.selection`, beside
+apart from the size ladder. A file written with the single-word `[method] fock_builder` shorthand also
+carries `legacy_spelling` and `deprecated_key` there. The resolution's own reasoning lives under `resources_resolved.selection`, beside
 the caps that were applied (`memory_cap_gib`, `thread_cap`, `in_process_cap_applied`, and
 `cap_note` when the in-process cap was not applied).
 

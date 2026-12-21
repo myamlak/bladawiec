@@ -9,7 +9,7 @@ input, runs the calculation, writes a JSON result to stdout and a human-readable
 the input.
 
 New to qcx? The quick calculation below runs water in one command; the input guide
-(`docs/input-guide.md`) documents every key.
+(`docs/input-guide.md`) documents every current input key.
 
 ## What you can do
 
@@ -192,7 +192,8 @@ target_link_libraries(myapp PRIVATE qcx-integrals qcx-basisset qcx-molecule)
 The default x86-64 build targets AVX2 + FMA, so a consumer linked against it must compile its
 own translation units at the same tier (or configure the baseline or dispatch preset). Boost.Graph
 is required; HDF5 is needed only while `QCX_ENABLE_IO=ON`, so `-DQCX_ENABLE_IO=OFF` drops it.
-The headers live under `<module>/include/qcx/<module>/`. The public API uses `qcx::Result<T>`
+The headers live under `<module>/include/qcx/<module>/` (for `core`, directly under
+`core/include/qcx/`). The public API uses `qcx::Result<T>`
 for fallible calls and static `Create(...)` factories for validated types; the
 API guide (`docs/api-guide.md`) states the contract, units, accuracy ladder and builder choices,
 and the generated Doxygen reference lists every entry point.
@@ -226,7 +227,7 @@ vcpkg on Windows, system packages on Linux. `QCX_ENABLE_IO` (HDF5) is ON by defa
 
 ## Documentation
 
-- `docs/input-guide.md` — every TOML table and key, with a worked example.
+- `docs/input-guide.md` — every current TOML table and key, with a worked example.
 - `docs/output-guide.md` — the report file and the JSON document.
 - `docs/api-guide.md` — errors, units, accuracy ladder, choosing a builder.
 - `docs/qcx-run-schema.md` — detailed input and output schema.

@@ -170,7 +170,10 @@ response is solved.
 | `exchange_half` | string | — | the family whose half adapter supplies the exchange half |
 
 The three axes are one request: write at most one word per axis, and the result's
-`builder_axes` block records the triple that ran.
+`builder_axes` block records the triple that ran. `[method] fock_builder` is also accepted
+as a single-word shorthand for these axes (`direct`, `in_memory`, `lean`, `ri_j_link`,
+`ri_jk`, `qfmm` or `gpu`); writing it together with any `[builder]` key is refused. Prefer
+the `[builder]` axes; see `docs/qcx-run-schema.md` §8.1.
 
 The two half keys refine the family axis per half, with the same four family
 words. An unwritten half takes the family axis's family, or the size ladder's
@@ -207,7 +210,7 @@ functions:
 | over 1000, up to 2000 | `ri_j_link` |
 | above 2000 | `qfmm` |
 
-The ladder is the same for all four methods, with one exception: a Kohn-Sham run whose functional
+The ladder is the same for all six methods, with one exception: a Kohn-Sham run whose functional
 is **non-hybrid** puts `ri_j_link` ahead of the lean member, because a non-hybrid functional needs
 the Coulomb part and no exchange, so the density-fitted route is the cheap one there. A hybrid
 functional keeps the shared order because it needs exchange as well. The upper cutoff is a chosen
