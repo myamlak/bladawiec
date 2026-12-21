@@ -13,6 +13,7 @@
 #include "internal/md_one_electron.hpp"
 #include "qcx/grid/ao_evaluator.hpp"
 #include "qcx/integrals/one_electron.hpp"
+#include "qcx/integrals/refusals.hpp"
 #include "qcx/integrals/shell_pairs.hpp"
 
 #include <Eigen/Dense>
@@ -21,7 +22,6 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
-#include <cstdio>
 #include <utility>
 #include <vector>
 
@@ -517,10 +517,10 @@ qcx::Result<SnkExchangeGradient> ComputeSnkExchangeGradient(const qcx::molecule:
 
     if (options.aoThreshold > 0.0 || options.densityThreshold > 0.0)
     {
-        return std::unexpected(qcx::Error{
-            qcx::ErrorCode::kInvalidArgument,
-            "sn-K gradient: AO and density screening are not composed with the fixed-grid "
-            "gradient yet; set both thresholds to zero"});
+        return std::unexpected(qcx::Refuse(
+            refusal::kSnkGradientScreenUnserved,
+            "the fixed-grid sn-K gradient does not compose with the AO or density screens yet; "
+            "set both screening thresholds to zero"));
     }
 
     auto pairList = BuildShellPairs(molecule, basisSet);
