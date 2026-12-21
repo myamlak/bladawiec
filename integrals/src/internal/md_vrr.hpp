@@ -299,6 +299,248 @@ void RunVrrQuadruple(const MdPrimPair& braPrim,
     }
 }
 
+// The attenuated dual-channel path: K(r) = A/r + B erf(w r)/r. Each channel
+// keeps its own seed ladder and its own recurrence parameter (rho for the
+// Coulomb channel, rho*kappa for the erf channel) and the completed Hermite
+// blocks are summed with the coefficients A and B. The plain Coulomb path
+// above is untouched and stays bit-identical.
+template <int L, int LBra, int LKet, typename T>
+void RunVrrQuadrupleAttenuated(const MdPrimPair& braPrim,
+                               const MdPrimPair& ketPrim,
+                               std::size_t rowPairs,
+                               std::size_t primIdx,
+                               std::size_t nPrimBra,
+                               int kHermBra,
+                               int kHermKet,
+                               const TwoElectronKernel& kernel,
+                               T* pq,
+                               double* bound) {
+    const double rho = braPrim.p * ketPrim.p / (braPrim.p + ketPrim.p);
+    const double dqx = braPrim.px - ketPrim.px;
+    const double dqy = braPrim.py - ketPrim.py;
+    const double dqz = braPrim.pz - ketPrim.pz;
+    const double r2 = dqx * dqx + dqy * dqy + dqz * dqz;
+    const double prefactor = 2.0 * std::pow(std::numbers::pi, 2.5) /
+                             (braPrim.p * ketPrim.p * std::sqrt(braPrim.p + ketPrim.p)) *
+                             braPrim.prefactor * ketPrim.prefactor;
+
+    double coulombCoefficient = 0.0;
+    double erfCoefficient = 0.0;
+    double omega = 1.0;
+
+    for (const KernelTerm& term : kernel.Terms())
+    {
+        if (term.kind == KernelKind::kCoulomb)
+        {
+            coulombCoefficient = term.coefficient;
+        } else if (term.kind == KernelKind::kErf)
+        {
+            erfCoefficient = term.coefficient;
+            omega = term.parameter;
+        }
+    }
+
+    const double omegaSquared = omega * omega;
+    double kappa = 1.0;
+    double alphaOmega = rho;
+
+    if (rho <= omegaSquared)
+    {
+        const double ratio = rho / omegaSquared;
+        kappa = 1.0 / (1.0 + ratio);
+        alphaOmega = rho / (1.0 + ratio);
+    } else
+    {
+        const double reverse = omegaSquared / rho;
+        kappa = reverse / (1.0 + reverse);
+        alphaOmega = omegaSquared / (1.0 + reverse);
+    }
+
+    const auto accumulateChannel = [&](const std::array<T, L + 1>& channelSeeds,
+                                       double channelAlpha) {
+        const T c2 = static_cast<T>(-2.0 * channelAlpha);
+        const T c1x = static_cast<T>(-2.0 * channelAlpha * dqx);
+        const T c1y = static_cast<T>(-2.0 * channelAlpha * dqy);
+        const T c1z = static_cast<T>(-2.0 * channelAlpha * dqz);
+        std::array<T, Hermite3DCount(L)> slice{};
+        std::array<T, Hermite3DCount(L)> prevSlice{};
+
+        for (std::size_t rowAB = 0; rowAB < rowPairs; ++rowAB)
+        {
+            pq[((rowAB * nPrimBra + primIdx) * static_cast<std::size_t>(kHermBra)) *
+               static_cast<std::size_t>(kHermKet)] += channelSeeds[0];
+        }
+
+        for (int sliceT = 1; sliceT <= L; ++sliceT)
+        {
+            slice[0] = channelSeeds[sliceT];
+
+            for (int n = 1; n <= sliceT; ++n)
+            {
+                const int off = kH2Prefix[n];
+                const int off1 = kH2Prefix[n - 1];
+                const int off2 = n >= 2 ? kH2Prefix[n - 2] : 0;
+
+                for (int ty = 0; ty <= n; ++ty)
+                {
+                    for (int tz = 0; tz <= n - ty; ++tz)
+                    {
+                        const int tx = n - ty - tz;
+                        const int sub = SubIndex3(ty, tz, n);
+                        T value = T{};
+
+                        if (tx >= 1)
+                        {
+                            value = c1x * slice[off1 + SubIndex3(ty, tz, n - 1)];
+
+                            if (tx >= 2)
+                            {
+                                value += c2 * static_cast<T>(tx - 1) *
+                                         prevSlice[off2 + SubIndex3(ty, tz, n - 2)];
+                            }
+                        } else if (ty >= 1)
+                        {
+                            value = c1y * slice[off1 + SubIndex3(ty - 1, tz, n - 1)];
+
+                            if (ty >= 2)
+                            {
+                                value += c2 * static_cast<T>(ty - 1) *
+                                         prevSlice[off2 + SubIndex3(ty - 2, tz, n - 2)];
+                            }
+                        } else
+                        {
+                            value = c1z * slice[off1 + SubIndex3(ty, tz - 1, n - 1)];
+
+                            if (tz >= 2)
+                            {
+                                value += c2 * static_cast<T>(tz - 1) *
+                                         prevSlice[off2 + SubIndex3(ty, tz - 2, n - 2)];
+                            }
+                        }
+
+                        slice[off + sub] = value;
+                    }
+                }
+            }
+
+            if constexpr (kVrrScatterTabled<LBra, LKet>)
+            {
+                const std::size_t groupBegin =
+                    static_cast<std::size_t>(kVrrScatterBegin<LBra, LKet>[sliceT]);
+                const std::size_t groupEnd =
+                    static_cast<std::size_t>(kVrrScatterBegin<LBra, LKet>[sliceT + 1]);
+
+                for (std::size_t cell = groupBegin; cell < groupEnd; ++cell)
+                {
+                    const VrrScatterCell& entry = kVrrScatterCells<LBra, LKet>[cell];
+                    const T value = slice[static_cast<std::size_t>(entry.src)];
+
+                    for (std::size_t rowAB = 0; rowAB < rowPairs; ++rowAB)
+                    {
+                        pq[(rowAB * nPrimBra + primIdx) *
+                               static_cast<std::size_t>(kHermBra * kHermKet) +
+                           static_cast<std::size_t>(entry.dst)] += value;
+                    }
+                }
+            } else
+            {
+                const int off = kH2Prefix[sliceT];
+                const int pLo = sliceT - LKet > 0 ? sliceT - LKet : 0;
+                const int pHi = LBra < sliceT ? LBra : sliceT;
+
+                for (int ty = 0; ty <= sliceT; ++ty)
+                {
+                    for (int tz = 0; tz <= sliceT - ty; ++tz)
+                    {
+                        const int tx = sliceT - ty - tz;
+                        const T value = slice[off + SubIndex3(ty, tz, sliceT)];
+
+                        for (int ps = pLo; ps <= pHi; ++ps)
+                        {
+                            for (int px = 0; px <= ps; ++px)
+                            {
+                                for (int py = 0; py <= ps - px; ++py)
+                                {
+                                    const int pz = ps - px - py;
+                                    const int qx = tx - px;
+                                    const int qy = ty - py;
+                                    const int qz = tz - pz;
+
+                                    if (qx < 0 || qy < 0 || qz < 0)
+                                    {
+                                        continue;
+                                    }
+
+                                    for (std::size_t rowAB = 0; rowAB < rowPairs; ++rowAB)
+                                    {
+                                        pq[(((rowAB * nPrimBra + primIdx) *
+                                                 static_cast<std::size_t>(kHermBra) +
+                                             Hermite3DIndex(px, py, pz)) *
+                                                static_cast<std::size_t>(kHermKet) +
+                                            Hermite3DIndex(qx, qy, qz))] += static_cast<T>(value);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            std::swap(slice, prevSlice);
+        }
+    };
+
+    double growth = 1.0;
+
+    if constexpr (L > 0)
+    {
+        growth = std::pow(2.0 * std::sqrt(rho), L);
+        growth = growth > 1.0 ? growth : 1.0;
+    }
+
+    if (coulombCoefficient != 0.0)
+    {
+        std::array<T, L + 1> seeds{};
+        MdBoysBatch<T>(L, rho * r2, seeds.data());
+        const double scale = prefactor * coulombCoefficient;
+
+        for (int m = 0; m <= L; ++m)
+        {
+            seeds[static_cast<std::size_t>(m)] *= static_cast<T>(scale);
+
+            if (bound != nullptr)
+            {
+                *bound +=
+                    growth * (std::abs(static_cast<double>(seeds[static_cast<std::size_t>(m)])) +
+                              kCertifiedEpsilon);
+            }
+        }
+
+        accumulateChannel(seeds, rho);
+    }
+
+    if (erfCoefficient != 0.0)
+    {
+        std::array<T, L + 1> seeds{};
+        MdBoysBatch<T>(L, alphaOmega * r2, seeds.data());
+        const double scale = prefactor * std::sqrt(kappa) * erfCoefficient;
+
+        for (int m = 0; m <= L; ++m)
+        {
+            seeds[static_cast<std::size_t>(m)] *= static_cast<T>(scale);
+
+            if (bound != nullptr)
+            {
+                *bound +=
+                    growth * (std::abs(static_cast<double>(seeds[static_cast<std::size_t>(m)])) +
+                              kCertifiedEpsilon);
+            }
+        }
+
+        accumulateChannel(seeds, alphaOmega);
+    }
+}
+
 } // namespace detail
 
 /// The fp64/fp32 pipeline of one class (definition; instantiated in the
@@ -516,15 +758,31 @@ qcx::Result<void> ComputeEriClassImpl(const MdClassBatch& batch) {
 
                 for (std::size_t b = 0; b < bra.primPairs.size(); ++b)
                 {
-                    detail::RunVrrQuadruple<L, LBra, LKet, T>(bra.primPairs[b],
-                                                              ket.primPairs[g],
-                                                              bra.rowPairs,
-                                                              b,
-                                                              bra.primPairs.size(),
-                                                              kHermBra,
-                                                              kHermKet,
-                                                              pq,
-                                                              kCertified ? &boundAcc : nullptr);
+                    if (batch.kernel != nullptr && !batch.kernel->IsPureCoulomb())
+                    {
+                        detail::RunVrrQuadrupleAttenuated<L, LBra, LKet, T>(bra.primPairs[b],
+                                                                            ket.primPairs[g],
+                                                                            bra.rowPairs,
+                                                                            b,
+                                                                            bra.primPairs.size(),
+                                                                            kHermBra,
+                                                                            kHermKet,
+                                                                            *batch.kernel,
+                                                                            pq,
+                                                                            kCertified ? &boundAcc
+                                                                                       : nullptr);
+                    } else
+                    {
+                        detail::RunVrrQuadruple<L, LBra, LKet, T>(bra.primPairs[b],
+                                                                  ket.primPairs[g],
+                                                                  bra.rowPairs,
+                                                                  b,
+                                                                  bra.primPairs.size(),
+                                                                  kHermBra,
+                                                                  kHermKet,
+                                                                  pq,
+                                                                  kCertified ? &boundAcc : nullptr);
+                    }
                 }
 
                 if constexpr (kCertified)

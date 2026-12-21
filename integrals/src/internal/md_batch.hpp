@@ -12,6 +12,7 @@
 #include "qcx/error.hpp"
 #include "qcx/integrals/boys.hpp"
 #include "qcx/integrals/shell_pairs.hpp"
+#include "qcx/integrals/two_electron_kernel.hpp"
 #include "qcx/molecule/molecule.hpp"
 
 #include <array>
@@ -154,6 +155,10 @@ struct MdClassBatch {
     float* outF32 = nullptr; ///< fp32 output base (the certified lane).
     double* errorBounds = nullptr; ///< Per-quartet certified bounds (fp32 lane only).
     std::size_t boundsBase = 0; ///< Global index of the first task's bound.
+    /// The interaction kernel of this batch; null or the pure Coulomb
+    /// kernel takes the unchanged Coulomb path. A non-pure kernel is the
+    /// supported Coulomb-plus-erf family and runs the dual-channel VRR.
+    const TwoElectronKernel* kernel = nullptr;
 };
 
 /// The fp64 block element mass of one class batch: the sum over its tasks

@@ -23,9 +23,11 @@
 #include "qcx/integrals/boys.hpp"
 #include "qcx/integrals/eri_block_layout.hpp"
 #include "qcx/integrals/shell_pairs.hpp"
+#include "qcx/integrals/two_electron_kernel.hpp"
 #include "qcx/molecule/molecule.hpp"
 
 #include <cstddef>
+#include <optional>
 #include <vector>
 
 namespace qcx::integrals {
@@ -36,6 +38,13 @@ struct EriBatchOptions {
     AccuracyPreset accuracy =
         AccuracyPreset::kNormal; ///< Screening preset (future Fock consumers).
     std::size_t maxBatchBytes = 512 * 1024 * 1024; ///< Per-class batch cap (512 MB).
+    /// The interaction kernel the batched values evaluate; absent or the pure
+    /// Coulomb kernel is 1/r. The fp64 batch serves the Coulomb-plus-erf
+    /// family K(r) = A/r + B erf(w r)/r inside its positive-semidefinite cone
+    /// (A >= 0, A + B >= 0); any other kernel is refused
+    /// (integrals.kernel-kind-unserved). The certified fp32 batch serves the
+    /// pure Coulomb kernel only.
+    std::optional<TwoElectronKernel> kernel;
 };
 
 /// One fp64 batch result: values packed per the layout contract, and the
