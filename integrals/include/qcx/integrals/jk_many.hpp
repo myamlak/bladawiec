@@ -63,8 +63,13 @@ struct JkMatrices {
     std::optional<qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>> exchange;
 };
 
-/// What one many-density build counted. "One pass" reads off these:
-/// quartetsEvaluated == unionQuartets, and quartetPasses == 1.
+/// What one many-density build counted. With the null or pure Coulomb
+/// exchange kernel, "one pass" reads off these: quartetsEvaluated ==
+/// unionQuartets, and quartetPasses == 1. With a combined Coulomb-plus-erf
+/// exchange kernel and any J part, the call runs two walks (Coulomb for J,
+/// the combined kernel for K, each on its own Schwarz pair bounds): the
+/// scalar counters are the two walks' sums and partQuartets stays in request
+/// order (J before K within a request); K-only calls still run one walk.
 ///
 /// Under a distributed build (an execution context with more than one rank)
 /// the screening counters (densities, parts, candidateQuartets, partQuartets,

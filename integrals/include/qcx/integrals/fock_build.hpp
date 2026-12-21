@@ -1132,7 +1132,10 @@ public:
     /// gives it - so a k-request call equals k one-request calls bit for bit,
     /// and at k = 1 a J-only (K-only) symmetric request contracts the same
     /// blocks in the same order with the same kernel as BuildFock with
-    /// buildCoulombOnly (buildExchangeOnly) on a serial builder.
+    /// buildCoulombOnly (buildExchangeOnly) on a serial builder. With a
+    /// combined Coulomb-plus-erf exchange kernel a request that asks for both
+    /// J and K splits into two walks (\p exchangeKernel below); each part
+    /// still equals its one-request call bit for bit.
     ///
     /// Served on the plain FastPath (no symmetry class table, no LightPath);
     /// the other routes refuse by name. The certified fp32 lane is not
@@ -1141,10 +1144,15 @@ public:
     /// each part serially, so the result does not depend on the thread count.
     /// \param requests The densities, at most 32 (each has up to two parts;
     /// the masks are 64 bits).
-    /// \param exchangeKernel The kernel K is built with: null or the pure
-    /// Coulomb kernel are served; any other term list is refused
-    /// ([integrals.kernel-kind-unserved]) - the attenuated kinds wait for
-    /// their engine, the Gaussian kinds are phase 5.
+    /// \param exchangeKernel The kernel K is built with. Null or the pure
+    /// Coulomb kernel takes the unchanged one-walk build; a Coulomb-plus-erf
+    /// kernel inside the positive cone A >= 0, A + B >= 0 is served on the
+    /// plain FastPath: J stays pure Coulomb, K carries the combined kernel,
+    /// each operator is screened on its own Schwarz pair bounds (Q^C for J,
+    /// Q^K for K), and a call with both a J part and a K part runs two walks
+    /// (a pure-Coulomb J walk and an exchange-kernel K walk) whose stats sum
+    /// in part order. Any other kernel is refused by name
+    /// ([integrals.kernel-kind-unserved]).
     /// \param executionContext Optional execution context
     /// (backend/execution_context.hpp). Null, or a context whose Size() is 1,
     /// runs the serial build unchanged - the same code path, byte for byte.
