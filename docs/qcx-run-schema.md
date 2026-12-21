@@ -1656,8 +1656,8 @@ adapter, a fitted half with no auxiliary basis, the RI disk rung, the device
 backend, and the whole-builder keys `method.ri_orbit_expansion` and
 `method.eri_cache_store` on a mixed plan. Mixed pairs run only on the
 restricted lanes (`rhf`, `rks`): a `direct` Coulomb half against a `ri_j_link`,
-`ri_jk` or separate `direct` exchange half, or an `ri_j_link` Coulomb half
-against a separate `direct` exchange half; other mixed pairs are refused by
+`ri_jk` or separate `direct` exchange half, or an `ri_j_link` or `qfmm` Coulomb
+half against a separate `direct` exchange half; other mixed pairs are refused by
 name rather than substituted. The record's `fock_plan` block (§3.11) states the
 resolved plan.
 
@@ -1675,10 +1675,8 @@ unchanged. It needs the direct exchange kernel (`exchange_half = "direct"` or
 `"ri_j_link"`, whose exchange is the nested direct kernel) and pairs with a
 separate Coulomb half: `coulomb_half = "ri_j_link"`, `"qfmm"`, or a separate
 direct J (`coulomb_half = "direct"` with `exchange_half = "direct"` runs two
-direct builders on the restricted lanes). The v1 restricted-lane wiring executes
-the `ri_j_link` and separate-direct pairings; the `qfmm` Coulomb pairing is
-planned (the halves are kept apart) and refused by the wiring. A fused J+K
-request is refused with
+direct builders on the restricted lanes). All three pairings are executed by the
+restricted-lane mixed wiring. A fused J+K request is refused with
 `integrals.link-coulomb-unserved`; the device builder with
 `integrals.link-device-unserved`; the LightPath chunk loop and the precision
 ladder with `integrals.link-route-unserved`; and attenuated or Gaussian exchange

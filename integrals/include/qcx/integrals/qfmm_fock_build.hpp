@@ -303,6 +303,11 @@ struct QfmmOptions {
     /// cumulative counter). Null (the default) keeps the legacy behavior
     /// exactly. The pointer must outlive the Create call.
     qcx::memory::WorkspaceBudget* workspaceBudget = nullptr;
+    /// The exchange screen the composed builder's exchange-only direct half
+    /// runs: kQuartet (the default) or kLink (the LinK sorted-list walk).
+    /// Forwarded verbatim to the nested exchange builder's
+    /// FockBuildOptions::exchangeScreen.
+    ExchangeScreen exchangeScreen = ExchangeScreen::kQuartet;
     /// The point-group reduction, REFUSED by name rather than honoured (the
     /// declared contract: a user-selectable surface is honoured, refused with its
     /// condition named, or demoted with the disclosure - never silently
