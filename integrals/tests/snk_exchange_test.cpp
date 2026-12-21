@@ -6,6 +6,7 @@
 #include "h2o_sto3g.hpp"
 #include "qcx/grid/molecular_grid.hpp"
 #include "qcx/integrals/eri_dense.hpp"
+#include "qcx/integrals/refusals.hpp"
 #include "qcx/integrals/shell_pairs.hpp"
 #include "qcx/integrals/snk_exchange.hpp"
 #include "tensor_conversions.hpp"
@@ -366,6 +367,14 @@ TEST(SnkExchangeTest, FixedGridGradientMatchesFrozenGridFiniteDifference) {
         *molecule, *basis, *densityTensor, grid, testOptions);
     ASSERT_TRUE(gradient.has_value()) << gradient.error().message;
     ASSERT_EQ(gradient->gradient.size(), 9);
+
+    SnkOptions screenedOptions;
+    screenedOptions.densityThreshold = 1e-8;
+    auto screenedGradient = qcx::integrals::ComputeSnkExchangeGradient(
+        *molecule, *basis, *densityTensor, grid, screenedOptions);
+    ASSERT_FALSE(screenedGradient.has_value());
+    EXPECT_EQ(screenedGradient.error().code, qcx::ErrorCode::kUnimplemented);
+    EXPECT_EQ(screenedGradient.error().id, qcx::integrals::refusal::kSnkGradientScreenUnserved.id);
 
     auto explicitK = qcx::integrals::BuildSnkExchangeMatrix(
         *molecule, *basis, *densityTensor, grid, testOptions);

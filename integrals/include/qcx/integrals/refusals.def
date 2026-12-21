@@ -53,6 +53,9 @@ QcxRefusal(LinkRouteUnserved, "integrals.link-route-unserved", kUnimplemented, k
            "the LinK exchange screen does not compose with the LightPath chunk loop or the precision ladder yet")
 QcxRefusal(LinkKernelUnserved, "integrals.link-kernel-unserved", kUnimplemented, kPhase5,
            "the LinK exchange screen serves the Coulomb exchange kernel only; attenuated and Gaussian exchange kernels are not screened by it")
+QcxRefusal(SnkGradientScreenUnserved, "integrals.snk-gradient-screen-unserved", kUnimplemented,
+           kPhase2,
+           "the fixed-grid sn-K gradient does not compose with the AO or density screens yet; set both screening thresholds to zero")
 QcxRefusal(JkManyRouteUnserved, "integrals.jk-many-route-unserved", kUnimplemented, kPhase2,
            "BuildJkMany runs the plain FastPath; the symmetry class path and the LightPath chunk loop are not composed with it")
 QcxRefusal(OrbitShellSplit, "integrals.orbit.shell-split", kInvalidArgument, kContract,
