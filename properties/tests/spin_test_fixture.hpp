@@ -354,8 +354,14 @@ inline qcx::Result<qcx::scf::UhfResult> RunFixtureSpinScf(const qcx::molecule::M
     Eigen::MatrixXd coefficientsBeta = initial->first;
     Eigen::VectorXd energiesAlpha = initial->second;
     Eigen::VectorXd energiesBeta = initial->second;
-    Eigen::MatrixXd densityAlpha = densityOf(coefficientsAlpha, numAlpha);
-    Eigen::MatrixXd densityBeta = densityOf(coefficientsBeta, numBeta);
+    // An unpolarised start (both spins seeded with the same average-occupancy
+    // density): for an open-shell reference a spin-polarised core start can
+    // lock the per-spin DIIS into a degenerate-orbital oscillation (O2/STO-3G
+    // never converges from it).
+    const std::size_t initialOccupied = (numAlpha + numBeta) / 2;
+    const Eigen::MatrixXd startDensity = densityOf(coefficientsAlpha, initialOccupied);
+    Eigen::MatrixXd densityAlpha = startDensity;
+    Eigen::MatrixXd densityBeta = startDensity;
 
     constexpr std::size_t kHistory = 8;
     constexpr std::size_t kMaxIterations = 500;
@@ -568,6 +574,40 @@ inline qcx::Result<qcx::scf::SpinGradientReference> MakeSpinReference(
     const std::size_t unpaired = static_cast<std::size_t>(molecule.Multiplicity() - 1);
     const std::size_t numAlpha = (electrons + unpaired) / 2;
     const std::size_t numBeta = (electrons - unpaired) / 2;
+
+    if (!functional.has_value())
+    {
+        // The production UHF loop has the two-phase/joint DIIS and level-shift
+        // controls the fixture loop lacks; seed it with an unpolarised density
+        // (the open-shell O2 reference converges from an unpolarised start,
+        // and the polarised core start stalls in a degenerate-orbital
+        // oscillation).
+        qcx::scf::UhfOptions options;
+        options.maxIterations = 400;
+        options.energyTolerance = 1e-10;
+        options.densityTolerance = 1e-8;
+        auto guess = qcx::scf::BuildGwhGuess(
+            operands->overlap, core, static_cast<int>(numAlpha), static_cast<int>(numBeta));
+
+        if (guess.has_value())
+        {
+            const Eigen::MatrixXd unpolarized = 0.5 * (guess->first + guess->second);
+            options.initialDensityAlpha = unpolarized;
+            options.initialDensityBeta = unpolarized;
+        }
+
+        for (const bool useDiis : {true, false})
+        {
+            options.useDiis = useDiis;
+            auto result = qcx::scf::RunUhfScf(molecule, operands->overlap, core, eri, options);
+
+            if (result.has_value() && result->converged)
+            {
+                return qcx::scf::ExtractSpinGradientReference(
+                    *result, qcx::scf::SpinReferenceKind::kUnrestricted, numAlpha, numBeta);
+            }
+        }
+    }
 
     auto result = RunFixtureSpinScf(
         molecule, operands->overlap, core, eri, xc, exchangeFraction, numAlpha, numBeta);

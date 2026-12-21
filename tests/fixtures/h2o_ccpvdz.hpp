@@ -21,6 +21,10 @@ qcx::Result<qcx::basisset::BasisSet> MakeH2oCcpvdzBasis();
 /// pattern), parsed from the vendored data/basis/cc-pvdz-rifit corpus.
 qcx::Result<qcx::basisset::BasisSet> MakeH2oCcpvdzRifitBasis();
 
+/// The 3-21G basis of the water molecule, parsed from the vendored
+/// data/basis/3-21g corpus.
+qcx::Result<qcx::basisset::BasisSet> MakeH2o321gBasis();
+
 /// H2O at the experimental geometry (same molecule as MakeH2oSto3g:
 /// O at the origin, H at (+-d, h, 0), d = 1.430428808 Bohr,
 /// h = 1.107157044 Bohr), singlet, charge 0.
