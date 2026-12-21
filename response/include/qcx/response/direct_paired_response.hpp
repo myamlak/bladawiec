@@ -47,9 +47,10 @@ struct DirectPairedResponseOptions {
     std::size_t maxParallelChunks = 0;
 };
 
-/// The direct paired response operator: the batched (A + B) and (A - B)
-/// actions of the orbital-rotation Hessian, answered by one many-density
-/// two-electron build per batch and the reference's own Fock blocks.
+/// The direct paired response operator: the batched (A + B), (A - B) and
+/// Tamm-Dancoff (A alone) actions of the orbital-rotation Hessian, answered
+/// by one many-density two-electron build per batch and the reference's own
+/// Fock blocks.
 ///
 /// Supported couplings are the closed-shell singlet and triplet couplings
 /// (one spatial orbital set, no beta blocks) and the unrestricted coupling
@@ -68,20 +69,46 @@ struct DirectPairedResponseOptions {
 ///     sigma_sigma = C_occ,sigma^T [ -c_x K(P_sigma - P_sigma^T) ] C_vir,sigma
 ///                   + X_sigma F_vv,sigma^T - F_oo,sigma X_sigma.
 ///
+/// The Tamm-Dancoff combination is the A-only action on the unsymmetrised
+/// transition density P: for the closed-shell singlet
+///
+///     sigma = C_occ^T [ 2 J(P) - c_x K(P) + (1/4) V_xc(Q) ] C_vir
+///             + X F_vv^T - F_oo X,
+///
+/// for the closed-shell triplet the Coulomb term is dropped and the triplet
+/// kernel is used,
+///
+///     sigma = C_occ^T [ -c_x K(P) + (1/4) V_xc(Q) ] C_vir + X F_vv^T - F_oo X,
+///
+/// and for the unrestricted coupling the Coulomb term acts on the summed
+/// transition density and the exchange and kernel per spin:
+///
+///     sigma_sigma = C_occ,sigma^T [ J(P_alpha + P_beta) - c_x K(P_sigma)
+///                                   + (1/2) V_xc,sigma(Q_alpha, Q_beta) ]
+///                   C_vir,sigma + X_sigma F_vv,sigma^T - F_oo,sigma X_sigma,
+///
+/// where V_xc is the batched kernel output for the coupling's spin pattern
+/// on the symmetric transition densities Q_sigma. The Tamm-Dancoff action is
+/// exactly one half of the sum of the (A + B) and (A - B) actions on the
+/// same trial, and it still makes one many-density build per batch with the
+/// asymmetric transition density P (one request per trial for a closed-shell
+/// coupling, three for the unrestricted coupling).
+///
 /// The closed-shell singlet and triplet couplings use that single spatial
 /// block; the triplet drops the Coulomb term and uses the triplet XC kernel.
 /// The unrestricted coupling stacks the alpha block and the beta block in one
 /// vector. At most 32 requests go into one many-density build (three requests
 /// per trial for an unrestricted (A + B) batch, two for an unrestricted
-/// (A - B) batch), and the Fock blocks come from the reference rather than
-/// orbital energies. The XC kernel action runs once per batch for (A + B) and
-/// is never called for (A - B).
+/// (A - B) batch, one or three for a Tamm-Dancoff batch), and the Fock blocks
+/// come from the reference rather than orbital energies. The XC kernel action
+/// runs once per batch for (A + B) and for Tamm-Dancoff, and is never called
+/// for (A - B).
 ///
-/// The Tamm-Dancoff combination, spin-flip rotations, a frozen core, an
-/// irrep-restricted space without its active-index list and a long-range
-/// exchange split are refused by name. An irrep-restricted space is served
-/// when `RotationSpace::activeIndices` names its active pairs: the operator
-/// then acts on the entries of that list in order.
+/// Spin-flip rotations, a frozen core, an irrep-restricted space without its
+/// active-index list and a long-range exchange split are refused by name. An
+/// irrep-restricted space is served when `RotationSpace::activeIndices` names
+/// its active pairs: the operator then acts on the entries of that list in
+/// order.
 class DirectPairedResponse final : public PairedResponseOperator {
 public:
     /// Builds the operator.
@@ -114,9 +141,10 @@ public:
     /// \returns The rotation space the operator acts in.
     [[nodiscard]] const RotationSpace& Space() const noexcept override;
 
-    /// Applies (A + B) or (A - B) to every trial vector in one batch.
-    /// \param symmetry ResponseSymmetry::kPlus or ResponseSymmetry::kMinus;
-    /// kTamm (and any other value) is refused by name.
+    /// Applies (A + B), (A - B) or the Tamm-Dancoff action A to every trial
+    /// vector in one batch.
+    /// \param symmetry ResponseSymmetry::kPlus, kMinus or kTamm. Any other
+    /// value is refused by name.
     /// \param trial The trial vectors, Space().Dimension() entries each.
     /// \param sigma Output, one entry per trial, resized and overwritten.
     /// \returns The counted work, or the operator's named refusal or a shape
@@ -127,9 +155,10 @@ public:
         std::span<std::vector<double>> sigma) const override;
 
     /// The diagonal preconditioner `F_vv(a, a) - F_oo(i, i)` in the space's
-    /// layout (both spin blocks for the unrestricted coupling).
-    /// \param symmetry ResponseSymmetry::kPlus or ResponseSymmetry::kMinus;
-    /// kTamm (and any other value) is refused by name.
+    /// layout (both spin blocks for the unrestricted coupling); the same
+    /// diagonal for the three combinations.
+    /// \param symmetry ResponseSymmetry::kPlus, kMinus or kTamm; any other
+    /// value is refused by name.
     /// \returns The diagonal, Space().Dimension() entries, or the refusal.
     [[nodiscard]] qcx::Result<std::vector<double>> Diagonal(
         ResponseSymmetry symmetry) const override;

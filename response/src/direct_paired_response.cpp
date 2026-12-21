@@ -406,11 +406,11 @@ qcx::Result<PairedApplyStats> DirectPairedResponse::ApplyMany(
                                           "direct paired response: the operator was moved from"});
     }
 
-    if (symmetry == ResponseSymmetry::kTamm)
+    if (symmetry != ResponseSymmetry::kPlus && symmetry != ResponseSymmetry::kMinus &&
+        symmetry != ResponseSymmetry::kTamm)
     {
-        return std::unexpected(
-            qcx::Refuse(refusal::kCombinationUnserved,
-                        "direct paired response: the Tamm-Dancoff combination is not served"));
+        return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                                          "direct paired response: unknown response symmetry"});
     }
 
     if (sigma.size() != trial.size())
@@ -425,6 +425,7 @@ qcx::Result<PairedApplyStats> DirectPairedResponse::ApplyMany(
     const std::size_t numBasis = _state->numBasis;
     const double exchangeFraction = _state->exchangeFraction;
     const bool wantExchange = exchangeFraction > 0.0;
+    const bool tamm = symmetry == ResponseSymmetry::kTamm;
     const bool plus = symmetry == ResponseSymmetry::kPlus;
     const bool unrestricted = _state->unrestricted;
     const bool singlet = space.coupling == SpinCoupling::kSinglet;
@@ -455,6 +456,9 @@ qcx::Result<PairedApplyStats> DirectPairedResponse::ApplyMany(
         Eigen::MatrixXd densityAlpha;
         Eigen::MatrixXd densityBeta;
         Eigen::MatrixXd sumDensity;
+        Eigen::MatrixXd requestAlpha;
+        Eigen::MatrixXd requestBeta;
+        Eigen::MatrixXd sumRequest;
     };
 
     std::vector<TrialData> data(trial.size());
@@ -474,7 +478,13 @@ qcx::Result<PairedApplyStats> DirectPairedResponse::ApplyMany(
         const Eigen::MatrixXd productAlpha =
             _state->alpha.occupied * entry.xAlpha * _state->alpha.virtuals.transpose();
 
-        if (plus)
+        if (tamm)
+        {
+            // The symmetric density is the XC kernel's trial input; the
+            // unsymmetrised transition density is what J and K act on.
+            entry.densityAlpha = productAlpha + productAlpha.transpose();
+            entry.requestAlpha = productAlpha;
+        } else if (plus)
         {
             entry.densityAlpha = productAlpha + productAlpha.transpose();
         } else
@@ -487,7 +497,12 @@ qcx::Result<PairedApplyStats> DirectPairedResponse::ApplyMany(
             const Eigen::MatrixXd productBeta =
                 _state->beta->occupied * entry.xBeta * _state->beta->virtuals.transpose();
 
-            if (plus)
+            if (tamm)
+            {
+                entry.densityBeta = productBeta + productBeta.transpose();
+                entry.requestBeta = productBeta;
+                entry.sumRequest = productAlpha + productBeta;
+            } else if (plus)
             {
                 entry.densityBeta = productBeta + productBeta.transpose();
                 entry.sumDensity = entry.densityAlpha + entry.densityBeta;
@@ -501,7 +516,7 @@ qcx::Result<PairedApplyStats> DirectPairedResponse::ApplyMany(
     std::vector<Eigen::MatrixXd> kernelAlpha;
     std::vector<Eigen::MatrixXd> kernelBeta;
 
-    if (plus && _state->kernel != nullptr)
+    if ((plus || tamm) && _state->kernel != nullptr)
     {
         const grid::KernelSpinPattern pattern =
             unrestricted
@@ -537,7 +552,17 @@ qcx::Result<PairedApplyStats> DirectPairedResponse::ApplyMany(
 
     std::size_t requestsPerTrial = 0;
 
-    if (plus)
+    if (tamm)
+    {
+        if (singlet)
+        {
+            requestsPerTrial = 1;
+        } else if (triplet)
+        {
+            requestsPerTrial = wantExchange ? 1 : 0;
+        } else if (unrestricted)
+        { requestsPerTrial = wantExchange ? 3 : 1; }
+    } else if (plus)
     {
         if (singlet)
         {
@@ -579,7 +604,118 @@ qcx::Result<PairedApplyStats> DirectPairedResponse::ApplyMany(
             std::vector<CpuTensor2> tensors;
             std::vector<integrals::JkRequest> requests;
 
-            if (plus && singlet)
+            if (tamm && singlet)
+            {
+                tensors.reserve(count);
+
+                for (std::size_t local = 0; local < count; ++local)
+                {
+                    auto tensor = TensorOf(data[start + local].requestAlpha);
+
+                    if (!tensor.has_value())
+                    {
+                        return std::unexpected(tensor.error());
+                    }
+
+                    tensors.push_back(std::move(*tensor));
+                }
+
+                for (std::size_t local = 0; local < count; ++local)
+                {
+                    requests.push_back(integrals::JkRequest{&tensors[local],
+                                                            integrals::DensitySymmetry::kAsymmetric,
+                                                            true,
+                                                            wantExchange});
+                }
+            } else if (tamm && triplet)
+            {
+                tensors.reserve(count);
+
+                for (std::size_t local = 0; local < count; ++local)
+                {
+                    auto tensor = TensorOf(data[start + local].requestAlpha);
+
+                    if (!tensor.has_value())
+                    {
+                        return std::unexpected(tensor.error());
+                    }
+
+                    tensors.push_back(std::move(*tensor));
+                }
+
+                for (std::size_t local = 0; local < count; ++local)
+                {
+                    requests.push_back(integrals::JkRequest{
+                        &tensors[local], integrals::DensitySymmetry::kAsymmetric, false, true});
+                }
+            } else if (tamm && unrestricted)
+            {
+                tensors.reserve(wantExchange ? 3 * count : count);
+
+                for (std::size_t local = 0; local < count; ++local)
+                {
+                    auto sum = TensorOf(data[start + local].sumRequest);
+
+                    if (!sum.has_value())
+                    {
+                        return std::unexpected(sum.error());
+                    }
+
+                    tensors.push_back(std::move(*sum));
+                }
+
+                if (wantExchange)
+                {
+                    const std::size_t alphaBase = tensors.size();
+
+                    for (std::size_t local = 0; local < count; ++local)
+                    {
+                        auto tensor = TensorOf(data[start + local].requestAlpha);
+
+                        if (!tensor.has_value())
+                        {
+                            return std::unexpected(tensor.error());
+                        }
+
+                        tensors.push_back(std::move(*tensor));
+                    }
+
+                    for (std::size_t local = 0; local < count; ++local)
+                    {
+                        auto tensor = TensorOf(data[start + local].requestBeta);
+
+                        if (!tensor.has_value())
+                        {
+                            return std::unexpected(tensor.error());
+                        }
+
+                        tensors.push_back(std::move(*tensor));
+                    }
+
+                    for (std::size_t local = 0; local < count; ++local)
+                    {
+                        requests.push_back(integrals::JkRequest{
+                            &tensors[local], integrals::DensitySymmetry::kAsymmetric, true, false});
+                        requests.push_back(
+                            integrals::JkRequest{&tensors[alphaBase + local],
+                                                 integrals::DensitySymmetry::kAsymmetric,
+                                                 false,
+                                                 true});
+                        requests.push_back(
+                            integrals::JkRequest{&tensors[alphaBase + count + local],
+                                                 integrals::DensitySymmetry::kAsymmetric,
+                                                 false,
+                                                 true});
+                    }
+                } else
+                {
+                    for (std::size_t local = 0; local < count; ++local)
+                    {
+                        requests.push_back(integrals::JkRequest{
+                            &tensors[local], integrals::DensitySymmetry::kAsymmetric, true, false});
+                    }
+                }
+            } else if (plus && singlet)
             {
                 tensors.reserve(count);
 
@@ -775,7 +911,111 @@ qcx::Result<PairedApplyStats> DirectPairedResponse::ApplyMany(
             stats.jk.certifiedLaneDemoted =
                 stats.jk.certifiedLaneDemoted || built->stats.certifiedLaneDemoted;
 
-            if (plus && singlet)
+            if (tamm && singlet)
+            {
+                for (std::size_t local = 0; local < count; ++local)
+                {
+                    const integrals::JkMatrices& matrices = built->matrices[local];
+
+                    if (!matrices.coulomb.has_value())
+                    {
+                        return std::unexpected(qcx::Error{
+                            qcx::ErrorCode::kInternalError,
+                            "direct paired response: the builder returned no Coulomb matrix"});
+                    }
+
+                    potentialsAlpha[local] = 2.0 * MatrixOf(*matrices.coulomb, numBasis);
+
+                    if (wantExchange)
+                    {
+                        if (!matrices.exchange.has_value())
+                        {
+                            return std::unexpected(qcx::Error{
+                                qcx::ErrorCode::kInternalError,
+                                "direct paired response: the builder returned no exchange "
+                                "matrix"});
+                        }
+
+                        potentialsAlpha[local] -=
+                            exchangeFraction * MatrixOf(*matrices.exchange, numBasis);
+                    }
+
+                    if (_state->kernel != nullptr)
+                    {
+                        potentialsAlpha[local] += 0.25 * kernelAlpha[start + local];
+                    }
+                }
+            } else if (tamm && triplet)
+            {
+                for (std::size_t local = 0; local < count; ++local)
+                {
+                    const integrals::JkMatrices& matrices = built->matrices[local];
+
+                    if (!matrices.exchange.has_value())
+                    {
+                        return std::unexpected(qcx::Error{
+                            qcx::ErrorCode::kInternalError,
+                            "direct paired response: the builder returned no exchange matrix"});
+                    }
+
+                    potentialsAlpha[local] =
+                        -exchangeFraction * MatrixOf(*matrices.exchange, numBasis);
+
+                    if (_state->kernel != nullptr)
+                    {
+                        potentialsAlpha[local] += 0.25 * kernelAlpha[start + local];
+                    }
+                }
+            } else if (tamm && unrestricted)
+            {
+                for (std::size_t local = 0; local < count; ++local)
+                {
+                    if (wantExchange)
+                    {
+                        const std::size_t base = 3 * local;
+                        const auto& jMatrices = built->matrices[base];
+
+                        if (!jMatrices.coulomb.has_value() ||
+                            !built->matrices[base + 1].exchange.has_value() ||
+                            !built->matrices[base + 2].exchange.has_value())
+                        {
+                            return std::unexpected(qcx::Error{
+                                qcx::ErrorCode::kInternalError,
+                                "direct paired response: the builder returned incomplete "
+                                "unrestricted matrices"});
+                        }
+
+                        const Eigen::MatrixXd coulomb = MatrixOf(*jMatrices.coulomb, numBasis);
+                        potentialsAlpha[local] =
+                            coulomb - exchangeFraction *
+                                          MatrixOf(*built->matrices[base + 1].exchange, numBasis);
+                        potentialsBeta[local] =
+                            coulomb - exchangeFraction *
+                                          MatrixOf(*built->matrices[base + 2].exchange, numBasis);
+                    } else
+                    {
+                        const integrals::JkMatrices& jMatrices = built->matrices[local];
+
+                        if (!jMatrices.coulomb.has_value())
+                        {
+                            return std::unexpected(qcx::Error{
+                                qcx::ErrorCode::kInternalError,
+                                "direct paired response: the builder returned no Coulomb "
+                                "matrix"});
+                        }
+
+                        const Eigen::MatrixXd coulomb = MatrixOf(*jMatrices.coulomb, numBasis);
+                        potentialsAlpha[local] = coulomb;
+                        potentialsBeta[local] = coulomb;
+                    }
+
+                    if (_state->kernel != nullptr)
+                    {
+                        potentialsAlpha[local] += 0.5 * kernelAlpha[start + local];
+                        potentialsBeta[local] += 0.5 * kernelBeta[start + local];
+                    }
+                }
+            } else if (plus && singlet)
             {
                 for (std::size_t local = 0; local < count; ++local)
                 {
@@ -919,6 +1159,11 @@ qcx::Result<PairedApplyStats> DirectPairedResponse::ApplyMany(
         {
             for (std::size_t local = 0; local < count; ++local)
             {
+                if (tamm && triplet && _state->kernel != nullptr)
+                {
+                    potentialsAlpha[local] = 0.25 * kernelAlpha[start + local];
+                }
+
                 if (plus && triplet && _state->kernel != nullptr)
                 {
                     potentialsAlpha[local] = 0.5 * kernelAlpha[start + local];
@@ -1016,11 +1261,11 @@ qcx::Result<std::vector<double>> DirectPairedResponse::Diagonal(ResponseSymmetry
                                           "direct paired response: the operator was moved from"});
     }
 
-    if (symmetry == ResponseSymmetry::kTamm)
+    if (symmetry != ResponseSymmetry::kPlus && symmetry != ResponseSymmetry::kMinus &&
+        symmetry != ResponseSymmetry::kTamm)
     {
-        return std::unexpected(
-            qcx::Refuse(refusal::kCombinationUnserved,
-                        "direct paired response: the Tamm-Dancoff combination is not served"));
+        return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                                          "direct paired response: unknown response symmetry"});
     }
 
     const RotationSpace& space = _state->space;

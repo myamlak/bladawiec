@@ -237,15 +237,18 @@ TEST(DirectPairedResponseTest, TheUnservedCombinationsAreRefusedByName) {
     ASSERT_TRUE(minus.has_value()) << minus.error().message;
 
     auto tamm = built->ApplyMany(ResponseSymmetry::kTamm, trials, sigma);
-    ASSERT_FALSE(tamm.has_value());
-    EXPECT_EQ(tamm.error().id, refusal::kCombinationUnserved.id);
+    ASSERT_TRUE(tamm.has_value()) << tamm.error().message;
 
     auto diagonal = built->Diagonal(ResponseSymmetry::kMinus);
     ASSERT_TRUE(diagonal.has_value()) << diagonal.error().message;
 
     auto diagonalTamm = built->Diagonal(ResponseSymmetry::kTamm);
-    ASSERT_FALSE(diagonalTamm.has_value());
-    EXPECT_EQ(diagonalTamm.error().id, refusal::kCombinationUnserved.id);
+    ASSERT_TRUE(diagonalTamm.has_value()) << diagonalTamm.error().message;
+    EXPECT_EQ(*diagonalTamm, *diagonal);
+
+    auto unknown = built->ApplyMany(static_cast<ResponseSymmetry>(7), trials, sigma);
+    ASSERT_FALSE(unknown.has_value());
+    EXPECT_EQ(unknown.error().code, qcx::ErrorCode::kInvalidArgument);
 
     // A frozen core, an irrep-restricted space without its list, a long-range
     // exchange split, a beta reference on a closed-shell space and a missing
@@ -618,6 +621,237 @@ TEST(DirectPairedResponseTest, TheTripletAndUnrestrictedKernelTermsMatchTheSpinP
     ASSERT_TRUE(
         bareSinglet->ApplyMany(ResponseSymmetry::kPlus, singletTrials, bareSigma).has_value());
     EXPECT_GT(std::abs(singletSigma[0][0] - bareSigma[0][0]), 1e-5);
+}
+
+TEST(DirectPairedResponseTest, TheTammActionMatchesTheDenseMoMatrixOnH2) {
+    const Fixture fixture = MakeFixture();
+    ASSERT_TRUE(fixture.ok);
+    const auto basis = qcx::testing::MakeSto3gBasis();
+    const auto molecule = qcx::testing::MakeH2Sto3g();
+    ASSERT_TRUE(basis.has_value() && molecule.has_value());
+
+    auto singlet =
+        DirectPairedResponse::Create(*molecule, *basis, fixture.reference, fixture.space);
+    ASSERT_TRUE(singlet.has_value()) << singlet.error().message;
+    RotationSpace tripletSpace = fixture.space;
+    tripletSpace.coupling = SpinCoupling::kTriplet;
+    auto triplet = DirectPairedResponse::Create(*molecule, *basis, fixture.reference, tripletSpace);
+    ASSERT_TRUE(triplet.has_value()) << triplet.error().message;
+    ResponseReference unrestrictedReference = fixture.reference;
+    unrestrictedReference.beta = unrestrictedReference.alpha;
+    RotationSpace unrestrictedSpace = fixture.space;
+    unrestrictedSpace.coupling = SpinCoupling::kUnrestricted;
+    unrestrictedSpace.occupiedBeta = 1;
+    unrestrictedSpace.virtualBeta = 1;
+    auto unrestricted =
+        DirectPairedResponse::Create(*molecule, *basis, unrestrictedReference, unrestrictedSpace);
+    ASSERT_TRUE(unrestricted.has_value()) << unrestricted.error().message;
+
+    const double fOcc = fixture.fockOcc(0, 0);
+    const double fVir = fixture.fockVir(0, 0);
+    const double ja = Eri(fixture.moEri, 0, 1, 0, 1);
+    const double exchangeSelf = Eri(fixture.moEri, 0, 0, 1, 1);
+
+    // A for one occupied-virtual pair: singlet F_vv - F_oo + 2(ia|jb) -
+    // (ij|ab); triplet F_vv - F_oo - (ij|ab); unrestricted diagonal
+    // F_vv - F_oo + (ia|jb) - (ij|ab), cross (ia|jb).
+    Eigen::Matrix2d denseUnrestricted;
+    denseUnrestricted << fVir - fOcc + ja - exchangeSelf, ja, ja, fVir - fOcc + ja - exchangeSelf;
+
+    const std::vector<std::vector<double>> oneTrial = {{1.0}};
+    const std::vector<std::vector<double>> twoTrials = {{1.0, 0.0}, {0.4, -0.7}};
+    std::vector<std::vector<double>> sigmaOne(1);
+    std::vector<std::vector<double>> sigmaTwo(2);
+
+    auto singletStats = singlet->ApplyMany(ResponseSymmetry::kTamm, oneTrial, sigmaOne);
+    ASSERT_TRUE(singletStats.has_value()) << singletStats.error().message;
+    EXPECT_EQ(singletStats->builderCalls, 1u);
+    EXPECT_EQ(singletStats->densities, 1u);
+    EXPECT_EQ(singletStats->quartetPasses, 1u);
+    EXPECT_EQ(singletStats->kernelCalls, 0u);
+    EXPECT_NEAR(sigmaOne[0][0], fVir - fOcc + 2.0 * ja - exchangeSelf, 1e-12);
+
+    auto tripletStats = triplet->ApplyMany(ResponseSymmetry::kTamm, oneTrial, sigmaOne);
+    ASSERT_TRUE(tripletStats.has_value()) << tripletStats.error().message;
+    EXPECT_EQ(tripletStats->builderCalls, 1u);
+    EXPECT_EQ(tripletStats->densities, 1u);
+    EXPECT_NEAR(sigmaOne[0][0], fVir - fOcc - exchangeSelf, 1e-12);
+
+    auto unrestrictedStats = unrestricted->ApplyMany(ResponseSymmetry::kTamm, twoTrials, sigmaTwo);
+    ASSERT_TRUE(unrestrictedStats.has_value()) << unrestrictedStats.error().message;
+    EXPECT_EQ(unrestrictedStats->builderCalls, 1u);
+    EXPECT_EQ(unrestrictedStats->densities, 6u);
+    EXPECT_EQ(unrestrictedStats->quartetPasses, 1u);
+
+    for (std::size_t column = 0; column < twoTrials.size(); ++column)
+    {
+        const Eigen::Vector2d x(twoTrials[column][0], twoTrials[column][1]);
+        const Eigen::Vector2d expected = denseUnrestricted * x;
+        EXPECT_NEAR(sigmaTwo[column][0], expected(0), 1e-12);
+        EXPECT_NEAR(sigmaTwo[column][1], expected(1), 1e-12);
+    }
+
+    auto diagonal = singlet->Diagonal(ResponseSymmetry::kTamm);
+    ASSERT_TRUE(diagonal.has_value());
+    EXPECT_NEAR((*diagonal)[0], fVir - fOcc, 1e-14);
+}
+
+TEST(DirectPairedResponseTest, TheTammActionIsHalfTheSumOfPlusAndMinus) {
+    Fixture fixture = MakeFixture();
+    ASSERT_TRUE(fixture.ok);
+    const auto basis = qcx::testing::MakeSto3gBasis();
+    const auto molecule = qcx::testing::MakeH2Sto3g();
+    ASSERT_TRUE(basis.has_value() && molecule.has_value());
+
+    RotationSpace singletSpace = fixture.space;
+    RotationSpace tripletSpace = fixture.space;
+    tripletSpace.coupling = SpinCoupling::kTriplet;
+    RotationSpace unrestrictedSpace = fixture.space;
+    unrestrictedSpace.coupling = SpinCoupling::kUnrestricted;
+    unrestrictedSpace.occupiedBeta = 1;
+    unrestrictedSpace.virtualBeta = 1;
+
+    for (const double exchangeFraction : {1.0, 0.0, 0.25})
+    {
+        ResponseReference reference = fixture.reference;
+        reference.exchange.fullRange = exchangeFraction;
+        ResponseReference betaReference = reference;
+        betaReference.beta = betaReference.alpha;
+
+        const std::vector<std::pair<ResponseReference*, RotationSpace*>> cases = {
+            {&reference, &singletSpace},
+            {&reference, &tripletSpace},
+            {&betaReference, &unrestrictedSpace}};
+
+        for (const auto& [referencePointer, spacePointer] : cases)
+        {
+            const bool unrestrictedCase = spacePointer->coupling == SpinCoupling::kUnrestricted;
+            const std::vector<std::vector<double>> batch =
+                unrestrictedCase ? std::vector<std::vector<double>>{{1.0, 0.0}, {0.3, 0.6}}
+                                 : std::vector<std::vector<double>>{{1.0}, {0.3}};
+
+            auto op =
+                DirectPairedResponse::Create(*molecule, *basis, *referencePointer, *spacePointer);
+            ASSERT_TRUE(op.has_value()) << op.error().message;
+
+            std::vector<std::vector<double>> plus(batch.size());
+            std::vector<std::vector<double>> minus(batch.size());
+            std::vector<std::vector<double>> tamm(batch.size());
+            ASSERT_TRUE(op->ApplyMany(ResponseSymmetry::kPlus, batch, plus).has_value());
+            ASSERT_TRUE(op->ApplyMany(ResponseSymmetry::kMinus, batch, minus).has_value());
+            auto stats = op->ApplyMany(ResponseSymmetry::kTamm, batch, tamm);
+            ASSERT_TRUE(stats.has_value()) << stats.error().message;
+
+            // One request per trial for a closed-shell Tamm action (except a
+            // pure-functional triplet, whose action has no two-electron
+            // request), three for an unrestricted one with exchange: every
+            // non-empty batch fits one builder call.
+            const std::size_t requestsPerTrial =
+                unrestrictedCase
+                    ? (exchangeFraction > 0.0 ? 3u : 1u)
+                    : (spacePointer->coupling == SpinCoupling::kTriplet && exchangeFraction == 0.0
+                           ? 0u
+                           : 1u);
+            EXPECT_EQ(stats->builderCalls, requestsPerTrial > 0 ? 1u : 0u);
+            EXPECT_EQ(stats->densities, batch.size() * requestsPerTrial);
+
+            for (std::size_t column = 0; column < batch.size(); ++column)
+            {
+                for (std::size_t entry = 0; entry < spacePointer->Dimension(); ++entry)
+                {
+                    EXPECT_NEAR(tamm[column][entry],
+                                0.5 * (plus[column][entry] + minus[column][entry]),
+                                1e-12);
+                }
+            }
+        }
+    }
+}
+
+TEST(DirectPairedResponseTest, TheTammKernelTermsMatchTheHalfSumIdentity) {
+    Fixture fixture = MakeFixture();
+    ASSERT_TRUE(fixture.ok);
+    const auto basis = qcx::testing::MakeSto3gBasis();
+    const auto molecule = qcx::testing::MakeH2Sto3g();
+    ASSERT_TRUE(basis.has_value() && molecule.has_value());
+
+    grid::XcGridSettings settings;
+    settings.radialPoints = 20;
+    settings.angularPoints = 50;
+    settings.blockTarget = 256;
+    auto engine = grid::XcGridEngine::Create(*molecule, *basis, "pbe", settings);
+    ASSERT_TRUE(engine.has_value()) << engine.error().message;
+    const double fraction = engine->Functional().ExchangeFraction();
+    auto kernel = grid::XcKernelMany::Create(
+        *engine, 0.5 * fixture.density, 0.5 * fixture.density, grid::XcKernelSettings{-1.0});
+    ASSERT_TRUE(kernel.has_value()) << kernel.error().message;
+
+    ResponseReference closed = fixture.reference;
+    closed.exchange.fullRange = fraction;
+    ResponseReference unrestrictedReference = closed;
+    unrestrictedReference.beta = closed.alpha;
+    RotationSpace singletSpace = fixture.space;
+    RotationSpace tripletSpace = fixture.space;
+    tripletSpace.coupling = SpinCoupling::kTriplet;
+    RotationSpace unrestrictedSpace = fixture.space;
+    unrestrictedSpace.coupling = SpinCoupling::kUnrestricted;
+    unrestrictedSpace.occupiedBeta = 1;
+    unrestrictedSpace.virtualBeta = 1;
+
+    const std::vector<std::pair<ResponseReference*, RotationSpace*>> cases = {
+        {&closed, &singletSpace},
+        {&closed, &tripletSpace},
+        {&unrestrictedReference, &unrestrictedSpace}};
+
+    for (const auto& [referencePointer, spacePointer] : cases)
+    {
+        auto op = DirectPairedResponse::Create(
+            *molecule, *basis, *referencePointer, *spacePointer, &*kernel);
+        ASSERT_TRUE(op.has_value()) << op.error().message;
+        const bool unrestrictedCase = spacePointer->coupling == SpinCoupling::kUnrestricted;
+        const std::vector<std::vector<double>> batch =
+            unrestrictedCase ? std::vector<std::vector<double>>{{1.0, 0.0}, {0.2, -0.5}}
+                             : std::vector<std::vector<double>>{{1.0}, {0.2}};
+        std::vector<std::vector<double>> plus(batch.size());
+        std::vector<std::vector<double>> minus(batch.size());
+        std::vector<std::vector<double>> tamm(batch.size());
+        ASSERT_TRUE(op->ApplyMany(ResponseSymmetry::kPlus, batch, plus).has_value());
+        ASSERT_TRUE(op->ApplyMany(ResponseSymmetry::kMinus, batch, minus).has_value());
+        auto stats = op->ApplyMany(ResponseSymmetry::kTamm, batch, tamm);
+        ASSERT_TRUE(stats.has_value()) << stats.error().message;
+        EXPECT_EQ(stats->kernelCalls, 1u);
+        EXPECT_GE(stats->gridPasses, 1u);
+
+        for (std::size_t column = 0; column < batch.size(); ++column)
+        {
+            for (std::size_t entry = 0; entry < spacePointer->Dimension(); ++entry)
+            {
+                EXPECT_NEAR(
+                    tamm[column][entry], 0.5 * (plus[column][entry] + minus[column][entry]), 1e-10)
+                    << "column " << column << " entry " << entry;
+            }
+        }
+
+        // The kernel term is present in the Tamm action: dropping it moves
+        // the action.
+        auto bare =
+            DirectPairedResponse::Create(*molecule, *basis, *referencePointer, *spacePointer);
+        ASSERT_TRUE(bare.has_value()) << bare.error().message;
+        std::vector<std::vector<double>> bareTamm(batch.size());
+        ASSERT_TRUE(bare->ApplyMany(ResponseSymmetry::kTamm, batch, bareTamm).has_value());
+        double difference = 0.0;
+
+        for (std::size_t column = 0; column < batch.size(); ++column)
+        {
+            for (std::size_t entry = 0; entry < spacePointer->Dimension(); ++entry)
+            {
+                difference =
+                    std::max(difference, std::abs(tamm[column][entry] - bareTamm[column][entry]));
+            }
+        }
+
+        EXPECT_GT(difference, 1e-5);
+    }
 }
 
 } // namespace
