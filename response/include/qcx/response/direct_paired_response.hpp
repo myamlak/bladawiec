@@ -3,9 +3,10 @@
 /// \file
 /// The direct paired response operator: the batched coupled-perturbed action
 /// of a closed-shell or unrestricted reference, answered by one many-density
-/// two-electron build per batch and the reference's own Fock blocks. Both the
-/// symmetric plus and the antisymmetric minus combinations are served, for
-/// singlet, triplet and unrestricted spin couplings.
+/// two-electron build per batch and the reference's own Fock blocks. The
+/// symmetric plus `(A + B)`, antisymmetric minus `(A - B)` and Tamm-Dancoff
+/// `A` combinations are served, for singlet, triplet and unrestricted spin
+/// couplings.
 
 #include "qcx/error.hpp"
 #include "qcx/integrals/accuracy.hpp"
@@ -153,6 +154,27 @@ public:
         ResponseSymmetry symmetry,
         std::span<const std::vector<double>> trial,
         std::span<std::vector<double>> sigma) const override;
+
+    /// Applies `(A + B)` to the plus trials and `(A - B)` to the minus trials,
+    /// combining both request sets into one many-density build when they fit
+    /// the 32-request cap. When the two trial batches are identical vectors,
+    /// one asymmetric-density request per vector serves both actions (the
+    /// symmetric and antisymmetric exchange combinations are read off the same
+    /// exchange matrix and its transpose), so the shared batch also fits one
+    /// build.
+    /// \param plusTrial The trial vectors for ResponseSymmetry::kPlus.
+    /// \param plusSigma Output, one entry per plus trial, resized and
+    /// overwritten.
+    /// \param minusTrial The trial vectors for ResponseSymmetry::kMinus.
+    /// \param minusSigma Output, one entry per minus trial, resized and
+    /// overwritten.
+    /// \returns The counted work, or the operator's named refusal or a shape
+    /// error.
+    [[nodiscard]] qcx::Result<PairedApplyStats> ApplyPairMany(
+        std::span<const std::vector<double>> plusTrial,
+        std::span<std::vector<double>> plusSigma,
+        std::span<const std::vector<double>> minusTrial,
+        std::span<std::vector<double>> minusSigma) const override;
 
     /// The diagonal preconditioner `F_vv(a, a) - F_oo(i, i)` in the space's
     /// layout (both spin blocks for the unrestricted coupling); the same

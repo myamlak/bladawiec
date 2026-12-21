@@ -97,10 +97,15 @@ struct TransitionProperties {
     /// Velocity-form oscillator strength `(2/3) |v|^2 / w`, dimensionless.
     double oscillatorStrengthVelocity = 0.0;
     /// `<S^2>` of the state: zero for a closed-shell singlet, two for a
-    /// closed-shell triplet, and for an unrestricted state the spin-squared
-    /// expectation of the Tamm-Dancoff state computed from its spin
-    /// densities and the alpha-beta orbital overlap.
+    /// closed-shell triplet, and for an unrestricted Tamm-Dancoff state the
+    /// spin-squared expectation computed from its spin densities and the
+    /// alpha-beta orbital overlap. Left at zero with `spinSquaredComputed`
+    /// false for an unrestricted state carrying Y amplitudes (RPA), where
+    /// this entry does not evaluate the spin-squared expectation.
     double spinSquared = 0.0;
+    /// Whether `spinSquared` holds a computed expectation value; false only
+    /// for an unrestricted state with Y amplitudes.
+    bool spinSquaredComputed = true;
     /// Natural transition orbitals from the SVD of the transition amplitude
     /// matrix.
     NaturalTransitionOrbitals nto;

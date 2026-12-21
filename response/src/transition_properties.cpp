@@ -338,15 +338,15 @@ qcx::Result<TransitionProperties> ComputeTransitionProperties(
     } else if (triplet)
     {
         properties.spinSquared = 2.0;
+    } else if (!state.y.empty())
+    {
+        // The unrestricted formula is the Tamm-Dancoff one; an RPA state
+        // carries Y amplitudes and its spin-squared expectation is left
+        // uncomputed rather than evaluated with a formula that does not
+        // apply.
+        properties.spinSquaredComputed = false;
     } else
     {
-        if (!state.y.empty())
-        {
-            return std::unexpected(
-                Invalid("transition properties: the unrestricted spin-squared formula is the "
-                        "Tamm-Dancoff one; a state with Y amplitudes is not served"));
-        }
-
         auto overlap = qcx::integrals::BuildOverlapMatrix(molecule, basisSet);
 
         if (!overlap.has_value())

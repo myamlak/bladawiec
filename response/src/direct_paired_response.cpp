@@ -1254,6 +1254,974 @@ qcx::Result<PairedApplyStats> DirectPairedResponse::ApplyMany(
     return stats;
 }
 
+qcx::Result<PairedApplyStats> DirectPairedResponse::ApplyPairMany(
+    std::span<const std::vector<double>> plusTrial,
+    std::span<std::vector<double>> plusSigma,
+    std::span<const std::vector<double>> minusTrial,
+    std::span<std::vector<double>> minusSigma) const {
+    if (_state == nullptr)
+    {
+        return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                                          "direct paired response: the operator was moved from"});
+    }
+
+    if (plusSigma.size() != plusTrial.size() || minusSigma.size() != minusTrial.size())
+    {
+        return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                                          "direct paired response: one output per trial is "
+                                          "required"});
+    }
+
+    const RotationSpace& space = _state->space;
+    const std::size_t dimension = space.Dimension();
+    const std::size_t numBasis = _state->numBasis;
+    const double exchangeFraction = _state->exchangeFraction;
+    const bool wantExchange = exchangeFraction > 0.0;
+    const bool unrestricted = _state->unrestricted;
+    const bool singlet = space.coupling == SpinCoupling::kSinglet;
+    const bool triplet = space.coupling == SpinCoupling::kTriplet;
+    const std::size_t fullAlpha = space.occupiedAlpha * space.virtualAlpha;
+
+    for (const std::vector<double>& trial : plusTrial)
+    {
+        if (trial.size() != dimension)
+        {
+            return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                                              "direct paired response: a plus trial does not hold "
+                                              "the space dimension"});
+        }
+    }
+
+    for (const std::vector<double>& trial : minusTrial)
+    {
+        if (trial.size() != dimension)
+        {
+            return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                                              "direct paired response: a minus trial does not "
+                                              "hold the space dimension"});
+        }
+    }
+
+    PairedApplyStats stats;
+
+    if (plusTrial.empty() && minusTrial.empty())
+    {
+        return stats;
+    }
+
+    struct TrialDensity {
+        Eigen::MatrixXd xAlpha;
+        Eigen::MatrixXd xBeta;
+        Eigen::MatrixXd densityAlpha;
+        Eigen::MatrixXd densityBeta;
+        Eigen::MatrixXd sumDensity;
+        Eigen::MatrixXd requestAlpha;
+        Eigen::MatrixXd requestBeta;
+        Eigen::MatrixXd sumRequest;
+        Eigen::MatrixXd potentialAlpha;
+        Eigen::MatrixXd potentialBeta;
+        Eigen::MatrixXd minusPotentialAlpha;
+        Eigen::MatrixXd minusPotentialBeta;
+    };
+
+    const auto zeroMatrix = [numBasis]() {
+        return Eigen::MatrixXd::Zero(static_cast<Eigen::Index>(numBasis),
+                                     static_cast<Eigen::Index>(numBasis));
+    };
+
+    const auto assembleSigma = [&](const Eigen::MatrixXd& xAlpha,
+                                   const Eigen::MatrixXd& xBeta,
+                                   const Eigen::MatrixXd& potentialAlpha,
+                                   const Eigen::MatrixXd& potentialBeta,
+                                   std::vector<double>& sigma) {
+        if (!unrestricted)
+        {
+            const Eigen::MatrixXd action =
+                _state->alpha.occupied.transpose() * potentialAlpha * _state->alpha.virtuals +
+                xAlpha * _state->alpha.fockVir.transpose() - _state->alpha.fockOcc * xAlpha;
+            WriteAction(space, sigma, action, space.occupiedAlpha, space.virtualAlpha, 0);
+            return;
+        }
+
+        const Eigen::MatrixXd actionAlpha =
+            _state->alpha.occupied.transpose() * potentialAlpha * _state->alpha.virtuals +
+            xAlpha * _state->alpha.fockVir.transpose() - _state->alpha.fockOcc * xAlpha;
+        const Eigen::MatrixXd actionBeta =
+            _state->beta->occupied.transpose() * potentialBeta * _state->beta->virtuals +
+            xBeta * _state->beta->fockVir.transpose() - _state->beta->fockOcc * xBeta;
+
+        if (space.activeIndices.empty())
+        {
+            sigma.assign(dimension, 0.0);
+
+            for (std::size_t i = 0; i < space.occupiedAlpha; ++i)
+            {
+                for (std::size_t a = 0; a < space.virtualAlpha; ++a)
+                {
+                    sigma[i * space.virtualAlpha + a] =
+                        actionAlpha(static_cast<Eigen::Index>(i), static_cast<Eigen::Index>(a));
+                }
+            }
+
+            for (std::size_t i = 0; i < space.occupiedBeta; ++i)
+            {
+                for (std::size_t a = 0; a < space.virtualBeta; ++a)
+                {
+                    sigma[fullAlpha + i * space.virtualBeta + a] =
+                        actionBeta(static_cast<Eigen::Index>(i), static_cast<Eigen::Index>(a));
+                }
+            }
+
+            return;
+        }
+
+        sigma.assign(space.activeIndices.size(), 0.0);
+
+        for (std::size_t entry = 0; entry < space.activeIndices.size(); ++entry)
+        {
+            const std::size_t position = space.activeIndices[entry];
+
+            if (position < fullAlpha)
+            {
+                sigma[entry] =
+                    actionAlpha(static_cast<Eigen::Index>(position / space.virtualAlpha),
+                                static_cast<Eigen::Index>(position % space.virtualAlpha));
+            } else
+            {
+                const std::size_t betaPosition = position - fullAlpha;
+                sigma[entry] =
+                    actionBeta(static_cast<Eigen::Index>(betaPosition / space.virtualBeta),
+                               static_cast<Eigen::Index>(betaPosition % space.virtualBeta));
+            }
+        }
+    };
+
+    const auto accumulateBuilt = [&stats](const auto& built, std::size_t requestCount) {
+        ++stats.builderCalls;
+        stats.densities += requestCount;
+        stats.quartetPasses += built.stats.quartetPasses;
+        stats.jk.densities += built.stats.densities;
+        stats.jk.parts += built.stats.parts;
+        stats.jk.candidateQuartets += built.stats.candidateQuartets;
+        stats.jk.partQuartets.insert(stats.jk.partQuartets.end(),
+                                     built.stats.partQuartets.begin(),
+                                     built.stats.partQuartets.end());
+        stats.jk.unionQuartets += built.stats.unionQuartets;
+        stats.jk.quartetPasses += built.stats.quartetPasses;
+        stats.jk.quartetsEvaluated += built.stats.quartetsEvaluated;
+        stats.jk.batches += built.stats.batches;
+        stats.jk.blockVisits += built.stats.blockVisits;
+        stats.jk.certifiedLaneDemoted =
+            stats.jk.certifiedLaneDemoted || built.stats.certifiedLaneDemoted;
+    };
+
+    const auto requireCoulomb =
+        [&](const integrals::JkMatrices& matrices) -> qcx::Result<Eigen::MatrixXd> {
+        if (!matrices.coulomb.has_value())
+        {
+            return std::unexpected(
+                qcx::Error{qcx::ErrorCode::kInternalError,
+                           "direct paired response: the builder returned no Coulomb matrix"});
+        }
+
+        return MatrixOf(*matrices.coulomb, numBasis);
+    };
+
+    const auto requireExchange =
+        [&](const integrals::JkMatrices& matrices) -> qcx::Result<Eigen::MatrixXd> {
+        if (!matrices.exchange.has_value())
+        {
+            return std::unexpected(
+                qcx::Error{qcx::ErrorCode::kInternalError,
+                           "direct paired response: the builder returned no exchange matrix"});
+        }
+
+        return MatrixOf(*matrices.exchange, numBasis);
+    };
+
+    bool shared = !plusTrial.empty() && plusTrial.size() == minusTrial.size();
+
+    if (shared)
+    {
+        for (std::size_t index = 0; index < plusTrial.size(); ++index)
+        {
+            if (plusTrial[index] != minusTrial[index])
+            {
+                shared = false;
+                break;
+            }
+        }
+    }
+
+    if (shared)
+    {
+        // One asymmetric request per shared trial gives J(P) and K(P); the
+        // symmetric and antisymmetric combinations are K(P) +/- K(P)^T.
+        const std::size_t count = plusTrial.size();
+        std::vector<TrialDensity> data(count);
+
+        for (std::size_t index = 0; index < count; ++index)
+        {
+            TrialDensity& entry = data[index];
+            entry.xAlpha = ExtractAmplitudes(
+                space, plusTrial[index], space.occupiedAlpha, space.virtualAlpha, 0);
+
+            if (unrestricted)
+            {
+                entry.xBeta = ExtractAmplitudes(
+                    space, plusTrial[index], space.occupiedBeta, space.virtualBeta, fullAlpha);
+            }
+
+            const Eigen::MatrixXd productAlpha =
+                _state->alpha.occupied * entry.xAlpha * _state->alpha.virtuals.transpose();
+            entry.densityAlpha = productAlpha + productAlpha.transpose();
+            entry.requestAlpha = productAlpha;
+            entry.potentialAlpha = zeroMatrix();
+            entry.potentialBeta = zeroMatrix();
+            entry.minusPotentialAlpha = zeroMatrix();
+            entry.minusPotentialBeta = zeroMatrix();
+
+            if (unrestricted)
+            {
+                const Eigen::MatrixXd productBeta =
+                    _state->beta->occupied * entry.xBeta * _state->beta->virtuals.transpose();
+                entry.densityBeta = productBeta + productBeta.transpose();
+                entry.requestBeta = productBeta;
+                entry.sumRequest = productAlpha + productBeta;
+            }
+        }
+
+        std::vector<Eigen::MatrixXd> kernelAlpha;
+        std::vector<Eigen::MatrixXd> kernelBeta;
+
+        if (_state->kernel != nullptr)
+        {
+            const grid::KernelSpinPattern pattern =
+                unrestricted ? grid::KernelSpinPattern::kUnrestricted
+                             : (singlet ? grid::KernelSpinPattern::kSinglet
+                                        : grid::KernelSpinPattern::kTriplet);
+            std::vector<grid::KernelTrial> kernelTrials;
+            kernelTrials.reserve(count);
+
+            for (const TrialDensity& entry : data)
+            {
+                kernelTrials.push_back(grid::KernelTrial{
+                    &entry.densityAlpha, unrestricted ? &entry.densityBeta : nullptr});
+            }
+
+            kernelAlpha.assign(count, zeroMatrix());
+            kernelBeta.assign(unrestricted ? count : 0, zeroMatrix());
+            std::vector<Eigen::MatrixXd> noBeta;
+            auto appliedKernel = _state->kernel->ApplyMany(
+                pattern, kernelTrials, kernelAlpha, unrestricted ? kernelBeta : noBeta);
+
+            if (!appliedKernel.has_value())
+            {
+                return std::unexpected(appliedKernel.error());
+            }
+
+            ++stats.kernelCalls;
+            stats.gridPasses += appliedKernel->gridPasses;
+        }
+
+        std::size_t requestsPerTrial = 0;
+
+        if (singlet)
+        {
+            requestsPerTrial = 1;
+        } else if (triplet)
+        {
+            requestsPerTrial = wantExchange ? 1 : 0;
+        } else if (unrestricted)
+        { requestsPerTrial = wantExchange ? 3 : 1; }
+
+        const std::size_t trialsPerBuild =
+            requestsPerTrial == 0
+                ? count
+                : std::max(std::size_t{1}, kMaxRequestsPerBuild / requestsPerTrial);
+
+        for (std::size_t start = 0; start < count; start += trialsPerBuild)
+        {
+            const std::size_t chunk = std::min(trialsPerBuild, count - start);
+
+            if (requestsPerTrial > 0)
+            {
+                std::vector<CpuTensor2> tensors;
+                tensors.reserve(requestsPerTrial * chunk);
+                std::vector<integrals::JkRequest> requests;
+                requests.reserve(requestsPerTrial * chunk);
+
+                for (std::size_t local = 0; local < chunk; ++local)
+                {
+                    TrialDensity& entry = data[start + local];
+
+                    if (singlet || triplet)
+                    {
+                        auto tensor = TensorOf(entry.requestAlpha);
+
+                        if (!tensor.has_value())
+                        {
+                            return std::unexpected(tensor.error());
+                        }
+
+                        tensors.push_back(std::move(*tensor));
+                        requests.push_back(
+                            integrals::JkRequest{&tensors.back(),
+                                                 integrals::DensitySymmetry::kAsymmetric,
+                                                 singlet,
+                                                 wantExchange});
+                    } else
+                    {
+                        auto sum = TensorOf(entry.sumRequest);
+
+                        if (!sum.has_value())
+                        {
+                            return std::unexpected(sum.error());
+                        }
+
+                        tensors.push_back(std::move(*sum));
+                        requests.push_back(integrals::JkRequest{
+                            &tensors.back(), integrals::DensitySymmetry::kAsymmetric, true, false});
+
+                        if (wantExchange)
+                        {
+                            auto alpha = TensorOf(entry.requestAlpha);
+
+                            if (!alpha.has_value())
+                            {
+                                return std::unexpected(alpha.error());
+                            }
+
+                            tensors.push_back(std::move(*alpha));
+                            requests.push_back(
+                                integrals::JkRequest{&tensors.back(),
+                                                     integrals::DensitySymmetry::kAsymmetric,
+                                                     false,
+                                                     true});
+                            auto beta = TensorOf(entry.requestBeta);
+
+                            if (!beta.has_value())
+                            {
+                                return std::unexpected(beta.error());
+                            }
+
+                            tensors.push_back(std::move(*beta));
+                            requests.push_back(
+                                integrals::JkRequest{&tensors.back(),
+                                                     integrals::DensitySymmetry::kAsymmetric,
+                                                     false,
+                                                     true});
+                        }
+                    }
+                }
+
+                auto built = _state->builder->BuildJkMany(requests);
+
+                if (!built.has_value())
+                {
+                    return std::unexpected(built.error());
+                }
+
+                accumulateBuilt(*built, requests.size());
+
+                for (std::size_t local = 0; local < chunk; ++local)
+                {
+                    TrialDensity& entry = data[start + local];
+                    const std::size_t base = local * requestsPerTrial;
+
+                    if (singlet)
+                    {
+                        auto coulomb = requireCoulomb(built->matrices[base]);
+
+                        if (!coulomb.has_value())
+                        {
+                            return std::unexpected(coulomb.error());
+                        }
+
+                        entry.potentialAlpha = 4.0 * *coulomb;
+
+                        if (wantExchange)
+                        {
+                            auto exchange = requireExchange(built->matrices[base]);
+
+                            if (!exchange.has_value())
+                            {
+                                return std::unexpected(exchange.error());
+                            }
+
+                            entry.potentialAlpha -=
+                                exchangeFraction * (*exchange + exchange->transpose());
+                            entry.minusPotentialAlpha =
+                                -exchangeFraction * (*exchange - exchange->transpose());
+                        }
+
+                        if (_state->kernel != nullptr)
+                        {
+                            entry.potentialAlpha += 0.5 * kernelAlpha[start + local];
+                        }
+                    } else if (triplet)
+                    {
+                        auto exchange = requireExchange(built->matrices[base]);
+
+                        if (!exchange.has_value())
+                        {
+                            return std::unexpected(exchange.error());
+                        }
+
+                        entry.potentialAlpha =
+                            -exchangeFraction * (*exchange + exchange->transpose());
+                        entry.minusPotentialAlpha =
+                            -exchangeFraction * (*exchange - exchange->transpose());
+
+                        if (_state->kernel != nullptr)
+                        {
+                            entry.potentialAlpha += 0.5 * kernelAlpha[start + local];
+                        }
+                    } else
+                    {
+                        auto coulomb = requireCoulomb(built->matrices[base]);
+
+                        if (!coulomb.has_value())
+                        {
+                            return std::unexpected(coulomb.error());
+                        }
+
+                        entry.potentialAlpha = 2.0 * *coulomb;
+                        entry.potentialBeta = 2.0 * *coulomb;
+
+                        if (wantExchange)
+                        {
+                            auto exchangeAlpha = requireExchange(built->matrices[base + 1]);
+
+                            if (!exchangeAlpha.has_value())
+                            {
+                                return std::unexpected(exchangeAlpha.error());
+                            }
+
+                            auto exchangeBeta = requireExchange(built->matrices[base + 2]);
+
+                            if (!exchangeBeta.has_value())
+                            {
+                                return std::unexpected(exchangeBeta.error());
+                            }
+
+                            entry.potentialAlpha -=
+                                exchangeFraction * (*exchangeAlpha + exchangeAlpha->transpose());
+                            entry.potentialBeta -=
+                                exchangeFraction * (*exchangeBeta + exchangeBeta->transpose());
+                            entry.minusPotentialAlpha =
+                                -exchangeFraction * (*exchangeAlpha - exchangeAlpha->transpose());
+                            entry.minusPotentialBeta =
+                                -exchangeFraction * (*exchangeBeta - exchangeBeta->transpose());
+                        }
+
+                        if (_state->kernel != nullptr)
+                        {
+                            entry.potentialAlpha += kernelAlpha[start + local];
+                            entry.potentialBeta += kernelBeta[start + local];
+                        }
+                    }
+                }
+            } else
+            {
+                for (std::size_t local = 0; local < chunk; ++local)
+                {
+                    if (_state->kernel != nullptr)
+                    {
+                        data[start + local].potentialAlpha = 0.5 * kernelAlpha[start + local];
+                    }
+                }
+            }
+        }
+
+        for (std::size_t index = 0; index < count; ++index)
+        {
+            assembleSigma(data[index].xAlpha,
+                          data[index].xBeta,
+                          data[index].potentialAlpha,
+                          data[index].potentialBeta,
+                          plusSigma[index]);
+            assembleSigma(data[index].xAlpha,
+                          data[index].xBeta,
+                          data[index].minusPotentialAlpha,
+                          data[index].minusPotentialBeta,
+                          minusSigma[index]);
+        }
+
+        return stats;
+    }
+
+    struct Entry {
+        ResponseSymmetry symmetry;
+        std::size_t outputIndex;
+        TrialDensity data;
+    };
+
+    std::vector<Entry> entries;
+    entries.reserve(plusTrial.size() + minusTrial.size());
+
+    for (std::size_t index = 0; index < plusTrial.size(); ++index)
+    {
+        Entry entry;
+        entry.symmetry = ResponseSymmetry::kPlus;
+        entry.outputIndex = index;
+        entry.data.xAlpha =
+            ExtractAmplitudes(space, plusTrial[index], space.occupiedAlpha, space.virtualAlpha, 0);
+
+        if (unrestricted)
+        {
+            entry.data.xBeta = ExtractAmplitudes(
+                space, plusTrial[index], space.occupiedBeta, space.virtualBeta, fullAlpha);
+        }
+
+        const Eigen::MatrixXd productAlpha =
+            _state->alpha.occupied * entry.data.xAlpha * _state->alpha.virtuals.transpose();
+        entry.data.densityAlpha = productAlpha + productAlpha.transpose();
+        entry.data.potentialAlpha = zeroMatrix();
+
+        if (unrestricted)
+        {
+            const Eigen::MatrixXd productBeta =
+                _state->beta->occupied * entry.data.xBeta * _state->beta->virtuals.transpose();
+            entry.data.densityBeta = productBeta + productBeta.transpose();
+            entry.data.sumDensity = entry.data.densityAlpha + entry.data.densityBeta;
+            entry.data.potentialBeta = zeroMatrix();
+        }
+
+        entries.push_back(std::move(entry));
+    }
+
+    for (std::size_t index = 0; index < minusTrial.size(); ++index)
+    {
+        Entry entry;
+        entry.symmetry = ResponseSymmetry::kMinus;
+        entry.outputIndex = index;
+        entry.data.xAlpha =
+            ExtractAmplitudes(space, minusTrial[index], space.occupiedAlpha, space.virtualAlpha, 0);
+
+        if (unrestricted)
+        {
+            entry.data.xBeta = ExtractAmplitudes(
+                space, minusTrial[index], space.occupiedBeta, space.virtualBeta, fullAlpha);
+        }
+
+        const Eigen::MatrixXd productAlpha =
+            _state->alpha.occupied * entry.data.xAlpha * _state->alpha.virtuals.transpose();
+        entry.data.densityAlpha = productAlpha - productAlpha.transpose();
+        entry.data.potentialAlpha = zeroMatrix();
+
+        if (unrestricted)
+        {
+            const Eigen::MatrixXd productBeta =
+                _state->beta->occupied * entry.data.xBeta * _state->beta->virtuals.transpose();
+            entry.data.densityBeta = productBeta - productBeta.transpose();
+            entry.data.potentialBeta = zeroMatrix();
+        }
+
+        entries.push_back(std::move(entry));
+    }
+
+    std::vector<Eigen::MatrixXd> kernelAlpha(entries.size());
+    std::vector<Eigen::MatrixXd> kernelBeta(entries.size());
+
+    if (_state->kernel != nullptr)
+    {
+        std::vector<std::size_t> kernelEntries;
+        std::vector<grid::KernelTrial> kernelTrials;
+        const grid::KernelSpinPattern pattern =
+            unrestricted
+                ? grid::KernelSpinPattern::kUnrestricted
+                : (singlet ? grid::KernelSpinPattern::kSinglet : grid::KernelSpinPattern::kTriplet);
+
+        for (std::size_t entryIndex = 0; entryIndex < entries.size(); ++entryIndex)
+        {
+            if (entries[entryIndex].symmetry == ResponseSymmetry::kPlus)
+            {
+                kernelEntries.push_back(entryIndex);
+                kernelTrials.push_back(grid::KernelTrial{
+                    &entries[entryIndex].data.densityAlpha,
+                    unrestricted ? &entries[entryIndex].data.densityBeta : nullptr});
+            }
+        }
+
+        if (!kernelTrials.empty())
+        {
+            std::vector<Eigen::MatrixXd> appliedAlpha(kernelTrials.size(), zeroMatrix());
+            std::vector<Eigen::MatrixXd> appliedBeta(unrestricted ? kernelTrials.size() : 0,
+                                                     zeroMatrix());
+            std::vector<Eigen::MatrixXd> noBeta;
+            auto appliedKernel = _state->kernel->ApplyMany(
+                pattern, kernelTrials, appliedAlpha, unrestricted ? appliedBeta : noBeta);
+
+            if (!appliedKernel.has_value())
+            {
+                return std::unexpected(appliedKernel.error());
+            }
+
+            ++stats.kernelCalls;
+            stats.gridPasses += appliedKernel->gridPasses;
+
+            for (std::size_t slot = 0; slot < kernelEntries.size(); ++slot)
+            {
+                const std::size_t entryIndex = kernelEntries[slot];
+                kernelAlpha[entryIndex] = std::move(appliedAlpha[slot]);
+
+                if (unrestricted)
+                {
+                    kernelBeta[entryIndex] = std::move(appliedBeta[slot]);
+                }
+            }
+        }
+    }
+
+    const auto requestsFor = [&](ResponseSymmetry symmetry) -> std::size_t {
+        if (symmetry == ResponseSymmetry::kPlus)
+        {
+            if (singlet)
+            {
+                return 1;
+            }
+
+            if (triplet)
+            {
+                return wantExchange ? 1 : 0;
+            }
+
+            if (unrestricted)
+            {
+                return wantExchange ? 3 : 1;
+            }
+
+            return 0;
+        }
+
+        if (unrestricted)
+        {
+            return wantExchange ? 2 : 0;
+        }
+
+        return wantExchange ? 1 : 0;
+    };
+
+    struct RequestSpec {
+        std::size_t tensorIndex;
+        integrals::DensitySymmetry symmetry;
+        bool coulomb;
+        bool exchange;
+    };
+
+    std::size_t cursor = 0;
+
+    while (cursor < entries.size())
+    {
+        std::vector<std::size_t> chunkEntries;
+        std::size_t totalRequests = 0;
+
+        while (cursor < entries.size())
+        {
+            const std::size_t requests = requestsFor(entries[cursor].symmetry);
+
+            if (requests == 0)
+            {
+                ++cursor;
+                continue;
+            }
+
+            if (!chunkEntries.empty() && totalRequests + requests > kMaxRequestsPerBuild)
+            {
+                break;
+            }
+
+            chunkEntries.push_back(cursor);
+            totalRequests += requests;
+            ++cursor;
+        }
+
+        if (chunkEntries.empty())
+        {
+            break;
+        }
+
+        std::vector<CpuTensor2> tensors;
+        tensors.reserve(totalRequests);
+        std::vector<RequestSpec> specs;
+        specs.reserve(totalRequests);
+        std::vector<std::size_t> requestStarts(chunkEntries.size(), 0);
+
+        for (std::size_t slot = 0; slot < chunkEntries.size(); ++slot)
+        {
+            Entry& entry = entries[chunkEntries[slot]];
+            const auto appendTensor = [&](const Eigen::MatrixXd& matrix) -> qcx::Result<void> {
+                auto tensor = TensorOf(matrix);
+
+                if (!tensor.has_value())
+                {
+                    return std::unexpected(tensor.error());
+                }
+
+                tensors.push_back(std::move(*tensor));
+                return {};
+            };
+            requestStarts[slot] = specs.size();
+
+            if (entry.symmetry == ResponseSymmetry::kPlus && singlet)
+            {
+                auto appended = appendTensor(entry.data.densityAlpha);
+
+                if (!appended.has_value())
+                {
+                    return std::unexpected(appended.error());
+                }
+
+                specs.push_back(RequestSpec{tensors.size() - 1,
+                                            integrals::DensitySymmetry::kSymmetric,
+                                            true,
+                                            wantExchange});
+            } else if (entry.symmetry == ResponseSymmetry::kPlus && triplet)
+            {
+                auto appended = appendTensor(entry.data.densityAlpha);
+
+                if (!appended.has_value())
+                {
+                    return std::unexpected(appended.error());
+                }
+
+                specs.push_back(RequestSpec{
+                    tensors.size() - 1, integrals::DensitySymmetry::kSymmetric, false, true});
+            } else if (entry.symmetry == ResponseSymmetry::kPlus && unrestricted)
+            {
+                auto appended = appendTensor(entry.data.sumDensity);
+
+                if (!appended.has_value())
+                {
+                    return std::unexpected(appended.error());
+                }
+
+                specs.push_back(RequestSpec{
+                    tensors.size() - 1, integrals::DensitySymmetry::kSymmetric, true, false});
+
+                if (wantExchange)
+                {
+                    auto alpha = appendTensor(entry.data.densityAlpha);
+
+                    if (!alpha.has_value())
+                    {
+                        return std::unexpected(alpha.error());
+                    }
+
+                    auto beta = appendTensor(entry.data.densityBeta);
+
+                    if (!beta.has_value())
+                    {
+                        return std::unexpected(beta.error());
+                    }
+
+                    specs.push_back(RequestSpec{
+                        tensors.size() - 2, integrals::DensitySymmetry::kSymmetric, false, true});
+                    specs.push_back(RequestSpec{
+                        tensors.size() - 1, integrals::DensitySymmetry::kSymmetric, false, true});
+                }
+            } else if (entry.symmetry == ResponseSymmetry::kMinus && !unrestricted)
+            {
+                auto appended = appendTensor(entry.data.densityAlpha);
+
+                if (!appended.has_value())
+                {
+                    return std::unexpected(appended.error());
+                }
+
+                specs.push_back(RequestSpec{
+                    tensors.size() - 1, integrals::DensitySymmetry::kAntisymmetric, false, true});
+            } else
+            {
+                auto alpha = appendTensor(entry.data.densityAlpha);
+
+                if (!alpha.has_value())
+                {
+                    return std::unexpected(alpha.error());
+                }
+
+                auto beta = appendTensor(entry.data.densityBeta);
+
+                if (!beta.has_value())
+                {
+                    return std::unexpected(beta.error());
+                }
+
+                specs.push_back(RequestSpec{
+                    tensors.size() - 2, integrals::DensitySymmetry::kAntisymmetric, false, true});
+                specs.push_back(RequestSpec{
+                    tensors.size() - 1, integrals::DensitySymmetry::kAntisymmetric, false, true});
+            }
+        }
+
+        std::vector<integrals::JkRequest> requests;
+        requests.reserve(specs.size());
+
+        for (const RequestSpec& spec : specs)
+        {
+            requests.push_back(integrals::JkRequest{
+                &tensors[spec.tensorIndex], spec.symmetry, spec.coulomb, spec.exchange});
+        }
+
+        auto built = _state->builder->BuildJkMany(requests);
+
+        if (!built.has_value())
+        {
+            return std::unexpected(built.error());
+        }
+
+        accumulateBuilt(*built, requests.size());
+
+        for (std::size_t slot = 0; slot < chunkEntries.size(); ++slot)
+        {
+            Entry& entry = entries[chunkEntries[slot]];
+            const std::size_t base = requestStarts[slot];
+
+            if (entry.symmetry == ResponseSymmetry::kPlus && singlet)
+            {
+                auto coulomb = requireCoulomb(built->matrices[base]);
+
+                if (!coulomb.has_value())
+                {
+                    return std::unexpected(coulomb.error());
+                }
+
+                entry.data.potentialAlpha = 2.0 * *coulomb;
+
+                if (wantExchange)
+                {
+                    auto exchange = requireExchange(built->matrices[base]);
+
+                    if (!exchange.has_value())
+                    {
+                        return std::unexpected(exchange.error());
+                    }
+
+                    entry.data.potentialAlpha -= exchangeFraction * *exchange;
+                }
+
+                if (_state->kernel != nullptr)
+                {
+                    entry.data.potentialAlpha += 0.5 * kernelAlpha[chunkEntries[slot]];
+                }
+            } else if (entry.symmetry == ResponseSymmetry::kPlus && triplet)
+            {
+                auto exchange = requireExchange(built->matrices[base]);
+
+                if (!exchange.has_value())
+                {
+                    return std::unexpected(exchange.error());
+                }
+
+                entry.data.potentialAlpha = -exchangeFraction * *exchange;
+
+                if (_state->kernel != nullptr)
+                {
+                    entry.data.potentialAlpha += 0.5 * kernelAlpha[chunkEntries[slot]];
+                }
+            } else if (entry.symmetry == ResponseSymmetry::kPlus && unrestricted)
+            {
+                auto coulomb = requireCoulomb(built->matrices[base]);
+
+                if (!coulomb.has_value())
+                {
+                    return std::unexpected(coulomb.error());
+                }
+
+                entry.data.potentialAlpha = *coulomb;
+                entry.data.potentialBeta = *coulomb;
+
+                if (wantExchange)
+                {
+                    auto exchangeAlpha = requireExchange(built->matrices[base + 1]);
+
+                    if (!exchangeAlpha.has_value())
+                    {
+                        return std::unexpected(exchangeAlpha.error());
+                    }
+
+                    auto exchangeBeta = requireExchange(built->matrices[base + 2]);
+
+                    if (!exchangeBeta.has_value())
+                    {
+                        return std::unexpected(exchangeBeta.error());
+                    }
+
+                    entry.data.potentialAlpha -= exchangeFraction * *exchangeAlpha;
+                    entry.data.potentialBeta -= exchangeFraction * *exchangeBeta;
+                }
+
+                if (_state->kernel != nullptr)
+                {
+                    entry.data.potentialAlpha += kernelAlpha[chunkEntries[slot]];
+                    entry.data.potentialBeta += kernelBeta[chunkEntries[slot]];
+                }
+            } else if (entry.symmetry == ResponseSymmetry::kMinus && !unrestricted)
+            {
+                auto exchange = requireExchange(built->matrices[base]);
+
+                if (!exchange.has_value())
+                {
+                    return std::unexpected(exchange.error());
+                }
+
+                entry.data.potentialAlpha = -exchangeFraction * *exchange;
+            } else if (entry.symmetry == ResponseSymmetry::kMinus && unrestricted)
+            {
+                auto exchangeAlpha = requireExchange(built->matrices[base]);
+
+                if (!exchangeAlpha.has_value())
+                {
+                    return std::unexpected(exchangeAlpha.error());
+                }
+
+                auto exchangeBeta = requireExchange(built->matrices[base + 1]);
+
+                if (!exchangeBeta.has_value())
+                {
+                    return std::unexpected(exchangeBeta.error());
+                }
+
+                entry.data.potentialAlpha = -exchangeFraction * *exchangeAlpha;
+                entry.data.potentialBeta = -exchangeFraction * *exchangeBeta;
+            }
+        }
+    }
+
+    for (std::size_t entryIndex = 0; entryIndex < entries.size(); ++entryIndex)
+    {
+        Entry& entry = entries[entryIndex];
+
+        if (entry.symmetry == ResponseSymmetry::kPlus && _state->kernel != nullptr &&
+            requestsFor(ResponseSymmetry::kPlus) == 0)
+        {
+            if (triplet)
+            {
+                entry.data.potentialAlpha = 0.5 * kernelAlpha[entryIndex];
+            }
+        }
+
+        if (entry.symmetry == ResponseSymmetry::kPlus)
+        {
+            assembleSigma(entry.data.xAlpha,
+                          entry.data.xBeta,
+                          entry.data.potentialAlpha,
+                          entry.data.potentialBeta,
+                          plusSigma[entry.outputIndex]);
+        } else
+        {
+            assembleSigma(entry.data.xAlpha,
+                          entry.data.xBeta,
+                          entry.data.potentialAlpha,
+                          entry.data.potentialBeta,
+                          minusSigma[entry.outputIndex]);
+        }
+    }
+
+    return stats;
+}
+
 qcx::Result<std::vector<double>> DirectPairedResponse::Diagonal(ResponseSymmetry symmetry) const {
     if (_state == nullptr)
     {

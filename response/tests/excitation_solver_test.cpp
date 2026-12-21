@@ -313,6 +313,10 @@ struct WaterTdaFixture {
     Eigen::MatrixXd matrixSinglet;
     Eigen::MatrixXd matrixTriplet;
     ResponseReference reference;
+    std::vector<double> mo;
+    std::size_t numBasisFunctions = 0;
+    std::size_t occupied = 0;
+    std::size_t virtuals = 0;
     std::size_t dimension = 0;
     bool ok = false;
 };
@@ -439,6 +443,10 @@ WaterTdaFixture MakeWaterFixture() {
     fixture.reference.densityAlpha = 0.5 * density;
     fixture.reference.densityBeta = 0.5 * density;
     fixture.reference.exchange.fullRange = 1.0;
+    fixture.mo = mo;
+    fixture.numBasisFunctions = n;
+    fixture.occupied = occupied;
+    fixture.virtuals = virtuals;
 
     fixture.matrixSinglet = Eigen::MatrixXd::Zero(static_cast<Eigen::Index>(fixture.dimension),
                                                   static_cast<Eigen::Index>(fixture.dimension));
@@ -533,6 +541,382 @@ TEST(ExcitationSolverTest, TheWaterTammDancoffRootsMatchTheDenseMoMatrix) {
         EXPECT_LE(solved->work.builderCalls, solved->iterations);
         EXPECT_GE(solved->work.builderCalls + 1, solved->iterations);
         EXPECT_LE(solved->work.densities, options.roots * solved->iterations + solved->guesses);
+    }
+}
+
+class DenseRpaOperator final : public PairedResponseOperator {
+public:
+    DenseRpaOperator(RotationSpace space, Eigen::MatrixXd a, Eigen::MatrixXd b) :
+        _space(std::move(space)), _a(std::move(a)), _b(std::move(b)) {}
+
+    const RotationSpace& Space() const noexcept override {
+        return _space;
+    }
+
+    qcx::Result<PairedApplyStats> ApplyMany(ResponseSymmetry symmetry,
+                                            std::span<const std::vector<double>> trial,
+                                            std::span<std::vector<double>> sigma) const override {
+        if (sigma.size() != trial.size())
+        {
+            return std::unexpected(
+                qcx::Error{qcx::ErrorCode::kInvalidArgument, "dense RPA operator: shape mismatch"});
+        }
+
+        Eigen::MatrixXd matrix;
+
+        if (symmetry == ResponseSymmetry::kPlus)
+        {
+            matrix = _a + _b;
+        } else if (symmetry == ResponseSymmetry::kMinus)
+        {
+            matrix = _a - _b;
+        } else if (symmetry == ResponseSymmetry::kTamm)
+        {
+            matrix = _a;
+        } else
+        {
+            return std::unexpected(
+                qcx::Error{qcx::ErrorCode::kInvalidArgument, "dense RPA operator: bad symmetry"});
+        }
+
+        ++applyCalls;
+        PairedApplyStats stats;
+        stats.builderCalls = 1;
+        stats.densities = trial.size();
+        const auto dimension = matrix.rows();
+
+        for (std::size_t index = 0; index < trial.size(); ++index)
+        {
+            if (trial[index].size() != static_cast<std::size_t>(dimension))
+            {
+                return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                                                  "dense RPA operator: trial size mismatch"});
+            }
+
+            Eigen::VectorXd vector(dimension);
+
+            for (Eigen::Index entry = 0; entry < dimension; ++entry)
+            {
+                vector(entry) = trial[index][static_cast<std::size_t>(entry)];
+            }
+
+            const Eigen::VectorXd image = matrix * vector;
+            sigma[index].assign(static_cast<std::size_t>(dimension), 0.0);
+
+            for (Eigen::Index entry = 0; entry < dimension; ++entry)
+            {
+                sigma[index][static_cast<std::size_t>(entry)] = image(entry);
+            }
+        }
+
+        return stats;
+    }
+
+    qcx::Result<PairedApplyStats> ApplyPairMany(
+        std::span<const std::vector<double>> plusTrial,
+        std::span<std::vector<double>> plusSigma,
+        std::span<const std::vector<double>> minusTrial,
+        std::span<std::vector<double>> minusSigma) const override {
+        if (plusSigma.size() != plusTrial.size() || minusSigma.size() != minusTrial.size())
+        {
+            return std::unexpected(
+                qcx::Error{qcx::ErrorCode::kInvalidArgument, "dense RPA operator: shape mismatch"});
+        }
+
+        ++pairCalls;
+        const Eigen::MatrixXd plusMatrix = _a + _b;
+        const Eigen::MatrixXd minusMatrix = _a - _b;
+        const auto dimension = _a.rows();
+
+        const auto apply = [&dimension](const Eigen::MatrixXd& matrix,
+                                        std::span<const std::vector<double>> trial,
+                                        std::span<std::vector<double>> sigma) {
+            for (std::size_t index = 0; index < trial.size(); ++index)
+            {
+                Eigen::VectorXd vector(dimension);
+
+                for (Eigen::Index entry = 0; entry < dimension; ++entry)
+                {
+                    vector(entry) = trial[index][static_cast<std::size_t>(entry)];
+                }
+
+                const Eigen::VectorXd image = matrix * vector;
+                sigma[index].assign(static_cast<std::size_t>(dimension), 0.0);
+
+                for (Eigen::Index entry = 0; entry < dimension; ++entry)
+                {
+                    sigma[index][static_cast<std::size_t>(entry)] = image(entry);
+                }
+            }
+        };
+        apply(plusMatrix, plusTrial, plusSigma);
+        apply(minusMatrix, minusTrial, minusSigma);
+        PairedApplyStats stats;
+        stats.builderCalls = 1;
+        stats.densities = plusTrial.size() + minusTrial.size();
+        return stats;
+    }
+
+    qcx::Result<std::vector<double>> Diagonal(ResponseSymmetry symmetry) const override {
+        if (symmetry != ResponseSymmetry::kPlus && symmetry != ResponseSymmetry::kMinus &&
+            symmetry != ResponseSymmetry::kTamm)
+        {
+            return std::unexpected(
+                qcx::Error{qcx::ErrorCode::kInvalidArgument, "dense RPA operator: bad symmetry"});
+        }
+
+        std::vector<double> diagonal(static_cast<std::size_t>(_a.rows()), 0.0);
+
+        for (Eigen::Index entry = 0; entry < _a.rows(); ++entry)
+        {
+            diagonal[static_cast<std::size_t>(entry)] = _a(entry, entry);
+        }
+
+        return diagonal;
+    }
+
+    mutable std::size_t applyCalls = 0;
+    mutable std::size_t pairCalls = 0;
+
+private:
+    RotationSpace _space;
+    Eigen::MatrixXd _a;
+    Eigen::MatrixXd _b;
+};
+
+std::vector<double> ExactRpaEnergies(const Eigen::MatrixXd& a,
+                                     const Eigen::MatrixXd& b,
+                                     std::size_t roots) {
+    Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> minus(a - b);
+    const Eigen::VectorXd rootValues = minus.eigenvalues().array().max(0.0).sqrt().matrix();
+    const Eigen::MatrixXd sqrtS =
+        minus.eigenvectors() * rootValues.asDiagonal() * minus.eigenvectors().transpose();
+    const Eigen::MatrixXd hamiltonian = sqrtS * (a + b) * sqrtS;
+    Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> solver(hamiltonian);
+    std::vector<double> energies;
+
+    for (Eigen::Index entry = 0; entry < solver.eigenvalues().size(); ++entry)
+    {
+        const double value = solver.eigenvalues()(entry);
+
+        if (value > 1e-14)
+        {
+            energies.push_back(std::sqrt(value));
+        }
+    }
+
+    std::sort(energies.begin(), energies.end());
+    energies.resize(std::min(roots, energies.size()));
+    return energies;
+}
+
+TEST(ExcitationSolverTest, TheDenseRpaProblemMatchesTheGeneralizedEigenvalues) {
+    constexpr std::size_t kDimension = 30;
+    constexpr std::size_t kRoots = 4;
+    const Eigen::MatrixXd orthogonal = OrthogonalMatrix(kDimension, 11);
+    Eigen::VectorXd aValues(kDimension);
+    Eigen::VectorXd bValues(kDimension);
+
+    for (std::size_t entry = 0; entry < kDimension; ++entry)
+    {
+        aValues(static_cast<Eigen::Index>(entry)) = 0.4 + 0.05 * static_cast<double>(entry);
+        bValues(static_cast<Eigen::Index>(entry)) = 0.04 * ((entry % 2 == 0) ? 1.0 : -1.0);
+    }
+
+    const Eigen::MatrixXd a = orthogonal * aValues.asDiagonal() * orthogonal.transpose();
+    const Eigen::MatrixXd b = orthogonal * bValues.asDiagonal() * orthogonal.transpose();
+    RotationSpace space;
+    space.occupiedAlpha = 1;
+    space.virtualAlpha = kDimension;
+    space.coupling = SpinCoupling::kSinglet;
+    DenseRpaOperator op(space, a, b);
+
+    ExcitationOptions options;
+    options.roots = kRoots;
+    options.guardRoots = 2;
+    options.residualTolerance = 1e-11;
+    options.energyTolerance = 1e-10;
+    auto solved = SolveExcitations(op, ExcitationMethod::kRpa, options);
+    ASSERT_TRUE(solved.has_value()) << solved.error().message;
+    ASSERT_EQ(solved->states.size(), kRoots);
+    const std::vector<double> exact = ExactRpaEnergies(a, b, kRoots);
+    ASSERT_EQ(exact.size(), kRoots);
+
+    for (std::size_t root = 0; root < kRoots; ++root)
+    {
+        EXPECT_NEAR(solved->states[root].energy, exact[root], 1e-9);
+        EXPECT_LE(solved->states[root].residual, options.residualTolerance);
+        EXPECT_EQ(solved->states[root].x.size(), kDimension);
+        EXPECT_EQ(solved->states[root].y.size(), kDimension);
+        double norm = 0.0;
+
+        for (std::size_t entry = 0; entry < kDimension; ++entry)
+        {
+            norm += solved->states[root].x[entry] * solved->states[root].x[entry] -
+                    solved->states[root].y[entry] * solved->states[root].y[entry];
+        }
+
+        EXPECT_NEAR(norm, 1.0, 1e-10);
+    }
+
+    EXPECT_LE(op.pairCalls, solved->iterations);
+    EXPECT_GE(op.pairCalls + 1, solved->iterations);
+    EXPECT_EQ(solved->work.builderCalls, op.pairCalls);
+}
+
+TEST(ExcitationSolverTest, TheRpaInstabilityRefusalsNameBothDirections) {
+    constexpr std::size_t kDimension = 6;
+    const Eigen::MatrixXd a = Eigen::VectorXd::LinSpaced(kDimension, 1.0, 6.0).asDiagonal();
+    RotationSpace space;
+    space.occupiedAlpha = 1;
+    space.virtualAlpha = kDimension;
+    space.coupling = SpinCoupling::kSinglet;
+    ExcitationOptions options;
+    options.roots = 1;
+    options.guardRoots = 2;
+
+    Eigen::MatrixXd bMinus = Eigen::MatrixXd::Zero(kDimension, kDimension);
+    bMinus(0, 0) = 1.5;
+    DenseRpaOperator minusOperator(space, a, bMinus);
+    auto minus = SolveExcitations(minusOperator, ExcitationMethod::kRpa, options);
+    ASSERT_FALSE(minus.has_value());
+    EXPECT_EQ(minus.error().id, refusal::kReferenceUnstable.id);
+
+    Eigen::MatrixXd bPlus = Eigen::MatrixXd::Zero(kDimension, kDimension);
+    bPlus(0, 0) = -1.5;
+    DenseRpaOperator plusOperator(space, a, bPlus);
+    auto plus = SolveExcitations(plusOperator, ExcitationMethod::kRpa, options);
+    ASSERT_FALSE(plus.has_value());
+    EXPECT_EQ(plus.error().id, refusal::kReferenceUnstable.id);
+}
+
+TEST(ExcitationSolverTest, TheWaterRpaMatchesTheDensePairedProblemAndDropsB) {
+    const WaterTdaFixture fixture = MakeWaterFixture();
+    ASSERT_TRUE(fixture.ok);
+    const auto basis = qcx::testing::MakeH2oSto3gBasis();
+    const auto molecule = qcx::testing::MakeH2oSto3g();
+    ASSERT_TRUE(basis.has_value() && molecule.has_value());
+    const auto eriAt = [&fixture](std::size_t p, std::size_t q, std::size_t r, std::size_t s) {
+        const std::size_t n = fixture.numBasisFunctions;
+        return fixture.mo[((p * n + q) * n + r) * n + s];
+    };
+    const std::size_t occupied = fixture.occupied;
+    const std::size_t virtuals = fixture.virtuals;
+    const std::size_t dimension = fixture.dimension;
+
+    for (const bool singlet : {true, false})
+    {
+        const Eigen::MatrixXd& a = singlet ? fixture.matrixSinglet : fixture.matrixTriplet;
+        Eigen::MatrixXd b = Eigen::MatrixXd::Zero(static_cast<Eigen::Index>(dimension),
+                                                  static_cast<Eigen::Index>(dimension));
+
+        for (std::size_t i = 0; i < occupied; ++i)
+        {
+            for (std::size_t va = 0; va < virtuals; ++va)
+            {
+                const std::size_t row = i * virtuals + va;
+
+                for (std::size_t j = 0; j < occupied; ++j)
+                {
+                    for (std::size_t vb = 0; vb < virtuals; ++vb)
+                    {
+                        const std::size_t column = j * virtuals + vb;
+                        b(static_cast<Eigen::Index>(row), static_cast<Eigen::Index>(column)) =
+                            singlet ? 2.0 * eriAt(i, occupied + va, j, occupied + vb) -
+                                          eriAt(i, occupied + vb, occupied + va, j)
+                                    : -eriAt(i, occupied + vb, occupied + va, j);
+                    }
+                }
+            }
+        }
+
+        RotationSpace space;
+        space.occupiedAlpha = occupied;
+        space.virtualAlpha = virtuals;
+        space.coupling = singlet ? SpinCoupling::kSinglet : SpinCoupling::kTriplet;
+        DenseRpaOperator op(space, a, b);
+        ExcitationOptions options;
+        options.roots = 6;
+        options.guardRoots = 2;
+        options.residualTolerance = 1e-10;
+        options.energyTolerance = 1e-10;
+        auto solved = SolveExcitations(op, ExcitationMethod::kRpa, options);
+        ASSERT_TRUE(solved.has_value()) << solved.error().message;
+        const std::vector<double> exact = ExactRpaEnergies(a, b, options.roots);
+        ASSERT_EQ(exact.size(), options.roots);
+
+        for (std::size_t root = 0; root < options.roots; ++root)
+        {
+            EXPECT_NEAR(solved->states[root].energy, exact[root], 1e-9);
+        }
+
+        if (singlet)
+        {
+            // B-drop control: setting B to zero gives the Tamm-Dancoff roots,
+            // which differ from the RPA roots by more than 1e-3 Eh.
+            DenseRpaOperator tdaOperator(space, a, Eigen::MatrixXd::Zero(a.rows(), a.cols()));
+            auto tda = SolveExcitations(tdaOperator, ExcitationMethod::kRpa, options);
+            ASSERT_TRUE(tda.has_value()) << tda.error().message;
+            double difference = 0.0;
+
+            for (std::size_t root = 0; root < options.roots; ++root)
+            {
+                difference = std::max(difference, std::abs(tda->states[root].energy - exact[root]));
+            }
+
+            EXPECT_GT(difference, 1e-3);
+        }
+
+        auto direct = DirectPairedResponse::Create(*molecule, *basis, fixture.reference, space);
+        ASSERT_TRUE(direct.has_value()) << direct.error().message;
+        const std::vector<std::vector<double>> plusBatch = {std::vector<double>(dimension, 0.0),
+                                                            std::vector<double>(dimension, 0.0)};
+        std::vector<std::vector<double>> variedPlus = plusBatch;
+        std::vector<std::vector<double>> variedMinus = plusBatch;
+        variedPlus[0][0] = 0.7;
+        variedPlus[1][3] = -0.4;
+        variedMinus[0][1] = -0.3;
+        variedMinus[1][0] = 0.5;
+        std::vector<std::vector<double>> pairPlus(2);
+        std::vector<std::vector<double>> pairMinus(2);
+        auto pairStats = direct->ApplyPairMany(variedPlus, pairPlus, variedMinus, pairMinus);
+        ASSERT_TRUE(pairStats.has_value()) << pairStats.error().message;
+        std::vector<std::vector<double>> separatePlus(2);
+        std::vector<std::vector<double>> separateMinus(2);
+        ASSERT_TRUE(
+            direct->ApplyMany(ResponseSymmetry::kPlus, variedPlus, separatePlus).has_value());
+        ASSERT_TRUE(
+            direct->ApplyMany(ResponseSymmetry::kMinus, variedMinus, separateMinus).has_value());
+
+        for (std::size_t index = 0; index < 2; ++index)
+        {
+            for (std::size_t entry = 0; entry < dimension; ++entry)
+            {
+                EXPECT_NEAR(pairPlus[index][entry], separatePlus[index][entry], 1e-12);
+                EXPECT_NEAR(pairMinus[index][entry], separateMinus[index][entry], 1e-12);
+            }
+        }
+
+        EXPECT_EQ(pairStats->builderCalls, 1u);
+        EXPECT_EQ(pairStats->densities, 4u);
+        std::vector<std::vector<double>> minusOfPlus(2);
+        ASSERT_TRUE(
+            direct->ApplyMany(ResponseSymmetry::kMinus, variedPlus, minusOfPlus).has_value());
+        std::vector<std::vector<double>> sharedPlus(2);
+        std::vector<std::vector<double>> sharedMinus(2);
+        auto sharedStats = direct->ApplyPairMany(variedPlus, sharedPlus, variedPlus, sharedMinus);
+        ASSERT_TRUE(sharedStats.has_value()) << sharedStats.error().message;
+        EXPECT_EQ(sharedStats->builderCalls, 1u);
+        EXPECT_EQ(sharedStats->densities, 2u);
+
+        for (std::size_t index = 0; index < 2; ++index)
+        {
+            for (std::size_t entry = 0; entry < dimension; ++entry)
+            {
+                EXPECT_NEAR(sharedPlus[index][entry], separatePlus[index][entry], 1e-12);
+                EXPECT_NEAR(sharedMinus[index][entry], minusOfPlus[index][entry], 1e-12);
+            }
+        }
     }
 }
 

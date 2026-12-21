@@ -211,6 +211,59 @@ public:
         std::span<const std::vector<double>> trial,
         std::span<std::vector<double>> sigma) const = 0;
 
+    /// Applies the `(A + B)` action to the plus trials and the `(A - B)`
+    /// action to the minus trials in one request.
+    ///
+    /// The default implementation calls ApplyMany twice and sums the counted
+    /// work; an operator whose two-electron builder batches the two symmetries
+    /// overrides it to issue one builder call for the combined request.
+    /// \param plusTrial The trial vectors for ResponseSymmetry::kPlus.
+    /// \param plusSigma Output, one entry per plus trial.
+    /// \param minusTrial The trial vectors for ResponseSymmetry::kMinus.
+    /// \param minusSigma Output, one entry per minus trial.
+    /// \returns The counted work summed over both actions, or the first
+    /// action's error.
+    [[nodiscard]] virtual qcx::Result<PairedApplyStats> ApplyPairMany(
+        std::span<const std::vector<double>> plusTrial,
+        std::span<std::vector<double>> plusSigma,
+        std::span<const std::vector<double>> minusTrial,
+        std::span<std::vector<double>> minusSigma) const {
+        auto plus = ApplyMany(ResponseSymmetry::kPlus, plusTrial, plusSigma);
+
+        if (!plus.has_value())
+        {
+            return std::unexpected(plus.error());
+        }
+
+        auto minus = ApplyMany(ResponseSymmetry::kMinus, minusTrial, minusSigma);
+
+        if (!minus.has_value())
+        {
+            return std::unexpected(minus.error());
+        }
+
+        PairedApplyStats total = *plus;
+        total.builderCalls += minus->builderCalls;
+        total.densities += minus->densities;
+        total.quartetPasses += minus->quartetPasses;
+        total.kernelCalls += minus->kernelCalls;
+        total.gridPasses += minus->gridPasses;
+        total.jk.densities += minus->jk.densities;
+        total.jk.parts += minus->jk.parts;
+        total.jk.candidateQuartets += minus->jk.candidateQuartets;
+        total.jk.partQuartets.insert(total.jk.partQuartets.end(),
+                                     minus->jk.partQuartets.begin(),
+                                     minus->jk.partQuartets.end());
+        total.jk.unionQuartets += minus->jk.unionQuartets;
+        total.jk.quartetPasses += minus->jk.quartetPasses;
+        total.jk.quartetsEvaluated += minus->jk.quartetsEvaluated;
+        total.jk.batches += minus->jk.batches;
+        total.jk.blockVisits += minus->jk.blockVisits;
+        total.jk.certifiedLaneDemoted =
+            total.jk.certifiedLaneDemoted || minus->jk.certifiedLaneDemoted;
+        return total;
+    }
+
     /// The diagonal preconditioner of the requested combination, flattened in
     /// the space's own layout: the Fock-block difference `F_aa - F_ii`.
     /// \param symmetry The block combination (the diagonal is the same for the

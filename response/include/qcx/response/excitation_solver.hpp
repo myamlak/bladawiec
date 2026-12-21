@@ -2,18 +2,20 @@
 
 /// \file
 /// The excitation solver: the lowest eigenvalues and eigenvectors of the
-/// Tamm-Dancoff operator `A` over a paired response operator, by a block
-/// Davidson iteration on the operator's `kTamm` action.
+/// Tamm-Dancoff operator `A` (CIS/TDA) or of the random-phase-approximation
+/// pair of equations `(A + B) P = w M`, `(A - B) M = w P` (RPA, with
+/// `P = X + Y` and `M = X - Y`), over a paired response operator.
 ///
 /// The Tamm-Dancoff approximation (CIS on a Hartree-Fock reference, TDA on a
-/// Kohn-Sham reference) is the symmetric eigenproblem `A X = w X`. The
-/// operator's diagonal `F_vv - F_oo` supplies the initial guess energies and
-/// the preconditioner; the action is applied once to a batch of trial vectors
-/// per iteration. A negative Ritz value in the subspace proves the operator
-/// has a negative eigenvalue, which means the reference is not a minimum of
-/// the energy: the solve stops with `response.reference-unstable` and points
-/// at the stability analysis rather than reporting a negative excitation
-/// energy.
+/// Kohn-Sham reference) is the symmetric eigenproblem `A X = w X`. The RPA
+/// is the paired problem whose solutions carry both `X` and `Y` amplitudes;
+/// both use the operator's diagonal `F_vv - F_oo` for the initial guess
+/// energies and the preconditioner, and apply the action once to a batch of
+/// trial vectors per iteration. A negative Ritz value in the subspace proves
+/// the operator has a negative eigenvalue, which means the reference is not a
+/// minimum of the energy: the solve stops with `response.reference-unstable`
+/// and points at the stability analysis rather than reporting a negative
+/// excitation energy.
 
 #include "qcx/error.hpp"
 #include "qcx/response/paired_response.hpp"
@@ -28,6 +30,7 @@ namespace qcx::response {
 /// Which excitation eigenproblem is solved.
 enum class ExcitationMethod : std::uint8_t {
     kTda = 0, ///< The Tamm-Dancoff approximation, `A X = w X`.
+    kRpa = 1, ///< The random phase approximation, `(A+B)P = w M`, `(A-B)M = w P`.
 };
 
 /// \ingroup qcx-response
@@ -60,11 +63,15 @@ struct ExcitedState {
     /// Excitation energy, Hartree.
     double energy = 0.0;
     /// The X amplitudes in the rotation space's layout, Space().Dimension()
-    /// entries.
+    /// entries, normalised so that `x^T x = 1` (TDA) or
+    /// `x^T x - y^T y = 1` (RPA).
     std::vector<double> x;
-    /// The Y amplitudes; empty for the Tamm-Dancoff method.
+    /// The Y amplitudes; empty for the Tamm-Dancoff method, and the
+    /// de-excitation amplitudes normalised with X for the RPA method.
     std::vector<double> y;
-    /// Residual norm `||A x - energy x||` at convergence, Hartree.
+    /// Residual norm at convergence, Hartree: `||A x - energy x||` for TDA,
+    /// and `sqrt(||A X + B Y - energy X||^2 + ||B X + A Y + energy Y||^2)`
+    /// for RPA.
     double residual = 0.0;
 };
 
@@ -88,37 +95,55 @@ struct ExcitationResult {
 };
 
 /// \ingroup qcx-response
-/// Finds the lowest Tamm-Dancoff excitations of the paired response operator.
+/// Finds the lowest Tamm-Dancoff or random-phase-approximation excitations of
+/// the paired response operator.
 ///
-/// The initial guess is `max(2 * roots, roots + 8)` unit vectors on the
-/// lowest entries of the operator's diagonal, completed over every
-/// degenerate diagonal shell of the last selected entry (entries within
-/// 1e-10 Hartree of it), capped by the rotation-space dimension. The
-/// iteration is a block Davidson with `(D - w)^-1` preconditioning (the
-/// denominator floored at 1e-4 in magnitude), two-pass modified
-/// Gram-Schmidt orthogonalisation (a vector whose norm falls below 1e-10
-/// after projection is dropped and counted), and a restart that keeps the
-/// lowest `roots + guardRoots` Ritz vectors when the subspace would exceed
-/// the effective cap `max(maxSubspace, guesses + roots,
+/// Both methods share the initial guess, the preconditioner, the
+/// orthogonalisation, the restart and the convergence criteria. The initial
+/// guess is `max(2 * roots, roots + 8)` unit vectors on the lowest entries of
+/// the operator's diagonal, completed over every degenerate diagonal shell of
+/// the last selected entry (entries within 1e-10 Hartree of it), capped by
+/// the rotation-space dimension. The iteration is a block Davidson with
+/// `(D - w)^-1` preconditioning (the denominator floored at 1e-4 in
+/// magnitude), two-pass modified Gram-Schmidt orthogonalisation (a vector
+/// whose norm falls below 1e-10 after projection is dropped and counted), and
+/// a restart that keeps the lowest `roots + guardRoots` Ritz vectors when the
+/// subspace would exceed the effective cap `max(maxSubspace, guesses + roots,
 /// 2 * roots + guardRoots)`. A root is converged when its residual norm is
 /// at most `residualTolerance` and its Ritz value changed by at most
 /// `energyTolerance` from the previous iteration; the first iteration has no
 /// previous value, so convergence is recorded from the second iteration on.
 ///
-/// The solve applies `op.ApplyMany(ResponseSymmetry::kTamm, ...)` once to the
-/// guess batch and once per iteration to the correction batch.
+/// The Tamm-Dancoff solve applies `op.ApplyMany(ResponseSymmetry::kTamm, ...)`
+/// once to the guess batch and once per iteration to the correction batch. A
+/// negative Ritz value in the subspace is refused as
+/// `response.reference-unstable`.
+///
+/// The RPA solve keeps two orthonormal trial bases, `P` for `(A + B)` and
+/// `M` for `(A - B)`, both seeded from the same diagonal guess vectors. In
+/// each iteration the projected matrices `G_+ = P^T (A + B) P`,
+/// `G_- = M^T (A - B) M` and `C = P^T M` give the projected problem solved by
+/// `D = G_+^(-1/2) C G_-^(-1/2) = U S V^T`, with `w_k = 1 / s_k`,
+/// `a = G_+^(-1/2) u_k`, `b = G_-^(-1/2) v_k` and the Ritz vectors
+/// `p = P a`, `m = M b`; the residuals are `r_+ = (A + B) p - w m` and
+/// `r_- = (A - B) m - w p`, and the returned state is
+/// `X = sqrt(w) (p + m) / 2`, `Y = sqrt(w) (p - m) / 2`. A non-positive
+/// projected eigenvalue of `G_+` or `G_-` is refused as
+/// `response.reference-unstable`, because it is a negative value of
+/// `(A + B)` or `(A - B)` in the trial subspace. Each iteration calls
+/// `op.ApplyPairMany` once with the plus and minus correction batches.
 /// \param op The paired response operator, acting in the excitation space.
-/// \param method The excitation method; only the Tamm-Dancoff approximation
-/// is served.
+/// \param method The excitation method: `ExcitationMethod::kTda` or
+/// `ExcitationMethod::kRpa`.
 /// \param options Roots, guards, tolerances, iteration and subspace caps.
 /// \returns The converged states, the iteration count and the counted work,
 /// or an Error: kInvalidArgument for an empty space, a zero or oversized
-/// root count, a non-positive option or a diagonal of the wrong size; the
-/// operator's own error; `response.excitation-not-converged` when the
-/// iteration budget is exhausted or the iteration stagnates; and
-/// `response.reference-unstable` when a Ritz value in the subspace is
-/// negative (the Tamm-Dancoff operator is not positive definite at the
-/// reference).
+/// root count, a non-positive option, a diagonal of the wrong size or an
+/// unavailable method; the operator's own error;
+/// `response.excitation-not-converged` when the iteration budget is exhausted
+/// or the iteration stagnates; and `response.reference-unstable` when a Ritz
+/// value is negative (TDA) or a projected `(A + B)` or `(A - B)` matrix is
+/// not positive definite in the subspace (RPA).
 [[nodiscard]] qcx::Result<ExcitationResult> SolveExcitations(
     const PairedResponseOperator& op,
     ExcitationMethod method = ExcitationMethod::kTda,
