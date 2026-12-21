@@ -1,7 +1,10 @@
-// The LinK counted scaling gate (G6/G7): the kept exchange quartets and the
-// walk visits on a local density increment grow as O(N) over the all-trans
-// alkanes C10, C20, C40, C80 in STO-3G at kNormal, while the Schwarz-only
-// control count grows quadratically.
+// The LinK counted scaling CI-lite row (model_banded variant only): the kept
+// exchange quartets and the walk visits on a deterministic local banded density
+// increment grow as O(N) over the all-trans alkanes C10, C20, C40, C80 in
+// STO-3G at kNormal, while the Schwarz-only control count grows quadratically.
+// The physical G6/G7 gates require precomputed SCF density-pair fixtures
+// (D_{k-1}, D_k) replayed through IncrementalFockBuilder and are pending a
+// separate fixture PR; this row is never converged-SCF evidence.
 //
 // The increment density is a deterministic local model: a symmetric banded
 // matrix over the AO order (which follows the chain: each carbon followed by
@@ -12,7 +15,10 @@
 // the model increment through IncrementalFockBuilder and asserts the recorded
 // stats match the direct walk, so the counters are the record's own; the
 // converged-SCF increment is not driven here because the C10-C80 SCF points
-// exceed the routine test budget.
+// exceed the routine test budget. Every printed row carries
+// link_density_kind=model_banded: it is a synthetic density record, never
+// converged-SCF evidence. The driver's SCF trace labels its own rows
+// scf-full / scf-increment.
 
 #include "alkane_sto3g.hpp"
 #include "internal/link_walk.hpp"
@@ -31,6 +37,7 @@
 #include <cstddef>
 #include <gtest/gtest.h>
 #include <iostream>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -48,6 +55,8 @@ using qcx::integrals::internal::LinkStaticLists;
 using qcx::integrals::internal::LinkWalkCounters;
 using qcx::integrals::internal::WalkLinkKeptQuartets;
 using qcx::testing::ToTensor;
+
+constexpr std::string_view kLinkDensityKind = "model_banded";
 
 Eigen::MatrixXd MakeLocalModelDensity(std::size_t n,
                                       double amplitude,
@@ -231,9 +240,13 @@ void CheckIncrementalRecordMatchesScreen(const qcx::molecule::Molecule& molecule
     EXPECT_EQ(incrementStats.linkWalkVisits, direct.visits);
     EXPECT_EQ(incrementStats.linkEmitted, direct.emitted);
     EXPECT_GT(incrementStats.linkListEntries, 0u);
+    std::cout << "[link scale] link_density_kind=" << kLinkDensityKind
+              << " incremental record check: link_rebuild_kind="
+              << (incrementStats.linkDensityIncrement ? "increment" : "full")
+              << " (model density through IncrementalFockBuilder, not converged-SCF increment)\n";
 }
 
-TEST(LinkScaleTest, CountedSlopeOnSto3gAlkanes) {
+TEST(LinkScaleTest, ModelBandedCountedSlopeOnSto3gAlkanes) {
     const std::array<std::size_t, 4> carbons = {10, 20, 40, 80};
     std::array<double, 4> deltaKept{};
     std::array<double, 4> deltaVisits{};
@@ -257,10 +270,10 @@ TEST(LinkScaleTest, CountedSlopeOnSto3gAlkanes) {
         const Eigen::MatrixXd full = MakeLocalModelDensity(n, 1.0, 0.75, 60);
         const ScreenCounts delta = CountOnDensity(*pairList, *schwarz, base, increment, tau);
         const ScreenCounts fullCounts = CountOnDensity(*pairList, *schwarz, base, full, tau);
-        std::cout << "[link scale] C" << carbons[index] << ": functions " << n << " kept "
-                  << delta.kept << " visits " << delta.visits << " control " << delta.control
-                  << " full kept " << fullCounts.kept << " full visits " << fullCounts.visits
-                  << "\n";
+        std::cout << "[link scale] link_density_kind=" << kLinkDensityKind << " C" << carbons[index]
+                  << ": functions " << n << " kept " << delta.kept << " visits " << delta.visits
+                  << " control " << delta.control << " full kept " << fullCounts.kept
+                  << " full visits " << fullCounts.visits << "\n";
 
         if (index == 0)
         {
@@ -281,10 +294,12 @@ TEST(LinkScaleTest, CountedSlopeOnSto3gAlkanes) {
     const double visitsLocal = std::log(deltaVisits[3] / deltaVisits[2]) / std::log(80.0 / 40.0);
     const double controlLocal = std::log(control[3] / control[2]) / std::log(80.0 / 40.0);
     const double fullFit = FitSlope(carbons, fullKept);
-    std::cout << "[link scale] fit slopes: kept " << keptFit << " visits " << visitsFit
-              << " control " << controlFit << " full kept " << fullFit << "\n";
-    std::cout << "[link scale] local C40-C80 slopes: kept " << keptLocal << " visits "
-              << visitsLocal << " control " << controlLocal << "\n";
+    std::cout << "[link scale] link_density_kind=" << kLinkDensityKind << " fit slopes: kept "
+              << keptFit << " visits " << visitsFit << " control " << controlFit << " full kept "
+              << fullFit << "\n";
+    std::cout << "[link scale] link_density_kind=" << kLinkDensityKind
+              << " local C40-C80 slopes: kept " << keptLocal << " visits " << visitsLocal
+              << " control " << controlLocal << "\n";
     EXPECT_LE(keptFit, 1.15) << "LinK kept-quartet fit slope " << keptFit;
     EXPECT_LE(visitsFit, 1.15) << "LinK walk-visit fit slope " << visitsFit;
     EXPECT_GE(controlFit, 1.8) << "Schwarz-control fit slope " << controlFit;

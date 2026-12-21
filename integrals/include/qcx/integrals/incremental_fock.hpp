@@ -89,7 +89,8 @@ public:
     /// \param statsOut Optional per-call diagnostics sink forwarded to the
     /// wrapped builder's BuildFock; its linkDensityIncrement is set to true
     /// when this call contracted the density increment and false on a full
-    /// rebuild (link_density_kind = "increment" / "full").
+    /// rebuild (the driver's SCF trace writes link_density_kind =
+    /// "scf-increment" / "scf-full").
     /// \returns The Fock matrix as a rank-2 tensor, or an Error.
     qcx::Result<qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>> BuildFock(
         const qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>& density,
