@@ -9,7 +9,7 @@
 // No include guard: this file is an X-macro table, included once per expansion.
 
 QcxRefusal(GradientOpenShell, "properties.gradient.open-shell", kUnimplemented, kPhase2,
-           "the total gradient differentiates a closed-shell reference; the open-shell gradients are a Phase 2 item")
+           "the closed-shell gradient entry serves closed-shell references; open-shell references use the spin-resolved entry")
 QcxRefusal(GradientNotStationary, "properties.gradient.not-stationary", kInvalidArgument, kContract,
            "the reference's max|2 F_ai| exceeds the stationarity gate")
 QcxRefusal(NocvRestrictedOpenShell, "properties.nocv.restricted-open-shell", kUnimplemented, kPhase4,
@@ -19,4 +19,4 @@ QcxRefusal(AufbauTableRange, "properties.aufbau.table-range", kUnimplemented, kP
 QcxRefusal(GradientSpinFittedRoute, "properties.spin-gradient-fitted-route", kUnimplemented, kPhase3,
            "the open-shell gradient differentiates the four-index two-electron energy only; a fitted-route open-shell reference is not served")
 QcxRefusal(GradientRiTwoParticle, "properties.gradient-ri-two-particle", kUnimplemented, kPhase3,
-           "the non-separable RI two-particle gradient term (three-index and metric derivatives) is not served before Phase 3")
+           "the non-separable RI two-particle gradient term (three-index and metric derivatives) is not implemented")

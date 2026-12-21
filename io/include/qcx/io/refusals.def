@@ -5,4 +5,4 @@
 // No include guard: this file is an X-macro table, included once per expansion.
 
 QcxRefusal(MoldenCartesianShells, "io.molden.cartesian-shells", kUnimplemented, kPhase2,
-           "the Molden export writes spherical shells only; Cartesian shells are a Phase 2 item")
+           "the Molden export writes spherical shells only; Cartesian shells are not implemented")
