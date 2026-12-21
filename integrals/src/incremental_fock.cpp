@@ -45,7 +45,8 @@ void IncrementalFockBuilder::Reset() {
 
 qcx::Result<qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>> IncrementalFockBuilder::BuildFock(
     const qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>& density,
-    double* certifiedBoundSumOut) {
+    double* certifiedBoundSumOut,
+    FockBuildStats* statsOut) {
     const std::size_t n = _state->_n;
 
     // Mirror the direct builder's shape check up front: the conversions
@@ -92,11 +93,16 @@ qcx::Result<qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>> IncrementalFoc
     // accumulated Fock a linear sum of this call's contracts, so the
     // per-call bounds add into a certified bound on the RETURNED matrix.
     double perCallBoundSum = 0.0;
-    auto result = _state->_builder.BuildFock(*contractionTensor, &perCallBoundSum);
+    auto result = _state->_builder.BuildFock(*contractionTensor, &perCallBoundSum, statsOut);
 
     if (!result.has_value())
     {
         return std::unexpected(result.error());
+    }
+
+    if (statsOut != nullptr)
+    {
+        statsOut->linkDensityIncrement = !mustRebuild;
     }
 
     const Eigen::MatrixXd resultMatrix = internal::TensorToEigen(*result);

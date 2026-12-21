@@ -45,6 +45,14 @@ QcxRefusal(PrecisionLadderClassPath, "integrals.precision-ladder.class-path-unse
            "the precision ladder does not compose with the class-aware reduction yet")
 QcxRefusal(KernelKindUnserved, "integrals.kernel-kind-unserved", kUnimplemented, kPhase5,
            "BuildJkMany serves the Coulomb exchange kernel only; attenuated and Gaussian kernels are not implemented")
+QcxRefusal(LinkCoulombUnserved, "integrals.link-coulomb-unserved", kInvalidArgument, kContract,
+           "the LinK exchange screen builds the exchange half alone; a fused J+K build must be split into a separate Coulomb half (ri_j_link, QFMM, or a separate direct J)")
+QcxRefusal(LinkDeviceUnserved, "integrals.link-device-unserved", kUnimplemented, kPhase2,
+           "the LinK exchange screen runs on the CPU direct builder only; the device builder keeps its current screen")
+QcxRefusal(LinkRouteUnserved, "integrals.link-route-unserved", kUnimplemented, kPhase2,
+           "the LinK exchange screen does not compose with the LightPath chunk loop or the precision ladder yet")
+QcxRefusal(LinkKernelUnserved, "integrals.link-kernel-unserved", kUnimplemented, kPhase5,
+           "the LinK exchange screen serves the Coulomb exchange kernel only; attenuated and Gaussian exchange kernels are not screened by it")
 QcxRefusal(JkManyRouteUnserved, "integrals.jk-many-route-unserved", kUnimplemented, kPhase2,
            "BuildJkMany runs the plain FastPath; the symmetry class path and the LightPath chunk loop are not composed with it")
 QcxRefusal(OrbitShellSplit, "integrals.orbit.shell-split", kInvalidArgument, kContract,

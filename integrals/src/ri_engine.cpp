@@ -2319,6 +2319,7 @@ qcx::Result<RiJkFockBuilder> RiJkFockBuilder::Create(
 
     FockBuildOptions exchangeOptions;
     exchangeOptions.accuracy = options.accuracy;
+    exchangeOptions.exchangeScreen = options.exchangeScreen;
     exchangeOptions.maxBatchBytes = effectiveOptions.maxBatchBytes;
     exchangeOptions.useDensityScreening = true;
     exchangeOptions.useCertifiedMixedPrecision = options.accuracy != AccuracyPreset::kTight;

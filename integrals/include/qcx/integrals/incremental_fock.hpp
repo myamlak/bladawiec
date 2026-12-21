@@ -86,10 +86,15 @@ public:
     /// sum of contracts, so the per-call bounds add into a certified bound
     /// on every element of the RETURNED accumulated matrix. A full rebuild
     /// resets the sum to that call's bound.
+    /// \param statsOut Optional per-call diagnostics sink forwarded to the
+    /// wrapped builder's BuildFock; its linkDensityIncrement is set to true
+    /// when this call contracted the density increment and false on a full
+    /// rebuild (link_density_kind = "increment" / "full").
     /// \returns The Fock matrix as a rank-2 tensor, or an Error.
     qcx::Result<qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>> BuildFock(
         const qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>& density,
-        double* certifiedBoundSumOut = nullptr);
+        double* certifiedBoundSumOut = nullptr,
+        FockBuildStats* statsOut = nullptr);
 
     /// Resets to a fresh state (as if just constructed) - call this if
     /// you restart an SCF loop with a new initial guess on the same

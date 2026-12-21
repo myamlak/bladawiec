@@ -42,6 +42,25 @@ namespace qcx::integrals {
 
 struct SymmetryReduction; // The class-aware contraction seam (fock_build.hpp).
 
+/// Which screen decides the exchange quartet set of a direct build.
+/// \ingroup qcx-integrals
+enum class ExchangeScreen : std::uint8_t {
+    /// The density-weighted quartet gate over the cached Schwarz neighbor
+    /// list (the default).
+    kQuartet = 0,
+    /// The LinK sorted-list candidate walk over the exchange-only density
+    /// gate. Honoured on an exchange-only build (buildExchangeOnly, or an
+    /// exchange-only BuildJkMany request); a fused J+K request is refused
+    /// by name (integrals.link-coulomb-unserved). The kept quartet set
+    /// equals the direct exchange-only gate set, and the fp64/fp32 routing
+    /// is unchanged.
+    kLink = 1,
+    /// The exact unscreened reference for an exchange-only build: no
+    /// Schwarz or density gate, every canonical quartet kept and contracted
+    /// in fp64 (the many-density comparison arm).
+    kNone = 2,
+};
+
 /// Per-call diagnostics of one direct Fock build: filled by BuildFock only
 /// when a statsOut pointer is passed;
 /// null keeps the zero-cost path. Purely observational - no numerical
@@ -310,6 +329,24 @@ struct FockBuildStats {
     /// fp64 and fp32 lanes. Zero under the same conditions as
     /// significantPairCount.
     std::size_t primitiveProductSum = 0;
+    /// The exchange screen this call ran: the builder option's word. kLink
+    /// additionally fills the five link counters below; kNone marks the exact
+    /// unscreened exchange reference.
+    ExchangeScreen exchangeScreen = ExchangeScreen::kQuartet;
+    /// The LinK screen's kept canonical quartets after the density gate (the
+    /// evaluated exchange set: equals the exchange-only quartet gate's set).
+    std::size_t linkQuartets = 0;
+    /// The LinK walk's loop iterations, each loop's terminating test included.
+    std::size_t linkWalkVisits = 0;
+    /// The LinK walk's ordered tuples clearing all three breaks, before the
+    /// first-qualifying-block dedupe.
+    std::size_t linkEmitted = 0;
+    /// The LinK list sizes: La + Sb + Mc.
+    std::size_t linkListEntries = 0;
+    /// True when an IncrementalFockBuilder contracted the density increment
+    /// for this call (link_density_kind = "increment"); false for the full
+    /// density ("full").
+    bool linkDensityIncrement = false;
     /// The class-aware path's CONTRACT-BLOCK count: how many times the
     /// contraction ran one ERI block into the Fock. The weak class build
     /// contracts one block per SCREENED MEMBER quartet (the orbit rep's
@@ -525,6 +562,13 @@ struct FockBuildOptions {
                                    ///< to buildExchangeOnly). At most one of the two should
                                    ///< be true; both true is nonsensical (returns bare H)
                                    ///< and both false is the existing fused RHF mode.
+    /// The exchange screen strategy. kQuartet is the default; kLink runs the
+    /// LinK sorted-list walk on an exchange-only build (a fused J+K BuildFock
+    /// request is refused by name, and BuildJkMany refuses a request that asks
+    /// for both halves); kNone is the exact unscreened reference on an
+    /// exchange-only build. The field is inert on a Coulomb-only build, which
+    /// builds no exchange.
+    ExchangeScreen exchangeScreen = ExchangeScreen::kQuartet;
     /// Force the scalar contraction kernel even when the CPU
     /// reports AVX2 (the runtime dispatch's fallback). The AVX2 path is the
     /// same kernel body compiled with /arch:AVX2 (fock_contract_simd.cpp);
