@@ -155,10 +155,13 @@ qcx::Result<CpuTensor2> BuildSnkExchangeMatrix(const qcx::molecule::Molecule& mo
                        "sn-K grid: pointAtoms must be empty or one atom index per point"});
     }
 
-    if (!(options.trimWeight >= 0.0) || !std::isfinite(options.trimWeight))
+    if (!(options.trimWeight >= 0.0) || !std::isfinite(options.trimWeight) ||
+        !(options.aoThreshold >= 0.0) || !std::isfinite(options.aoThreshold) ||
+        !(options.densityThreshold >= 0.0) || !std::isfinite(options.densityThreshold))
     {
-        return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
-                                          "sn-K options: trimWeight must be finite and >= 0"});
+        return std::unexpected(qcx::Error{
+            qcx::ErrorCode::kInvalidArgument,
+            "sn-K options: trimWeight and the screening thresholds must be finite and >= 0"});
     }
 
     auto pairList = BuildShellPairs(molecule, basisSet);
@@ -218,7 +221,38 @@ qcx::Result<CpuTensor2> BuildSnkExchangeMatrix(const qcx::molecule::Molecule& mo
     SnkExchangeStats stats;
     stats.gridPoints = grid.points.size();
     stats.keptPoints = points.size();
-    stats.potentialBlocks = points.size() * pairList->pairs.size();
+
+    const std::size_t nShells = pairList->shells.size();
+    std::vector<std::size_t> shellOfFunction(n, 0);
+    std::vector<std::size_t> shellOffset(nShells, 0);
+    std::vector<std::size_t> shellFunctions(nShells, 0);
+
+    for (std::size_t s = 0; s < nShells; ++s)
+    {
+        shellOffset[s] = pairList->shells[s].functionOffset;
+        shellFunctions[s] = ShellFunctionCount(pairList->shells[s]);
+
+        for (std::size_t f = 0; f < shellFunctions[s]; ++f)
+        {
+            shellOfFunction[shellOffset[s] + f] = s;
+        }
+    }
+
+    Eigen::MatrixXd pShellMax = Eigen::MatrixXd::Zero(static_cast<Eigen::Index>(nShells),
+                                                      static_cast<Eigen::Index>(nShells));
+
+    for (std::size_t i = 0; i < n; ++i)
+    {
+        for (std::size_t j = 0; j < n; ++j)
+        {
+            const double value =
+                std::abs((*dense)(static_cast<Eigen::Index>(i), static_cast<Eigen::Index>(j)));
+            const std::size_t si = shellOfFunction[i];
+            const std::size_t sj = shellOfFunction[j];
+            pShellMax(static_cast<Eigen::Index>(si), static_cast<Eigen::Index>(sj)) = std::max(
+                pShellMax(static_cast<Eigen::Index>(si), static_cast<Eigen::Index>(sj)), value);
+        }
+    }
 
     const Eigen::Index en = static_cast<Eigen::Index>(n);
     Eigen::MatrixXd x(static_cast<Eigen::Index>(points.size()), en);
@@ -245,7 +279,13 @@ qcx::Result<CpuTensor2> BuildSnkExchangeMatrix(const qcx::molecule::Molecule& mo
             return std::unexpected(overlapTensor.error());
         }
 
-        const Eigen::MatrixXd overlaps = *TensorToDense(*overlapTensor, n);
+        auto converted = TensorToDense(*overlapTensor, n);
+
+        if (!converted.has_value())
+        {
+            return std::unexpected(converted.error());
+        }
+
         Eigen::VectorXd weightVector(static_cast<Eigen::Index>(points.size()));
 
         for (std::size_t p = 0; p < points.size(); ++p)
@@ -254,7 +294,7 @@ qcx::Result<CpuTensor2> BuildSnkExchangeMatrix(const qcx::molecule::Molecule& mo
         }
 
         double maxAbsDeviation = 0.0;
-        auto fit = SymmetricOverlapFit(overlaps, x, weightVector, &stats, &maxAbsDeviation);
+        auto fit = SymmetricOverlapFit(*converted, x, weightVector, &stats, &maxAbsDeviation);
 
         if (!fit.has_value())
         {
@@ -263,6 +303,51 @@ qcx::Result<CpuTensor2> BuildSnkExchangeMatrix(const qcx::molecule::Molecule& mo
 
         stats.fitMaxAbsDeviation = maxAbsDeviation;
         y = x * *fit;
+    }
+
+    std::vector<double> yShellMax(points.size() * nShells, 0.0);
+
+    for (std::size_t p = 0; p < points.size(); ++p)
+    {
+        for (std::size_t s = 0; s < nShells; ++s)
+        {
+            double maximum = 0.0;
+
+            for (std::size_t f = 0; f < shellFunctions[s]; ++f)
+            {
+                maximum = std::max(maximum,
+                                   std::abs(y(static_cast<Eigen::Index>(p),
+                                              static_cast<Eigen::Index>(shellOffset[s] + f))));
+            }
+
+            if (options.aoThreshold > 0.0 && maximum <= options.aoThreshold)
+            {
+                maximum = 0.0;
+            }
+
+            yShellMax[p * nShells + s] = maximum;
+        }
+    }
+
+    std::vector<unsigned char> activeShell(points.size() * nShells, 1);
+
+    for (std::size_t p = 0; p < points.size(); ++p)
+    {
+        for (std::size_t s = 0; s < nShells; ++s)
+        {
+            if (options.densityThreshold > 0.0)
+            {
+                double bound = 0.0;
+
+                for (std::size_t l = 0; l < nShells; ++l)
+                {
+                    bound += static_cast<double>(shellFunctions[l]) * yShellMax[p * nShells + l] *
+                             pShellMax(static_cast<Eigen::Index>(l), static_cast<Eigen::Index>(s));
+                }
+
+                activeShell[p * nShells + s] = bound > options.densityThreshold ? 1 : 0;
+            }
+        }
     }
 
     const Eigen::MatrixXd f = y * *dense;
@@ -298,10 +383,22 @@ qcx::Result<CpuTensor2> BuildSnkExchangeMatrix(const qcx::molecule::Molecule& mo
                 const std::size_t oI = pairList->shells[pairIndex.i].functionOffset;
                 const std::size_t oJ = pairList->shells[pairIndex.j].functionOffset;
                 const bool diagonal = pairIndex.i == pairIndex.j;
-                internal::BuildNuclearPair(pair, {1.0}, center, block.data());
+                const bool activeI = activeShell[p * nShells + pairIndex.i] != 0;
+                const bool activeJ = activeShell[p * nShells + pairIndex.j] != 0;
+                const bool needGI = activeJ;
+                const bool needGJ = activeI;
 
                 if (diagonal)
                 {
+                    if (!activeI)
+                    {
+                        ++stats.skippedPotentialBlocks;
+                        continue;
+                    }
+
+                    ++stats.potentialBlocks;
+                    internal::BuildNuclearPair(pair, {1.0}, center, block.data());
+
                     for (std::size_t fa = 0; fa < pair.nFuncsA; ++fa)
                     {
                         double sum = 0.0;
@@ -313,7 +410,20 @@ qcx::Result<CpuTensor2> BuildSnkExchangeMatrix(const qcx::molecule::Molecule& mo
 
                         g(oI + fa) -= sum;
                     }
-                } else
+
+                    continue;
+                }
+
+                if (!needGI && !needGJ)
+                {
+                    ++stats.skippedPotentialBlocks;
+                    continue;
+                }
+
+                ++stats.potentialBlocks;
+                internal::BuildNuclearPair(pair, {1.0}, center, block.data());
+
+                if (needGI)
                 {
                     for (std::size_t fa = 0; fa < pair.nFuncsA; ++fa)
                     {
@@ -326,7 +436,10 @@ qcx::Result<CpuTensor2> BuildSnkExchangeMatrix(const qcx::molecule::Molecule& mo
 
                         g(oI + fa) -= sum;
                     }
+                }
 
+                if (needGJ)
+                {
                     for (std::size_t fb = 0; fb < pair.nFuncsB; ++fb)
                     {
                         double sum = 0.0;
