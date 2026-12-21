@@ -36,22 +36,36 @@ TwoElectronKernel TwoElectronKernel::Coulomb() {
 }
 
 qcx::Result<TwoElectronKernel> TwoElectronKernel::Create(std::vector<KernelTerm> terms) {
-    if (terms.empty())
-    {
-        return std::unexpected(
-            qcx::Error{qcx::ErrorCode::kInvalidArgument, "a two-electron kernel needs a term"});
-    }
+    // Zero-weight terms carry no operator: drop them before the parameter
+    // validation, so a zeroed entry cannot demand a parameter it never uses,
+    // and refuse a list that is empty after the canonicalisation.
+    std::vector<KernelTerm> active;
+    active.reserve(terms.size());
 
-    for (std::size_t t = 0; t < terms.size(); ++t)
+    for (const KernelTerm& term : terms)
     {
-        const KernelTerm& term = terms[t];
-
         if (!std::isfinite(term.coefficient))
         {
             return std::unexpected(
                 qcx::Error{qcx::ErrorCode::kInvalidArgument,
-                           "kernel term " + std::to_string(t) + " has a non-finite coefficient"});
+                           "a two-electron kernel term has a non-finite coefficient"});
         }
+
+        if (term.coefficient != 0.0)
+        {
+            active.push_back(term);
+        }
+    }
+
+    if (active.empty())
+    {
+        return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                                          "a two-electron kernel needs a non-zero term"});
+    }
+
+    for (std::size_t t = 0; t < active.size(); ++t)
+    {
+        const KernelTerm& term = active[t];
 
         if (term.kind != KernelKind::kCoulomb &&
             (!std::isfinite(term.parameter) || !(term.parameter > 0.0)))
@@ -62,7 +76,7 @@ qcx::Result<TwoElectronKernel> TwoElectronKernel::Create(std::vector<KernelTerm>
         }
     }
 
-    return TwoElectronKernel(std::move(terms));
+    return TwoElectronKernel(std::move(active));
 }
 
 std::span<const KernelTerm> TwoElectronKernel::Terms() const noexcept {
@@ -75,15 +89,55 @@ bool TwoElectronKernel::IsPureCoulomb() const noexcept {
 }
 
 bool TwoElectronKernel::IsPositiveDefinite() const noexcept {
+    // The exact cone for the Coulomb-plus-erf family K(r) = A/r + B erf(w r)/r
+    // is A >= 0 and A + B >= 0: the Fourier multiplier is
+    // (4 pi / k^2) (A + B exp(-k^2/(4 w^2))), a linear function of
+    // x = exp(-k^2/(4 w^2)) in (0, 1) whose infimum is at an endpoint. Any
+    // longer or signed list outside that one-Coulomb-plus-one-erf family is
+    // not advertised as positive definite.
+    bool onlyCoulombErf = true;
+    int coulombTerms = 0;
+    int erfTerms = 0;
+    double coulombCoefficient = 0.0;
+    double erfCoefficient = 0.0;
+
     for (const KernelTerm& term : _terms)
     {
-        if (term.kind == KernelKind::kGaussianR2)
+        if (term.kind == KernelKind::kCoulomb)
+        {
+            ++coulombTerms;
+            coulombCoefficient = term.coefficient;
+
+            continue;
+        }
+
+        if (term.kind == KernelKind::kErf)
+        {
+            ++erfTerms;
+            erfCoefficient = term.coefficient;
+
+            continue;
+        }
+
+        onlyCoulombErf = false;
+
+        if (term.kind == KernelKind::kGaussianR2 || term.coefficient < 0.0)
         {
             return false;
         }
     }
 
-    return true;
+    if (!onlyCoulombErf)
+    {
+        return true;
+    }
+
+    if (coulombTerms > 1 || erfTerms > 1)
+    {
+        return false;
+    }
+
+    return coulombCoefficient >= 0.0 && coulombCoefficient + erfCoefficient >= 0.0;
 }
 
 std::uint64_t TwoElectronKernel::Fingerprint() const noexcept {

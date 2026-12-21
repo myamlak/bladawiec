@@ -44,7 +44,7 @@ QcxRefusal(PrecisionLadderClassPath, "integrals.precision-ladder.class-path-unse
            kUnimplemented, kPhase2,
            "the precision ladder does not compose with the class-aware reduction yet")
 QcxRefusal(KernelKindUnserved, "integrals.kernel-kind-unserved", kUnimplemented, kPhase5,
-           "BuildJkMany serves the Coulomb exchange kernel only; attenuated and Gaussian kernels are not implemented")
+           "the requested two-electron kernel is not served by this entry: the attenuated value engine carries the Coulomb-plus-erf family only, and the remaining kinds are not implemented")
 QcxRefusal(JkManyRouteUnserved, "integrals.jk-many-route-unserved", kUnimplemented, kPhase2,
            "BuildJkMany runs the plain FastPath; the symmetry class path and the LightPath chunk loop are not composed with it")
 QcxRefusal(OrbitShellSplit, "integrals.orbit.shell-split", kInvalidArgument, kContract,
