@@ -371,6 +371,8 @@ TEST(LinkDriverTest, UnrestrictedRunTotalMatchesTheTraceRows) {
     std::string line;
     std::size_t traceTotal = 0;
     std::size_t rows = 0;
+    bool sawScfFull = false;
+    bool sawScfIncrement = false;
 
     while (std::getline(stats, line))
     {
@@ -381,9 +383,17 @@ TEST(LinkDriverTest, UnrestrictedRunTotalMatchesTheTraceRows) {
 
         ++rows;
         traceTotal += ParseTraceQuartets(line);
+        const bool scfFull = line.find(" link_density_kind=scf-full") != std::string::npos;
+        const bool scfIncrement =
+            line.find(" link_density_kind=scf-increment") != std::string::npos;
+        EXPECT_TRUE(scfFull || scfIncrement)
+            << "the SCF trace row must state its scf-* density provenance";
+        sawScfFull = sawScfFull || scfFull;
+        sawScfIncrement = sawScfIncrement || scfIncrement;
     }
 
     EXPECT_GT(rows, 0u);
+    EXPECT_TRUE(sawScfFull || sawScfIncrement);
     EXPECT_EQ(runTotal, traceTotal) << "the run total must equal the trace rows' sum";
     std::error_code ignored;
     std::filesystem::remove(statsPath, ignored);

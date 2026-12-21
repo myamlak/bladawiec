@@ -2664,9 +2664,8 @@ public:
                 << " link_quartets=" << stats.linkQuartets
                 << " link_walk_visits=" << stats.linkWalkVisits
                 << " link_emitted=" << stats.linkEmitted
-                << " link_list_entries=" << stats.linkListEntries
-                << " link_density_kind=" << (stats.linkDensityIncrement ? "increment" : "full")
-                << '\n';
+                << " link_list_entries=" << stats.linkListEntries << " link_density_kind="
+                << (stats.linkDensityIncrement ? "scf-increment" : "scf-full") << '\n';
         _stream.flush();
     }
 

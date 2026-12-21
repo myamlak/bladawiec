@@ -344,8 +344,9 @@ struct FockBuildStats {
     /// The LinK list sizes: La + Sb + Mc.
     std::size_t linkListEntries = 0;
     /// True when an IncrementalFockBuilder contracted the density increment
-    /// for this call (link_density_kind = "increment"); false for the full
-    /// density ("full").
+    /// for this call; false for the full density. The driver's SCF trace writes
+    /// it as link_density_kind = "scf-increment" / "scf-full"; the CI-lite
+    /// model-driven test labels its own record "model_banded".
     bool linkDensityIncrement = false;
     /// The class-aware path's CONTRACT-BLOCK count: how many times the
     /// contraction ran one ERI block into the Fock. The weak class build

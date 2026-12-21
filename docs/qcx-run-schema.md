@@ -1693,4 +1693,6 @@ used) and, for `link`, `link_threshold` (the preset's density threshold tau),
 `link_quartets` (the run's total kept canonical quartets over its exchange
 builds). The per-call `.stats` trace line carries `exchange_screen`,
 `link_quartets`, `link_walk_visits`, `link_emitted`, `link_list_entries` and
-`link_density_kind` (`full` or `increment`).
+`link_density_kind` (`scf-full` or `scf-increment`, the density provenance of
+the driver's SCF rows; the CI-lite library test labels its own synthetic row
+`model_banded`, so it never reads as converged-SCF evidence).
