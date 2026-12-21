@@ -358,6 +358,59 @@ void WalkLinkCandidates(const ShellPairList& pairList,
     WalkLinkCandidatesRange(pairList, lists, 0, lists.base->shellCount, emit, counters);
 }
 
+/// Walks the LinK candidate generator and emits the canonical quartets the
+/// unchanged exchange-only QuartetDensityGate keeps, honouring an engaged
+/// pair-pair restriction. This is the kept-set producer of the many-density
+/// build (one walk per exchange part).
+/// \param pairList The pair list.
+/// \param lists The per-call lists (its density table is the screenOn
+/// weight table the gate reads).
+/// \param densityThreshold The density threshold tau.
+/// \param restriction The pair-pair restriction (Empty = unrestricted).
+/// \param emit Callable with signature void(std::size_t bra, std::size_t ket).
+/// \param counters Optional counted work, accumulated into.
+template <typename Emit>
+void WalkLinkKeptQuartets(const ShellPairList& pairList,
+                          const LinkLists& lists,
+                          double densityThreshold,
+                          const PairPairRestriction& restriction,
+                          Emit&& emit,
+                          LinkWalkCounters* counters = nullptr) {
+    const LinkStaticLists& base = *lists.base;
+    const std::size_t nShells = base.shellCount;
+    auto gate = [&](std::size_t bra, std::size_t ket) {
+        if (!restriction.Empty() && !restriction.Contains(bra, ket))
+        {
+            return;
+        }
+
+        const ShellPairIndex& braPair = pairList.pairs[bra];
+        const ShellPairIndex& ketPair = pairList.pairs[ket];
+        const std::size_t a = braPair.i;
+        const std::size_t b = braPair.j;
+        const std::size_t c = ketPair.i;
+        const std::size_t d = ketPair.j;
+        const std::array<double, 6> bounds = {lists.densitySym[a * nShells + b],
+                                              lists.densitySym[c * nShells + d],
+                                              lists.densitySym[a * nShells + c],
+                                              lists.densitySym[b * nShells + d],
+                                              lists.densitySym[a * nShells + d],
+                                              lists.densitySym[b * nShells + c]};
+        const std::array<double, 6> q = {base.schwarzSym[a * nShells + b],
+                                         base.schwarzSym[c * nShells + d],
+                                         base.schwarzSym[a * nShells + c],
+                                         base.schwarzSym[b * nShells + d],
+                                         base.schwarzSym[a * nShells + d],
+                                         base.schwarzSym[b * nShells + c]};
+
+        if (QuartetDensityGate(bounds, q, true, false, densityThreshold))
+        {
+            emit(bra, ket);
+        }
+    };
+    WalkLinkCandidates(pairList, lists, gate, counters);
+}
+
 /// One chunk's screening output plus the walk's counted work.
 struct LinkScreenPartial {
     ScreeningPartial tasks; ///< The chunk's fp64/fp32 task lists.

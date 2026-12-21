@@ -31,6 +31,11 @@ namespace qcx::integrals {
 /// \ingroup qcx-integrals
 struct RiEngineOptions {
     AccuracyPreset accuracy = AccuracyPreset::kNormal; ///< Passed to the direct-exchange side.
+    /// The exchange screen the nested direct-exchange half runs: kQuartet (the
+    /// default) or kLink (the LinK sorted-list walk). kNone is the exact
+    /// reference. Forwarded verbatim to the nested exchange-only
+    /// DirectJkFockBuilder's options.
+    ExchangeScreen exchangeScreen = ExchangeScreen::kQuartet;
     std::size_t maxBatchBytes = 512 * 1024 * 1024; ///< Per-class batch cap (512 MB).
     /// Route the two n2 x nAux RI contractions (v = I^T d, J = I w) through
     /// cuBLAS instead of the CPU BLAS seam. The metric's

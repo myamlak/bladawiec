@@ -2976,6 +2976,14 @@ qcx::Result<GpuJkFockBuilder> GpuJkFockBuilder::Create(
         return std::unexpected(InvalidArgument("maxBatchBytes must be positive"));
     }
 
+    if (options.exchangeScreen == ExchangeScreen::kLink)
+    {
+        return std::unexpected(qcx::Refuse(
+            refusal::kLinkDeviceUnserved,
+            "the LinK exchange screen runs on the CPU direct builder only; the device builder "
+            "keeps its current screen"));
+    }
+
     // The device side: EriCudaEngine::Create probes the device count (the
     // kDeviceError self-skip convention), validates the shell cap, and
     // builds the canonical pair store and the device tables. The friend

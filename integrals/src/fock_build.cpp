@@ -13,6 +13,7 @@
 #include "internal/fock_screen.hpp"
 #include "internal/footprint.hpp"
 #include "internal/light_footprint.hpp"
+#include "internal/link_walk.hpp"
 #include "internal/md_attribution.hpp"
 #include "internal/md_batch.hpp"
 #include "internal/md_defs.hpp"
@@ -134,6 +135,10 @@ struct DirectJkFockBuilder::State {
     // bra and ket counts. Mode-independent: the per-call stats accumulate
     // over either path's task lists with the same enumeration.
     std::vector<std::size_t> _pairPrimitivePairCounts;
+    // The density-independent LinK lists (the symmetric Schwarz table, the
+    // per-shell and global Schwarz maxima, and Mc), built once at Create
+    // when the exchange screen is LinK; nullopt for every other screen.
+    std::optional<internal::LinkStaticLists> _linkStaticLists;
 };
 
 namespace {
@@ -2494,6 +2499,23 @@ qcx::Result<DirectJkFockBuilder> DirectJkFockBuilder::Create(
             "the skeleton is projected over)"});
     }
 
+    // The LinK exchange screen: an exchange-only build needs no Schwarz
+    // neighbour list (the walk carries its own lists), so its Create skips
+    // the list unless the certified-bound budget enforcement still walks it.
+    const bool linkExchangeOnly =
+        options.exchangeScreen == ExchangeScreen::kLink && options.buildExchangeOnly;
+
+    if (linkExchangeOnly && !options.leafNearFieldDomain.Empty())
+    {
+        return std::unexpected(qcx::Refuse(
+            refusal::kLinkRouteUnserved,
+            "the LinK exchange screen does not compose with the leaf-driven near-field route "
+            "yet: the walk generates its candidates from the shell lists, not from the "
+            "near-field pair rows"));
+    }
+
+    const bool linkSkipsPattern = linkExchangeOnly && !options.enforceCertifiedBoundBudget;
+
     auto pairList = BuildShellPairs(molecule, basisSet);
 
     if (!pairList.has_value())
@@ -2703,7 +2725,7 @@ qcx::Result<DirectJkFockBuilder> DirectJkFockBuilder::Create(
         // exceeds a post-reservation remaining the counted pattern fits; the
         // nested still runs its own counting pass and estimate, so the
         // decision is not weakened either way.
-        if (!lightPath && options.validatedSweepCount == 0 &&
+        if (!lightPath && !linkSkipsPattern && options.validatedSweepCount == 0 &&
             internal::AllSurvivePatternBytes(nPairs) > remaining)
         {
             if (!schwarz.has_value())
@@ -2768,22 +2790,25 @@ qcx::Result<DirectJkFockBuilder> DirectJkFockBuilder::Create(
             // the global sweep with the enumerated near-field candidate
             // rows: the count and the content are the restricted ones - the
             // rows the gated sweep would filter to, same cutoff.
-            if (options.leafNearFieldDomain.Empty())
+            if (!linkSkipsPattern)
             {
-                internal::BuildNeighborList(
-                    *pairList, *schwarz, options.accuracy, neighborRowOffsets, neighborIndices);
-            } else
-            {
-                internal::BuildLeafDrivenNeighborList(*pairList,
-                                                      *schwarz,
-                                                      options.accuracy,
-                                                      options.leafNearFieldDomain,
-                                                      neighborRowOffsets,
-                                                      neighborIndices);
+                if (options.leafNearFieldDomain.Empty())
+                {
+                    internal::BuildNeighborList(
+                        *pairList, *schwarz, options.accuracy, neighborRowOffsets, neighborIndices);
+                } else
+                {
+                    internal::BuildLeafDrivenNeighborList(*pairList,
+                                                          *schwarz,
+                                                          options.accuracy,
+                                                          options.leafNearFieldDomain,
+                                                          neighborRowOffsets,
+                                                          neighborIndices);
+                }
             }
 
             neighborListBuilt = true;
-            patternCounted = true;
+            patternCounted = !linkSkipsPattern;
 
             const bool useCache = effectiveOptions.maxCacheBytes > 0 && !classPath;
             // The exchange term is charged only when the exchange pass is
@@ -3156,6 +3181,18 @@ qcx::Result<DirectJkFockBuilder> DirectJkFockBuilder::Create(
         }
     }
 
+    // The LinK exchange screen keeps its own sorted lists and does not walk
+    // the LightPath chunk loop: refuse the LightPath decision by name rather
+    // than demoting the requested screen.
+    if (linkExchangeOnly && modeInfo.has_value() && modeInfo->mode == FockBuildMode::kLightPath)
+    {
+        return std::unexpected(qcx::Refuse(
+            refusal::kLinkRouteUnserved,
+            "the LinK exchange screen does not compose with the LightPath chunk loop yet: the "
+            "walk keeps its own sorted shell lists and needs no chunked neighbour-list sweep; "
+            "raise the workspace budget or use the quartet screen"));
+    }
+
     // The mode's pair data: the FastPath builds the full contracted store
     // once; the LightPath builds the geometry-only light store at Create
     // and fills the chunk's contracted transforms during BuildFock.
@@ -3260,6 +3297,11 @@ qcx::Result<DirectJkFockBuilder> DirectJkFockBuilder::Create(
 
     state->_schwarz = std::move(*schwarz);
 
+    if (state->_options.exchangeScreen == ExchangeScreen::kLink)
+    {
+        state->_linkStaticLists = internal::BuildLinkStaticLists(state->_pairList, state->_schwarz);
+    }
+
     // The class-aware contraction seam engagement. A non-trivial
     // reduction (groupOrder > 1) builds the pair-class table once here and
     // captures the reduction's data - the builder is self-contained (the
@@ -3316,7 +3358,7 @@ qcx::Result<DirectJkFockBuilder> DirectJkFockBuilder::Create(
     // The LightPath keeps no Create-time CSR: the chunk loop sweeps its
     // windows during BuildFock - the per-chunk CSR peaks at the largest
     // chunk (peak = max chunk, never the sum).
-    if (!lightMode)
+    if (!lightMode && !linkSkipsPattern)
     {
         if (!neighborListBuilt)
         {
@@ -3558,6 +3600,31 @@ qcx::Result<qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>> DirectJkFockBu
     const bool wantStats = statsOut != nullptr;
     const auto started =
         wantStats ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    // The LinK exchange screen and the exact unscreened exchange reference
+    // are exchange-only modes; a fused J+K request is refused by name for
+    // LinK and refused as a contract error for the exact reference.
+    const bool exchangeLinkActive =
+        state._options.exchangeScreen == ExchangeScreen::kLink && state._options.buildExchangeOnly;
+    const bool exchangeExactNone =
+        state._options.exchangeScreen == ExchangeScreen::kNone && state._options.buildExchangeOnly;
+
+    if (state._options.exchangeScreen == ExchangeScreen::kLink &&
+        !state._options.buildExchangeOnly && !state._options.buildCoulombOnly)
+    {
+        return std::unexpected(qcx::Refuse(
+            refusal::kLinkCoulombUnserved,
+            "LinK screens the exchange half; pair it with a Coulomb half (ri_j_link, qfmm, or a "
+            "separate direct J): a fused J+K build does not use exchange_screen = \"link\""));
+    }
+
+    if (state._options.exchangeScreen == ExchangeScreen::kNone &&
+        !state._options.buildExchangeOnly && !state._options.buildCoulombOnly)
+    {
+        return std::unexpected(qcx::Error{
+            qcx::ErrorCode::kInvalidArgument,
+            "exchange_screen = \"none\" is the exact unscreened exchange reference and needs an "
+            "exchange-only build (buildExchangeOnly); a fused J+K build keeps its screen"});
+    }
 
     if (density.Shape()[0] != n || density.Shape()[1] != n)
     {
@@ -3622,6 +3689,14 @@ qcx::Result<qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>> DirectJkFockBu
     // and the class path return kUnimplemented (their ladder composition
     // is the documented follow-on).
     const bool ladderEngaged = ladderInputs != nullptr && ladderInputs->schedule != nullptr;
+
+    if (ladderEngaged && state._options.exchangeScreen == ExchangeScreen::kLink)
+    {
+        return std::unexpected(qcx::Refuse(
+            refusal::kLinkRouteUnserved,
+            "the LinK exchange screen does not compose with the precision ladder yet: the "
+            "ladder's screening bound sum walks the cached neighbour list"));
+    }
 
     // The distribution's two refused compositions (the named decisions the
     // E1 increment records; the third, the rank-local ERI cache, composes).
@@ -3729,6 +3804,10 @@ qcx::Result<qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>> DirectJkFockBu
     // unweighted sum bounds the block-error sum, not the Fock error).
     std::vector<double> fp32DensityWeights;
     double certifiedBoundSum = 0.0;
+    // The LinK walk's counted work and per-call lists (engaged only when the
+    // exchange screen is kLink on an exchange-only build).
+    internal::LinkWalkCounters linkCounters;
+    std::optional<internal::LinkLists> linkLists;
 
     // The per-call shell-compressed max-density vector - raw
     // max |D_block| per canonical pair (TRAP 5: rebuilt per call - the
@@ -3742,13 +3821,20 @@ qcx::Result<qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>> DirectJkFockBu
     // The ladder's classification consumes the per-pair maxima, so the
     // ladder builds the vector even when the per-element screening flag
     // did not (the flag still gates the kernel re-filter alone).
-    if (state._options.usePerElementScreening || ladderEngaged)
+    if ((state._options.usePerElementScreening && !exchangeExactNone) || ladderEngaged ||
+        exchangeLinkActive)
     {
         shellPairMaxDensity = internal::BuildShellPairMaxDensity(d, state._pairList);
     }
 
     const std::vector<double>* pairMaxDensity =
         shellPairMaxDensity.empty() ? nullptr : &shellPairMaxDensity;
+    // The kernel's per-element re-filter rides this pointer (null = filter
+    // off, the flag contract). The LinK screen builds the pair-max table even
+    // with the flag off (its lists read it), so the filter gets its own
+    // pointer gated by the flag (and off on the exact reference).
+    const std::vector<double>* filterPairMaxDensity =
+        (state._options.usePerElementScreening && !exchangeExactNone) ? pairMaxDensity : nullptr;
 
     // The mode's pair store: the full contracted store on the FastPath,
     // the geometry-only light store on the LightPath. The screening reads
@@ -3760,6 +3846,38 @@ qcx::Result<qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>> DirectJkFockBu
 
     const internal::ScreeningContext context{
         state._pairList, state._schwarz, pairStoreRef, state._options, pairMaxDensity};
+
+    if (exchangeLinkActive)
+    {
+        if (!state._linkStaticLists.has_value())
+        {
+            return std::unexpected(
+                qcx::Error{qcx::ErrorCode::kInternalError,
+                           "LinK exchange screen: the static lists are missing"});
+        }
+
+        linkLists = internal::BuildLinkLists(
+            state._pairList, *state._linkStaticLists, shellPairMaxDensity, densityThreshold);
+    }
+
+    // The exact unscreened exchange reference: every canonical quartet in
+    // the bra row range [rowStart, rowEnd), honouring the pair-pair
+    // restriction when one is engaged.
+    auto screenExactRange = [&](std::size_t rowStart, std::size_t rowEnd) {
+        for (std::size_t bra = rowStart; bra < rowEnd; ++bra)
+        {
+            for (std::size_t ket = 0; ket <= bra; ++ket)
+            {
+                if (!state._options.restrictToPairPairs.Empty() &&
+                    !state._options.restrictToPairPairs.Contains(bra, ket))
+                {
+                    continue;
+                }
+
+                fp64Quartets.push_back(internal::MdQuartetTask{bra, ket, 0});
+            }
+        }
+    };
 
     // The certified global budget enforcement (opt-in, FastPath only): one walk
     // of the same neighbor list the screening pass below sweeps, applying
@@ -3816,15 +3934,32 @@ qcx::Result<qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>> DirectJkFockBu
     // a pattern that was never built.
     if (!lightMode)
     {
-        internal::ScreenAll(context,
-                            d,
-                            *state._neighborPattern,
-                            densityThreshold,
-                            mixedThreshold,
-                            certifiedLane,
-                            fp64Quartets,
-                            fp32Quartets,
-                            fp32DensityWeights);
+        if (exchangeLinkActive)
+        {
+            linkCounters = internal::ScreenAllLink(context,
+                                                   d,
+                                                   *linkLists,
+                                                   densityThreshold,
+                                                   mixedThreshold,
+                                                   certifiedLane,
+                                                   fp64Quartets,
+                                                   fp32Quartets,
+                                                   fp32DensityWeights);
+        } else if (exchangeExactNone)
+        {
+            screenExactRange(0, nPairs);
+        } else
+        {
+            internal::ScreenAll(context,
+                                d,
+                                *state._neighborPattern,
+                                densityThreshold,
+                                mixedThreshold,
+                                certifiedLane,
+                                fp64Quartets,
+                                fp32Quartets,
+                                fp32DensityWeights);
+        }
     }
 
     // The per-call measurement seam (FockBuildStats): the
@@ -3850,6 +3985,12 @@ qcx::Result<qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>> DirectJkFockBu
         // per call.
         statsOut->significantPairCount = 0;
         statsOut->primitiveProductSum = 0;
+        statsOut->exchangeScreen = state._options.exchangeScreen;
+        statsOut->linkQuartets = exchangeLinkActive ? fp64Quartets.size() + fp32Quartets.size() : 0;
+        statsOut->linkWalkVisits = linkCounters.visits;
+        statsOut->linkEmitted = linkCounters.emitted;
+        statsOut->linkListEntries = linkLists.has_value() ? linkLists->listEntries : 0;
+        statsOut->linkDensityIncrement = false;
         // The class-path censuses accumulate per pass too (the LightPath
         // sums over its chunks); the strong form's demotion record and its
         // span are written once below and are not zeroed here - the
@@ -3981,7 +4122,7 @@ qcx::Result<qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>> DirectJkFockBu
                               d,
                               fock,
                               state._eriCache.get(),
-                              pairMaxDensity,
+                              filterPairMaxDensity,
                               &elementDrops,
                               state._maxConcurrentSlots);
 
@@ -4247,18 +4388,25 @@ qcx::Result<qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>> DirectJkFockBu
                                         rowEnd,
                                         neighborRowOffsets,
                                         neighborIndices);
-            internal::ScreenAll(context,
-                                d,
-                                rowStart,
-                                rowEnd,
-                                neighborRowOffsets,
-                                neighborIndices,
-                                densityThreshold,
-                                mixedThreshold,
-                                certifiedLane,
-                                fp64Quartets,
-                                fp32Quartets,
-                                fp32DensityWeights);
+
+            if (exchangeExactNone)
+            {
+                screenExactRange(rowStart, rowEnd);
+            } else
+            {
+                internal::ScreenAll(context,
+                                    d,
+                                    rowStart,
+                                    rowEnd,
+                                    neighborRowOffsets,
+                                    neighborIndices,
+                                    densityThreshold,
+                                    mixedThreshold,
+                                    certifiedLane,
+                                    fp64Quartets,
+                                    fp32Quartets,
+                                    fp32DensityWeights);
+            }
 
             // The chunk's masters sorted into the canonical emission
             // order ONCE (the fp32 weights permuted alongside - the
@@ -4351,7 +4499,7 @@ qcx::Result<qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>> DirectJkFockBu
                                            d,
                                            fock,
                                            nullptr,
-                                           pairMaxDensity,
+                                           filterPairMaxDensity,
                                            &elementDrops);
 
             auto pass = runAssembly(fp64Quartets,
@@ -4822,8 +4970,39 @@ qcx::Result<JkManyResult> DirectJkFockBuilder::BuildJkMany(
                                               " requests, got " + std::to_string(requests.size())});
     }
 
+    const bool linkScreen = state._options.exchangeScreen == ExchangeScreen::kLink;
+    const bool exactNoneScreen = state._options.exchangeScreen == ExchangeScreen::kNone;
+
+    if (linkScreen)
+    {
+        for (std::size_t r = 0; r < requests.size(); ++r)
+        {
+            if (requests[r].coulomb && requests[r].exchange)
+            {
+                return std::unexpected(qcx::Refuse(
+                    refusal::kLinkCoulombUnserved,
+                    "LinK screens the exchange half; pair it with a Coulomb half (ri_j_link, "
+                    "qfmm, or a separate direct J): BuildJkMany request " +
+                        std::to_string(r) + " asks for both J and K"));
+            }
+        }
+    }
+
     if (exchangeKernel != nullptr && !exchangeKernel->IsPureCoulomb())
     {
+        const bool anyExchange =
+            std::any_of(requests.begin(), requests.end(), [](const JkRequest& request) {
+                return request.exchange;
+            });
+
+        if (linkScreen && anyExchange)
+        {
+            return std::unexpected(qcx::Refuse(
+                refusal::kLinkKernelUnserved,
+                "the LinK exchange screen serves the Coulomb exchange kernel only; attenuated "
+                "and Gaussian exchange kernels are not screened by it"));
+        }
+
         return std::unexpected(qcx::Refuse(
             refusal::kKernelKindUnserved,
             "[" + std::string(refusal::kKernelKindUnserved.id) +
@@ -4897,34 +5076,95 @@ qcx::Result<JkManyResult> DirectJkFockBuilder::BuildJkMany(
     // One screen per part, with the BuildFock gate of the part's mode. A
     // symmetric density screens on itself (BuildFock's decisions, bit for
     // bit); a non-symmetric one on max(|P|, |P^T|), whose block maxima bound
-    // both orientations the general kernel reads.
+    // both orientations the general kernel reads. J parts and quartet-screened
+    // exchange parts read the neighbour list; LinK exchange parts walk their
+    // own sorted lists on their own screenOn table; the exact reference keeps
+    // every canonical quartet.
     const double densityThreshold = DensityThreshold(state._options.accuracy);
-    const auto& offsets = state._neighborPattern->RowOffsets().HostView();
-    const auto& indices = state._neighborPattern->Indices().HostView();
     const std::size_t nPairs = state._pairList.pairs.size();
-    result.stats.candidateQuartets = indices.size();
-    // Each candidate's part mask, filed by its position in the Create-time
-    // neighbor list. No per-part list and no per-part sort: the union below
-    // is sorted once, and a part's quartets in the union's order ARE its
-    // sorted list (one total order).
-    std::vector<std::uint64_t> candidateMasks(indices.size(), 0);
+    std::vector<bool> partLink(parts.size(), false);
+    std::vector<bool> partExact(parts.size(), false);
+    bool needsNeighbor = false;
+    bool anyLinkPart = false;
+
+    for (std::size_t p = 0; p < parts.size(); ++p)
+    {
+        if (parts[p].exchange && linkScreen)
+        {
+            partLink[p] = true;
+            anyLinkPart = true;
+        } else if (parts[p].exchange && exactNoneScreen)
+        {
+            partExact[p] = true;
+        } else
+        {
+            needsNeighbor = true;
+        }
+    }
+
+    if (needsNeighbor && !state._neighborPattern.has_value())
+    {
+        return std::unexpected(
+            qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                       "BuildJkMany needs the builder's Schwarz neighbour list for its Coulomb or "
+                       "quartet-screened parts; create the builder without buildExchangeOnly"});
+    }
+
+    if (anyLinkPart && !state._linkStaticLists.has_value())
+    {
+        return std::unexpected(qcx::Error{qcx::ErrorCode::kInternalError,
+                                          "LinK exchange screen: the static lists are missing"});
+    }
+
+    const std::vector<std::size_t> emptyNeighbor;
+    const std::vector<std::size_t>& offsets = state._neighborPattern.has_value()
+                                                  ? state._neighborPattern->RowOffsets().HostView()
+                                                  : emptyNeighbor;
+    const std::vector<std::size_t>& indices = state._neighborPattern.has_value()
+                                                  ? state._neighborPattern->Indices().HostView()
+                                                  : emptyNeighbor;
+    result.stats.candidateQuartets = needsNeighbor ? indices.size() : 0;
+    result.stats.parts = parts.size();
+    result.stats.partQuartets.assign(parts.size(), 0);
+    result.stats.partWalkVisits.assign(parts.size(), 0);
+    result.stats.partWalkEmitted.assign(parts.size(), 0);
+    std::vector<std::vector<internal::MdQuartetTask>> partExtraTasks(parts.size());
+    // Each neighbour-list candidate's part mask, filed by its position in the
+    // Create-time neighbor list.
+    std::vector<std::uint64_t> candidateMasks(needsNeighbor ? indices.size() : 0, 0);
     qcx::backend::Backend<qcx::backend::CpuTag> screenBackend;
 
     for (std::size_t r = 0; r < requests.size(); ++r)
     {
-        // The request's parts and their bits.
+        // The request's parts and their bits: the Coulomb parts, the
+        // neighbour-screen exchange parts, and the exchange parts with their
+        // own screen (LinK walk or the exact reference).
         std::uint64_t coulombBit = 0;
-        std::uint64_t exchangeBit = 0;
+        std::uint64_t neighborExchangeBit = 0;
+        std::uint64_t exchangePartBit = 0;
 
         for (std::size_t p = 0; p < parts.size(); ++p)
         {
-            if (parts[p].request == r)
+            if (parts[p].request != r)
             {
-                (parts[p].exchange ? exchangeBit : coulombBit) = std::uint64_t{1} << p;
+                continue;
+            }
+
+            if (parts[p].exchange)
+            {
+                exchangePartBit |= std::uint64_t{1} << p;
+
+                if (!partLink[p] && !partExact[p])
+                {
+                    neighborExchangeBit |= std::uint64_t{1} << p;
+                }
+            } else
+            {
+                coulombBit |= std::uint64_t{1} << p;
             }
         }
 
-        if (coulombBit == 0 && exchangeBit == 0)
+        if (coulombBit == 0 && neighborExchangeBit == 0 && exchangePartBit == 0)
         {
             continue;
         }
@@ -4936,105 +5176,174 @@ qcx::Result<JkManyResult> DirectJkFockBuilder::BuildJkMany(
                 ? Eigen::MatrixXd()
                 : Eigen::MatrixXd(density.cwiseAbs().cwiseMax(density.transpose().cwiseAbs()));
         const Eigen::MatrixXd& screenOn = symmetric ? density : screenDensity;
+        const bool requestLinkPart = linkScreen && exchangePartBit != 0;
+        const bool requestExactPart = exactNoneScreen && exchangePartBit != 0;
         std::vector<double> pairMax;
 
-        if (state._options.usePerElementScreening)
+        if ((state._options.usePerElementScreening &&
+             (coulombBit != 0 || neighborExchangeBit != 0)) ||
+            requestLinkPart)
         {
             pairMax = internal::BuildShellPairMaxDensity(screenOn, state._pairList);
         }
 
         const bool pairMaxPresent = !pairMax.empty();
 
-        // ScreenOne's decisions (fock_screen.hpp) with the certified lane off,
-        // both mode gates from one evaluation of the six block weights: the
-        // Coulomb-only gate decides the J part, the exchange-only gate the K
-        // part - each exactly what a BuildFock in that mode keeps, which the
-        // k = 1 bit-identity test pins. Rows are disjoint mask ranges, so the
-        // row-parallel walk writes race-free.
-        screenBackend.ParallelFor(nPairs, [&](std::size_t bra) {
-            const ShellPairIndex& braPair = state._pairList.pairs[bra];
-            const std::size_t a = braPair.i;
-            const std::size_t b = braPair.j;
+        if (coulombBit != 0 || neighborExchangeBit != 0)
+        {
+            // ScreenOne's decisions (fock_screen.hpp) with the certified lane off,
+            // both mode gates from one evaluation of the six block weights: the
+            // Coulomb-only gate decides the J part, the exchange-only gate the K
+            // part - each exactly what a BuildFock in that mode keeps, which the
+            // k = 1 bit-identity test pins. Rows are disjoint mask ranges, so the
+            // row-parallel walk writes race-free.
+            screenBackend.ParallelFor(nPairs, [&](std::size_t bra) {
+                const ShellPairIndex& braPair = state._pairList.pairs[bra];
+                const std::size_t a = braPair.i;
+                const std::size_t b = braPair.j;
 
-            for (std::size_t position = offsets[bra]; position < offsets[bra + 1]; ++position)
-            {
-                const std::size_t ket = indices[position];
-
-                if (!state._options.restrictToPairPairs.Empty() &&
-                    !state._options.restrictToPairPairs.Contains(bra, ket))
+                for (std::size_t position = offsets[bra]; position < offsets[bra + 1]; ++position)
                 {
-                    continue;
-                }
+                    const std::size_t ket = indices[position];
 
-                if (!state._options.useDensityScreening)
-                {
-                    candidateMasks[position] |= coulombBit | exchangeBit;
-                    continue;
-                }
-
-                const ShellPairIndex& ketPair = state._pairList.pairs[ket];
-                const std::size_t c = ketPair.i;
-                const std::size_t dIndex = ketPair.j;
-
-                if (!pairMaxPresent)
-                {
-                    const std::size_t oA = state._pairList.shells[a].functionOffset;
-                    const std::size_t oB = state._pairList.shells[b].functionOffset;
-                    const std::size_t oC = state._pairList.shells[c].functionOffset;
-                    const std::size_t oD = state._pairList.shells[dIndex].functionOffset;
-                    const std::size_t nA = ShellFunctionCount(state._pairList.shells[a]);
-                    const std::size_t nB = ShellFunctionCount(state._pairList.shells[b]);
-                    const std::size_t nC = ShellFunctionCount(state._pairList.shells[c]);
-                    const std::size_t nD = ShellFunctionCount(state._pairList.shells[dIndex]);
-                    const double dMax =
-                        std::max({internal::DensityBlockMax(screenOn, oA, oB, nA, nB),
-                                  internal::DensityBlockMax(screenOn, oC, oD, nC, nD),
-                                  internal::DensityBlockMax(screenOn, oA, oC, nA, nC),
-                                  internal::DensityBlockMax(screenOn, oB, oD, nB, nD),
-                                  internal::DensityBlockMax(screenOn, oA, oD, nA, nD),
-                                  internal::DensityBlockMax(screenOn, oB, oC, nB, nC)});
-
-                    // The six-block gate is mode-blind: both parts or neither.
-                    if (dMax * state._schwarz[bra] * state._schwarz[ket] >= densityThreshold)
+                    if (!state._options.restrictToPairPairs.Empty() &&
+                        !state._options.restrictToPairPairs.Contains(bra, ket))
                     {
-                        candidateMasks[position] |= coulombBit | exchangeBit;
+                        continue;
                     }
 
-                    continue;
-                }
+                    if (!state._options.useDensityScreening)
+                    {
+                        candidateMasks[position] |= coulombBit | neighborExchangeBit;
+                        continue;
+                    }
 
-                const std::size_t ac = internal::CanonicalPairIndexOf(a, c, state._pairList);
-                const std::size_t bd = internal::CanonicalPairIndexOf(b, dIndex, state._pairList);
-                const std::size_t ad = internal::CanonicalPairIndexOf(a, dIndex, state._pairList);
-                const std::size_t bc = internal::CanonicalPairIndexOf(b, c, state._pairList);
-                const std::array<double, 6> bounds = {
-                    pairMax[bra], pairMax[ket], pairMax[ac], pairMax[bd], pairMax[ad], pairMax[bc]};
-                const std::array<double, 6> q = {state._schwarz[bra],
-                                                 state._schwarz[ket],
-                                                 state._schwarz[ac],
-                                                 state._schwarz[bd],
-                                                 state._schwarz[ad],
-                                                 state._schwarz[bc]};
+                    const ShellPairIndex& ketPair = state._pairList.pairs[ket];
+                    const std::size_t c = ketPair.i;
+                    const std::size_t dIndex = ketPair.j;
 
-                if (coulombBit != 0 &&
-                    internal::QuartetDensityGate(bounds, q, false, true, densityThreshold))
-                {
-                    candidateMasks[position] |= coulombBit;
-                }
+                    if (!pairMaxPresent)
+                    {
+                        const std::size_t oA = state._pairList.shells[a].functionOffset;
+                        const std::size_t oB = state._pairList.shells[b].functionOffset;
+                        const std::size_t oC = state._pairList.shells[c].functionOffset;
+                        const std::size_t oD = state._pairList.shells[dIndex].functionOffset;
+                        const std::size_t nA = ShellFunctionCount(state._pairList.shells[a]);
+                        const std::size_t nB = ShellFunctionCount(state._pairList.shells[b]);
+                        const std::size_t nC = ShellFunctionCount(state._pairList.shells[c]);
+                        const std::size_t nD = ShellFunctionCount(state._pairList.shells[dIndex]);
+                        const double dMax =
+                            std::max({internal::DensityBlockMax(screenOn, oA, oB, nA, nB),
+                                      internal::DensityBlockMax(screenOn, oC, oD, nC, nD),
+                                      internal::DensityBlockMax(screenOn, oA, oC, nA, nC),
+                                      internal::DensityBlockMax(screenOn, oB, oD, nB, nD),
+                                      internal::DensityBlockMax(screenOn, oA, oD, nA, nD),
+                                      internal::DensityBlockMax(screenOn, oB, oC, nB, nC)});
 
-                if (exchangeBit != 0 &&
-                    internal::QuartetDensityGate(bounds, q, true, false, densityThreshold))
-                {
-                    candidateMasks[position] |= exchangeBit;
+                        // The six-block gate is mode-blind: both parts or neither.
+                        if (dMax * state._schwarz[bra] * state._schwarz[ket] >= densityThreshold)
+                        {
+                            candidateMasks[position] |= coulombBit | neighborExchangeBit;
+                        }
+
+                        continue;
+                    }
+
+                    const std::size_t ac = internal::CanonicalPairIndexOf(a, c, state._pairList);
+                    const std::size_t bd =
+                        internal::CanonicalPairIndexOf(b, dIndex, state._pairList);
+                    const std::size_t ad =
+                        internal::CanonicalPairIndexOf(a, dIndex, state._pairList);
+                    const std::size_t bc = internal::CanonicalPairIndexOf(b, c, state._pairList);
+                    const std::array<double, 6> bounds = {pairMax[bra],
+                                                          pairMax[ket],
+                                                          pairMax[ac],
+                                                          pairMax[bd],
+                                                          pairMax[ad],
+                                                          pairMax[bc]};
+                    const std::array<double, 6> q = {state._schwarz[bra],
+                                                     state._schwarz[ket],
+                                                     state._schwarz[ac],
+                                                     state._schwarz[bd],
+                                                     state._schwarz[ad],
+                                                     state._schwarz[bc]};
+
+                    if (coulombBit != 0 &&
+                        internal::QuartetDensityGate(bounds, q, false, true, densityThreshold))
+                    {
+                        candidateMasks[position] |= coulombBit;
+                    }
+
+                    if (neighborExchangeBit != 0 &&
+                        internal::QuartetDensityGate(bounds, q, true, false, densityThreshold))
+                    {
+                        candidateMasks[position] |= neighborExchangeBit;
+                    }
                 }
-            }
-        });
+            });
+        }
 
         for (std::size_t p = 0; p < parts.size(); ++p)
         {
-            if (parts[p].request == r)
+            if (parts[p].request == r && !partExact[p] && state._options.usePerElementScreening)
             {
                 parts[p].pairMaxDensity = pairMax;
+            }
+        }
+
+        if (requestLinkPart)
+        {
+            const internal::LinkLists lists = internal::BuildLinkLists(
+                state._pairList, *state._linkStaticLists, pairMax, densityThreshold);
+
+            for (std::size_t p = 0; p < parts.size(); ++p)
+            {
+                if (parts[p].request != r || !partLink[p])
+                {
+                    continue;
+                }
+
+                internal::LinkWalkCounters counters;
+                std::vector<internal::MdQuartetTask>& tasks = partExtraTasks[p];
+                internal::WalkLinkKeptQuartets(
+                    state._pairList,
+                    lists,
+                    densityThreshold,
+                    state._options.restrictToPairPairs,
+                    [&](std::size_t bra, std::size_t ket) {
+                        tasks.push_back(internal::MdQuartetTask{bra, ket, 0});
+                    },
+                    &counters);
+                result.stats.partWalkVisits[p] = counters.visits;
+                result.stats.partWalkEmitted[p] = counters.emitted;
+                ++result.stats.linkParts;
+            }
+        }
+
+        if (requestExactPart)
+        {
+            for (std::size_t p = 0; p < parts.size(); ++p)
+            {
+                if (parts[p].request != r || !partExact[p])
+                {
+                    continue;
+                }
+
+                std::vector<internal::MdQuartetTask>& tasks = partExtraTasks[p];
+
+                for (std::size_t bra = 0; bra < nPairs; ++bra)
+                {
+                    for (std::size_t ket = 0; ket <= bra; ++ket)
+                    {
+                        if (!state._options.restrictToPairPairs.Empty() &&
+                            !state._options.restrictToPairPairs.Contains(bra, ket))
+                        {
+                            continue;
+                        }
+
+                        tasks.push_back(internal::MdQuartetTask{bra, ket, 0});
+                    }
+                }
             }
         }
     }
@@ -5045,48 +5354,84 @@ qcx::Result<JkManyResult> DirectJkFockBuilder::BuildJkMany(
             Eigen::MatrixXd::Zero(static_cast<Eigen::Index>(n), static_cast<Eigen::Index>(n));
     }
 
-    result.stats.parts = parts.size();
-
     // The union in the canonical order - ONE sort, as BuildFock sorts its one
     // list. Each task's pre-sort index rides through the sort in its
     // outputOffset (zero out of the screen, and rewritten batch-relative by
-    // the cursor), so the part masks follow without a permutation pass.
+    // the cursor), so the part masks follow without a permutation pass. The
+    // neighbour-list entries and the per-part LinK/exact entries are merged
+    // by canonical (bra, ket) key after the sort, so a key present in several
+    // parts contracts once for all of them.
     std::vector<internal::MdQuartetTask> unionTasks;
     std::vector<std::uint64_t> unionMasks;
-    result.stats.partQuartets.assign(parts.size(), 0);
 
-    for (std::size_t bra = 0; bra < nPairs; ++bra)
-    {
-        for (std::size_t position = offsets[bra]; position < offsets[bra + 1]; ++position)
+    auto appendUnion = [&](std::size_t bra, std::size_t ket, std::uint64_t mask) {
+        unionTasks.push_back(internal::MdQuartetTask{bra, ket, unionMasks.size()});
+        unionMasks.push_back(mask);
+
+        for (std::size_t p = 0; p < parts.size(); ++p)
         {
-            const std::uint64_t mask = candidateMasks[position];
+            result.stats.partQuartets[p] += (mask >> p) & 1U;
+        }
+    };
 
-            if (mask != 0)
+    if (needsNeighbor)
+    {
+        for (std::size_t bra = 0; bra < nPairs; ++bra)
+        {
+            for (std::size_t position = offsets[bra]; position < offsets[bra + 1]; ++position)
             {
-                unionTasks.push_back(
-                    internal::MdQuartetTask{bra, indices[position], unionMasks.size()});
-                unionMasks.push_back(mask);
+                const std::uint64_t mask = candidateMasks[position];
 
-                for (std::size_t p = 0; p < parts.size(); ++p)
+                if (mask != 0)
                 {
-                    result.stats.partQuartets[p] += (mask >> p) & 1U;
+                    appendUnion(bra, indices[position], mask);
                 }
             }
         }
     }
 
     candidateMasks = {};
-    internal::SortScreenedTasks(state._pairList, unionTasks);
-    result.stats.unionQuartets = unionTasks.size();
-    std::vector<std::uint64_t> masks(unionTasks.size(), 0);
 
-    for (std::size_t u = 0; u < unionTasks.size(); ++u)
+    for (std::size_t p = 0; p < parts.size(); ++p)
     {
-        masks[u] = unionMasks[unionTasks[u].outputOffset];
-        unionTasks[u].outputOffset = 0;
+        if (!partLink[p] && !partExact[p])
+        {
+            continue;
+        }
+
+        const std::uint64_t bit = std::uint64_t{1} << p;
+
+        for (const internal::MdQuartetTask& task : partExtraTasks[p])
+        {
+            appendUnion(task.braPair, task.ketPair, bit);
+        }
     }
 
+    partExtraTasks = {};
+    internal::SortScreenedTasks(state._pairList, unionTasks);
+    std::vector<internal::MdQuartetTask> mergedTasks;
+    std::vector<std::uint64_t> masks;
+    mergedTasks.reserve(unionTasks.size());
+    masks.reserve(unionTasks.size());
+
+    for (const internal::MdQuartetTask& task : unionTasks)
+    {
+        const std::uint64_t mask = unionMasks[task.outputOffset];
+
+        if (!mergedTasks.empty() && mergedTasks.back().braPair == task.braPair &&
+            mergedTasks.back().ketPair == task.ketPair)
+        {
+            masks.back() |= mask;
+        } else
+        {
+            mergedTasks.push_back(internal::MdQuartetTask{task.braPair, task.ketPair, 0});
+            masks.push_back(mask);
+        }
+    }
+
+    unionTasks = std::move(mergedTasks);
     unionMasks = {};
+    result.stats.unionQuartets = unionTasks.size();
 
     // The distributed partition: the sorted union list is cut ONCE across the
     // ranks with the static dispatcher. The union count is replicated (the
