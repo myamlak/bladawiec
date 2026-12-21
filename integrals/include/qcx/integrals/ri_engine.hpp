@@ -32,6 +32,15 @@ namespace qcx::integrals {
 struct RiEngineOptions {
     AccuracyPreset accuracy = AccuracyPreset::kNormal; ///< Passed to the direct-exchange side.
     std::size_t maxBatchBytes = 512 * 1024 * 1024; ///< Per-class batch cap (512 MB).
+    /// The exchange kernel of the K half: absent or the pure Coulomb kernel
+    /// keeps the direct exchange-only BuildFock path unchanged; a
+    /// Coulomb-plus-erf kernel inside the value-engine cone (A >= 0,
+    /// A + B >= 0) routes the exchange half through the direct builder's
+    /// BuildJkMany with that kernel's own Q^K Schwarz screening and assembles
+    /// H - K_kernel, while RI-J stays pure Coulomb 2 J_RI. Any other kernel
+    /// refuses at Create ([integrals.kernel-kind-unserved]); the kernel is
+    /// carried by value.
+    std::optional<TwoElectronKernel> exchangeKernel;
     /// Route the two n2 x nAux RI contractions (v = I^T d, J = I w) through
     /// cuBLAS instead of the CPU BLAS seam. The metric's
     /// floored eigen-inverse stays Eigen on the CPU in both cases;
@@ -558,6 +567,20 @@ private:
     /// \returns The flat 2 J_RI(rho) vector, or an Error.
     qcx::Result<Eigen::VectorXd> BuildRiCoulombVector(const Eigen::VectorXd& densityVector,
                                                       std::size_t n) const;
+
+    /// The exchange half H - K(rho): the nested direct builder's
+    /// exchange-only BuildFock for the null or pure Coulomb exchange kernel,
+    /// and the H - K_kernel assembly over BuildJkMany for a combined kernel
+    /// (the one kernel-aware path the fused BuildFock and BuildExchangeOnly
+    /// share, so both halves stay identical).
+    /// \param density The density (spatial closed shell for BuildFock; the
+    /// spin density for BuildExchangeOnly).
+    /// \param statsOut Optional stats sink; for a combined kernel it receives
+    /// the quartet count of the kernel walk (fp64QuartetCount).
+    /// \returns The exchange half H - K(rho), or an Error.
+    qcx::Result<qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>> BuildExchangeHalf(
+        const qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>& density,
+        FockBuildStats* statsOut) const;
 
     std::shared_ptr<const State> _state;
 };

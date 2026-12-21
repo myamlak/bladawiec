@@ -533,6 +533,54 @@ TEST(CachedEriEngineTest, CertifiedWithoutEngineIsRefused) {
     EXPECT_EQ(result.error().id, qcx::storage::refusal::kCachedEriBatchNoCertifiedEngine.id);
 }
 
+TEST(CachedEriEngineTest, NonCoulombKernelIsRefusedByName) {
+    const auto molecule = MakeH2oSto3g();
+    ASSERT_TRUE(molecule.has_value()) << molecule.error().message;
+    const auto basis = MakeH2oSto3gBasis();
+    ASSERT_TRUE(basis.has_value()) << basis.error().message;
+
+    auto pairList = BuildShellPairs(*molecule, *basis);
+    ASSERT_TRUE(pairList.has_value()) << pairList.error().message;
+    const std::vector<ShellQuartet> quartets = ClassQuartets(*pairList, 0, 0);
+    ASSERT_GT(quartets.size(), std::size_t{0});
+
+    std::size_t engineCalls = 0;
+    CachedEriBatchEngine::UnderlyingEngine engine =
+        [&](const std::vector<qcx::integrals::ShellQuartet>& request) {
+            ++engineCalls;
+            return qcx::integrals::ComputeEriBatch(*molecule, *basis, request);
+        };
+    CachedEriBatchEngine::UnderlyingCertifiedEngine certifiedEngine =
+        [](const std::vector<qcx::integrals::ShellQuartet>&)
+        -> qcx::Result<qcx::integrals::CertifiedBatch> { return qcx::integrals::CertifiedBatch{}; };
+
+    const std::filesystem::path storePath = TempStoreFile::MakePath("qcx_non_coulomb_kernel.h5");
+    auto cached = CachedEriBatchEngine::Create(
+        storePath, *molecule, *basis, "sto-3g", "", engine, certifiedEngine);
+    ASSERT_TRUE(cached.has_value()) << cached.error().message;
+
+    auto kernel = qcx::integrals::TwoElectronKernel::Create(
+        {qcx::integrals::KernelTerm{qcx::integrals::KernelKind::kErf, 1.0, 0.33}});
+    ASSERT_TRUE(kernel.has_value());
+    qcx::integrals::EriBatchOptions options;
+    options.kernel = *kernel;
+    const auto refused = cached->ComputeEriBatch(quartets, options);
+    ASSERT_FALSE(refused.has_value());
+    EXPECT_EQ(refused.error().code, qcx::ErrorCode::kUnimplemented);
+    EXPECT_EQ(refused.error().id, qcx::storage::refusal::kCachedEriBatchNonCoulombKernel.id);
+    const auto certifiedRefused = cached->ComputeEriBatchCertified(quartets, options);
+    ASSERT_FALSE(certifiedRefused.has_value());
+    EXPECT_EQ(certifiedRefused.error().id,
+              qcx::storage::refusal::kCachedEriBatchNonCoulombKernel.id);
+    EXPECT_EQ(engineCalls, 0U) << "the refusal must precede any store or engine access";
+
+    qcx::integrals::EriBatchOptions pure;
+    pure.kernel = qcx::integrals::TwoElectronKernel::Coulomb();
+    const auto served = cached->ComputeEriBatch(quartets, pure);
+    ASSERT_TRUE(served.has_value()) << served.error().message;
+    EXPECT_EQ(engineCalls, 1U);
+}
+
 #endif // QcxIntegralsF32
 
 } // namespace

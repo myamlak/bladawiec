@@ -178,7 +178,7 @@ bool EriBatchCache::TryInsertFp32(std::size_t key,
 // NOLINTEND(bugprone-easily-swappable-parameters)
 
 qcx::Result<EriBatch> EriBatchCache::ComputeEriBatch(const std::vector<ShellQuartet>& quartets,
-                                                     const EriBatchOptions&) {
+                                                     const EriBatchOptions& options) {
     // An empty engine is an Error here exactly as on the certified lane: an
     // empty std::function would throw std::bad_function_call (barred by the
     // no-exceptions rule), so mirror the certified guard (kInvalidArgument).
@@ -186,6 +186,17 @@ qcx::Result<EriBatch> EriBatchCache::ComputeEriBatch(const std::vector<ShellQuar
     {
         return std::unexpected(
             qcx::Refuse(refusal::kEriCacheNoEngine, "no engine was injected into the cache"));
+    }
+
+    // The cache holds one kernel's blocks, the pure Coulomb blocks of the
+    // injected engines: a non-pure kernel is refused by name rather than
+    // served a stored Coulomb block.
+    if (options.kernel.has_value() && !options.kernel->IsPureCoulomb())
+    {
+        return std::unexpected(qcx::Refuse(
+            refusal::kKernelKindUnserved,
+            "the ERI value cache stores pure-Coulomb blocks only; an attenuated kernel cannot "
+            "reuse them"));
     }
 
     // An empty request is an Error here exactly as it is for the engines:
@@ -297,11 +308,19 @@ qcx::Result<EriBatch> EriBatchCache::ComputeEriBatch(const std::vector<ShellQuar
 }
 
 qcx::Result<CertifiedBatch> EriBatchCache::ComputeEriBatchCertified(
-    const std::vector<ShellQuartet>& quartets, const EriBatchOptions&) {
+    const std::vector<ShellQuartet>& quartets, const EriBatchOptions& options) {
     if (!_certifiedEngine)
     {
         return std::unexpected(qcx::Refuse(refusal::kEriCacheNoCertifiedEngine,
                                            "no certified engine was injected into the cache"));
+    }
+
+    if (options.kernel.has_value() && !options.kernel->IsPureCoulomb())
+    {
+        return std::unexpected(qcx::Refuse(
+            refusal::kKernelKindUnserved,
+            "the ERI value cache stores pure-Coulomb blocks only; an attenuated kernel cannot "
+            "reuse them"));
     }
 
     auto ordered = CanonicalizeQuartetOrder(*_pairList, quartets);

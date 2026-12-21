@@ -177,8 +177,11 @@ public:
     /// canonicalized; an empty list is an Error - the engine's own
     /// contract).
     /// \param options Accepted for API compatibility with the storage
-    /// decorator and otherwise ignored: the engines carry their own
-    /// batch options at injection.
+    /// decorator; the batch settings are ignored (the engines carry their own
+    /// at injection), and a non-pure kernel is refused by name
+    /// ([integrals.kernel-kind-unserved]) - the cache stores pure-Coulomb
+    /// blocks only, so an attenuated kernel can never be served a stored
+    /// Coulomb block.
     /// \returns The packed batch, or an Error.
     qcx::Result<EriBatch> ComputeEriBatch(const std::vector<ShellQuartet>& quartets,
                                           const EriBatchOptions& options = {});
@@ -187,7 +190,8 @@ public:
     /// fp32 blocks and their per-quartet error bounds (bit-identical to a
     /// direct certified engine call).
     /// \param quartets The request, in any form (empty = Error, as above).
-    /// \param options Accepted for API compatibility and ignored (as above).
+    /// \param options Accepted for API compatibility; a non-pure kernel is
+    /// refused as on the fp64 lane.
     /// \returns The certified batch, or an Error (kInvalidArgument when no
     /// certified engine was injected).
     qcx::Result<CertifiedBatch> ComputeEriBatchCertified(const std::vector<ShellQuartet>& quartets,

@@ -126,7 +126,13 @@ qcx::Result<CachedEriBatchEngine> CachedEriBatchEngine::Create(
 
 qcx::Result<EriBatch> CachedEriBatchEngine::ComputeEriBatch(
     const std::vector<ShellQuartet>& quartets, const EriBatchOptions& options) {
-    (void)options;
+    if (options.kernel.has_value() && !options.kernel->IsPureCoulomb())
+    {
+        return std::unexpected(qcx::Refuse(
+            refusal::kCachedEriBatchNonCoulombKernel,
+            "the ERI batch store holds pure-Coulomb blocks only; a non-Coulomb kernel cannot "
+            "reuse them"));
+    }
 
     auto ordered = qcx::integrals::CanonicalizeQuartetOrder(*_pairList, quartets);
 
@@ -236,7 +242,13 @@ qcx::Result<EriBatch> CachedEriBatchEngine::ComputeEriBatch(
 
 qcx::Result<CertifiedBatch> CachedEriBatchEngine::ComputeEriBatchCertified(
     const std::vector<ShellQuartet>& quartets, const EriBatchOptions& options) {
-    (void)options;
+    if (options.kernel.has_value() && !options.kernel->IsPureCoulomb())
+    {
+        return std::unexpected(qcx::Refuse(
+            refusal::kCachedEriBatchNonCoulombKernel,
+            "the ERI batch store holds pure-Coulomb blocks only; a non-Coulomb kernel cannot "
+            "reuse them"));
+    }
 
     auto ordered = qcx::integrals::CanonicalizeQuartetOrder(*_pairList, quartets);
 

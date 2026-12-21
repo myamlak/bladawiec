@@ -6,3 +6,5 @@
 
 QcxRefusal(CachedEriBatchNoCertifiedEngine, "storage.cached-eri-batch.no-certified-engine", kInvalidArgument, kContract,
            "a cached ERI batch engine must be constructed with a certified engine")
+QcxRefusal(CachedEriBatchNonCoulombKernel, "storage.cached-eri-batch.non-coulomb-kernel", kUnimplemented, kPhase2,
+           "the ERI batch store caches pure-Coulomb blocks only; a non-Coulomb kernel is refused rather than served stored Coulomb values")
