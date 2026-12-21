@@ -268,6 +268,135 @@ struct ScreeningContext {
 // must route (and its bound must be delivered) whether or not density
 // screening is enabled (it once sat inside, so useDensityScreening=false
 // silently disabled the lane).
+// The six density weights of one quartet (bra, ket), in ScreenOne's block
+// order (ab, cd, ac, bd, ad, bc), and their maximum dMax - the screening and
+// certified-routing weight. Extracted from ScreenOne so the quartet screen
+// and the LinK walk share the exact same lookups.
+/// Public aggregate: the fields are the API (aggregate-struct exemption).
+struct QuartetDensityWeights {
+    double dAb; ///< max |D| over the bra block (a, b).
+    double dCd; ///< max |D| over the ket block (c, d).
+    double dAc; ///< max |D| over the exchange block (a, c).
+    double dBd; ///< max |D| over the exchange block (b, d).
+    double dAd; ///< max |D| over the exchange block (a, d).
+    double dBc; ///< max |D| over the exchange block (b, c).
+    double dMax; ///< The largest of the six.
+};
+
+// The six density weights come from the per-call pair-max vector (O(1)
+// lookups - the entire screening-pass cost win) or, on the path without it
+// (pairMaxDensity null), from the six block scans exactly as before. The
+// two paths deliver identical values: dMax is the max of the same six
+// blocks either way, so the routing gate keeps receiving the same weight.
+// The cross-pair lookups are canonicalized before PairIndexOf.
+/// \param bra The canonical bra pair index.
+/// \param ket The canonical ket pair index.
+/// \param context The screening context.
+/// \param density The AO density matrix (used only when pairMaxDensity is absent).
+/// \returns The six density weights and their maximum.
+inline QuartetDensityWeights ComputeQuartetDensityWeights(std::size_t bra,
+                                                          std::size_t ket,
+                                                          const ScreeningContext& context,
+                                                          const Eigen::MatrixXd& density) {
+    const ShellPairIndex& braPair = context.pairList.pairs[bra];
+    const ShellPairIndex& ketPair = context.pairList.pairs[ket];
+    const std::size_t a = braPair.i;
+    const std::size_t b = braPair.j;
+    const std::size_t c = ketPair.i;
+    const std::size_t dIndex = ketPair.j;
+    const std::size_t oA = context.pairList.shells[a].functionOffset;
+    const std::size_t oB = context.pairList.shells[b].functionOffset;
+    const std::size_t oC = context.pairList.shells[c].functionOffset;
+    const std::size_t oD = context.pairList.shells[dIndex].functionOffset;
+    const std::size_t nA = ShellFunctionCount(context.pairList.shells[a]);
+    const std::size_t nB = ShellFunctionCount(context.pairList.shells[b]);
+    const std::size_t nC = ShellFunctionCount(context.pairList.shells[c]);
+    const std::size_t nD = ShellFunctionCount(context.pairList.shells[dIndex]);
+
+    const bool pairMaxPresent =
+        context.pairMaxDensity != nullptr && !context.pairMaxDensity->empty();
+    const double dAb =
+        pairMaxPresent ? (*context.pairMaxDensity)[bra] : DensityBlockMax(density, oA, oB, nA, nB);
+    const double dCd =
+        pairMaxPresent ? (*context.pairMaxDensity)[ket] : DensityBlockMax(density, oC, oD, nC, nD);
+    const double dAc = pairMaxPresent
+                           ? (*context.pairMaxDensity)[CanonicalPairIndexOf(a, c, context.pairList)]
+                           : DensityBlockMax(density, oA, oC, nA, nC);
+    const double dBd =
+        pairMaxPresent
+            ? (*context.pairMaxDensity)[CanonicalPairIndexOf(b, dIndex, context.pairList)]
+            : DensityBlockMax(density, oB, oD, nB, nD);
+    const double dAd =
+        pairMaxPresent
+            ? (*context.pairMaxDensity)[CanonicalPairIndexOf(a, dIndex, context.pairList)]
+            : DensityBlockMax(density, oA, oD, nA, nD);
+    const double dBc = pairMaxPresent
+                           ? (*context.pairMaxDensity)[CanonicalPairIndexOf(b, c, context.pairList)]
+                           : DensityBlockMax(density, oB, oC, nB, nC);
+    const double dMax = std::max({dAb, dCd, dAc, dBd, dAd, dBc});
+    return QuartetDensityWeights{dAb, dCd, dAc, dBd, dAd, dBc, dMax};
+}
+
+// The six Schwarz bounds of one quartet (bra, ket), in the same block order
+// as QuartetDensityWeights.
+/// \param bra The canonical bra pair index.
+/// \param ket The canonical ket pair index.
+/// \param context The screening context.
+/// \returns The six Schwarz bounds (ab, cd, ac, bd, ad, bc).
+inline std::array<double, 6> QuartetSchwarzBounds(std::size_t bra,
+                                                  std::size_t ket,
+                                                  const ScreeningContext& context) {
+    const ShellPairIndex& braPair = context.pairList.pairs[bra];
+    const ShellPairIndex& ketPair = context.pairList.pairs[ket];
+    return {context.schwarz[bra],
+            context.schwarz[ket],
+            context.schwarz[CanonicalPairIndexOf(braPair.i, ketPair.i, context.pairList)],
+            context.schwarz[CanonicalPairIndexOf(braPair.j, ketPair.j, context.pairList)],
+            context.schwarz[CanonicalPairIndexOf(braPair.i, ketPair.j, context.pairList)],
+            context.schwarz[CanonicalPairIndexOf(braPair.j, ketPair.i, context.pairList)]};
+}
+
+// The routing tail of a kept quartet: the certified-mixed-precision gate on
+// the delivered density weight dMax, pushing the task into the fp32 list
+// (with its weight) or the fp64 list. Extracted from ScreenOne so the LinK
+// walk's kept quartets route through the exact same gate.
+/// \param bra The canonical bra pair index.
+/// \param ket The canonical ket pair index.
+/// \param context The screening context.
+/// \param dMax The quartet's delivered density weight.
+/// \param mixedThreshold The routing threshold.
+/// \param certifiedLane Whether the certified fp32 lane is engaged.
+/// \param fp64Quartets Receives the fp64 task.
+/// \param fp32Quartets Receives the fp32 task (with its weight) when routed.
+/// \param fp32DensityWeights Parallel to fp32Quartets.
+inline void RouteKeptQuartet(std::size_t bra,
+                             std::size_t ket,
+                             const ScreeningContext& context,
+                             double dMax,
+                             double mixedThreshold,
+                             bool certifiedLane,
+                             std::vector<MdQuartetTask>& fp64Quartets,
+                             std::vector<MdQuartetTask>& fp32Quartets,
+                             std::vector<double>& fp32DensityWeights) {
+    const int lBra = context.pairStore[bra].la + context.pairStore[bra].lb;
+    const int lKet = context.pairStore[ket].la + context.pairStore[ket].lb;
+    const double cClass = kClassAmplification[lBra][lKet];
+    const double gate =
+        cClass * kCertifiedEpsilon * context.schwarz[bra] * context.schwarz[ket] * dMax;
+
+    if (certifiedLane && gate <= mixedThreshold)
+    {
+        fp32Quartets.push_back(MdQuartetTask{bra, ket, 0});
+        fp32DensityWeights.push_back(dMax);
+        // The certified sum accumulates the delivered density-weighted
+        // per-quartet bounds after the run (below); the gate here is only
+        // the routing criterion.
+        return;
+    }
+
+    fp64Quartets.push_back(MdQuartetTask{bra, ket, 0});
+}
+
 inline void ScreenOne(std::size_t bra,
                       std::size_t ket,
                       const ScreeningContext& context,
@@ -293,66 +422,25 @@ inline void ScreenOne(std::size_t bra,
         return;
     }
 
-    const ShellPairIndex& braPair = context.pairList.pairs[bra];
-    const ShellPairIndex& ketPair = context.pairList.pairs[ket];
-    const std::size_t a = braPair.i;
-    const std::size_t b = braPair.j;
-    const std::size_t c = ketPair.i;
-    const std::size_t dIndex = ketPair.j;
-    const std::size_t oA = context.pairList.shells[a].functionOffset;
-    const std::size_t oB = context.pairList.shells[b].functionOffset;
-    const std::size_t oC = context.pairList.shells[c].functionOffset;
-    const std::size_t oD = context.pairList.shells[dIndex].functionOffset;
-    const std::size_t nA = ShellFunctionCount(context.pairList.shells[a]);
-    const std::size_t nB = ShellFunctionCount(context.pairList.shells[b]);
-    const std::size_t nC = ShellFunctionCount(context.pairList.shells[c]);
-    const std::size_t nD = ShellFunctionCount(context.pairList.shells[dIndex]);
-
-    // The six density weights come from the per-call pair-max vector (O(1)
-    // lookups - the entire screening-pass cost win) or, on the path without
-    // it (pairMaxDensity null), from the six block scans exactly as before.
-    // The two paths deliver identical values: dMax is the max of the same
-    // six blocks either way, so the routing gate below keeps receiving the
-    // same weight. The cross-pair lookups are canonicalized before
-    // PairIndexOf.
-    const bool pairMaxPresent =
-        context.pairMaxDensity != nullptr && !context.pairMaxDensity->empty();
-    const double dAb =
-        pairMaxPresent ? (*context.pairMaxDensity)[bra] : DensityBlockMax(density, oA, oB, nA, nB);
-    const double dCd =
-        pairMaxPresent ? (*context.pairMaxDensity)[ket] : DensityBlockMax(density, oC, oD, nC, nD);
-    const double dAc = pairMaxPresent
-                           ? (*context.pairMaxDensity)[CanonicalPairIndexOf(a, c, context.pairList)]
-                           : DensityBlockMax(density, oA, oC, nA, nC);
-    const double dBd =
-        pairMaxPresent
-            ? (*context.pairMaxDensity)[CanonicalPairIndexOf(b, dIndex, context.pairList)]
-            : DensityBlockMax(density, oB, oD, nB, nD);
-    const double dAd =
-        pairMaxPresent
-            ? (*context.pairMaxDensity)[CanonicalPairIndexOf(a, dIndex, context.pairList)]
-            : DensityBlockMax(density, oA, oD, nA, nD);
-    const double dBc = pairMaxPresent
-                           ? (*context.pairMaxDensity)[CanonicalPairIndexOf(b, c, context.pairList)]
-                           : DensityBlockMax(density, oB, oC, nB, nC);
-    const double dMax = std::max({dAb, dCd, dAc, dBd, dAd, dBc});
+    const QuartetDensityWeights weights = ComputeQuartetDensityWeights(bra, ket, context, density);
 
     if (context.options.useDensityScreening)
     {
+        const bool pairMaxPresent =
+            context.pairMaxDensity != nullptr && !context.pairMaxDensity->empty();
         const bool keep =
             pairMaxPresent
-                ? QuartetDensityGate(
-                      {dAb, dCd, dAc, dBd, dAd, dBc},
-                      {context.schwarz[bra],
-                       context.schwarz[ket],
-                       context.schwarz[CanonicalPairIndexOf(a, c, context.pairList)],
-                       context.schwarz[CanonicalPairIndexOf(b, dIndex, context.pairList)],
-                       context.schwarz[CanonicalPairIndexOf(a, dIndex, context.pairList)],
-                       context.schwarz[CanonicalPairIndexOf(b, c, context.pairList)]},
-                      context.options.buildExchangeOnly,
-                      context.options.buildCoulombOnly,
-                      densityThreshold)
-                : dMax * context.schwarz[bra] * context.schwarz[ket] >= densityThreshold;
+                ? QuartetDensityGate({weights.dAb,
+                                      weights.dCd,
+                                      weights.dAc,
+                                      weights.dBd,
+                                      weights.dAd,
+                                      weights.dBc},
+                                     QuartetSchwarzBounds(bra, ket, context),
+                                     context.options.buildExchangeOnly,
+                                     context.options.buildCoulombOnly,
+                                     densityThreshold)
+                : weights.dMax * context.schwarz[bra] * context.schwarz[ket] >= densityThreshold;
 
         if (!keep)
         {
@@ -360,23 +448,15 @@ inline void ScreenOne(std::size_t bra,
         }
     }
 
-    const int lBra = context.pairStore[bra].la + context.pairStore[bra].lb;
-    const int lKet = context.pairStore[ket].la + context.pairStore[ket].lb;
-    const double cClass = kClassAmplification[lBra][lKet];
-    const double gate =
-        cClass * kCertifiedEpsilon * context.schwarz[bra] * context.schwarz[ket] * dMax;
-
-    if (certifiedLane && gate <= mixedThreshold)
-    {
-        fp32Quartets.push_back(MdQuartetTask{bra, ket, 0});
-        fp32DensityWeights.push_back(dMax);
-        // The certified sum accumulates the delivered density-weighted
-        // per-quartet bounds after the run (below); the gate here is only
-        // the routing criterion.
-        return;
-    }
-
-    fp64Quartets.push_back(MdQuartetTask{bra, ket, 0});
+    RouteKeptQuartet(bra,
+                     ket,
+                     context,
+                     weights.dMax,
+                     mixedThreshold,
+                     certifiedLane,
+                     fp64Quartets,
+                     fp32Quartets,
+                     fp32DensityWeights);
 }
 
 // The full density-weighted screening pass of a Fock build: iterates the
