@@ -1,8 +1,10 @@
-// One-electron integral matrices: overlap, kinetic energy, and nuclear
-// attraction - general angular momentum through the MD machinery
-// (internal/md_one_electron.hpp; runtime l, no class instantiations). The
-// matrices are symmetric, so canonical pairs are evaluated once and their
-// blocks mirrored transposed.
+// One-electron integral matrices: overlap, kinetic energy, nuclear
+// attraction, and the dipole/momentum moments - general angular momentum
+// through the MD machinery (internal/md_one_electron.hpp; runtime l, no
+// class instantiations). The symmetric matrices are evaluated once per
+// canonical pair and their blocks mirrored transposed; the derivative-
+// operator (momentum) matrices are antisymmetric and mirror with the
+// opposite sign.
 #include "qcx/integrals/one_electron.hpp"
 
 #include "internal/footprint.hpp"
@@ -107,7 +109,8 @@ std::size_t NextPairChunk(const qcx::molecule::Molecule& molecule,
 qcx::Result<CpuTensor2> BuildPairMatrix(
     const qcx::molecule::Molecule& molecule,
     const qcx::basisset::BasisSet& basisSet,
-    const std::function<void(const internal::MdPairData&, double*)>& builder) {
+    const std::function<void(const internal::MdPairData&, double*)>& builder,
+    bool negativeMirror = false) {
     auto pairList = BuildShellPairs(molecule, basisSet);
 
     if (!pairList.has_value())
@@ -167,7 +170,17 @@ qcx::Result<CpuTensor2> BuildPairMatrix(
                 {
                     const double value = block[fa * pair.nFuncsB + fb];
                     (*matrix)(oI + fa, oJ + fb) = value;
-                    (*matrix)(oJ + fb, oI + fa) = value;
+
+                    if (!negativeMirror)
+                    {
+                        (*matrix)(oJ + fb, oI + fa) = value;
+                    } else if (oI != oJ)
+                    {
+                        // An antisymmetric matrix mirrors its off-diagonal pair
+                        // blocks with the opposite sign; a diagonal pair block
+                        // (oI == oJ) is written elementwise by the loops above.
+                        (*matrix)(oJ + fb, oI + fa) = -value;
+                    }
                 }
             }
         });
@@ -512,6 +525,41 @@ qcx::Result<std::array<CpuTensor2, 3>> BuildDipoleMatrix(const qcx::molecule::Mo
 
     // Aggregated from the individual results: CpuTensor2 is not
     // default-constructible, so std::array cannot be default-built first.
+    return std::array<CpuTensor2, 3>{std::move(*x), std::move(*y), std::move(*z)};
+}
+
+qcx::Result<std::array<CpuTensor2, 3>> BuildMomentumMatrix(
+    const qcx::molecule::Molecule& molecule, const qcx::basisset::BasisSet& basisSet) {
+    auto buildAxis = [&molecule, &basisSet](int axis) {
+        return BuildPairMatrix(
+            molecule,
+            basisSet,
+            [axis](const internal::MdPairData& pair, double* block) {
+                internal::BuildMomentumPair(pair, axis, block);
+            },
+            true);
+    };
+    auto x = buildAxis(0);
+
+    if (!x.has_value())
+    {
+        return std::unexpected(x.error());
+    }
+
+    auto y = buildAxis(1);
+
+    if (!y.has_value())
+    {
+        return std::unexpected(y.error());
+    }
+
+    auto z = buildAxis(2);
+
+    if (!z.has_value())
+    {
+        return std::unexpected(z.error());
+    }
+
     return std::array<CpuTensor2, 3>{std::move(*x), std::move(*y), std::move(*z)};
 }
 

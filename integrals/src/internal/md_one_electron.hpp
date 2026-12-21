@@ -191,6 +191,124 @@ inline void BuildKineticPair(const MdPairData& pair, double* block) {
     }
 }
 
+/// The derivative-operator block of one canonical pair, (nFuncsA x nFuncsB)
+/// row-major: <u| d/dr_k |v> with the derivative acting on the ket.
+///
+/// The ket derivative splits as
+///     d/dr_k chi_v = b_k chi_{v-e_k} - 2 beta (r_k - B_k) chi_v,
+/// so the Hermite expansion gives the block
+///     b_k pref E_0^{(a, b-e_k)}
+///     - 2 beta pref [(P_k - B_k) E_0^{(a,b)} + E_{e_k}^{(a,b)}],
+/// with the lowered ket index and the first-order Hermite coefficient both
+/// read from the pair's own (la, lb) tables (the kinetic builder's raised
+/// tables are not needed). The block is antisymmetric under reversing the
+/// pair, <u| d/dr_k |v> = -<v| d/dr_k |u>, which the matrix builder mirrors
+/// with the opposite sign.
+/// \param pair The canonical pair data.
+/// \param axis Cartesian direction (0 = x, 1 = y, 2 = z).
+/// \param block Output, pair.nFuncs entries, row-major.
+inline void BuildMomentumPair(const MdPairData& pair, int axis, double* block) {
+    const int nCartA = CartesianCount(pair.la);
+    const int nCartB = CartesianCount(pair.lb);
+    const std::size_t nAngA = pair.nFuncsA / pair.rowsA;
+    const std::size_t nAngB = pair.nFuncsB / pair.rowsB;
+    const bool hasFirstOrder = pair.la + pair.lb >= 1;
+    std::fill(block, block + pair.nFuncs, 0.0);
+
+    for (std::size_t primIdx = 0; primIdx < pair.primPairs.size(); ++primIdx)
+    {
+        const MdPrimPair& prim = pair.primPairs[primIdx];
+        const double pref = std::pow(std::numbers::pi / prim.p, 1.5) * prim.prefactor;
+        // The ket exponent: the pair exponent is alpha + beta and the stored
+        // bra exponent is alpha.
+        const double beta = prim.p - prim.exponentA;
+        const double shiftB = axis == 0   ? prim.px - pair.bx
+                              : axis == 1 ? prim.py - pair.by
+                                          : prim.pz - pair.bz;
+        const PerAxisETable& tx = prim.perAxisTables[0];
+        const PerAxisETable& ty = prim.perAxisTables[1];
+        const PerAxisETable& tz = prim.perAxisTables[2];
+        std::vector<double> perCart(static_cast<std::size_t>(nCartA) * nAngB, 0.0);
+
+        for (int anga = 0; anga < nCartA; ++anga)
+        {
+            const CartIndex ca = kCartesianIndices[pair.la][anga];
+
+            for (int angb = 0; angb < nCartB; ++angb)
+            {
+                const CartIndex cb = kCartesianIndices[pair.lb][angb];
+                const int powerK = axis == 0 ? cb.ix : (axis == 1 ? cb.iy : cb.iz);
+                const double ex0 = tx.At(ca.ix, cb.ix, 0);
+                const double ey0 = ty.At(ca.iy, cb.iy, 0);
+                const double ez0 = tz.At(ca.iz, cb.iz, 0);
+                const double e0 = ex0 * ey0 * ez0;
+                double first = 0.0;
+
+                if (hasFirstOrder)
+                {
+                    first = axis == 0   ? tx.At(ca.ix, cb.ix, 1) * ey0 * ez0
+                            : axis == 1 ? ex0 * ty.At(ca.iy, cb.iy, 1) * ez0
+                                        : ex0 * ey0 * tz.At(ca.iz, cb.iz, 1);
+                }
+
+                double lowered = 0.0;
+
+                if (powerK > 0)
+                {
+                    lowered = axis == 0   ? tx.At(ca.ix, cb.ix - 1, 0) * ey0 * ez0
+                              : axis == 1 ? ex0 * ty.At(ca.iy, cb.iy - 1, 0) * ez0
+                                          : ex0 * ey0 * tz.At(ca.iz, cb.iz - 1, 0);
+                }
+
+                const double value =
+                    static_cast<double>(powerK) * lowered - 2.0 * beta * (shiftB * e0 + first);
+
+                for (int fb = 0; fb < static_cast<int>(nAngB); ++fb)
+                {
+                    const double gb = pair.isSphericalB ? kSolidHarmonicG[pair.lb][fb][angb]
+                                                        : (fb == angb ? 1.0 : 0.0);
+
+                    if (gb != 0.0)
+                    {
+                        perCart[static_cast<std::size_t>(anga) * nAngB + fb] += gb * value;
+                    }
+                }
+            }
+        }
+
+        for (std::size_t rowA = 0; rowA < pair.rowsA; ++rowA)
+        {
+            for (std::size_t rowB = 0; rowB < pair.rowsB; ++rowB)
+            {
+                const double weight = pair.braWeights[primIdx][rowA * pair.rowsB + rowB];
+
+                for (std::size_t fb = 0; fb < nAngB; ++fb)
+                {
+                    for (std::size_t fa = 0; fa < nAngA; ++fa)
+                    {
+                        double value = 0.0;
+
+                        if (pair.isSphericalA)
+                        {
+                            for (int anga = 0; anga < nCartA; ++anga)
+                            {
+                                value += kSolidHarmonicG[pair.la][fa][anga] *
+                                         perCart[static_cast<std::size_t>(anga) * nAngB + fb];
+                            }
+                        } else
+                        {
+                            value = perCart[static_cast<std::size_t>(fa) * nAngB + fb];
+                        }
+
+                        block[(rowA * nAngA + fa) * pair.nFuncsB + rowB * nAngB + fb] +=
+                            weight * pref * value;
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The nuclear-attraction block of one canonical pair with early charge
 /// summation, (nFuncsA x nFuncsB) row-major.
 ///
