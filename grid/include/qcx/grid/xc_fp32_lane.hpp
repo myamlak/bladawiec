@@ -12,14 +12,15 @@
 /// V = (V_alpha + V_beta) / 2 chain rule, with the restricted potential
 /// dE/dD for the spin-summed density). Its certified assembly bound covers the
 /// floating-point rounding of the binary32 arithmetic after the point's kernel
-/// values are taken as data: the kernel output casts, the energy and potential
-/// multiplications and block accumulations, and the per-block reduction into
-/// double. The rounding of the point quantities that feed the kernel (the
-/// binary32 AO values, density contraction and density gradients) is reported
-/// as a separate bound estimate; its propagation through a general functional
-/// kernel is not certified, because that needs a bound of the kernel's second
-/// derivative over the point-input neighbourhood (the interval tier-2 build).
-/// The density matrix is taken as given input.
+/// values are taken as data: the kernel output casts, every arithmetic step of
+/// the restricted-potential assembly, the energy and potential multiplications
+/// and block accumulations, and the per-block reduction into double. The
+/// rounding of the point quantities that feed the kernel (the binary32 AO
+/// values, density contraction and density gradients) is reported as a
+/// separate per-point estimate (pointQuantityBound); its propagation through a
+/// general functional kernel is not certified, because that needs a bound of
+/// the kernel's second derivative over the point-input neighbourhood (the
+/// interval tier-2 build). The density matrix is taken as given input.
 
 #include "qcx/error.hpp"
 #include "qcx/grid/xc_grid_engine.hpp"
@@ -44,9 +45,13 @@ struct XcFp32LaneResult {
     /// Certified bound on each potential element's binary32 assembly rounding
     /// (the kernel values taken as data).
     double potentialAssemblyBound = 0.0;
-    /// An a-priori estimate of the binary32 rounding of the point quantities
-    /// fed to the kernel (densities and gradient invariants), not propagated
-    /// through the kernel.
+    /// The maximum over the grid points of a per-point a-priori estimate of
+    /// the binary32 rounding of the point quantities fed to the kernel (the
+    /// contracted density and the squared gradient invariant, against the
+    /// same binary32 AO values and gradients contracted in double). It is an
+    /// estimate, not a certified bound, and it is not a potential-element or
+    /// total-energy bound: it must not be added to the assembly bounds and does
+    /// not account for the kernel's response to the perturbed inputs.
     double pointQuantityBound = 0.0;
     /// Grid points visited.
     std::size_t points = 0;

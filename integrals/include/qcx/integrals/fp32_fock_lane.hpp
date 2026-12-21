@@ -28,7 +28,11 @@
 /// bounds are loose; it is a certified bound, not a tight estimate. The
 /// certificate of the relaxation error (scf) is the accuracy gate of a
 /// reduced-precision SCF run whose iterations use this lane; the lane does
-/// not certify the energy.
+/// not certify the energy. An SCF run whose iterations use this lane with the
+/// default energy-convergence leg may therefore report its convergence flag as
+/// false, because the binary32 iteration noise can exceed a tight energy
+/// tolerance; that is not a defect of the lane, and the relaxation-error
+/// certificate is the accuracy gate for such a run.
 
 #include "qcx/backend/tags.hpp"
 #include "qcx/basisset/basis_set.hpp"

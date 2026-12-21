@@ -17,6 +17,35 @@ namespace {
 constexpr double kUnitRoundoffSingle = 5.9604644775390625e-8; // 2^-24.
 constexpr double kUnitRoundoffDouble = 1.1102230246251565e-16; // 2^-53.
 
+// The per-contribution binary32 rounding constants of the potential
+// assembly, in unit-roundoff units of the magnitude bracket
+//   Wv * phiMax^2        with Wv = |vrhoA| + |vrhoB|,
+//   Ws * |dg| * gradMax * phiMax  with Ws = sum |vsigma| and |dg| the sum of
+//                        the absolute binary32 density-gradient components.
+// Counted per contribution (after the kernel outputs are cast):
+//   rho side (Wv phiMax^2): vrhoRestricted = 0.5*(vrhoA + vrhoB) add and
+//     scale (1u); vrhoPhi product+add propagated through term (1u); term's
+//     two products and add (1.5u); rho cast (0.5u); product rounding (0.5u);
+//     weight cast (0.5u) -> 5.0u.
+//   gradient side (Ws |dg| gradMax phiMax): gradientWeight's two adds
+//     propagated into the two gradientDot terms (4u); gradientWeightVector's
+//     multiplication rounding (2u); gradientDot's three products and two
+//     adds, two dots entering term (10u); vrhoPhi's product+add (2u); term's
+//     two products and add (6u); sigma casts (2u); product rounding (2u);
+//     weight cast (2u) -> 30.0u.
+// The bracket factors 6 and 32 cover the counted 5 and 30 with margin for
+// the first-order factors; the block accumulation adds the block's k
+// roundings, covered by GammaSingle(blockTerms + 2) (one for the
+// per-contribution share, one of margin).
+constexpr double kPotentialRhoBracketFactor = 6.0;
+constexpr double kPotentialGradientBracketFactor = 32.0;
+constexpr std::size_t kPotentialBlockSlack = 2;
+
+// The energy side's per-point roundings: the weight cast, the exc cast and
+// the product are three, so a block of k accumulations needs k + 3;
+// GammaSingle(blockTerms + 4) keeps one unit of margin.
+constexpr std::size_t kEnergyBlockSlack = 4;
+
 double GammaFor(std::size_t terms, double unitRoundoff) noexcept {
     const double scaled = static_cast<double>(terms) * unitRoundoff;
 
@@ -275,13 +304,6 @@ qcx::Result<XcFp32LaneResult> EvaluateClosedShellXcFp32Lane(const XcGridEngine& 
                                   gradientWeightVector[2] * grad[3 * mu + 2];
             }
 
-            double gradientWeightMagnitude = 0.0;
-
-            for (const float component : gradientWeightVector)
-            {
-                gradientWeightMagnitude += static_cast<double>(std::abs(component));
-            }
-
             for (std::size_t mu = 0; mu < n; ++mu)
             {
                 const float valueMu = phi[mu];
@@ -294,32 +316,36 @@ qcx::Result<XcFp32LaneResult> EvaluateClosedShellXcFp32Lane(const XcGridEngine& 
                 }
             }
 
-            // The per-point magnitude bound of one potential element: the
-            // largest value the two rank-1 terms can take, plus the kernel
-            // output cast perturbations.
-            const double castRhoError =
-                0.5 * kUnitRoundoffSingle * (std::abs(vrhoADouble) + std::abs(vrhoBDouble));
-            const double castGradientError =
-                2.0 * kUnitRoundoffSingle *
-                (std::abs(vsigmaAaDouble) + std::abs(vsigmaAbDouble) + std::abs(vsigmaBbDouble)) *
-                (static_cast<double>(std::abs(densityGradient[0])) +
-                 static_cast<double>(std::abs(densityGradient[1])) +
-                 static_cast<double>(std::abs(densityGradient[2])));
+            // The per-contribution magnitude bracket of the binary32
+            // assembly rounding, derived above: the kernel outputs' casts,
+            // the restricted-potential arithmetic, the product and the
+            // weight cast, all bounded through the two rank-2 terms by the
+            // robust sums Wv and Ws.
+            const double weightMagnitude = std::abs(weight);
+            const double rhoMagnitude = std::abs(vrhoADouble) + std::abs(vrhoBDouble);
+            const double sigmaMagnitude =
+                std::abs(vsigmaAaDouble) + std::abs(vsigmaAbDouble) + std::abs(vsigmaBbDouble);
+            const double gradientInputMagnitude =
+                static_cast<double>(std::abs(densityGradient[0])) +
+                static_cast<double>(std::abs(densityGradient[1])) +
+                static_cast<double>(std::abs(densityGradient[2]));
+            const double phiMagnitude = static_cast<double>(phiMax);
+            const double gradMagnitude = static_cast<double>(gradMax);
             const double termBound =
-                static_cast<double>(std::abs(floatWeight)) *
-                ((static_cast<double>(std::abs(vrhoRestricted)) + castRhoError) *
-                     static_cast<double>(phiMax) * static_cast<double>(phiMax) +
-                 2.0 * (gradientWeightMagnitude + castGradientError) *
-                     static_cast<double>(gradMax) * static_cast<double>(phiMax));
+                weightMagnitude *
+                (kPotentialRhoBracketFactor * rhoMagnitude * phiMagnitude * phiMagnitude +
+                 kPotentialGradientBracketFactor * sigmaMagnitude * gradientInputMagnitude *
+                     gradMagnitude * phiMagnitude);
             blockPotentialAbs += termBound;
             ++points;
         }
 
         const std::size_t blockTerms = std::max<std::size_t>(block.pointCount, 1);
         energy += static_cast<double>(blockEnergy);
-        energyAssemblyBound += GammaSingle(blockTerms + 4) * blockEnergyAbs;
+        energyAssemblyBound += GammaSingle(blockTerms + kEnergyBlockSlack) * blockEnergyAbs;
         totalEnergyAbs += blockEnergyAbs;
-        potentialAssemblyBound += GammaSingle(blockTerms + 4) * blockPotentialAbs;
+        potentialAssemblyBound +=
+            GammaSingle(blockTerms + kPotentialBlockSlack) * blockPotentialAbs;
         totalPotentialAbs += blockPotentialAbs;
 
         for (std::size_t mu = 0; mu < n; ++mu)
