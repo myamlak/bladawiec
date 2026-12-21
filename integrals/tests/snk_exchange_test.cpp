@@ -282,4 +282,49 @@ TEST(SnkExchangeTest, PointTrimDropsZeroWeightPointsWithoutChangingK) {
     EXPECT_LE((ToMatrix(*trimmedK) - ToMatrix(*allK)).cwiseAbs().maxCoeff(), 1e-12);
 }
 
+TEST(SnkExchangeTest, DensityScreenPrunesPotentialBlocksWithinTolerance) {
+    auto molecule = qcx::testing::MakeH2oSto3g();
+    ASSERT_TRUE(molecule.has_value()) << molecule.error().message;
+    auto basis = qcx::testing::MakeH2oSto3gBasis();
+    ASSERT_TRUE(basis.has_value()) << basis.error().message;
+    auto densityTensor = ToTensor(MakeLocalisedDensity(7));
+    ASSERT_TRUE(densityTensor.has_value());
+    const SnkGrid grid = MakeGrid(*molecule, 20, 110);
+
+    SnkOptions full;
+    SnkExchangeStats fullStats;
+    auto fullK = qcx::integrals::BuildSnkExchangeMatrix(
+        *molecule, *basis, *densityTensor, grid, full, &fullStats);
+    ASSERT_TRUE(fullK.has_value()) << fullK.error().message;
+
+    SnkOptions screened;
+    screened.aoThreshold = 1e-10;
+    screened.densityThreshold = 1e-8;
+    SnkExchangeStats screenedStats;
+    auto screenedK = qcx::integrals::BuildSnkExchangeMatrix(
+        *molecule, *basis, *densityTensor, grid, screened, &screenedStats);
+    ASSERT_TRUE(screenedK.has_value()) << screenedK.error().message;
+    const double difference = (ToMatrix(*screenedK) - ToMatrix(*fullK)).cwiseAbs().maxCoeff();
+
+    std::cout << "[snk screen] blocks " << fullStats.potentialBlocks << " -> "
+              << screenedStats.potentialBlocks << " skipped "
+              << screenedStats.skippedPotentialBlocks << " K diff " << difference << "\n";
+    EXPECT_GT(screenedStats.skippedPotentialBlocks, 0u);
+    EXPECT_LT(screenedStats.potentialBlocks, fullStats.potentialBlocks);
+    EXPECT_EQ(screenedStats.potentialBlocks + screenedStats.skippedPotentialBlocks,
+              fullStats.potentialBlocks);
+    EXPECT_LE(difference, 1e-6);
+
+    // The AO threshold feeds the density-screen bound; without the density
+    // screen it prunes nothing.
+    SnkOptions aoOnly;
+    aoOnly.aoThreshold = 1e-10;
+    SnkExchangeStats aoStats;
+    auto aoK = qcx::integrals::BuildSnkExchangeMatrix(
+        *molecule, *basis, *densityTensor, grid, aoOnly, &aoStats);
+    ASSERT_TRUE(aoK.has_value()) << aoK.error().message;
+    EXPECT_EQ(aoStats.skippedPotentialBlocks, 0u);
+    EXPECT_DOUBLE_EQ((ToMatrix(*aoK) - ToMatrix(*fullK)).cwiseAbs().maxCoeff(), 0.0);
+}
+
 } // namespace

@@ -65,6 +65,15 @@ struct SnkOptions {
     /// zero (the default) keeps every point. A trimmed energy is not smooth
     /// across the threshold, so a finite-difference call uses zero.
     double trimWeight = 0.0;
+    /// AO shell screen: at a point, a shell whose largest |AO value| is at
+    /// or below this threshold contributes no density-screen weight. Zero
+    /// (the default) disables the screen.
+    double aoThreshold = 0.0;
+    /// The density (F) screen: a shell s is active at a point when the
+    /// shell-max bound sum_l n_l |Y_gl|max |P|_ls,shell exceeds this
+    /// threshold (a conservative upper bound on max_s |F_gs|). Zero (the
+    /// default) disables the screen.
+    double densityThreshold = 0.0;
 };
 
 /// What one semi-numerical exchange build counted.
@@ -74,6 +83,9 @@ struct SnkExchangeStats {
     std::size_t gridPoints = 0; ///< Points supplied by the caller.
     std::size_t keptPoints = 0; ///< Points used after the weight trim.
     std::size_t potentialBlocks = 0; ///< Canonical shell-pair point blocks evaluated.
+    /// Canonical shell-pair point blocks the AO/density/overlap screens
+    /// skipped (zero when every screen is disabled).
+    std::size_t skippedPotentialBlocks = 0;
     /// The smallest eigenvalue of S^{-1/2} S_num S^{-1/2}: the fit metric that
     /// measures how far the grid is from reproducing the analytic overlap.
     /// Present when the symmetric fit ran and S_num factored.
