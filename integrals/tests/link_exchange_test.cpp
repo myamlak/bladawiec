@@ -593,6 +593,8 @@ TEST(LinkExchangeTest, GeneralExchangeOnlyPanelDoesNotSymmetrizeTheDensity) {
     ASSERT_TRUE(result.has_value()) << result.error().message;
     EXPECT_EQ(result->stats.densities, kPanel);
     EXPECT_EQ(result->stats.parts, kPanel);
+    EXPECT_EQ(result->stats.coulombParts, 0U);
+    EXPECT_EQ(result->stats.exchangeParts, kPanel);
     EXPECT_EQ(result->stats.linkParts, kPanel);
     EXPECT_EQ(result->stats.quartetPasses, 1u);
     EXPECT_EQ(result->stats.quartetsEvaluated, result->stats.unionQuartets);
