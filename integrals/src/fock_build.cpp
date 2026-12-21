@@ -12,6 +12,7 @@
 #include "internal/fock_contract_eigen.hpp"
 #include "internal/fock_screen.hpp"
 #include "internal/footprint.hpp"
+#include "internal/kernel_validation.hpp"
 #include "internal/light_footprint.hpp"
 #include "internal/md_attribution.hpp"
 #include "internal/md_batch.hpp"
@@ -19,6 +20,7 @@
 #include "internal/md_engine.hpp"
 #include "internal/md_vrr.hpp"
 #include "internal/precision_ladder.hpp"
+#include "internal/schwarz_diagonal.hpp"
 #include "internal/tensor_eigen_bridge.hpp"
 #include "qcx/backend/cpu_backend.hpp"
 #include "qcx/backend/execution_context.hpp"
@@ -61,6 +63,21 @@ struct DirectJkFockBuilder::State {
     ShellPairList _pairList;
     std::vector<internal::MdPairData> _pairStore;
     std::vector<double> _schwarz;
+
+    // The attenuated-kernel Schwarz bounds and neighbor list of BuildJkMany,
+    // keyed by the kernel fingerprint (ordered canonical terms and exact
+    // coefficient/parameter bits): a different omega or coefficient split
+    // never reuses another kernel's bounds. Mutable because BuildJkMany is
+    // const (the EriBatchCache precedent); concurrent BuildJkMany calls on
+    // one builder are not supported.
+    struct KernelSchwarzEntry {
+        std::uint64_t fingerprint = 0;
+        std::vector<double> bounds;
+        std::vector<std::size_t> rowOffsets;
+        std::vector<std::size_t> indices;
+    };
+
+    mutable std::vector<KernelSchwarzEntry> _kernelSchwarz;
     Eigen::MatrixXd _coreHamiltonian;
     // The construction-time H kept as the original Tensor (not just the
     // Eigen copy above): CoreHamiltonian() returns it by reference, so this
@@ -4822,15 +4839,6 @@ qcx::Result<JkManyResult> DirectJkFockBuilder::BuildJkMany(
                                               " requests, got " + std::to_string(requests.size())});
     }
 
-    if (exchangeKernel != nullptr && !exchangeKernel->IsPureCoulomb())
-    {
-        return std::unexpected(qcx::Refuse(
-            refusal::kKernelKindUnserved,
-            "[" + std::string(refusal::kKernelKindUnserved.id) +
-                "] BuildJkMany serves the Coulomb exchange kernel only; the attenuated kinds "
-                "wait for the attenuated engine and the Gaussian kinds are owned by phase 5"));
-    }
-
     if (state._classTable != nullptr || state._lightPathChunkPairs != 0)
     {
         return std::unexpected(qcx::Refuse(
@@ -4840,11 +4848,153 @@ qcx::Result<JkManyResult> DirectJkFockBuilder::BuildJkMany(
                 "LightPath chunk loop are not composed with it"));
     }
 
+    const bool attenuatedExchange = exchangeKernel != nullptr && !exchangeKernel->IsPureCoulomb();
+
     JkManyResult result;
     result.stats.densities = requests.size();
     result.stats.certifiedLaneDemoted = ResolveCertifiedLane(state._options) &&
                                         MixedPrecisionThreshold(state._options.accuracy) > 0.0;
     result.matrices.resize(requests.size());
+
+    if (attenuatedExchange)
+    {
+        auto admitted = internal::ValidateServedKernel(*exchangeKernel);
+
+        if (!admitted.has_value())
+        {
+            return std::unexpected(admitted.error());
+        }
+
+        // J is Coulomb only and K carries the attenuated kernel: a request
+        // that asks for both spans two operators, so the call splits into a
+        // pure-Coulomb J walk and an exchange-kernel K walk, each screened on
+        // its own Schwarz pair bounds and each returning its own matrices.
+        bool mixedOperators = false;
+
+        for (const JkRequest& request : requests)
+        {
+            if (request.coulomb && request.symmetry != DensitySymmetry::kAntisymmetric)
+            {
+                mixedOperators = true;
+                break;
+            }
+        }
+
+        if (mixedOperators)
+        {
+            std::vector<JkRequest> coulombRequests;
+            std::vector<std::size_t> coulombOrigin;
+            std::vector<JkRequest> exchangeRequests;
+            std::vector<std::size_t> exchangeOrigin;
+
+            for (std::size_t r = 0; r < requests.size(); ++r)
+            {
+                const JkRequest& request = requests[r];
+
+                if (request.coulomb)
+                {
+                    coulombRequests.push_back(
+                        JkRequest{request.density, request.symmetry, true, false});
+                    coulombOrigin.push_back(r);
+                }
+
+                if (request.exchange)
+                {
+                    exchangeRequests.push_back(
+                        JkRequest{request.density, request.symmetry, false, true});
+                    exchangeOrigin.push_back(r);
+                }
+            }
+
+            std::optional<JkManyResult> coulombResult;
+            std::optional<JkManyResult> exchangeResult;
+
+            if (!coulombRequests.empty())
+            {
+                auto built = BuildJkMany(coulombRequests, nullptr, executionContext);
+
+                if (!built.has_value())
+                {
+                    return std::unexpected(built.error());
+                }
+
+                coulombResult.emplace(std::move(*built));
+            }
+
+            if (!exchangeRequests.empty())
+            {
+                auto built = BuildJkMany(exchangeRequests, exchangeKernel, executionContext);
+
+                if (!built.has_value())
+                {
+                    return std::unexpected(built.error());
+                }
+
+                exchangeResult.emplace(std::move(*built));
+            }
+
+            if (coulombResult.has_value())
+            {
+                for (std::size_t i = 0; i < coulombRequests.size(); ++i)
+                {
+                    if (coulombResult->matrices[i].coulomb.has_value())
+                    {
+                        result.matrices[coulombOrigin[i]].coulomb.emplace(
+                            std::move(*coulombResult->matrices[i].coulomb));
+                    }
+                }
+            }
+
+            if (exchangeResult.has_value())
+            {
+                for (std::size_t i = 0; i < exchangeRequests.size(); ++i)
+                {
+                    if (exchangeResult->matrices[i].exchange.has_value())
+                    {
+                        result.matrices[exchangeOrigin[i]].exchange.emplace(
+                            std::move(*exchangeResult->matrices[i].exchange));
+                    }
+                }
+            }
+
+            const JkManyStats emptyStats;
+            const JkManyStats& coulombStats =
+                coulombResult.has_value() ? coulombResult->stats : emptyStats;
+            const JkManyStats& exchangeStats =
+                exchangeResult.has_value() ? exchangeResult->stats : emptyStats;
+            result.stats.candidateQuartets =
+                coulombStats.candidateQuartets + exchangeStats.candidateQuartets;
+            result.stats.unionQuartets = coulombStats.unionQuartets + exchangeStats.unionQuartets;
+            result.stats.quartetPasses = coulombStats.quartetPasses + exchangeStats.quartetPasses;
+            result.stats.quartetsEvaluated =
+                coulombStats.quartetsEvaluated + exchangeStats.quartetsEvaluated;
+            result.stats.batches = coulombStats.batches + exchangeStats.batches;
+            result.stats.blockVisits = coulombStats.blockVisits + exchangeStats.blockVisits;
+            result.stats.certifiedLaneDemoted =
+                coulombStats.certifiedLaneDemoted || exchangeStats.certifiedLaneDemoted;
+            std::size_t coulombPart = 0;
+            std::size_t exchangePart = 0;
+
+            for (const JkRequest& request : requests)
+            {
+                if (request.coulomb && request.symmetry != DensitySymmetry::kAntisymmetric)
+                {
+                    result.stats.partQuartets.push_back(coulombStats.partQuartets[coulombPart]);
+                    ++coulombPart;
+                }
+
+                if (request.exchange)
+                {
+                    result.stats.partQuartets.push_back(exchangeStats.partQuartets[exchangePart]);
+                    ++exchangePart;
+                }
+            }
+
+            result.stats.parts = result.stats.partQuartets.size();
+
+            return result;
+        }
+    }
 
     // The densities, checked, and the parts (one screen each).
     std::vector<Eigen::MatrixXd> densities(requests.size());
@@ -4899,8 +5049,58 @@ qcx::Result<JkManyResult> DirectJkFockBuilder::BuildJkMany(
     // bit); a non-symmetric one on max(|P|, |P^T|), whose block maxima bound
     // both orientations the general kernel reads.
     const double densityThreshold = DensityThreshold(state._options.accuracy);
-    const auto& offsets = state._neighborPattern->RowOffsets().HostView();
-    const auto& indices = state._neighborPattern->Indices().HostView();
+    const State::KernelSchwarzEntry* kernelSchwarz = nullptr;
+
+    if (attenuatedExchange)
+    {
+        const std::uint64_t fingerprint = exchangeKernel->Fingerprint();
+
+        for (const State::KernelSchwarzEntry& entry : state._kernelSchwarz)
+        {
+            if (entry.fingerprint == fingerprint)
+            {
+                kernelSchwarz = &entry;
+                break;
+            }
+        }
+
+        if (kernelSchwarz == nullptr)
+        {
+            State::KernelSchwarzEntry entry;
+            entry.fingerprint = fingerprint;
+            std::vector<std::size_t> allPairs(state._pairList.pairs.size());
+
+            for (std::size_t pair = 0; pair < allPairs.size(); ++pair)
+            {
+                allPairs[pair] = pair;
+            }
+
+            entry.bounds.assign(allPairs.size(), 0.0);
+            auto evaluated = internal::ComputeDiagonalSchwarzBounds(
+                state._pairList, state._pairStore, allPairs, exchangeKernel, entry.bounds);
+
+            if (!evaluated.has_value())
+            {
+                return std::unexpected(evaluated.error());
+            }
+
+            internal::BuildNeighborList(state._pairList,
+                                        entry.bounds,
+                                        state._options.accuracy,
+                                        entry.rowOffsets,
+                                        entry.indices);
+            state._kernelSchwarz.push_back(std::move(entry));
+            kernelSchwarz = &state._kernelSchwarz.back();
+        }
+    }
+
+    const std::vector<double>& schwarz =
+        attenuatedExchange ? kernelSchwarz->bounds : state._schwarz;
+    const std::vector<std::size_t>& offsets = attenuatedExchange
+                                                  ? kernelSchwarz->rowOffsets
+                                                  : state._neighborPattern->RowOffsets().HostView();
+    const std::vector<std::size_t>& indices =
+        attenuatedExchange ? kernelSchwarz->indices : state._neighborPattern->Indices().HostView();
     const std::size_t nPairs = state._pairList.pairs.size();
     result.stats.candidateQuartets = indices.size();
     // Each candidate's part mask, filed by its position in the Create-time
@@ -4995,7 +5195,7 @@ qcx::Result<JkManyResult> DirectJkFockBuilder::BuildJkMany(
                                   internal::DensityBlockMax(screenOn, oB, oC, nB, nC)});
 
                     // The six-block gate is mode-blind: both parts or neither.
-                    if (dMax * state._schwarz[bra] * state._schwarz[ket] >= densityThreshold)
+                    if (dMax * schwarz[bra] * schwarz[ket] >= densityThreshold)
                     {
                         candidateMasks[position] |= coulombBit | exchangeBit;
                     }
@@ -5009,12 +5209,8 @@ qcx::Result<JkManyResult> DirectJkFockBuilder::BuildJkMany(
                 const std::size_t bc = internal::CanonicalPairIndexOf(b, c, state._pairList);
                 const std::array<double, 6> bounds = {
                     pairMax[bra], pairMax[ket], pairMax[ac], pairMax[bd], pairMax[ad], pairMax[bc]};
-                const std::array<double, 6> q = {state._schwarz[bra],
-                                                 state._schwarz[ket],
-                                                 state._schwarz[ac],
-                                                 state._schwarz[bd],
-                                                 state._schwarz[ad],
-                                                 state._schwarz[bc]};
+                const std::array<double, 6> q = {
+                    schwarz[bra], schwarz[ket], schwarz[ac], schwarz[bd], schwarz[ad], schwarz[bc]};
 
                 if (coulombBit != 0 &&
                     internal::QuartetDensityGate(bounds, q, false, true, densityThreshold))
@@ -5151,6 +5347,7 @@ qcx::Result<JkManyResult> DirectJkFockBuilder::BuildJkMany(
             }
 
             const std::size_t base = batch.boundsBase;
+            batch.kernel = attenuatedExchange ? exchangeKernel : nullptr;
             auto half = assembler.AssembleBatch(std::move(batch), false);
 
             if (!half.has_value())

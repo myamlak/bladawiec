@@ -421,11 +421,11 @@ TEST(JkManyTest, TheRefusalsAreByName) {
     EXPECT_NE(refused.error().message.find("[integrals.jk-density-symmetry]"), std::string::npos);
 
     // A kernel this entry does not serve: refused, never evaluated as 1/r.
-    auto attenuated = qcx::integrals::TwoElectronKernel::Create(
-        {qcx::integrals::KernelTerm{qcx::integrals::KernelKind::kErf, 1.0, 0.33}});
-    ASSERT_TRUE(attenuated.has_value());
+    auto gaussian = qcx::integrals::TwoElectronKernel::Create(
+        {qcx::integrals::KernelTerm{qcx::integrals::KernelKind::kGaussianR2, 1.0, 1.0}});
+    ASSERT_TRUE(gaussian.has_value());
     const JkRequest kOnly{&asymmetric, DensitySymmetry::kAsymmetric, false, true};
-    auto unserved = builder->BuildJkMany(std::span<const JkRequest>(&kOnly, 1), &*attenuated);
+    auto unserved = builder->BuildJkMany(std::span<const JkRequest>(&kOnly, 1), &*gaussian);
     ASSERT_FALSE(unserved.has_value());
     EXPECT_EQ(unserved.error().code, qcx::ErrorCode::kUnimplemented);
     EXPECT_EQ(unserved.error().id, qcx::integrals::refusal::kKernelKindUnserved.id);

@@ -5,6 +5,7 @@
 
 #include "qcx/integrals/eri_batch.hpp"
 
+#include "internal/kernel_validation.hpp"
 #include "internal/md_batch.hpp"
 #include "internal/md_engine.hpp"
 #include "qcx/integrals/limits.hpp"
@@ -37,39 +38,12 @@ qcx::Result<void> ValidateL(const ShellPairList& pairList) {
 // positive-semidefinite cone A >= 0, A + B >= 0, and refuses every other
 // kernel by name.
 qcx::Result<void> ValidateKernel(const std::optional<TwoElectronKernel>& kernel) {
-    if (!kernel.has_value() || kernel->IsPureCoulomb())
+    if (!kernel.has_value())
     {
         return {};
     }
 
-    int coulombTerms = 0;
-    int erfTerms = 0;
-
-    for (const KernelTerm& term : kernel->Terms())
-    {
-        if (term.kind == KernelKind::kCoulomb)
-        {
-            ++coulombTerms;
-        } else if (term.kind == KernelKind::kErf)
-        {
-            ++erfTerms;
-        } else
-        {
-            return std::unexpected(qcx::Refuse(
-                refusal::kKernelKindUnserved,
-                "the batched ERI value engine serves the Coulomb-plus-erf kernel family only"));
-        }
-    }
-
-    if (coulombTerms > 1 || erfTerms > 1 || !kernel->IsPositiveDefinite())
-    {
-        return std::unexpected(qcx::Refuse(
-            refusal::kKernelKindUnserved,
-            "the batched ERI value engine serves the Coulomb-plus-erf kernel family inside the "
-            "positive-semidefinite cone A >= 0, A + B >= 0"));
-    }
-
-    return {};
+    return internal::ValidateServedKernel(*kernel);
 }
 
 } // namespace

@@ -12,6 +12,7 @@
 #include "qcx/basisset/basis_set.hpp"
 #include "qcx/error.hpp"
 #include "qcx/integrals/shell_pairs.hpp"
+#include "qcx/integrals/two_electron_kernel.hpp"
 #include "qcx/molecule/molecule.hpp"
 
 #include <cmath>
@@ -59,6 +60,31 @@ inline constexpr std::size_t kSchwarzChunkBytes = 512 * 1024 * 1024;
 /// \ingroup qcx-integrals
 qcx::Result<std::vector<double>> ComputeSchwarzBounds(const qcx::molecule::Molecule& molecule,
                                                       const qcx::basisset::BasisSet& basisSet,
+                                                      std::size_t chunkBytes = kSchwarzChunkBytes);
+
+/// Computes the kernel Schwarz bound of every canonical pair, in
+/// ShellPairList::pairs order: Q_ab^K = sqrt(max_{mu in a, nu in b}
+/// (mu nu | mu nu)_K), where the diagonal quartets are evaluated with the
+/// SAME kernel K the exchange build uses - the combined Coulomb-plus-erf
+/// kernel runs the dual-channel value engine. The kernel is admitted by the
+/// value-engine contract (single Coulomb and/or single erf term inside the
+/// cone A >= 0, A + B >= 0; any other kernel refuses with
+/// [integrals.kernel-kind-unserved]). A pure Coulomb kernel gives the same
+/// bounds as the kernel-free overload. For a combined kernel every bound is
+/// multiplied by (1 + 64 ulp) upward so the bound stays conservative against
+/// the dual-channel evaluation's rounding; the kernel-free bounds are
+/// unchanged.
+/// \param molecule Molecule providing the atom coordinates (Bohr).
+/// \param basisSet Basis set; every shell must satisfy l <= kMaxEngineL
+/// (kUnimplemented otherwise).
+/// \param kernel The two-electron kernel whose diagonal defines the bound.
+/// \param chunkBytes The pair-data chunk cap (kSchwarzChunkBytes by
+/// default); 0 disables chunking.
+/// \returns Q_ab^K per canonical pair, or an Error.
+/// \ingroup qcx-integrals
+qcx::Result<std::vector<double>> ComputeSchwarzBounds(const qcx::molecule::Molecule& molecule,
+                                                      const qcx::basisset::BasisSet& basisSet,
+                                                      const TwoElectronKernel& kernel,
                                                       std::size_t chunkBytes = kSchwarzChunkBytes);
 
 /// One block element's derivative-aware screening data, for the one-electron
