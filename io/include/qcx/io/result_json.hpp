@@ -16,6 +16,7 @@
 #include "qcx/io/run_input.hpp"
 
 #include <array>
+#include <cstddef>
 #include <map>
 #include <optional>
 #include <string>
@@ -1909,6 +1910,16 @@ struct RunBuilderAxes {
     /// disclose, because a device requirement that cannot be met is a refusal
     /// rather than an arrangement.
     std::optional<std::string> device;
+    /// The exchange screen the run performed: "quartet" | "link" | "none".
+    std::string exchangeScreen = "quartet";
+    /// The LinK screen's density threshold tau (= DensityThreshold(accuracy))
+    /// and the walk's internal threshold tau/4, present when the run used the
+    /// LinK exchange screen.
+    std::optional<double> linkThreshold;
+    std::optional<double> linkWalkThreshold;
+    /// The run's total LinK kept canonical quartets over its exchange builds,
+    /// present when the LinK exchange screen ran.
+    std::optional<std::size_t> linkQuartets;
 };
 
 /// One half of the Fock-build plan (schema 49): the provider that supplies it

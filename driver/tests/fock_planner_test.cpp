@@ -271,4 +271,70 @@ TEST(FockPlannerTest, TheDeviceBackendCannotServeAHalf) {
     EXPECT_EQ(plan.error().id, qcx::driver::refusal::kDeviceHalfRequestUnserved.id);
 }
 
+TEST(FockPlannerTest, LinkScreenKeepsTheDirectHalvesSeparate) {
+    FockPlanRequest request;
+    request.coulombFamily = IntegralFamily::kDirect;
+    request.exchangeFamily = IntegralFamily::kDirect;
+    request.exchangeScreen = qcx::integrals::ExchangeScreen::kLink;
+
+    auto plan = PlanFockBuild(request);
+
+    ASSERT_TRUE(plan.has_value());
+    EXPECT_TRUE(plan->mixed);
+    EXPECT_TRUE(plan->separateDirectHalves);
+    EXPECT_FALSE(plan->sameProvider);
+    EXPECT_EQ(plan->exchangeScreen, "link");
+    ASSERT_TRUE(plan->exchange.has_value());
+    EXPECT_EQ(plan->exchange->provider, "direct");
+    EXPECT_NE(std::find(plan->constraintsChecked.begin(),
+                        plan->constraintsChecked.end(),
+                        "exchange_screen"),
+              plan->constraintsChecked.end());
+}
+
+TEST(FockPlannerTest, LinkScreenPairsWithARiJLinkCoulombHalf) {
+    FockPlanRequest request;
+    request.coulombFamily = IntegralFamily::kRiJLink;
+    request.exchangeFamily = IntegralFamily::kDirect;
+    request.coulombAuxBasis = std::string("def2-universal-jfit");
+    request.exchangeScreen = qcx::integrals::ExchangeScreen::kLink;
+
+    auto plan = PlanFockBuild(request);
+
+    ASSERT_TRUE(plan.has_value());
+    EXPECT_TRUE(plan->mixed);
+    EXPECT_FALSE(plan->separateDirectHalves);
+    EXPECT_EQ(plan->exchangeScreen, "link");
+    EXPECT_EQ(plan->coulomb.provider, "ri_j_link");
+    ASSERT_TRUE(plan->exchange.has_value());
+    EXPECT_EQ(plan->exchange->provider, "direct");
+}
+
+TEST(FockPlannerTest, LinkScreenOnAPureKohnShamRunIsRefused) {
+    FockPlanRequest request;
+    request.coulombFamily = IntegralFamily::kDirect;
+    request.kohnSham = true;
+    request.exchangeRequired = false;
+    request.exchangeScreen = qcx::integrals::ExchangeScreen::kLink;
+
+    auto plan = PlanFockBuild(request);
+
+    ASSERT_FALSE(plan.has_value());
+    EXPECT_EQ(plan.error().id, qcx::driver::refusal::kExchangeHalfOnPureKohnSham.id);
+}
+
+TEST(FockPlannerTest, LinkScreenNeedsAnExactExchangeHalf) {
+    FockPlanRequest request;
+    request.coulombFamily = IntegralFamily::kDirect;
+    request.exchangeFamily = IntegralFamily::kRiJk;
+    request.exchangeAuxBasis = std::string("def2-universal-jkfit");
+    request.exchangeScreen = qcx::integrals::ExchangeScreen::kLink;
+
+    auto plan = PlanFockBuild(request);
+
+    ASSERT_FALSE(plan.has_value());
+    EXPECT_EQ(plan.error().code, qcx::ErrorCode::kInvalidArgument);
+    EXPECT_NE(plan.error().message.find("exchange_screen"), std::string::npos);
+}
+
 } // namespace

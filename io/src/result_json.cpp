@@ -1051,7 +1051,19 @@ std::string SerializeRunResultJson(const RunResult& result) {
         nlohmann::json axesBlock{{"integral_family", axes.integralFamily},
                                  {"storage_tier", axes.storageTier},
                                  {"execution_backend", axes.executionBackend},
-                                 {"requested_by", axes.requestedBy}};
+                                 {"requested_by", axes.requestedBy},
+                                 {"exchange_screen", axes.exchangeScreen}};
+
+        if (axes.linkThreshold.has_value())
+        {
+            axesBlock["link_threshold"] = *axes.linkThreshold;
+            axesBlock["link_walk_threshold"] = *axes.linkWalkThreshold;
+        }
+
+        if (axes.linkQuartets.has_value())
+        {
+            axesBlock["link_quartets"] = *axes.linkQuartets;
+        }
 
         if (axes.legacySpelling.has_value())
         {

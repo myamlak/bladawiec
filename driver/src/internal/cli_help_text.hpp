@@ -214,6 +214,12 @@ input file keys (a key marked required must be written):
                                     supplies the exchange half. ri_jk is the
                                     density-fitted exchange; ri_j_link is
                                     that family's exact nested direct kernel
+    exchange_screen = "quartet"     optional; quartet | link | none; the screen
+                                    that chooses the exchange quartets. link
+                                    is the LinK sorted-list walk on the exact
+                                    direct exchange kernel, paired with a
+                                    separate Coulomb half; none is the exact
+                                    unscreened exchange reference
 [scf]
     max_iterations = 100            >= 1
     energy_tolerance = 1e-8         > 0; the energy change between two
