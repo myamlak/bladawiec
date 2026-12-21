@@ -247,9 +247,10 @@ qcx::Result<void> ValidateSpinReference(const qcx::molecule::Molecule& molecule,
 
     if (reference.numBeta == 0)
     {
-        return std::unexpected(
-            Invalid("spin reference: the entry needs at least one beta electron; this reference "
-                    "has an empty beta occupied block"));
+        return std::unexpected(qcx::Refuse(
+            refusal::kEmptyBetaBlock,
+            "spin reference: the spin-resolved entries need a non-empty beta occupied block; this "
+            "reference has an empty beta occupied block (numBeta = 0)"));
     }
 
     const std::size_t electrons = static_cast<std::size_t>(molecule.ElectronCount());

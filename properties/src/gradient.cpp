@@ -559,8 +559,9 @@ qcx::Result<void> ValidateClosedShellReference(const qcx::molecule::Molecule& mo
         return std::unexpected(qcx::Refuse(
             refusal::kGradientOpenShell,
             "total gradient: the molecule has " + std::to_string(electrons) +
-                " electrons, so it is not a closed shell; the total gradient is closed-shell "
-                "only (an open-shell response is not implemented)"));
+                " electrons, so it is not a closed shell; the closed-shell gradient entry "
+                "serves RHF and RKS references, and an unrestricted reference uses the "
+                "spin-resolved gradient overload"));
     }
 
     if (electrons != 2 * reference.numOccupied)

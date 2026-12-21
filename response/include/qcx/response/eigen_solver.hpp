@@ -54,11 +54,13 @@ struct DavidsonResult {
 /// \param op The paired response operator.
 /// \param symmetry Which block combination defines the matrix: kPlus for
 /// `(A + B)`, kMinus for `(A - B)`.
-/// \param numRoots Number of lowest eigenpairs; at least one.
+/// \param numRoots Number of lowest eigenpairs; at least one and at most the
+/// rotation-space dimension.
 /// \param options Tolerances, iteration cap, subspace cap and guess count.
 /// \returns The eigenpairs, or an Error: kInvalidArgument for an empty space,
-/// zero roots or a non-positive option; the operator's own refusal; or
-/// `response.davidson-not-converged` when the iteration budget is exhausted.
+/// zero roots, more roots than the rotation-space dimension or a non-positive
+/// option; the operator's own refusal; or `response.davidson-not-converged`
+/// when the iteration budget is exhausted.
 /// \ingroup qcx-response
 qcx::Result<DavidsonResult> SolveLowestEigenpairs(const PairedResponseOperator& op,
                                                   ResponseSymmetry symmetry,

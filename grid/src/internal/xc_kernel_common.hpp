@@ -6,6 +6,7 @@
 // whose second-derivative tier cannot serve its required mask.
 
 #include "qcx/error.hpp"
+#include "qcx/grid/refusals.hpp"
 
 #include <cstdint>
 #include <excgrid/kernel.hpp>
@@ -113,7 +114,7 @@ inline qcx::Result<void> CheckKernelTier(const excgrid::XcFunctional& functional
     if (!refusal.empty())
     {
         return std::unexpected(
-            qcx::Refuse(refusal::kXcTierRefused, std::string(action) + ": " + refusal));
+            qcx::Refuse(qcx::grid::refusal::kXcTierRefused, std::string(action) + ": " + refusal));
     }
 
     return {};

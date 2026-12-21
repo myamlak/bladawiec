@@ -10,41 +10,21 @@ QcxRefusal(MatrixFreeRoothaanWithoutExchange,
            kContract,
            "the Roothaan Fock needs the exchange builder's term; a derivative built without it "
            "serves the Coulomb-only route")
-    QcxRefusal(CombinationUnserved,
-               "response.combination-unserved",
-               kUnimplemented,
-               kPhase2,
-               "the paired operator does not serve this response symmetry and spin coupling")
-        QcxRefusal(RangeSeparatedExchangeUnserved,
-                   "response.range-separated-exchange-unserved",
-                   kUnimplemented,
-                   kPhase2,
-                   "the response does not build the long-range exchange kernel K_omega")
-            QcxRefusal(FrozenCoreInCphf,
-                       "response.frozen-core-in-cphf",
-                       kInvalidArgument,
-                       kContract,
-                       "a frozen core is not a stationary constraint of the SCF energy; CPHF "
-                       "rotates every occupied orbital")
-                QcxRefusal(IrrepBlocking,
-                           "response.irrep-blocking",
-                           kInvalidArgument,
-                           kContract,
-                           "an irrep-restricted rotation space carries no active-pair list")
-                    QcxRefusal(ReferenceUnstable,
-                               "response.reference-unstable",
-                               kInvalidArgument,
-                               kContract,
-                               "the reference has an unstable orbital-rotation direction; no "
-                               "response is solved on it")
-                        QcxRefusal(CphfStagnated,
-                                   "response.cphf-stagnated",
-                                   kConvergenceFailure,
-                                   kContract,
-                                   "the block CPHF solve stagnated or did not converge")
-                            QcxRefusal(DavidsonNotConverged,
-                                       "response.davidson-not-converged",
-                                       kConvergenceFailure,
-                                       kContract,
-                                       "the lowest-eigenvalue solver did not converge within its "
-                                       "iteration budget")
+QcxRefusal(CombinationUnserved, "response.combination-unserved", kUnimplemented, kPhase2,
+           "the paired operator does not serve this response symmetry and spin coupling")
+QcxRefusal(EmptyBetaBlock, "response.empty-beta-block", kUnimplemented, kPhase2,
+           "the unrestricted paired response needs non-empty beta occupied and virtual blocks; an "
+           "empty or fully occupied beta block is not served")
+QcxRefusal(RangeSeparatedExchangeUnserved, "response.range-separated-exchange-unserved",
+           kUnimplemented, kPhase2,
+           "the response does not build the long-range exchange kernel K_omega")
+QcxRefusal(FrozenCoreInCphf, "response.frozen-core-in-cphf", kInvalidArgument, kContract,
+           "a frozen core is not a stationary constraint of the SCF energy; CPHF rotates every occupied orbital")
+QcxRefusal(IrrepBlocking, "response.irrep-blocking", kInvalidArgument, kContract,
+           "an irrep-restricted rotation space carries no active-pair list")
+QcxRefusal(ReferenceUnstable, "response.reference-unstable", kInvalidArgument, kContract,
+           "the reference has an unstable orbital-rotation direction; no response is solved on it")
+QcxRefusal(CphfStagnated, "response.cphf-stagnated", kConvergenceFailure, kContract,
+           "the block CPHF solve stagnated or did not converge")
+QcxRefusal(DavidsonNotConverged, "response.davidson-not-converged", kConvergenceFailure, kContract,
+           "the lowest-eigenvalue solver did not converge within its iteration budget")

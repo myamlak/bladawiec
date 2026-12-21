@@ -285,6 +285,21 @@ TEST(DirectPairedResponseTest, TheUnservedCombinationsAreRefusedByName) {
     ASSERT_FALSE(withoutBeta.has_value());
     EXPECT_EQ(withoutBeta.error().id, refusal::kCombinationUnserved.id);
 
+    ResponseReference withBetaBlocks = fixture.reference;
+    withBetaBlocks.beta = fixture.reference.alpha;
+    RotationSpace emptyBetaSpace = unrestrictedSpace;
+    emptyBetaSpace.occupiedBeta = 0;
+    auto emptyBeta =
+        DirectPairedResponse::Create(*molecule, *basis, withBetaBlocks, emptyBetaSpace);
+    ASSERT_FALSE(emptyBeta.has_value());
+    EXPECT_EQ(emptyBeta.error().id, refusal::kEmptyBetaBlock.id);
+
+    RotationSpace fullBetaSpace = unrestrictedSpace;
+    fullBetaSpace.virtualBeta = 0;
+    auto fullBeta = DirectPairedResponse::Create(*molecule, *basis, withBetaBlocks, fullBetaSpace);
+    ASSERT_FALSE(fullBeta.has_value());
+    EXPECT_EQ(fullBeta.error().id, refusal::kEmptyBetaBlock.id);
+
     RotationSpace spinFlip = fixture.space;
     spinFlip.coupling = SpinCoupling::kSpinFlip;
     auto withSpinFlip =

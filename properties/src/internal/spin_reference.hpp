@@ -64,10 +64,11 @@ qcx::Result<void> ValidateSpinReference(const qcx::molecule::Molecule& molecule,
 
 /// Builds the spin Focks and the paired-response reference.
 ///
-/// Refuses a restricted open-shell reference by name
-/// (`properties.hessian-restricted-open-shell`), a non-stationary reference
-/// (`properties.response-reference-not-stationary`), and every validation or
-/// grid/builder error of the underlying entries.
+/// Refuses a restricted open-shell reference by name (the entry's
+/// restricted-refusal row), a non-stationary reference (the entry's
+/// stationarity row), an all-alpha unrestricted reference with an empty beta
+/// block (`properties.empty-beta-block`), and every validation or grid/builder
+/// error of the underlying entries.
 qcx::Result<SpinReferenceData> BuildSpinReferenceData(
     const qcx::molecule::Molecule& molecule,
     const qcx::basisset::BasisSet& basisSet,

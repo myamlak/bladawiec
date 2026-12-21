@@ -207,8 +207,15 @@ qcx::Result<DirectPairedResponse> DirectPairedResponse::Create(
                 "basis count"});
         }
 
-        if (space.occupiedBeta == 0 || space.virtualBeta == 0 ||
-            !BlocksMatch(beta, basis, space.occupiedBeta, space.virtualBeta))
+        if (space.occupiedBeta == 0 || space.virtualBeta == 0)
+        {
+            return std::unexpected(qcx::Refuse(
+                refusal::kEmptyBetaBlock,
+                "direct paired response: the unrestricted coupling needs non-empty beta occupied "
+                "and virtual blocks; an empty or fully occupied beta block is not served"));
+        }
+
+        if (!BlocksMatch(beta, basis, space.occupiedBeta, space.virtualBeta))
         {
             return std::unexpected(qcx::Error{
                 qcx::ErrorCode::kInvalidArgument,

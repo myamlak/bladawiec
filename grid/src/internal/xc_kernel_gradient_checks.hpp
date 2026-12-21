@@ -15,7 +15,7 @@ inline qcx::Result<void> CheckKernelDerivativeProvider(
     if (provider.MaxOrder() < excgrid::DerivativeOrder::kFirst)
     {
         return std::unexpected(
-            qcx::Refuse(refusal::kXcDerivativeProvider,
+            qcx::Refuse(qcx::grid::refusal::kXcDerivativeProvider,
                         std::string(label) + ": the provider supplies no first-order derivatives"));
     }
 
@@ -28,7 +28,7 @@ inline qcx::Result<void> CheckKernelDerivativeTier(const excgrid::XcFunctional& 
     if (!refusal.empty())
     {
         return std::unexpected(
-            qcx::Refuse(refusal::kXcTierRefused, std::string(label) + ": " + refusal));
+            qcx::Refuse(qcx::grid::refusal::kXcTierRefused, std::string(label) + ": " + refusal));
     }
 
     (void)functional;

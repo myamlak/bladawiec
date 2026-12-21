@@ -87,7 +87,10 @@ qcx::Result<StaticPolarizability> ComputeStaticPolarizability(
 
 /// Computes the static polarizability at a converged spin-resolved reference
 /// (UHF or UKS; a restricted closed-shell reference viewed by spin is
-/// accepted and uses the closed-shell singlet path).
+/// accepted and uses the closed-shell singlet path). The reference needs at
+/// least one beta electron (0 < numBeta <= numAlpha < numBasis); an all-alpha
+/// unrestricted reference with an empty beta occupied block (numBeta = 0) is
+/// refused by name (`properties.empty-beta-block`).
 /// \param molecule The molecule, coordinates in Bohr.
 /// \param basisSet The basis set.
 /// \param reference The converged spin-resolved reference.

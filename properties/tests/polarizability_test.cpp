@@ -251,4 +251,20 @@ TEST(PolarizabilityTest, ARestrictedOpenShellReferenceIsRefusedByName) {
     EXPECT_EQ(refused.error().id, qcx::properties::refusal::kPolarizabilityRestrictedOpenShell.id);
 }
 
+TEST(PolarizabilityTest, AnAllAlphaReferenceIsRefusedByName) {
+    const auto basis = qcx::testing::MakeH2oSto3gBasis();
+    ASSERT_TRUE(basis.has_value()) << basis.error().message;
+    const auto molecule = MakeDistortedWater();
+    ASSERT_TRUE(molecule.has_value()) << molecule.error().message;
+    const auto rhf = qcx::testing::MakeRhfReference(*molecule, *basis);
+    ASSERT_TRUE(rhf.has_value()) << rhf.error().message;
+    auto reference = qcx::scf::ToSpinGradientReference(*rhf);
+    reference.kind = SpinReferenceKind::kUnrestricted;
+    reference.numBeta = 0;
+    const auto refused =
+        ComputeStaticPolarizability(*molecule, *basis, reference, MakePolarizabilityOptions());
+    ASSERT_FALSE(refused.has_value());
+    EXPECT_EQ(refused.error().id, qcx::properties::refusal::kEmptyBetaBlock.id);
+}
+
 } // namespace

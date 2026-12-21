@@ -110,7 +110,7 @@ qcx::Result<TotalHessian> ComputeTotalHessianCore(
         return std::unexpected(
             qcx::Refuse(refusal::kHessianOpenShell,
                         "total hessian: the closed-shell Hessian serves RHF and RKS references; "
-                        "this molecule is open shell"));
+                        "an unrestricted reference uses the spin-resolved Hessian overload"));
     }
 
     const std::size_t numBasis = reference.numBasisFunctions;

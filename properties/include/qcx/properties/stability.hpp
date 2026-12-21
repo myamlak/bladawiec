@@ -81,8 +81,12 @@ struct StabilityResult {
 /// The coupling selects the rotation space: `kSinglet` or `kTriplet` on a
 /// closed-shell reference (the singlet- and triplet-adapted real orbital
 /// Hessians), and `kUnrestricted` (the spin-resolved alpha/beta Hessian, also
-/// accepted on a closed-shell reference). `kSpinFlip` and `kTamm` are refused
-/// by the paired operator's `response.combination-unserved` refusal. The
+/// accepted on a closed-shell reference). The reference needs at least one
+/// beta electron (0 < numBeta <= numAlpha < numBasis); an all-alpha
+/// unrestricted reference with an empty beta occupied block (numBeta = 0) is
+/// refused by name (`properties.empty-beta-block`). `kSpinFlip` and `kTamm`
+/// are refused by the paired operator's `response.combination-unserved`
+/// refusal. The
 /// symmetry selects `kPlus` for `(A + B)` (real stability) or `kMinus` for
 /// `(A - B)` (time-odd stability).
 /// \param molecule The molecule, coordinates in Bohr.

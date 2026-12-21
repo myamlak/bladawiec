@@ -97,9 +97,10 @@ public:
     /// \param options The builder's screening and batch settings.
     /// \returns The operator, or an Error: a named refusal for an unserved
     /// coupling (spin-flip), a beta reference on a singlet or triplet space, a
-    /// missing beta reference on an unrestricted space, a frozen core, an
-    /// irrep restriction without an active-index list or a long-range exchange
-    /// split; kInvalidArgument for a shape mismatch, a kernel of another AO
+    /// missing or zero-dimension beta block on an unrestricted space (an empty
+    /// or fully occupied beta block is `response.empty-beta-block`), a frozen
+    /// core, an irrep restriction without an active-index list or a long-range
+    /// exchange split; kInvalidArgument for a shape mismatch, a kernel of another AO
     /// count or a fraction outside [0, 1]; the Fock builder's own error
     /// otherwise.
     static qcx::Result<DirectPairedResponse> Create(

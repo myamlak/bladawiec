@@ -112,6 +112,13 @@ qcx::Result<DavidsonResult> SolveLowestEigenpairs(const PairedResponseOperator& 
             qcx::Error{qcx::ErrorCode::kInvalidArgument, "davidson: the rotation space is empty"});
     }
 
+    if (numRoots > dimension)
+    {
+        return std::unexpected(
+            qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                       "davidson: the root count exceeds the rotation-space dimension"});
+    }
+
     auto diagonal = op.Diagonal(symmetry);
 
     if (!diagonal.has_value())

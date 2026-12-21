@@ -11,6 +11,7 @@
 #include "qcx/properties/refusals.hpp"
 #include "qcx/properties/stability.hpp"
 #include "qcx/response/direct_paired_response.hpp"
+#include "qcx/response/eigen_solver.hpp"
 #include "qcx/response/paired_response.hpp"
 #include "qcx/response/refusals.hpp"
 #include "qcx/scf/spin_gradient_reference.hpp"
@@ -192,6 +193,12 @@ TEST(StabilityTest, TheDavidsonLowestRootMatchesDenseDiagonalizationOnWater) {
     EXPECT_LE(symmetryError, 1e-10);
     EXPECT_NEAR(analyzed->lowestEigenvalue, solver.eigenvalues()(0), 1e-8);
     EXPECT_EQ(analyzed->lowestEigenvector.size(), static_cast<Eigen::Index>(dimension));
+
+    qcx::response::DavidsonOptions davidsonOptions;
+    const auto tooMany = qcx::response::SolveLowestEigenpairs(
+        *paired, ResponseSymmetry::kPlus, dimension + 1, davidsonOptions);
+    ASSERT_FALSE(tooMany.has_value());
+    EXPECT_EQ(tooMany.error().code, qcx::ErrorCode::kInvalidArgument);
 }
 
 TEST(StabilityTest, TheUnservedChannelAndRestrictedOpenShellAreRefusedByName) {
@@ -221,6 +228,14 @@ TEST(StabilityTest, TheUnservedChannelAndRestrictedOpenShellAreRefusedByName) {
         *molecule, *basis, *uhfReference, SpinCoupling::kTriplet, ResponseSymmetry::kPlus, options);
     ASSERT_FALSE(misCoupled.has_value());
     EXPECT_EQ(misCoupled.error().id, qcx::response::refusal::kCombinationUnserved.id);
+
+    auto allAlpha = qcx::scf::ToSpinGradientReference(*rhf);
+    allAlpha.kind = SpinReferenceKind::kUnrestricted;
+    allAlpha.numBeta = 0;
+    const auto emptyBeta = AnalyzeStability(
+        *molecule, *basis, allAlpha, SpinCoupling::kUnrestricted, ResponseSymmetry::kPlus, options);
+    ASSERT_FALSE(emptyBeta.has_value());
+    EXPECT_EQ(emptyBeta.error().id, qcx::properties::refusal::kEmptyBetaBlock.id);
 }
 
 } // namespace

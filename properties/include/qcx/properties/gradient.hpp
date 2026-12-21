@@ -512,7 +512,9 @@ qcx::Result<response::ResponseReference> BuildResponseReference(
 /// \returns The gradient with its decomposition, energies and counts, or an
 /// Error: kInvalidArgument for a reference whose shapes, counts or basis do
 /// not match the molecule and basis, kUnimplemented for an open-shell
-/// molecule, the direct builder's, the exchange-correlation engine's or the
+/// molecule (properties.gradient.open-shell; an unrestricted reference uses
+/// the spin-resolved overload), the direct builder's, the exchange-correlation
+/// engine's or the
 /// derivative walks' own errors, the stationarity or energy-reconstruction
 /// refusal (kInvalidArgument, naming the residual and the tolerance), or the
 /// dispersion entry's refusal (kUnimplemented for a charged D4 molecule or an

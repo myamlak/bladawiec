@@ -262,4 +262,19 @@ TEST(SpinHessianTest, ANonStationarySpinReferenceIsRefusedByName) {
     EXPECT_EQ(refused.error().id, qcx::properties::refusal::kHessianReferenceNotStationary.id);
 }
 
+TEST(SpinHessianTest, AnAllAlphaReferenceIsRefusedByName) {
+    const auto basis = qcx::testing::MakeH2oSto3gBasis();
+    ASSERT_TRUE(basis.has_value()) << basis.error().message;
+    const auto molecule = MakeDistortedWater();
+    ASSERT_TRUE(molecule.has_value()) << molecule.error().message;
+    const auto rhf = qcx::testing::MakeRhfReference(*molecule, *basis);
+    ASSERT_TRUE(rhf.has_value()) << rhf.error().message;
+    auto reference = qcx::scf::ToSpinGradientReference(*rhf);
+    reference.kind = SpinReferenceKind::kUnrestricted;
+    reference.numBeta = 0;
+    const auto refused = ComputeTotalHessian(*molecule, *basis, reference, MakeHessianOptions());
+    ASSERT_FALSE(refused.has_value());
+    EXPECT_EQ(refused.error().id, qcx::properties::refusal::kEmptyBetaBlock.id);
+}
+
 } // namespace

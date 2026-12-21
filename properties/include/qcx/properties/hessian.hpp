@@ -142,7 +142,8 @@ struct TotalHessian {
 /// and whose rebuilt Fock residual is below `options.stationarityTolerance`;
 /// a non-stationary reference is refused by name
 /// (`properties.hessian-reference-not-stationary`); an open-shell molecule is
-/// refused (`properties.hessian-open-shell`).
+/// refused by the closed-shell entry (`properties.hessian-open-shell`), and
+/// an unrestricted reference uses the spin-resolved overload below.
 /// \param molecule The reference molecule, coordinates in Bohr.
 /// \param basisSet The basis set the reference was run in.
 /// \param reference The converged closed-shell reference
@@ -162,6 +163,11 @@ qcx::Result<TotalHessian> ComputeTotalHessian(const qcx::molecule::Molecule& mol
 /// Assembles the analytic nuclear Hessian at a converged spin-resolved
 /// reference (UHF or UKS; a restricted closed-shell reference viewed by spin
 /// is accepted and reproduces the closed-shell entry).
+///
+/// The reference needs at least one beta electron (0 < numBeta <= numAlpha <
+/// numBasis); an all-alpha unrestricted reference with an empty beta occupied
+/// block (numBeta = 0, such as a one-electron system) is not served and is
+/// refused by name (`properties.empty-beta-block`).
 ///
 /// The spin-resolved form of the first-order identity
 ///     H_xy = E_xy|_D - Tr(W S^xy) + 1/2 (T_xy + T_yx),
