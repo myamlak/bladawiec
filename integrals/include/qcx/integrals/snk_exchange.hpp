@@ -6,6 +6,7 @@
 #include "qcx/memory/tensor.hpp"
 #include "qcx/molecule/molecule.hpp"
 
+#include <Eigen/Core>
 #include <array>
 #include <cstddef>
 #include <optional>
@@ -117,5 +118,46 @@ qcx::Result<qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>> BuildSnkExchan
     const SnkGrid& grid,
     const SnkOptions& options = {},
     SnkExchangeStats* statsOut = nullptr);
+
+/// The fixed-grid nuclear gradient of the semi-numerical exchange energy
+/// E_x = -1/4 Tr[D K_sn(D)] at fixed density.
+///
+/// The derivative holds the quadrature points and weights fixed in space and
+/// differentiates the basis functions and the analytic potential A(g) through
+/// their nuclear centres (the collocation-fit response included). The grid's
+/// own point and weight motion is NOT in this derivative; a moving-grid
+/// gradient adds the grid-response term through the grid derivative provider
+/// and is a separate surface.
+/// Public aggregate: the fields are the API (aggregate-struct exemption).
+/// \ingroup qcx-integrals
+struct SnkExchangeGradient {
+    /// dE_x/dR, 3N entries in Hartree/Bohr, atom-major: entry 3*i + d is
+    /// direction d of atom i.
+    Eigen::VectorXd gradient;
+    /// The energy this derivative differentiates: -1/4 Tr[D K_sn(D)].
+    double exchangeEnergy = 0.0;
+    /// The counted work of the underlying exchange build.
+    SnkExchangeStats stats;
+};
+
+/// Assembles the fixed-grid nuclear gradient of the semi-numerical exchange
+/// energy at fixed density.
+/// \param molecule Molecule providing the basis centres (Bohr).
+/// \param basisSet Basis set; every shell must satisfy l <= 6.
+/// \param density The n x n AO density in the exchange kernel's convention.
+/// \param grid The fixed quadrature point set (points, weights).
+/// \param options The overlap fit and point trim. AO and density screening
+/// must be zero (the screened gradient is not composed yet); a positive
+/// screening threshold is refused with kInvalidArgument.
+/// \returns The fixed-grid gradient, its energy and the counted work, or an
+/// Error (kInvalidArgument for a shape mismatch, a non-positive-definite
+/// S_num, or a screening request).
+/// \ingroup qcx-integrals
+qcx::Result<SnkExchangeGradient> ComputeSnkExchangeGradient(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basisSet,
+    const qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>& density,
+    const SnkGrid& grid,
+    const SnkOptions& options = {});
 
 } // namespace qcx::integrals

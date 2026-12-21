@@ -9,6 +9,7 @@
 
 #include "internal/footprint.hpp"
 #include "internal/md_batch.hpp"
+#include "internal/md_derivative.hpp"
 #include "internal/md_one_electron.hpp"
 #include "qcx/grid/ao_evaluator.hpp"
 #include "qcx/integrals/one_electron.hpp"
@@ -20,6 +21,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdio>
 #include <utility>
 #include <vector>
 
@@ -484,6 +486,480 @@ qcx::Result<CpuTensor2> BuildSnkExchangeMatrix(const qcx::molecule::Molecule& mo
     }
 
     return std::move(*matrix);
+}
+
+qcx::Result<SnkExchangeGradient> ComputeSnkExchangeGradient(const qcx::molecule::Molecule& molecule,
+                                                            const qcx::basisset::BasisSet& basisSet,
+                                                            const CpuTensor2& density,
+                                                            const SnkGrid& grid,
+                                                            const SnkOptions& options) {
+    if (grid.points.size() != grid.weights.size())
+    {
+        return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                                          "sn-K grid: points and weights must have equal size"});
+    }
+
+    if (!grid.pointAtoms.empty() && grid.pointAtoms.size() != grid.points.size())
+    {
+        return std::unexpected(
+            qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                       "sn-K grid: pointAtoms must be empty or one atom index per point"});
+    }
+
+    if (!(options.trimWeight >= 0.0) || !std::isfinite(options.trimWeight) ||
+        !(options.aoThreshold >= 0.0) || !std::isfinite(options.aoThreshold) ||
+        !(options.densityThreshold >= 0.0) || !std::isfinite(options.densityThreshold))
+    {
+        return std::unexpected(qcx::Error{
+            qcx::ErrorCode::kInvalidArgument,
+            "sn-K options: trimWeight and the screening thresholds must be finite and >= 0"});
+    }
+
+    if (options.aoThreshold > 0.0 || options.densityThreshold > 0.0)
+    {
+        return std::unexpected(qcx::Error{
+            qcx::ErrorCode::kInvalidArgument,
+            "sn-K gradient: AO and density screening are not composed with the fixed-grid "
+            "gradient yet; set both thresholds to zero"});
+    }
+
+    auto pairList = BuildShellPairs(molecule, basisSet);
+
+    if (!pairList.has_value())
+    {
+        return std::unexpected(pairList.error());
+    }
+
+    auto shells = internal::FlattenShells(molecule, basisSet, *pairList);
+
+    if (!shells.has_value())
+    {
+        return std::unexpected(shells.error());
+    }
+
+    const std::size_t n = pairList->functionCount;
+    auto dense = TensorToDense(density, n);
+
+    if (!dense.has_value())
+    {
+        return std::unexpected(dense.error());
+    }
+
+    auto evaluator = qcx::grid::AoEvaluator::Create(molecule, basisSet);
+
+    if (!evaluator.has_value())
+    {
+        return std::unexpected(evaluator.error());
+    }
+
+    std::vector<std::array<double, 3>> points;
+    std::vector<double> weights;
+    points.reserve(grid.points.size());
+    weights.reserve(grid.weights.size());
+
+    for (std::size_t p = 0; p < grid.points.size(); ++p)
+    {
+        const double weight = grid.weights[p];
+
+        if (!std::isfinite(weight) || std::abs(weight) < options.trimWeight)
+        {
+            continue;
+        }
+
+        if (!std::isfinite(grid.points[p][0]) || !std::isfinite(grid.points[p][1]) ||
+            !std::isfinite(grid.points[p][2]))
+        {
+            return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                                              "sn-K grid: point coordinates must be finite"});
+        }
+
+        points.push_back(grid.points[p]);
+        weights.push_back(weight);
+    }
+
+    const std::size_t nAtoms = molecule.AtomCount();
+    const std::size_t nShells = pairList->shells.size();
+    std::vector<std::size_t> atomOfFunction(n, 0);
+
+    for (std::size_t s = 0; s < nShells; ++s)
+    {
+        const std::size_t offset = pairList->shells[s].functionOffset;
+        const std::size_t count = ShellFunctionCount(pairList->shells[s]);
+
+        for (std::size_t f = 0; f < count; ++f)
+        {
+            atomOfFunction[offset + f] = pairList->shells[s].atomIndex;
+        }
+    }
+
+    const Eigen::Index en = static_cast<Eigen::Index>(n);
+    const std::size_t nPoints = points.size();
+    Eigen::MatrixXd x(static_cast<Eigen::Index>(nPoints), en);
+    std::vector<double> xGrad(nPoints * 3 * n, 0.0);
+    std::vector<double> row(n);
+    std::vector<double> gradRow(3 * n);
+
+    for (std::size_t p = 0; p < nPoints; ++p)
+    {
+        evaluator->EvaluateGradients(points[p], row, gradRow);
+
+        for (std::size_t m = 0; m < n; ++m)
+        {
+            x(static_cast<Eigen::Index>(p), static_cast<Eigen::Index>(m)) = row[m];
+
+            for (std::size_t axis = 0; axis < 3; ++axis)
+            {
+                xGrad[(p * n + m) * 3 + axis] = gradRow[3 * m + axis];
+            }
+        }
+    }
+
+    SnkExchangeStats stats;
+    stats.gridPoints = grid.points.size();
+    stats.keptPoints = nPoints;
+    stats.potentialBlocks = nPoints * pairList->pairs.size();
+
+    Eigen::VectorXd weightVector(static_cast<Eigen::Index>(nPoints));
+    Eigen::MatrixXd sn = Eigen::MatrixXd::Zero(en, en);
+
+    for (std::size_t p = 0; p < nPoints; ++p)
+    {
+        weightVector(static_cast<Eigen::Index>(p)) = weights[p];
+    }
+
+    if (stats.potentialBlocks > 0)
+    {
+        const Eigen::MatrixXd snRaw = x.transpose() * weightVector.asDiagonal() * x;
+        sn = 0.5 * (snRaw + Eigen::MatrixXd(snRaw.transpose()));
+    }
+
+    Eigen::MatrixXd qs = Eigen::MatrixXd::Identity(en, en);
+    const bool fitted = options.overlapFit == SnkOverlapFit::kSymmetric;
+    Eigen::MatrixXd overlap;
+    Eigen::MatrixXd q = Eigen::MatrixXd::Identity(en, en);
+
+    if (fitted)
+    {
+        auto overlapTensor = BuildOverlapMatrix(molecule, basisSet);
+
+        if (!overlapTensor.has_value())
+        {
+            return std::unexpected(overlapTensor.error());
+        }
+
+        auto converted = TensorToDense(*overlapTensor, n);
+
+        if (!converted.has_value())
+        {
+            return std::unexpected(converted.error());
+        }
+
+        overlap = std::move(*converted);
+        double maxAbsDeviation = 0.0;
+        auto fit = SymmetricOverlapFit(overlap, x, weightVector, &stats, &maxAbsDeviation);
+
+        if (!fit.has_value())
+        {
+            return std::unexpected(fit.error());
+        }
+
+        stats.fitMaxAbsDeviation = maxAbsDeviation;
+        qs = std::move(*fit);
+        q = 2.0 * qs - Eigen::MatrixXd::Identity(en, en);
+    }
+
+    const Eigen::MatrixXd y = x * qs;
+    const Eigen::MatrixXd f = y * *dense;
+
+    // The overlap matrix's nuclear derivatives, one full matrix per (atom,
+    // axis): the collocation-fit response needs them directly.
+    std::vector<Eigen::MatrixXd> overlapDerivative(nAtoms * 3, Eigen::MatrixXd::Zero(en, en));
+    std::vector<internal::MdPairData> store(pairList->pairs.size());
+    internal::FillPairGeometry(store, *shells, *pairList);
+    std::vector<std::size_t> chunkPairs;
+    internal::MdDerivativeScratch overlapScratch;
+    const std::size_t nPairs = pairList->pairs.size();
+
+    for (std::size_t start = 0; start < nPairs;)
+    {
+        const std::size_t end = NextPairChunk(molecule, basisSet, *pairList, start, chunkPairs);
+        internal::BuildChunkPairData(store, *shells, *pairList, chunkPairs);
+
+        for (const std::size_t pairIdx : chunkPairs)
+        {
+            const ShellPairIndex& pairIndex = pairList->pairs[pairIdx];
+            const internal::MdPairData& pair = store[pairIdx];
+            const std::size_t oI = pairList->shells[pairIndex.i].functionOffset;
+            const std::size_t oJ = pairList->shells[pairIndex.j].functionOffset;
+            const std::size_t braAtom = pairList->shells[pairIndex.i].atomIndex;
+            const std::size_t ketAtom = pairList->shells[pairIndex.j].atomIndex;
+            const bool diagonal = pairIndex.i == pairIndex.j;
+            std::vector<std::size_t> coordinates;
+
+            for (std::size_t axis = 0; axis < 3; ++axis)
+            {
+                coordinates.push_back(3 * braAtom + axis);
+            }
+
+            if (ketAtom != braAtom)
+            {
+                for (std::size_t axis = 0; axis < 3; ++axis)
+                {
+                    coordinates.push_back(3 * ketAtom + axis);
+                }
+            }
+
+            std::vector<double> blocks(coordinates.size() * pair.nFuncs, 0.0);
+            auto derivative = internal::BuildOverlapPairDerivative(
+                pair, braAtom, ketAtom, 1, coordinates, blocks, overlapScratch);
+
+            if (!derivative.has_value())
+            {
+                return std::unexpected(derivative.error());
+            }
+
+            for (std::size_t t = 0; t < coordinates.size(); ++t)
+            {
+                const std::size_t atom = coordinates[t] / 3;
+                const std::size_t axis = coordinates[t] % 3;
+                Eigen::MatrixXd& target = overlapDerivative[atom * 3 + axis];
+                const double* block = blocks.data() + t * pair.nFuncs;
+
+                for (std::size_t fa = 0; fa < pair.nFuncsA; ++fa)
+                {
+                    for (std::size_t fb = 0; fb < pair.nFuncsB; ++fb)
+                    {
+                        const double value = block[fa * pair.nFuncsB + fb];
+
+                        if (diagonal)
+                        {
+                            target(static_cast<Eigen::Index>(oI + fa),
+                                   static_cast<Eigen::Index>(oJ + fb)) += value;
+                        } else
+                        {
+                            target(static_cast<Eigen::Index>(oI + fa),
+                                   static_cast<Eigen::Index>(oJ + fb)) += value;
+                            target(static_cast<Eigen::Index>(oJ + fb),
+                                   static_cast<Eigen::Index>(oI + fa)) += value;
+                        }
+                    }
+                }
+            }
+        }
+
+        internal::ReleaseChunkPairData(store, chunkPairs);
+        start = end;
+    }
+
+    Eigen::MatrixXd g = Eigen::MatrixXd::Zero(static_cast<Eigen::Index>(nPoints), en);
+    Eigen::VectorXd gradient = Eigen::VectorXd::Zero(static_cast<Eigen::Index>(3 * nAtoms));
+    std::vector<Eigen::Vector3d> atomCenters;
+    atomCenters.reserve(nAtoms + 1);
+
+    for (std::size_t atom = 0; atom < nAtoms; ++atom)
+    {
+        atomCenters.emplace_back(molecule.CoordinatesBohr()(atom, 0),
+                                 molecule.CoordinatesBohr()(atom, 1),
+                                 molecule.CoordinatesBohr()(atom, 2));
+    }
+
+    atomCenters.emplace_back(0.0, 0.0, 0.0);
+    std::vector<double> sourceCharges(nAtoms + 1, 0.0);
+    sourceCharges[nAtoms] = 1.0;
+    internal::MdDerivativeScratch derivativeScratch;
+
+    for (std::size_t start = 0; start < nPairs;)
+    {
+        const std::size_t end = NextPairChunk(molecule, basisSet, *pairList, start, chunkPairs);
+        internal::BuildChunkPairData(store, *shells, *pairList, chunkPairs);
+        std::size_t maxPairFuncs = 0;
+
+        for (const std::size_t pairIdx : chunkPairs)
+        {
+            maxPairFuncs = std::max(maxPairFuncs, store[pairIdx].nFuncs);
+        }
+
+        std::vector<double> block(maxPairFuncs);
+
+        for (std::size_t p = 0; p < nPoints; ++p)
+        {
+            std::vector<Eigen::Vector3d> center{
+                Eigen::Vector3d(points[p][0], points[p][1], points[p][2])};
+            atomCenters[nAtoms] = center[0];
+            Eigen::VectorXd gPoint = Eigen::VectorXd::Zero(en);
+
+            for (const std::size_t pairIdx : chunkPairs)
+            {
+                const ShellPairIndex& pairIndex = pairList->pairs[pairIdx];
+                const internal::MdPairData& pair = store[pairIdx];
+                const std::size_t oI = pairList->shells[pairIndex.i].functionOffset;
+                const std::size_t oJ = pairList->shells[pairIndex.j].functionOffset;
+                const std::size_t braAtom = pairList->shells[pairIndex.i].atomIndex;
+                const std::size_t ketAtom = pairList->shells[pairIndex.j].atomIndex;
+                const bool diagonal = pairIndex.i == pairIndex.j;
+                internal::BuildNuclearPair(pair, {1.0}, center, block.data());
+
+                if (diagonal)
+                {
+                    for (std::size_t fa = 0; fa < pair.nFuncsA; ++fa)
+                    {
+                        double sum = 0.0;
+
+                        for (std::size_t fb = 0; fb < pair.nFuncsB; ++fb)
+                        {
+                            sum += block[fa * pair.nFuncsB + fb] * f(p, oJ + fb);
+                        }
+
+                        gPoint(oI + fa) -= sum;
+                    }
+                } else
+                {
+                    for (std::size_t fa = 0; fa < pair.nFuncsA; ++fa)
+                    {
+                        double sum = 0.0;
+
+                        for (std::size_t fb = 0; fb < pair.nFuncsB; ++fb)
+                        {
+                            sum += block[fa * pair.nFuncsB + fb] * f(p, oJ + fb);
+                        }
+
+                        gPoint(oI + fa) -= sum;
+                    }
+
+                    for (std::size_t fb = 0; fb < pair.nFuncsB; ++fb)
+                    {
+                        double sum = 0.0;
+
+                        for (std::size_t fa = 0; fa < pair.nFuncsA; ++fa)
+                        {
+                            sum += block[fa * pair.nFuncsB + fb] * f(p, oI + fa);
+                        }
+
+                        gPoint(oJ + fb) -= sum;
+                    }
+                }
+
+                std::vector<std::size_t> coordinates;
+
+                for (std::size_t axis = 0; axis < 3; ++axis)
+                {
+                    coordinates.push_back(3 * braAtom + axis);
+                }
+
+                if (ketAtom != braAtom)
+                {
+                    for (std::size_t axis = 0; axis < 3; ++axis)
+                    {
+                        coordinates.push_back(3 * ketAtom + axis);
+                    }
+                }
+
+                std::vector<double> derivativeBlocks(coordinates.size() * pair.nFuncs, 0.0);
+                auto derivative = internal::BuildNuclearPairDerivative(pair,
+                                                                       braAtom,
+                                                                       ketAtom,
+                                                                       sourceCharges,
+                                                                       atomCenters,
+                                                                       1,
+                                                                       coordinates,
+                                                                       derivativeBlocks,
+                                                                       derivativeScratch);
+
+                if (!derivative.has_value())
+                {
+                    return std::unexpected(derivative.error());
+                }
+
+                for (std::size_t t = 0; t < coordinates.size(); ++t)
+                {
+                    const std::size_t atom = coordinates[t] / 3;
+                    const std::size_t axis = coordinates[t] % 3;
+                    const double* dblock = derivativeBlocks.data() + t * pair.nFuncs;
+                    double contraction = 0.0;
+
+                    for (std::size_t fa = 0; fa < pair.nFuncsA; ++fa)
+                    {
+                        for (std::size_t fb = 0; fb < pair.nFuncsB; ++fb)
+                        {
+                            contraction +=
+                                f(p, oI + fa) * f(p, oJ + fb) * dblock[fa * pair.nFuncsB + fb];
+                        }
+                    }
+
+                    if (!diagonal)
+                    {
+                        contraction *= 2.0;
+                    }
+
+                    gradient(static_cast<Eigen::Index>(3 * atom + axis)) +=
+                        0.25 * weights[p] * contraction;
+                }
+            }
+
+            g.row(static_cast<Eigen::Index>(p)) = gPoint.transpose();
+        }
+
+        internal::ReleaseChunkPairData(store, chunkPairs);
+        start = end;
+    }
+
+    Eigen::MatrixXd h(static_cast<Eigen::Index>(nPoints), en);
+
+    for (std::size_t p = 0; p < nPoints; ++p)
+    {
+        h.row(static_cast<Eigen::Index>(p)) =
+            weights[p] * (g.row(static_cast<Eigen::Index>(p)) * dense->transpose());
+    }
+
+    for (std::size_t atom = 0; atom < nAtoms; ++atom)
+    {
+        for (std::size_t axis = 0; axis < 3; ++axis)
+        {
+            Eigen::MatrixXd dx = Eigen::MatrixXd::Zero(static_cast<Eigen::Index>(nPoints), en);
+
+            for (std::size_t p = 0; p < nPoints; ++p)
+            {
+                for (std::size_t m = 0; m < n; ++m)
+                {
+                    if (atomOfFunction[m] == atom)
+                    {
+                        dx(static_cast<Eigen::Index>(p), static_cast<Eigen::Index>(m)) =
+                            -xGrad[(p * n + m) * 3 + axis];
+                    }
+                }
+            }
+
+            Eigen::MatrixXd dQs = Eigen::MatrixXd::Zero(en, en);
+
+            if (fitted)
+            {
+                const Eigen::MatrixXd dSnLeft = dx.transpose() * weightVector.asDiagonal() * x;
+                const Eigen::MatrixXd dSn = dSnLeft + Eigen::MatrixXd(dSnLeft.transpose());
+                const Eigen::LLT<Eigen::MatrixXd> factor(sn);
+                dQs = 0.5 * factor.solve(overlapDerivative[atom * 3 + axis] - dSn * q);
+            }
+
+            const Eigen::MatrixXd dY = dx * qs + x * dQs;
+            const double termY = -0.5 * dY.cwiseProduct(h).sum();
+            gradient(static_cast<Eigen::Index>(3 * atom + axis)) += termY;
+        }
+    }
+
+    double exchangeEnergy = 0.0;
+
+    for (std::size_t p = 0; p < nPoints; ++p)
+    {
+        exchangeEnergy -= 0.25 * weights[p] *
+                          (f.row(static_cast<Eigen::Index>(p)).array() *
+                           g.row(static_cast<Eigen::Index>(p)).array())
+                              .sum();
+    }
+
+    SnkExchangeGradient result;
+    result.gradient = std::move(gradient);
+    result.exchangeEnergy = exchangeEnergy;
+    result.stats = stats;
+    return result;
 }
 
 } // namespace qcx::integrals
