@@ -17,7 +17,7 @@ QcxRefusal(CalculationNoReference, "driver.calculation.no-reference", kInvalidAr
 QcxRefusal(CalculationStaleResponseState, "driver.calculation.stale-response-state", kInvalidArgument, kContract,
            "a response state from another geometry or density is refused by its identity")
 QcxRefusal(CalculationSurfaceHessian, "driver.calculation-surface.hessian", kUnimplemented, kPhase2,
-           "the analytic Hessian behind CalculationSurface is not implemented")
+           "the analytic Hessian is not wired into CalculationSurface yet")
 QcxRefusal(CalculationSurfaceAtomOrder, "driver.calculation-surface.atom-order", kInvalidArgument, kContract,
            "a surface geometry must list the calculation's atoms in the same order and elements")
 QcxRefusal(ExchangeHalfOnPureKohnSham, "driver.fock-plan.exchange-half-on-pure-kohn-sham", kInvalidArgument,

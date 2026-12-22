@@ -26,7 +26,6 @@ namespace {
 
 constexpr double kMomentLinearityThreshold = 1e-6;
 constexpr double kAxisAlignmentTolerance = 1e-6;
-constexpr double kAxisPerpendicularTolerance = 1e-6;
 constexpr double kClosureTolerance = 1e-8;
 constexpr double kRankTolerance = 1e-8;
 constexpr double kAxisCanonicalizationTolerance = 1e-8;

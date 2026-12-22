@@ -19,7 +19,8 @@ namespace qcx::response {
 /// \ingroup qcx-response
 struct BlockSolveOptions {
     /// Per-column residual norm below which a column has converged; the
-    /// two-norm of the true residual of that column.
+    /// two-norm of the residual r tracked and updated by the iteration, not
+    /// recomputed from b - A x.
     double residualTolerance = 1e-8;
     /// The most iterations one chunk's columns may take before the solve is
     /// refused.
@@ -39,9 +40,10 @@ struct BlockSolveResult {
     std::vector<std::vector<double>> solutions;
     /// The iterations each column took, in right-hand-side order.
     std::vector<std::size_t> iterations;
-    /// The two-norm of each column's final residual of `A x = b`, in
-    /// right-hand-side order; at most the tolerance that stopped the solve
-    /// (zero for an already-satisfied right-hand side).
+    /// The two-norm of each column's updated residual r of `A x = b`, in
+    /// right-hand-side order; at most the tolerance that stopped the solve. A
+    /// right-hand side already within the tolerance keeps its initial residual
+    /// with zero iterations (zero for an exact zero right-hand side).
     std::vector<double> residuals;
     /// The counted work summed over the chunks.
     PairedApplyStats work;
@@ -60,8 +62,8 @@ struct BlockSolveResult {
 /// `response.reference-unstable`: the operator is not positive definite along
 /// the iteration, and a real response problem on a minimum of the energy is.
 /// A column whose residual is not reduced tenfold over twenty iterations has
-/// its direction reset; after two resets, and when a column exceeds
-/// `maxIterations`, the solve fails with `response.cphf-stagnated`.
+/// its direction reset; two resets are allowed, and a third stagnation, or
+/// exceeding `maxIterations`, fails the solve with `response.cphf-stagnated`.
 /// \param op The paired response operator.
 /// \param symmetry The block combination to solve against.
 /// \param rhs The right-hand sides, Space().Dimension() entries each; for the

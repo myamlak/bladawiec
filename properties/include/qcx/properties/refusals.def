@@ -14,7 +14,9 @@ QcxRefusal(GradientNotStationary, "properties.gradient.not-stationary", kInvalid
 QcxRefusal(HessianReferenceNotStationary, "properties.hessian-reference-not-stationary", kInvalidArgument, kContract,
            "the reference's orbital gradient exceeds the stationarity gate of the Hessian")
 QcxRefusal(HessianOpenShell, "properties.hessian-open-shell", kUnimplemented, kPhase2,
-           "the closed-shell Hessian serves RHF and RKS references; an unrestricted reference is not served")
+           "the closed-shell Hessian serves RHF and RKS references; an open-shell reference is not served")
+QcxRefusal(HessianOneBodyTermsUnserved, "properties.hessian-one-body-terms-unserved", kUnimplemented, kPhase2,
+           "the closed-shell Hessian does not include one-body terms; a reference converged with them is not served")
 QcxRefusal(HessianOrbitalIrrepUnknown, "properties.hessian-orbital-irrep-unknown", kUnimplemented, kPhase2,
            "the symmetry-adapted Hessian path needs a determined irrep label for every occupied and virtual orbital")
 QcxRefusal(HessianGridNotSymmetric, "properties.hessian-grid-not-symmetric", kInvalidArgument, kContract,
@@ -23,6 +25,8 @@ QcxRefusal(ResponseReferenceNotStationary, "properties.response-reference-not-st
            "the reference's max|2 F_ai| exceeds the stationarity gate of the paired response reference")
 QcxRefusal(ResponseReferenceRouteUnserved, "properties.response-reference-route-unserved", kUnimplemented, kPhase2,
            "the paired response reference is built from the exact two-electron route; the fitted builders are not served")
+QcxRefusal(ResponseReferenceOpenShell, "properties.response-reference-open-shell", kUnimplemented, kPhase2,
+           "the paired response reference serves closed-shell RHF and RKS references; an open-shell reference is not served")
 QcxRefusal(NocvRestrictedOpenShell, "properties.nocv.restricted-open-shell", kUnimplemented, kPhase4,
            "ETS-NOCV on a restricted open-shell determinant is not served")
 QcxRefusal(AufbauTableRange, "properties.aufbau.table-range", kUnimplemented, kPhase7,

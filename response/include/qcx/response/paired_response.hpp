@@ -5,12 +5,15 @@
 /// state needs, the rotation space its vectors live in, and the operator
 /// interface the solvers apply.
 ///
-/// One operator serves every consumer (orbital-Hessian solves for Hessians and
-/// polarisabilities, the Tamm-Dancoff and RPA excitation problems, the
-/// spin-coupled stability and excited-gradient problems): a consumer asks for
-/// one of the three combinations of the orbital-rotation blocks, `(A + B)`,
-/// `(A - B)` or `A`, on a batch of trial vectors, and the operator answers
-/// with the same combination applied to every trial in one pass.
+/// The interface is a seam for the consumers (orbital-Hessian solves for
+/// Hessians and polarisabilities, the Tamm-Dancoff and RPA excitation
+/// problems, the spin-coupled stability and excited-gradient problems): a
+/// consumer asks for one of the three combinations of the orbital-rotation
+/// blocks, `(A + B)`, `(A - B)` or `A`, on a batch of trial vectors, and the
+/// operator answers with the same combination applied to every trial in one
+/// pass. The operator currently served is the closed-shell singlet `(A + B)`
+/// action; the other combinations and couplings are the declared interface
+/// for later consumers and are refused by the current operator.
 
 #include "qcx/error.hpp"
 #include "qcx/integrals/jk_many.hpp"
@@ -93,8 +96,9 @@ struct ResponseReference {
 ///   - kSpinFlip: index `i * virtualBeta + a`, the active alpha-occupied
 ///     orbitals times the beta virtuals.
 ///
-/// A frozen core applies to excitation spaces only (kTamm, and the RPA pair);
-/// a Hessian or polarisability consumer refuses a nonzero one.
+/// A frozen core is reserved for excitation spaces (kTamm, and the RPA
+/// pair); the current closed-shell singlet operator refuses a nonzero one
+/// along with every coupling other than kSinglet.
 /// Public aggregate: the fields are the API (aggregate-struct exemption).
 struct RotationSpace {
     std::size_t occupiedAlpha = 0; ///< Alpha occupied orbitals, frozen ones included.
@@ -108,11 +112,13 @@ struct RotationSpace {
     std::optional<int> irrep;
     /// The active rotation indices into the full flattened layout, in
     /// increasing order, when the space is restricted to one symmetry block;
-    /// empty means every pair is active. The full layout is `i * virtualAlpha
-    /// + a` for kSinglet/kTriplet/kSpinFlip (the spin blocks concatenated for
-    /// kUnrestricted). When present, a trial vector holds the listed entries
-    /// in this order and the dimension is the list's size. An irrep-restricted
-    /// space without the list is refused by the operator.
+    /// empty means every pair is active. The full layout is the one described
+    /// above for the coupling: `i * virtualAlpha + a` for kSinglet and
+    /// kTriplet, the alpha and beta blocks concatenated for kUnrestricted,
+    /// and `i * virtualBeta + a` for kSpinFlip. When present, a trial vector
+    /// holds the listed entries in this order and the dimension is the list's
+    /// size. An irrep-restricted space without the list is refused by the
+    /// operator.
     std::vector<std::size_t> activeIndices;
 
     /// \returns The flattened vector dimension of the space.

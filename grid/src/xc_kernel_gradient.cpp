@@ -1,5 +1,6 @@
 #include "qcx/grid/xc_kernel_gradient.hpp"
 
+#include "internal/xc_kernel_common.hpp"
 #include "internal/xc_point_assembly.hpp"
 #include "qcx/grid/ao_evaluator.hpp"
 #include "qcx/grid/refusals.hpp"
@@ -19,8 +20,11 @@ namespace qcx::grid {
 
 namespace {
 
+using internal::ComponentNames;
 using internal::ContractSelectedSpinDensity;
 using internal::PointDensity;
+using internal::RequiredComponents;
+using internal::TierRefusal;
 
 // The evaluation's hessian order: xx, xy, xz, yy, yz, zz, mu-major.
 constexpr std::array<std::array<std::size_t, 2>, 6> kHessianComponent = {
@@ -56,68 +60,6 @@ std::string_view DerivativeStatusName(excgrid::DerivativeStatus status) noexcept
     }
 
     return "unrecognised status";
-}
-
-// The component names a refusal lists, in identifier order.
-std::string ComponentNames(const excgrid::ComponentMask& mask) {
-    std::string names;
-
-    for (std::uint8_t bit = 0; bit < 8; ++bit)
-    {
-        const auto id = static_cast<excgrid::Component>(bit);
-
-        if (!mask.Test(id))
-        {
-            continue;
-        }
-
-        if (!names.empty())
-        {
-            names += ", ";
-        }
-
-        names += std::string(excgrid::Describe(id).name);
-    }
-
-    return names;
-}
-
-// The refusal a functional without a usable tier earns, or an empty string.
-std::string TierRefusal(const excgrid::XcFunctional& functional) {
-    const excgrid::ComponentMask required = functional.RequiredMask();
-    const excgrid::ComponentMask spanned = functional.SecondDerivativeMask();
-
-    if (required.bits == 0)
-    {
-        return "the functional reads no components";
-    }
-
-    const excgrid::KernelStatus status =
-        excgrid::SecondDerivativeStatus(required, required, spanned);
-
-    if (status == excgrid::KernelStatus::kRefusedUnsupportedCapability)
-    {
-        return "the functional has no second-derivative tier";
-    }
-
-    if (status == excgrid::KernelStatus::kRefusedSecondDerivativeCoverage)
-    {
-        const excgrid::ComponentMask missing =
-            excgrid::UnspannedRequestComponents(required, required, spanned);
-
-        return "the second-derivative tier does not span " + ComponentNames(missing);
-    }
-
-    const excgrid::ComponentMask outside =
-        excgrid::ComponentMask{required.bits & ~excgrid::ComponentMask::Collinear().bits};
-
-    if (outside.bits != 0)
-    {
-        return "the functional reads a component outside the collinear supply: " +
-               ComponentNames(outside);
-    }
-
-    return {};
 }
 
 // One component's reference value, from the point's density field.
@@ -223,23 +165,6 @@ std::array<double, 9> ExpandHessian(std::span<const double> hessians, std::size_
     return expanded;
 }
 
-// The second-derivative tier answers for the components the functional reads.
-std::vector<excgrid::Component> ActiveComponents(const excgrid::ComponentMask& required) {
-    std::vector<excgrid::Component> active;
-
-    for (std::uint8_t bit = 0; bit < 8; ++bit)
-    {
-        const auto id = static_cast<excgrid::Component>(bit);
-
-        if (required.Test(id))
-        {
-            active.push_back(id);
-        }
-    }
-
-    return active;
-}
-
 } // namespace
 
 qcx::Result<XcKernelDerivativeBlock> EvaluateXcKernelDerivativeBlock(
@@ -312,7 +237,7 @@ qcx::Result<XcKernelDerivativeBlock> EvaluateXcKernelDerivativeBlock(
             qcx::Refuse(refusal::kXcTierRefused, "EvaluateXcKernelDerivativeBlock: " + refusal));
     }
 
-    const std::vector<excgrid::Component> active = ActiveComponents(functional.RequiredMask());
+    const std::vector<excgrid::Component> active = RequiredComponents(functional.RequiredMask());
     const std::size_t activeCount = active.size();
 
     const auto builtAtomOfAo = BuildAtomOfAo(envelopes, aoCount);

@@ -988,6 +988,31 @@ TEST(TotalHessianTest, AnOpenShellReferenceIsRefusedByName) {
     EXPECT_EQ(refused.error().id, qcx::properties::refusal::kHessianOpenShell.id);
 }
 
+TEST(TotalHessianTest, AMalformedOrOneBodyReferenceIsRefusedBeforeAnyWalk) {
+    auto basis = qcx::testing::MakeH2oSto3gBasis();
+    ASSERT_TRUE(basis.has_value());
+    auto molecule = qcx::testing::MakeH2oSto3g();
+    ASSERT_TRUE(molecule.has_value());
+    TotalHessianOptions options;
+    options.eri.accuracy = qcx::integrals::AccuracyPreset::kTight;
+    options.eri.screen = false;
+
+    ScfGradientReference empty;
+    const auto malformed = ComputeTotalHessian(*molecule, *basis, empty, options);
+    ASSERT_FALSE(malformed.has_value());
+    EXPECT_EQ(malformed.error().code, qcx::ErrorCode::kInvalidArgument);
+    EXPECT_EQ(malformed.error().message.rfind("total hessian:", 0), 0u);
+    EXPECT_NE(malformed.error().message.find("MO coefficients"), std::string::npos);
+
+    auto reference = MakeReference(*molecule, *basis);
+    ASSERT_TRUE(reference.has_value()) << reference.error().message;
+    ScfGradientReference withOneBody = *reference;
+    withOneBody.oneBodyTermDigest = 42;
+    const auto refused = ComputeTotalHessian(*molecule, *basis, withOneBody, options);
+    ASSERT_FALSE(refused.has_value());
+    EXPECT_EQ(refused.error().id, qcx::properties::refusal::kHessianOneBodyTermsUnserved.id);
+}
+
 TEST(TotalHessianTest, AnUnknownOrbitalIrrepRefusesTheSymmetryPath) {
     auto basis = LoadSto3gBasis({"N", "H"});
     ASSERT_TRUE(basis.has_value()) << basis.error().message;

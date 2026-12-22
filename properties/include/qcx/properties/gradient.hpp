@@ -419,9 +419,8 @@ qcx::Result<response::ResponseState> BuildResponseState(
 ///
 /// The potential is the restricted potential `V = (V_alpha + V_beta) / 2` at
 /// the reference density, evaluated on the run's own grid, and the exchange
-/// fraction is the functional's `c_HF`. The caller keeps the grid engine and
-/// the kernel action it formed them from alive for as long as the reference is
-/// used.
+/// fraction is the functional's `c_HF`. The struct carries the evaluated
+/// potential and fraction by value; no grid engine or kernel action is stored.
 /// Public aggregate: the fields are the API (aggregate-struct exemption, G3).
 /// \ingroup qcx-properties
 struct ResponseReferenceKohnSham {
@@ -458,10 +457,12 @@ struct ResponseReferenceKohnSham {
 /// `dispersion` and `energyTolerance` are not read.
 /// \param kohnSham The restricted potential and exchange fraction on the
 /// Kohn-Sham route; absent, the reference is Hartree-Fock.
-/// \returns The reference, or an Error: the closed-shell validation refusal,
-/// the one-body term refusal, the direct builder's refusal, the stationarity
-/// refusal (kInvalidArgument, kResponseReferenceNotStationary), the
-/// unserved-route refusal (kUnimplemented), or the identity digest's error.
+/// \returns The reference, or an Error: the closed-shell validation refusal
+/// (kInvalidArgument shape errors prefixed "paired response reference:",
+/// kResponseReferenceOpenShell for an open-shell reference), the one-body term
+/// refusal, the direct builder's refusal, the stationarity refusal
+/// (kInvalidArgument, kResponseReferenceNotStationary), the unserved-route
+/// refusal (kResponseReferenceRouteUnserved), or the identity digest's error.
 /// \ingroup qcx-properties
 qcx::Result<response::ResponseReference> BuildResponseReference(
     const qcx::molecule::Molecule& molecule,

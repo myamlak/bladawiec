@@ -9,6 +9,7 @@
 #include "qcx/integrals/one_electron.hpp"
 #include "qcx/integrals/two_electron.hpp"
 #include "qcx/memory/tensor.hpp"
+#include "qcx/molecule/molecule.hpp"
 #include "qcx/properties/gradient.hpp"
 #include "qcx/properties/refusals.hpp"
 #include "qcx/response/paired_response.hpp"
@@ -260,6 +261,45 @@ TEST(ResponseReferenceTest, ANonStationaryReferenceAndAFittedRouteAreRefusedByNa
         BuildResponseReference(*molecule, *basis, *reference, kohnShamOptions, wrongShape);
     ASSERT_FALSE(badPotential.has_value());
     EXPECT_EQ(badPotential.error().code, qcx::ErrorCode::kInvalidArgument);
+}
+
+TEST(ResponseReferenceTest, AnOpenShellOrInconsistentReferenceIsRefusedByName) {
+    const auto molecule = MakeH2oSto3g();
+    const auto basis = MakeH2oSto3gBasis();
+    ASSERT_TRUE(molecule.has_value() && basis.has_value());
+    const auto reference = MakeReference(*molecule, *basis);
+    ASSERT_TRUE(reference.has_value()) << reference.error().message;
+
+    TotalGradientOptions options;
+    options.eri.accuracy = qcx::integrals::AccuracyPreset::kTight;
+    options.eri.screen = false;
+    options.stationarityTolerance = 1e-7;
+
+    auto coordinates = qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>::Create({3, 3});
+    ASSERT_TRUE(coordinates.has_value());
+
+    for (std::size_t atom = 0; atom < 3; ++atom)
+    {
+        for (std::size_t direction = 0; direction < 3; ++direction)
+        {
+            (*coordinates)(atom, direction) = molecule->CoordinatesBohr()(atom, direction);
+        }
+    }
+
+    coordinates->MarkHostDirty();
+    auto cation = qcx::molecule::Molecule::Create(molecule->Atoms(), std::move(*coordinates), 1, 2);
+    ASSERT_TRUE(cation.has_value()) << cation.error().message;
+    const auto openShell = BuildResponseReference(*cation, *basis, *reference, options);
+    ASSERT_FALSE(openShell.has_value());
+    EXPECT_EQ(openShell.error().id, refusal::kResponseReferenceOpenShell.id);
+    EXPECT_EQ(openShell.error().message.rfind("paired response reference:", 0), 0u);
+
+    qcx::scf::ScfGradientReference mismatched = *reference;
+    mismatched.density(0, 0) += 1e-3;
+    const auto inconsistent = BuildResponseReference(*molecule, *basis, mismatched, options);
+    ASSERT_FALSE(inconsistent.has_value());
+    EXPECT_EQ(inconsistent.error().code, qcx::ErrorCode::kInvalidArgument);
+    EXPECT_EQ(inconsistent.error().message.rfind("paired response reference:", 0), 0u);
 }
 
 } // namespace

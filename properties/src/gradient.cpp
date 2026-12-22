@@ -9,6 +9,7 @@
 
 #include "qcx/properties/gradient.hpp"
 
+#include "internal/reference_validation.hpp"
 #include "qcx/grid/geometry_translation.hpp"
 #include "qcx/grid/xc_gradient.hpp"
 #include "qcx/grid/xc_grid_engine.hpp"
@@ -504,75 +505,6 @@ qcx::Result<SpinKohnShamContext> BuildSpinKohnShamContext(const qcx::molecule::M
                                std::move(evaluation->potentialBeta),
                                qcx::grid::XcIntegrationThresholds::FromEnergyPath(
                                    xcOptions.grid, xcOptions.screeningTolerance)};
-}
-
-// The validation every consumer of a closed-shell reference runs before it
-// reads one: square arrays shaped by the stated basis-function count, an
-// occupied/virtual partition with at least one occupied orbital, and an
-// electron count the molecule and the reference agree on. A reference that
-// fails one of these belongs to another system, and its gradient would still
-// look like a gradient.
-qcx::Result<void> ValidateClosedShellReference(const qcx::molecule::Molecule& molecule,
-                                               const qcx::scf::ScfGradientReference& reference) {
-    const std::size_t numBasis = reference.numBasisFunctions;
-    const Eigen::Index basis = static_cast<Eigen::Index>(numBasis);
-
-    if (reference.coefficients.rows() != basis || reference.coefficients.cols() != basis)
-    {
-        return std::unexpected(
-            Invalid("total gradient: the reference MO coefficients must be numBasis x numBasis = " +
-                    std::to_string(numBasis) + " x " + std::to_string(numBasis) +
-                    "; the reference carries " + std::to_string(reference.coefficients.rows()) +
-                    " x " + std::to_string(reference.coefficients.cols())));
-    }
-
-    if (reference.density.rows() != basis || reference.density.cols() != basis)
-    {
-        return std::unexpected(
-            Invalid("total gradient: the reference density must be numBasis x numBasis = " +
-                    std::to_string(numBasis) + " x " + std::to_string(numBasis) +
-                    "; the reference carries " + std::to_string(reference.density.rows()) + " x " +
-                    std::to_string(reference.density.cols())));
-    }
-
-    if (reference.orbitalEnergies.size() != basis)
-    {
-        return std::unexpected(
-            Invalid("total gradient: the reference orbital energies must have numBasis = " +
-                    std::to_string(numBasis) + " entries; the reference carries " +
-                    std::to_string(reference.orbitalEnergies.size())));
-    }
-
-    if (reference.numOccupied == 0 || reference.numOccupied + reference.numVirtual != numBasis)
-    {
-        return std::unexpected(Invalid(
-            "total gradient: the occupied and virtual counts must partition the orbital count, "
-            "with at least one occupied orbital; the reference states " +
-            std::to_string(reference.numOccupied) + " occupied and " +
-            std::to_string(reference.numVirtual) + " virtual of " + std::to_string(numBasis)));
-    }
-
-    const std::size_t electrons = static_cast<std::size_t>(molecule.ElectronCount());
-
-    if (electrons % 2 != 0)
-    {
-        return std::unexpected(qcx::Refuse(
-            refusal::kGradientOpenShell,
-            "total gradient: the molecule has " + std::to_string(electrons) +
-                " electrons, so it is not a closed shell; the total gradient is closed-shell "
-                "only (an open-shell response is not implemented)"));
-    }
-
-    if (electrons != 2 * reference.numOccupied)
-    {
-        return std::unexpected(Invalid(
-            "total gradient: the molecule's " + std::to_string(electrons) + " electrons need " +
-            std::to_string(electrons / 2) +
-            " occupied spatial orbitals, but the reference states " +
-            std::to_string(reference.numOccupied) + "; the reference belongs to another system"));
-    }
-
-    return {};
 }
 
 // A rank-2 CPU tensor holding an Eigen matrix: the shape the direct builder
@@ -1151,7 +1083,15 @@ qcx::Result<response::ResponseState> BuildResponseState(
     const std::size_t numBasis = reference.numBasisFunctions;
     const Eigen::Index basis = static_cast<Eigen::Index>(numBasis);
 
-    auto validated = ValidateClosedShellReference(molecule, reference);
+    if (!internal::IsClosedShellMolecule(molecule))
+    {
+        return std::unexpected(
+            qcx::Refuse(refusal::kGradientOpenShell,
+                        "total gradient: the molecule is not a closed shell; the total gradient is "
+                        "closed-shell only (an open-shell response is not implemented)"));
+    }
+
+    auto validated = internal::ValidateClosedShellReference(molecule, reference, "total gradient");
 
     if (!validated.has_value())
     {
@@ -1469,7 +1409,15 @@ qcx::Result<TotalGradient> ComputeTotalGradient(const qcx::molecule::Molecule& m
                     std::to_string(options.energyTolerance) + " (energy)"));
     }
 
-    auto validated = ValidateClosedShellReference(molecule, reference);
+    if (!internal::IsClosedShellMolecule(molecule))
+    {
+        return std::unexpected(
+            qcx::Refuse(refusal::kGradientOpenShell,
+                        "total gradient: the molecule is not a closed shell; the total gradient is "
+                        "closed-shell only (an open-shell response is not implemented)"));
+    }
+
+    auto validated = internal::ValidateClosedShellReference(molecule, reference, "total gradient");
 
     if (!validated.has_value())
     {
@@ -1826,7 +1774,17 @@ qcx::Result<response::ResponseReference> BuildResponseReference(
             "operator builds; a fitted route is not served"));
     }
 
-    auto validated = ValidateClosedShellReference(molecule, reference);
+    if (!internal::IsClosedShellMolecule(molecule))
+    {
+        return std::unexpected(
+            qcx::Refuse(refusal::kResponseReferenceOpenShell,
+                        "paired response reference: the molecule is not a closed shell; the paired "
+                        "response reference is closed-shell only (an open-shell response is not "
+                        "implemented)"));
+    }
+
+    auto validated =
+        internal::ValidateClosedShellReference(molecule, reference, "paired response reference");
 
     if (!validated.has_value())
     {

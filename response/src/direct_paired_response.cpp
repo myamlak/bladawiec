@@ -86,6 +86,8 @@ qcx::Result<DirectPairedResponse> DirectPairedResponse::Create(
     }
 
     const std::size_t fullDimension = space.FullDimension();
+    std::size_t previousIndex = 0;
+    bool hasPrevious = false;
 
     for (const std::size_t index : space.activeIndices)
     {
@@ -96,6 +98,17 @@ qcx::Result<DirectPairedResponse> DirectPairedResponse::Create(
                 "direct paired response: an active-pair index lies outside the full rotation "
                 "space"});
         }
+
+        if (hasPrevious && index <= previousIndex)
+        {
+            return std::unexpected(qcx::Error{
+                qcx::ErrorCode::kInvalidArgument,
+                "direct paired response: the active-pair indices must be strictly increasing and "
+                "unique"});
+        }
+
+        previousIndex = index;
+        hasPrevious = true;
     }
 
     if (reference.beta.has_value())

@@ -22,7 +22,7 @@ namespace qcx::grid::internal {
 inline std::vector<excgrid::Component> RequiredComponents(const excgrid::ComponentMask& required) {
     std::vector<excgrid::Component> active;
 
-    for (std::uint8_t bit = 0; bit < 8; ++bit)
+    for (std::uint8_t bit = 0; bit < excgrid::kComponentCapacity; ++bit)
     {
         const auto id = static_cast<excgrid::Component>(bit);
 
@@ -41,7 +41,7 @@ inline std::vector<excgrid::Component> RequiredComponents(const excgrid::Compone
 inline std::string ComponentNames(const excgrid::ComponentMask& mask) {
     std::string names;
 
-    for (std::uint8_t bit = 0; bit < 8; ++bit)
+    for (std::uint8_t bit = 0; bit < excgrid::kComponentCapacity; ++bit)
     {
         const auto id = static_cast<excgrid::Component>(bit);
 
