@@ -37,6 +37,7 @@
 #include "qcx/integrals/qfmm_hf_build.hpp"
 #include "qcx/integrals/ri_engine.hpp"
 #include "qcx/integrals/ri_full_fock.hpp"
+#include "qcx/integrals/snk_exchange.hpp"
 #include "qcx/io/molden_export.hpp"
 #include "qcx/io/result_json.hpp"
 #include "qcx/io/validate_input.hpp"
@@ -3645,6 +3646,52 @@ qcx::driver::internal::HalfFockFn MakeDirectKsHalf(
         }
 
         return ToMatrix(*fock);
+    };
+}
+
+// The semi-numerical exchange half: bare K_sn(rho) symmetrised (the SCF
+// Fock is 1/2(K_sn + K_sn^T)), converted to the composition's exchange-half
+// accounting H - K(rho). The RHF composition subtracts the one duplicate core
+// Hamiltonian; the Kohn-Sham seam uses H - K(rho) directly. The grid and fit
+// are the caller's, built once from the [snk] block before the SCF starts.
+qcx::driver::internal::HalfFockFn MakeSnkKsHalf(const qcx::molecule::Molecule& molecule,
+                                                const qcx::basisset::BasisSet& basis,
+                                                const Eigen::MatrixXd& coreHamiltonian,
+                                                const qcx::integrals::SnkGrid& grid,
+                                                const qcx::integrals::SnkOptions& options) {
+    struct State {
+        const qcx::molecule::Molecule* molecule = nullptr;
+        const qcx::basisset::BasisSet* basis = nullptr;
+        Eigen::MatrixXd core;
+        qcx::integrals::SnkGrid grid;
+        qcx::integrals::SnkOptions options;
+    };
+
+    auto state = std::make_shared<State>();
+    state->molecule = &molecule;
+    state->basis = &basis;
+    state->core = coreHamiltonian;
+    state->grid = grid;
+    state->options = options;
+    return [state](const Eigen::MatrixXd& spatialDensity) -> qcx::Result<Eigen::MatrixXd> {
+        auto rho = ToTensor(spatialDensity);
+
+        if (!rho.has_value())
+        {
+            return std::unexpected(rho.error());
+        }
+
+        auto k = qcx::integrals::BuildSnkExchangeMatrix(
+            *state->molecule, *state->basis, *rho, state->grid, state->options);
+
+        if (!k.has_value())
+        {
+            return std::unexpected(k.error());
+        }
+
+        const Eigen::MatrixXd raw = ToMatrix(*k);
+        const Eigen::MatrixXd symmetrised = 0.5 * (raw + raw.transpose());
+        return state->core - symmetrised;
     };
 }
 
@@ -9218,16 +9265,16 @@ qcx::Result<WiredFockBuilder> WireMixedHalfRestrictedFockBuilder(
 
     if (!((plan.coulomb.provider == "direct" &&
            (plan.exchange->provider == "ri_j_link" || plan.exchange->provider == "ri_jk" ||
-            plan.exchange->provider == "direct")) ||
+            plan.exchange->provider == "direct" || plan.exchange->provider == "sn_k")) ||
           ((plan.coulomb.provider == "ri_j_link" || plan.coulomb.provider == "qfmm") &&
-           plan.exchange->provider == "direct")))
+           (plan.exchange->provider == "direct" || plan.exchange->provider == "sn_k"))))
     {
         return std::unexpected(
             qcx::Refuse(refusal::kMixedHalfCompositionUnserved,
                         "the mixed-half composition is wired for a direct Coulomb half against an "
-                        "ri_j_link, ri_jk or separate direct exchange half, or an ri_j_link or "
-                        "qfmm Coulomb half against a separate direct exchange half: this plan "
-                        "joins \"" +
+                        "ri_j_link, ri_jk, separate direct or sn_k exchange half, or an ri_j_link "
+                        "or qfmm Coulomb half against a separate direct or sn_k exchange half: "
+                        "this plan joins \"" +
                             plan.coulomb.provider + "\" and \"" + plan.exchange->provider +
                             "\", so it is refused rather than built by the wrong adapters"));
     }
@@ -9546,6 +9593,32 @@ qcx::Result<WiredFockBuilder> WireMixedHalfRestrictedFockBuilder(
 
         exchangeHalf = MakeDirectKsHalf(*builder, statsSink, rhfOccupied, boundAccum);
         exchangeModeInfo = builder->ModeInfo();
+    } else if (plan.exchange->provider == "sn_k")
+    {
+        // The semi-numerical exchange half: its own grid catalogue and the
+        // symmetric overlap fit, with the [snk] block's defaults when absent.
+        const qcx::io::RunSnkInput snk = input.snk.value_or(qcx::io::RunSnkInput{});
+        qcx::integrals::SnkGridBuildOptions gridOptions;
+        gridOptions.level = static_cast<std::uint16_t>(snk.level);
+        gridOptions.trimWeight = snk.trimWeight;
+
+        auto grid = qcx::integrals::BuildSnkGrid(molecule, gridOptions);
+
+        if (!grid.has_value())
+        {
+            return std::unexpected(grid.error());
+        }
+
+        qcx::integrals::SnkOptions snkOptions;
+        snkOptions.overlapFit = snk.fit == qcx::io::SnkFitKind::kSymmetric
+                                    ? qcx::integrals::SnkOverlapFit::kSymmetric
+                                    : qcx::integrals::SnkOverlapFit::kNone;
+        // The grid build already applied the excgrid trim; the builder must
+        // not trim the same points a second time.
+        snkOptions.trimWeight = 0.0;
+        snkOptions.aoThreshold = snk.tauAo;
+        snkOptions.densityThreshold = snk.tauDensity;
+        exchangeHalf = MakeSnkKsHalf(molecule, basis, coreHamiltonian, grid->grid, snkOptions);
     } else
     {
         // The RI-J link's exchange half: the exact nested direct kernel. Its
@@ -11951,16 +12024,19 @@ qcx::Result<RunOutcome> RunDriverOutcome(const qcx::io::RunInput& input,
                 !((fockPlan->coulomb.provider == "direct" &&
                    (fockPlan->exchange->provider == "ri_j_link" ||
                     fockPlan->exchange->provider == "ri_jk" ||
-                    fockPlan->exchange->provider == "direct")) ||
+                    fockPlan->exchange->provider == "direct" ||
+                    fockPlan->exchange->provider == "sn_k")) ||
                   ((fockPlan->coulomb.provider == "ri_j_link" ||
                     fockPlan->coulomb.provider == "qfmm") &&
-                   fockPlan->exchange->provider == "direct")))
+                   (fockPlan->exchange->provider == "direct" ||
+                    fockPlan->exchange->provider == "sn_k"))))
             {
                 return refuse(qcx::Refuse(
                     refusal::kMixedHalfCompositionUnserved,
                     "the mixed-half composition is wired for a direct Coulomb half against an "
-                    "ri_j_link, ri_jk or separate direct exchange half, or an ri_j_link or qfmm "
-                    "Coulomb half against a separate direct exchange half: this plan joins \"" +
+                    "ri_j_link, ri_jk, separate direct or sn_k exchange half, or an ri_j_link or "
+                    "qfmm Coulomb half against a separate direct or sn_k exchange half: this plan "
+                    "joins \"" +
                         fockPlan->coulomb.provider + "\" and \"" +
                         (fockPlan->exchange.has_value() ? fockPlan->exchange->provider
                                                         : std::string("none")) +
