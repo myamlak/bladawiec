@@ -94,8 +94,9 @@ bool TwoElectronKernel::IsPositiveDefinite() const noexcept {
     // (4 pi / k^2) (A + B exp(-k^2/(4 w^2))), a linear function of
     // x = exp(-k^2/(4 w^2)) in (0, 1) whose infimum is at an endpoint. Any
     // longer or signed list outside that one-Coulomb-plus-one-erf family is
-    // not advertised as positive definite.
-    bool onlyCoulombErf = true;
+    // not certified positive definite and answers false - a mixed list such
+    // as a negative Coulomb or erf term beside a positive Gaussian term can
+    // turn the multiplier negative at large k.
     int coulombTerms = 0;
     int erfTerms = 0;
     double coulombCoefficient = 0.0;
@@ -119,17 +120,7 @@ bool TwoElectronKernel::IsPositiveDefinite() const noexcept {
             continue;
         }
 
-        onlyCoulombErf = false;
-
-        if (term.kind == KernelKind::kGaussianR2 || term.coefficient < 0.0)
-        {
-            return false;
-        }
-    }
-
-    if (!onlyCoulombErf)
-    {
-        return true;
+        return false;
     }
 
     if (coulombTerms > 1 || erfTerms > 1)

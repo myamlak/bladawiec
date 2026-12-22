@@ -142,14 +142,16 @@ struct XcEvaluation {
 /// yields a silently wrong energy, so the caller owns the convention.
 ///
 /// The functional is a kernel-registry entry resolved by name through
-/// excgrid::ResolveFunctional with the default consumer support
-/// (excgrid::ConsumerSupport{}), and a name may denote a single component:
-/// "pbe" is PBE exchange without correlation, "pbe_c" its correlation. A
-/// range-separated functional name is refused by Create with
-/// kUnimplemented and the named row grid.xc.range-separated-exchange, because
-/// this engine builds no long-range exact-exchange operator. UsesGradient()
-/// and ExchangeFraction() are exposed because a hybrid's exact-exchange
-/// fraction is the SCF's business, not the engine's. The seven collinear
+/// excgrid::ResolveFunctional with the ConsumerSupport passed to Create (the
+/// default supports full-range exchange only), and a name may denote a single
+/// component: "pbe" is PBE exchange without correlation, "pbe_c" its
+/// correlation. A range-separated functional name is refused by Create with
+/// kUnimplemented and the named row grid.xc.range-separated-exchange unless
+/// the caller sets ConsumerSupport::rangeSeparatedExchange; the engine
+/// supplies only the semilocal part of such a functional, and the consumer
+/// owns the long-range exact-exchange operator. UsesGradient() and
+/// ExactExchangeParts() are exposed because a hybrid's exact exchange is the
+/// SCF's business, not the engine's. The seven collinear
 /// components above are the whole input set; a functional whose RequiredMask()
 /// names any other component is refused by Create, with the missing names in
 /// the message.

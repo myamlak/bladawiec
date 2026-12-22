@@ -1290,9 +1290,9 @@ over the SCF's calls:
 | `long_range` | number | The extra `erf(omega r)/r` fraction (`0.46` for `cam_b3lyp`) |
 | `omega` | number | The range-separation parameter in bohr^-1 (`0.33` for `cam_b3lyp`) |
 | `kernel_fingerprint` | int | `TwoElectronKernel::Fingerprint` of the combined kernel (ordered terms and exact coefficient/parameter bits) |
-| `coulomb_pair_bound_count` | int | Canonical pairs in the Coulomb Schwarz table the J half used |
+| `coulomb_pair_bound_count` | int | Canonical pairs in the Coulomb Schwarz table held by the exchange builder (the K walk's Coulomb channel; a direct J half uses the same table, RI-J does not) |
 | `exchange_pair_bound_count` | int | Canonical pairs in the combined-kernel `Q^K` Schwarz table the K walk used |
-| `j_screened_quartets` | int | J-half screened quartets, summed over the SCF's Fock calls |
+| `j_screened_quartets` | int | Screened quartets of a direct J half, summed over the SCF's Fock calls (0 on an RI-J Coulomb half, which contracts no screened quartets) |
 | `j_block_visits` | int | J-half contraction visits counted through the call stats |
 | `k_candidate_quartets` | int | The K walk's kernel-neighbour-list quartets, summed over calls |
 | `k_union_quartets` | int | The K walk's evaluated-union quartets, summed over calls |
@@ -1363,9 +1363,10 @@ The errors below are what a user actually sees when a limit is tripped.
   lane or certified-bound enforcement are refused
   (`driver.range-separated.precision-request-unserved`, the kernel walk runs
   fp64), and properties that still consume only the full-range scalar -
-  ETS-NOCV (`driver.range-separated.nocv-unserved`), analytic gradients and
-  Hessians of the long-range kernel - are refused rather than built with the
-  long-range part dropped.
+  ETS-NOCV (`driver.range-separated.nocv-unserved`) and analytic gradients
+  (`driver.range-separated.gradient-unserved`, including the fixed-density
+  `properties.xc_gradient` block) - are refused before SCF rather than built
+  with the long-range part dropped.
 
 - `ri_jk` runs on RHF (`integrals RiFullFockBuilder`, the composed `F = H
   + 2 J_RI - K_RI` with no nested direct-exchange call), on UHF through its

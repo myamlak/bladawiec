@@ -175,6 +175,22 @@ TEST(AttenuatedEriTest, TheKernelConeIsExactAndTheBatchRefusesOutsideIt) {
     ASSERT_TRUE(twoErfTerms.has_value());
     EXPECT_FALSE(twoErfTerms->IsPositiveDefinite());
 
+    // Any term outside the one-Coulomb-plus-one-erf family is uncertified:
+    // a negative Coulomb or erf coefficient beside a positive Gaussian term
+    // can turn the multiplier negative at large k.
+    auto mixedNegativeCoulomb = kernel({KernelTerm{KernelKind::kCoulomb, -1.0, 0.0},
+                                        KernelTerm{KernelKind::kErf, 2.0, 0.33},
+                                        KernelTerm{KernelKind::kGaussian, 1.0, 0.5}});
+    ASSERT_TRUE(mixedNegativeCoulomb.has_value());
+    EXPECT_FALSE(mixedNegativeCoulomb->IsPositiveDefinite());
+    auto mixedNegativeErf = kernel(
+        {KernelTerm{KernelKind::kErf, -1.0, 0.33}, KernelTerm{KernelKind::kGaussian, 1.0, 0.5}});
+    ASSERT_TRUE(mixedNegativeErf.has_value());
+    EXPECT_FALSE(mixedNegativeErf->IsPositiveDefinite());
+    auto gaussianOnly = kernel({KernelTerm{KernelKind::kGaussian, 1.0, 0.5}});
+    ASSERT_TRUE(gaussianOnly.has_value());
+    EXPECT_FALSE(gaussianOnly->IsPositiveDefinite());
+
     // Zero-weight terms are dropped before parameter validation: a zeroed
     // erf entry with a zero parameter leaves the pure Coulomb term.
     auto zeroWeight = kernel(

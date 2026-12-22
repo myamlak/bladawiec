@@ -16,6 +16,7 @@
 #include "qcx/io/run_input.hpp"
 
 #include <array>
+#include <cstdint>
 #include <map>
 #include <optional>
 #include <string>

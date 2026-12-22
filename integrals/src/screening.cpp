@@ -156,6 +156,42 @@ qcx::Result<void> ComputeDiagonalSchwarzBounds(const ShellPairList& pairList,
         chunkQuartets.push_back(ShellQuartet{pairIndex.i, pairIndex.j, pairIndex.i, pairIndex.j});
     }
 
+    const bool combined = kernel != nullptr && !kernel->IsPureCoulomb();
+    std::optional<TwoElectronKernel> majorant;
+    const TwoElectronKernel* evaluationKernel = kernel;
+
+    if (combined)
+    {
+        double coulombCoefficient = 0.0;
+        double erfCoefficient = 0.0;
+
+        for (const KernelTerm& term : kernel->Terms())
+        {
+            if (term.kind == KernelKind::kCoulomb)
+            {
+                coulombCoefficient = term.coefficient;
+            } else if (term.kind == KernelKind::kErf)
+            { erfCoefficient = term.coefficient; }
+        }
+
+        // K(r) = A/r + B erf(w r)/r <= max(A, A + B)/r pointwise inside the
+        // admitted cone (A >= 0, A + B >= 0): the positive Coulomb majorant
+        // carries every channel's rounding, so a cancellation between the two
+        // channels can never leave the diagonal bound below the true value.
+        const double majorantCoefficient =
+            std::max(coulombCoefficient, coulombCoefficient + erfCoefficient);
+        auto created =
+            TwoElectronKernel::Create({KernelTerm{KernelKind::kCoulomb, majorantCoefficient, 0.0}});
+
+        if (!created.has_value())
+        {
+            return std::unexpected(created.error());
+        }
+
+        majorant = std::move(*created);
+        evaluationKernel = &*majorant;
+    }
+
     std::vector<ShellQuartet> computed;
     const std::size_t maxBatchBytes = EriBatchOptions{}.maxBatchBytes;
     auto batches = AssembleClassBatches(store, pairList, chunkQuartets, maxBatchBytes, computed);
@@ -181,7 +217,7 @@ qcx::Result<void> ComputeDiagonalSchwarzBounds(const ShellPairList& pairList,
     for (MdClassBatch& batch : *batches)
     {
         batch.outF64 = values.data() + base;
-        batch.kernel = kernel;
+        batch.kernel = evaluationKernel;
 
         for (const MdQuartetTask& task : batch.tasks)
         {
@@ -196,9 +232,7 @@ qcx::Result<void> ComputeDiagonalSchwarzBounds(const ShellPairList& pairList,
         return std::unexpected(run.error());
     }
 
-    const bool combined = kernel != nullptr && !kernel->IsPureCoulomb();
-    const double boundInflation =
-        combined ? 1.0 + 64.0 * std::numeric_limits<double>::epsilon() : 1.0;
+    const double boundInflation = combined ? kCombinedSchwarzBoundInflation : 1.0;
     std::size_t offset = 0;
 
     for (const ShellQuartet& quartet : computed)

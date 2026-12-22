@@ -89,6 +89,8 @@ struct KsGrid {
 /// \param functionalName A shipped functional name (excgrid::FunctionalNames()).
 /// \param settings The resolved `[grid]` settings the engine is created with.
 /// \param tolerance The screening tolerance the energy path passes.
+/// \param support What the consuming run can build; a range-separated
+/// functional resolves only when it carries rangeSeparatedExchange = true.
 /// \returns The grid, or an Error: whatever XcGridEngine::Create refuses, or the
 /// geometry translation's own refusal.
 /// \ingroup qcx-driver

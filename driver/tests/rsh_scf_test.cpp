@@ -214,6 +214,63 @@ fock_builder = "direct"
     EXPECT_NEAR(result.totalEnergyHartree, -75.279537255538, 5e-8);
 }
 
+TEST(RshScfTest, RangeSeparatedPropertyAndPrecisionRequestsRefuseByName) {
+    const auto gradientPath = TempInputPath("water-rs-gradient");
+    auto gradient = RunFile(gradientPath,
+                            WaterToml(R"(type = "rks"
+functional = "cam_b3lyp"
+fock_builder = "direct"
+)",
+                                      "[properties]\ntotal_gradient = true\n"));
+    ASSERT_FALSE(gradient.has_value());
+    EXPECT_EQ(gradient.error().code, qcx::ErrorCode::kUnimplemented);
+    EXPECT_EQ(gradient.error().id, qcx::driver::refusal::kRangeSeparatedGradientUnserved.id);
+
+    const auto xcPath = TempInputPath("water-rs-xc-gradient");
+    auto xc = RunFile(xcPath,
+                      WaterToml(R"(type = "rks"
+functional = "cam_b3lyp"
+fock_builder = "direct"
+)",
+                                "[properties]\nxc_gradient = true\n"));
+    ASSERT_FALSE(xc.has_value());
+    EXPECT_EQ(xc.error().id, qcx::driver::refusal::kRangeSeparatedGradientUnserved.id);
+
+    const auto precisionPath = TempInputPath("water-rs-precision");
+    auto precision = RunFile(precisionPath, WaterToml(R"(type = "rks"
+functional = "cam_b3lyp"
+fock_builder = "direct"
+force_certified_lane = true
+)"));
+    ASSERT_FALSE(precision.has_value());
+    EXPECT_EQ(precision.error().code, qcx::ErrorCode::kUnimplemented);
+    EXPECT_EQ(precision.error().id,
+              qcx::driver::refusal::kRangeSeparatedPrecisionRequestUnserved.id);
+}
+
+TEST(RshScfTest, MissingFunctionalRefusesCleanlyOnExplicitKohnShamRoutes) {
+    const auto directPath = TempInputPath("water-missing-direct");
+    auto direct = RunFile(directPath, WaterToml(R"(type = "rks"
+fock_builder = "direct"
+)"));
+    ASSERT_FALSE(direct.has_value());
+    EXPECT_EQ(direct.error().code, qcx::ErrorCode::kInvalidArgument);
+    EXPECT_NE(direct.error().message.find("needs method.functional"), std::string::npos);
+
+    std::string toml = WaterToml(R"(type = "rks"
+fock_builder = "ri_j_link"
+)");
+    const std::string orbital = "orbital = \"sto-3g\"";
+    const auto pos = toml.find(orbital);
+    ASSERT_NE(pos, std::string::npos);
+    toml.insert(pos + orbital.size(), "\naux = \"sto-3g\"");
+    const auto riPath = TempInputPath("water-missing-rijlink");
+    auto ri = RunFile(riPath, toml);
+    ASSERT_FALSE(ri.has_value());
+    EXPECT_EQ(ri.error().code, qcx::ErrorCode::kInvalidArgument);
+    EXPECT_NE(ri.error().message.find("needs method.functional"), std::string::npos);
+}
+
 TEST(RshScfTest, RangeSeparatedRunsRefuseBuildersWithoutTheLongRangeK) {
     const auto water = TempInputPath("water-lean");
     auto lean = RunFile(water, WaterToml(R"(type = "rks"

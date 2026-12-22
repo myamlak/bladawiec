@@ -63,17 +63,16 @@ qcx::Result<std::vector<double>> ComputeSchwarzBounds(const qcx::molecule::Molec
                                                       std::size_t chunkBytes = kSchwarzChunkBytes);
 
 /// Computes the kernel Schwarz bound of every canonical pair, in
-/// ShellPairList::pairs order: Q_ab^K = sqrt(max_{mu in a, nu in b}
-/// (mu nu | mu nu)_K), where the diagonal quartets are evaluated with the
-/// SAME kernel K the exchange build uses - the combined Coulomb-plus-erf
-/// kernel runs the dual-channel value engine. The kernel is admitted by the
-/// value-engine contract (single Coulomb and/or single erf term inside the
-/// cone A >= 0, A + B >= 0; any other kernel refuses with
-/// [integrals.kernel-kind-unserved]). A pure Coulomb kernel gives the same
-/// bounds as the kernel-free overload. For a combined kernel every bound is
-/// multiplied by (1 + 64 ulp) upward so the bound stays conservative against
-/// the dual-channel evaluation's rounding; the kernel-free bounds are
-/// unchanged.
+/// ShellPairList::pairs order: Q_ab^K bounds |(mu nu | sigma lam)_K| for every
+/// quartet through the same combined operator the exchange build uses. The
+/// kernel is admitted by the value-engine contract (single Coulomb and/or
+/// single erf term inside the cone A >= 0, A + B >= 0; any other kernel
+/// refuses with [integrals.kernel-kind-unserved]). A pure Coulomb kernel gives
+/// the same bounds as the kernel-free overload. A combined kernel
+/// K = A/r + B erf(w r)/r is bounded through the pointwise majorant
+/// M/r with M = max(A, A + B), inflated by 64 ulp upward, so a cancellation
+/// between the channels can never under-bound the true diagonal; the
+/// kernel-free bounds are unchanged.
 /// \param molecule Molecule providing the atom coordinates (Bohr).
 /// \param basisSet Basis set; every shell must satisfy l <= kMaxEngineL
 /// (kUnimplemented otherwise).

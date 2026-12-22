@@ -3429,6 +3429,43 @@ struct KsContext {
     std::optional<qcx::integrals::TwoElectronKernel> exchangeKernel;
 };
 
+// Resolves method.functional for a Kohn-Sham run, refusing an absent name
+// with the same diagnostic ResolveKsContext gives (a Kohn-Sham run cannot be
+// defaulted to a functional nobody asked for).
+qcx::Result<qcx::driver::internal::KsFunctional> RequireKsFunctional(
+    const qcx::io::RunInput& input) {
+    if (!input.method.functional.has_value())
+    {
+        return std::unexpected(
+            Err(qcx::ErrorCode::kInvalidArgument,
+                "a Kohn-Sham run needs method.functional: the run is refused rather than "
+                "defaulted, because a functional the input did not name is an energy under a "
+                "label nobody asked for. Shipped: " +
+                    qcx::driver::internal::ShippedFunctionalNames()));
+    }
+
+    return qcx::driver::internal::ResolveKsFunctional(*input.method.functional);
+}
+
+// Refuses a range-separated exchange builder that selected the LightPath:
+// the kernel walk (BuildJkMany) composes with the plain FastPath only, so a
+// memory cap that forced the light rung is refused at wiring time by name
+// instead of failing mid-SCF.
+qcx::Result<void> RefuseRangeSeparatedLightPath(
+    const std::optional<qcx::integrals::FockModeInfo>& mode, std::string_view builder) {
+    if (mode.has_value() && mode->mode == qcx::integrals::FockBuildMode::kLightPath)
+    {
+        return std::unexpected(qcx::Refuse(
+            refusal::kRangeSeparatedBuilderUnserved,
+            "the range-separated exchange kernel walk runs the plain FastPath only, and the " +
+                std::string(builder) +
+                " builder selected the LightPath under the memory cap; raise memory_cap_gib or "
+                "state a builder route that fits the FastPath"));
+    }
+
+    return {};
+}
+
 // The range-separated exchange kernel of a resolved functional: its
 // ExactExchangeParts() terms as a TwoElectronKernel (A/r + B erf(omega r)/r),
 // admitted by the value engine's family and cone. A global hybrid or pure
@@ -3768,12 +3805,13 @@ qcx::driver::internal::HalfFockFn MakeDirectKsHalf(
         // The null sink reads no clock at all.
         const auto callStarted = statsSink != nullptr ? std::chrono::steady_clock::now()
                                                       : std::chrono::steady_clock::time_point{};
-        auto fock = builder.BuildFock(*rho,
-                                      boundAccum != nullptr ? &callBound : nullptr,
-                                      statsSink != nullptr ? &callStats : nullptr,
-                                      nullptr,
-                                      boundAccum != nullptr ? &callBudget : nullptr,
-                                      internal::ActiveFockContext());
+        auto fock =
+            builder.BuildFock(*rho,
+                              boundAccum != nullptr ? &callBound : nullptr,
+                              (statsSink != nullptr || counters != nullptr) ? &callStats : nullptr,
+                              nullptr,
+                              boundAccum != nullptr ? &callBudget : nullptr,
+                              internal::ActiveFockContext());
         const auto callWall = statsSink != nullptr ? std::chrono::steady_clock::now() - callStarted
                                                    : std::chrono::nanoseconds{};
 
@@ -3833,8 +3871,9 @@ qcx::driver::internal::HalfFockFn MakeDirectKernelKsHalf(
             &*rho, qcx::integrals::DensitySymmetry::kSymmetric, false, true};
         const auto callStarted = statsSink != nullptr ? std::chrono::steady_clock::now()
                                                       : std::chrono::steady_clock::time_point{};
-        auto built =
-            builder.BuildJkMany(std::span<const qcx::integrals::JkRequest>(&request, 1), &kernel);
+        auto built = builder.BuildJkMany(std::span<const qcx::integrals::JkRequest>(&request, 1),
+                                         &kernel,
+                                         internal::ActiveFockContext());
         const auto callWall = statsSink != nullptr ? std::chrono::steady_clock::now() - callStarted
                                                    : std::chrono::nanoseconds{};
 
@@ -3879,8 +3918,9 @@ qcx::driver::internal::HalfFockFn MakeDirectKernelKsHalf(
 qcx::driver::internal::HalfFockFn MakeLeanKsHalf(
     const qcx::integrals::LeanDirectFockBuilder& builder,
     ScfCallStatsStream* statsSink,
-    std::size_t exchangeOccupied) {
-    return [builder, statsSink, exchangeOccupied](
+    std::size_t exchangeOccupied,
+    qcx::driver::internal::RangeSeparatedExchangeCounters* counters = nullptr) {
+    return [builder, statsSink, exchangeOccupied, counters](
                const Eigen::MatrixXd& spatialDensity) -> qcx::Result<Eigen::MatrixXd> {
         auto rho = ToTensor(spatialDensity);
 
@@ -3892,7 +3932,8 @@ qcx::driver::internal::HalfFockFn MakeLeanKsHalf(
         qcx::integrals::FockBuildStats callStats;
         std::vector<std::chrono::nanoseconds> windowTimes;
         callStats.windowWallTimesOut = statsSink != nullptr ? &windowTimes : nullptr;
-        auto fock = builder.BuildFock(*rho, statsSink != nullptr ? &callStats : nullptr);
+        const bool wantStats = statsSink != nullptr || counters != nullptr;
+        auto fock = builder.BuildFock(*rho, wantStats ? &callStats : nullptr);
 
         if (!fock.has_value())
         {
@@ -3902,6 +3943,11 @@ qcx::driver::internal::HalfFockFn MakeLeanKsHalf(
         if (statsSink != nullptr)
         {
             statsSink->RecordLean(callStats, exchangeOccupied);
+        }
+
+        if (counters != nullptr)
+        {
+            AccumulateJHalfStats(callStats, *counters);
         }
 
         return ToMatrix(*fock);
@@ -5663,6 +5709,16 @@ qcx::Result<UhfRun> RunDirectUhfScf(
         }
 
         exchange = std::move(*created);
+
+        if (isKs && ksContext->functional.IsRangeSeparated())
+        {
+            auto fastPath = RefuseRangeSeparatedLightPath(exchange->ModeInfo(), "direct exchange");
+
+            if (!fastPath.has_value())
+            {
+                return std::unexpected(fastPath.error());
+            }
+        }
     }
 
     // The unrestricted Kohn-Sham arm: the same two split builders the
@@ -6206,7 +6262,7 @@ qcx::Result<UhfRun> RunRiJLinkUhfScf(
 
     if (isKs)
     {
-        auto rangeFunctional = qcx::driver::internal::ResolveKsFunctional(*input.method.functional);
+        auto rangeFunctional = RequireKsFunctional(input);
 
         if (!rangeFunctional.has_value())
         {
@@ -6278,6 +6334,22 @@ qcx::Result<UhfRun> RunRiJLinkUhfScf(
         }
 
         return std::unexpected(builder.error());
+    }
+
+    if (isKs)
+    {
+        auto rangeFunctional = RequireKsFunctional(input);
+
+        if (rangeFunctional.has_value() && rangeFunctional->IsRangeSeparated())
+        {
+            auto fastPath =
+                RefuseRangeSeparatedLightPath(builder->ExchangeModeInfo(), "ri_j_link exchange");
+
+            if (!fastPath.has_value())
+            {
+                return std::unexpected(fastPath.error());
+            }
+        }
     }
 
     // The per-call stats stream of the trace side-channel, opened the
@@ -9542,7 +9614,7 @@ qcx::Result<WiredFockBuilder> WireMixedHalfRestrictedFockBuilder(
 
     if (isKs)
     {
-        auto resolved = qcx::driver::internal::ResolveKsFunctional(*input.method.functional);
+        auto resolved = RequireKsFunctional(input);
 
         if (!resolved.has_value())
         {
@@ -9617,7 +9689,7 @@ qcx::Result<WiredFockBuilder> WireMixedHalfRestrictedFockBuilder(
             return std::unexpected(builder.error());
         }
 
-        coulombHalf = MakeLeanKsHalf(*builder, statsSink, 0);
+        coulombHalf = MakeLeanKsHalf(*builder, statsSink, 0, rangeCounters.get());
     } else
     {
         qcx::integrals::FockBuildOptions directOptions;
@@ -9772,6 +9844,17 @@ qcx::Result<WiredFockBuilder> WireMixedHalfRestrictedFockBuilder(
         if (!builder.has_value())
         {
             return std::unexpected(builder.error());
+        }
+
+        if (mixedFunctional.has_value() && mixedFunctional->IsRangeSeparated())
+        {
+            auto fastPath =
+                RefuseRangeSeparatedLightPath(builder->ExchangeModeInfo(), "ri_j_link exchange");
+
+            if (!fastPath.has_value())
+            {
+                return std::unexpected(fastPath.error());
+            }
         }
 
         exchangeHalf = MakeRiJLinkKsHalf(*builder,
@@ -10968,8 +11051,7 @@ qcx::Result<WiredFockBuilder> WireRhfFockBuilder(
 
         if (isKs)
         {
-            auto rangeFunctional =
-                qcx::driver::internal::ResolveKsFunctional(*input.method.functional);
+            auto rangeFunctional = RequireKsFunctional(input);
 
             if (!rangeFunctional.has_value())
             {
@@ -11058,6 +11140,22 @@ qcx::Result<WiredFockBuilder> WireRhfFockBuilder(
             }
 
             return std::unexpected(builder.error());
+        }
+
+        if (isKs)
+        {
+            auto rangeFunctional = RequireKsFunctional(input);
+
+            if (rangeFunctional.has_value() && rangeFunctional->IsRangeSeparated())
+            {
+                auto fastPath = RefuseRangeSeparatedLightPath(builder->ExchangeModeInfo(),
+                                                              "ri_j_link exchange");
+
+                if (!fastPath.has_value())
+                {
+                    return std::unexpected(fastPath.error());
+                }
+            }
         }
 
         // The Kohn-Sham arm of this family . It replaces the fused
@@ -11340,6 +11438,14 @@ qcx::Result<WiredFockBuilder> WireRhfFockBuilder(
 
             if (ksContext->functional.IsRangeSeparated())
             {
+                auto fastPath =
+                    RefuseRangeSeparatedLightPath(exchangeBuilder->ModeInfo(), "direct exchange");
+
+                if (!fastPath.has_value())
+                {
+                    return std::unexpected(fastPath.error());
+                }
+
                 exchangeHalf = MakeDirectKernelKsHalf(*exchangeBuilder,
                                                       ToMatrix(coreTensor),
                                                       *ksContext->exchangeKernel,
@@ -12287,8 +12393,16 @@ qcx::Result<RunOutcome> RunDriverOutcome(const qcx::io::RunInput& input,
                             "or use a global hybrid"));
                 }
 
-                if (input.properties.nocvFragments.empty() &&
-                    (input.method.enforceCertifiedBound || input.method.forceCertifiedLane))
+                if (input.properties.xcGradient || input.properties.totalGradient)
+                {
+                    return refuse(qcx::Refuse(
+                        refusal::kRangeSeparatedGradientUnserved,
+                        "analytic gradients of a range-separated functional are not wired yet: "
+                        "the long-range exchange kernel's derivative terms are deferred, so the "
+                        "run is refused before SCF rather than built with them dropped"));
+                }
+
+                if (input.method.enforceCertifiedBound || input.method.forceCertifiedLane)
                 {
                     return refuse(qcx::Refuse(
                         refusal::kRangeSeparatedPrecisionRequestUnserved,

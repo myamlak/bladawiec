@@ -85,9 +85,9 @@ struct JkManyStats {
     /// The exchange kernel fingerprint the call ran (TwoElectronKernel::
     /// Fingerprint); zero when no exchange kernel was passed.
     std::uint64_t exchangeKernelFingerprint = 0;
-    /// The canonical pair counts of the Coulomb and combined exchange Schwarz
-    /// bound tables the attenuated kernel walk used; zero on the pure path.
+    /// Canonical pairs in the Coulomb Schwarz bound table (kernel walk only).
     std::size_t coulombPairBoundCount = 0;
+    /// Canonical pairs in the combined-kernel Q^K Schwarz bound table.
     std::size_t exchangePairBoundCount = 0;
     std::size_t parts = 0; ///< Screened (request, J-or-K) parts: one screen each.
     std::size_t candidateQuartets = 0; ///< The Schwarz neighbor list's quartets (per screen).
