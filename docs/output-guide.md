@@ -92,7 +92,7 @@ its line endings are LF.
 ### The JSON document
 
 The same result goes to stdout as one JSON document, indented two spaces, with its keys in
-alphabetical order. It carries an integer `schema_version` (56 in this build); read that number
+alphabetical order. It carries an integer `schema_version` (57 in this build); read that number
 and ignore keys you do not use. The opening entries of one run's document, with the entries
 between them left out:
 
@@ -111,7 +111,7 @@ between them left out:
   "converged": true,
   "method": "rhf",
   "molecule_units": "angstrom",
-  "schema_version": 56,
+  "schema_version": 57,
   ...
 ```
 
@@ -122,7 +122,8 @@ Some keys are **always present** and carry `null` when the run did not compute t
 `populations` and `moments` on a run that produced no population block at all. A `null` there is
 the record stating that the quantity was not measured — never a fabricated zero.
 
-Other keys are **absent** entirely when the run had nothing to say about them: `functional` and
+Other keys are **absent** entirely when the run had nothing to say about them: `functional`,
+`exact_exchange` (present only for a range-separated functional) and
 `xc_grid` on a Hartree-Fock run, `dispersion` when the input wrote no `[dispersion]` block, every
 analysis block under `[properties]` that was not asked for, the `symmetry` blocks when the labeling
 stage did not run, and `term_counters`, `certified_bound` and `qfmm_model` outside the runs that

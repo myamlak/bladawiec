@@ -203,6 +203,29 @@ std::string SerializeRunResultJson(const RunResult& result) {
                                              {"block_target", grid.blockTarget}};
     }
 
+    if (result.exactExchange.has_value())
+    {
+        const auto& exchange = *result.exactExchange;
+        document["exact_exchange"] =
+            nlohmann::json{{"full_range", exchange.fullRange},
+                           {"long_range", exchange.longRange},
+                           {"omega", exchange.omega},
+                           {"kernel_fingerprint", exchange.kernelFingerprint},
+                           {"coulomb_pair_bound_count", exchange.coulombPairBoundCount},
+                           {"exchange_pair_bound_count", exchange.exchangePairBoundCount},
+                           {"j_screened_quartets", exchange.jScreenedQuartets},
+                           {"j_block_visits", exchange.jBlockVisits},
+                           {"k_candidate_quartets", exchange.kCandidateQuartets},
+                           {"k_union_quartets", exchange.kUnionQuartets},
+                           {"k_quartets_evaluated", exchange.kQuartetsEvaluated},
+                           {"coulomb_blocks_evaluated", exchange.coulombBlocksEvaluated},
+                           {"erf_blocks_evaluated", exchange.erfBlocksEvaluated},
+                           {"k_block_visits", exchange.kBlockVisits},
+                           {"kernel_walks", exchange.kernelWalks},
+                           {"screening_preset", exchange.screeningPreset},
+                           {"screening_threshold", exchange.screeningThreshold}};
+    }
+
     // The exchange-correlation grid's screening counts per SCF iteration
     // (schema 50): the engine's own counters, drained at the loop's
     // iteration boundaries. Written exactly when a Kohn-Sham run performed

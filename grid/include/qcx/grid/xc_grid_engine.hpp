@@ -170,25 +170,31 @@ public:
     /// \param molecule The molecule that centers the grid.
     /// \param basis The basis set; must contain every element of the molecule.
     /// \param functionalName A functional name resolved by
-    /// excgrid::ResolveFunctional with the default consumer support
-    /// (excgrid::ConsumerSupport{}); unknown names are kInvalidArgument,
-    /// range-separated names are refused by their own name, and a functional
-    /// whose RequiredMask() names a component the engine does not supply is
-    /// refused at Create.
+    /// excgrid::ResolveFunctional with \p support; unknown names are
+    /// kInvalidArgument, range-separated names are refused by their own name
+    /// unless the caller declares range-separated exact-exchange support, and
+    /// a functional whose RequiredMask() names a component the engine does
+    /// not supply is refused at Create.
     /// \param settings The grid build parameters.
+    /// \param support What the consuming run can build. The engine itself
+    /// supplies only the semilocal part of a range-separated functional; a
+    /// caller sets `rangeSeparatedExchange = true` only when it also builds
+    /// the long-range exact-exchange operator.
     /// \returns The engine, or an Error: kInvalidArgument for an unknown
     /// functional name, a molecule whose coordinates are unusable, or grid
     /// parameters excgrid rejects; kUnimplemented for a range-separated name
-    /// (grid.xc.range-separated-exchange), a basis function whose angular
-    /// momentum the AO tier does not support, a heavier atom whose
-    /// Bragg-Slater radius is missing (grid.becke-partition.bragg-slater-radius),
-    /// or a functional whose RequiredMask() names a component the engine does
-    /// not supply (the message names them).
+    /// without support (grid.xc.range-separated-exchange), a basis function
+    /// whose angular momentum the AO tier does not support, a heavier atom
+    /// whose Bragg-Slater radius is missing
+    /// (grid.becke-partition.bragg-slater-radius), or a functional whose
+    /// RequiredMask() names a component the engine does not supply (the
+    /// message names them).
     /// \ingroup qcx-grid
     static qcx::Result<XcGridEngine> Create(const qcx::molecule::Molecule& molecule,
                                             const qcx::basisset::BasisSet& basis,
                                             std::string_view functionalName,
-                                            const XcGridSettings& settings = {});
+                                            const XcGridSettings& settings = {},
+                                            const excgrid::ConsumerSupport& support = {});
 
     /// Move construction.
     XcGridEngine(XcGridEngine&&) = default;

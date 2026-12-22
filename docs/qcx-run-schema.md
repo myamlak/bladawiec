@@ -488,7 +488,7 @@ bumped whenever a consumer must notice a change (§7).
 
 | Key | Type | Meaning |
 |---|---|---|
-| `schema_version` | int | The schema version; currently 56 (`RunResult::kSchemaVersion`) |
+| `schema_version` | int | The schema version; currently 57 (`RunResult::kSchemaVersion`) |
 | `build` | object | The image's instruction-set identity: `isa_tiers_carried` — the tiers the binary carries, baseline first (`["baseline"]`, `["avx2"]`, or both in a dispatch image) — and `isa_selected` — the tier this host selected (`"avx2"` or `"baseline"`). **Always present**: every run is produced by an image that can answer both, so a consumer never has to tell an absent block from a baseline one. It is the record's own evidence of which instruction-set lane produced the numbers, which is what the cross-tier claim is checked against |
 | `molecule_units` | string | The unit the run's geometry was **read under** — the RESOLVED `[molecule] units` value, `"angstrom"` or `"bohr"`, never a request left for a consumer to apply. **Always present**, and `"angstrom"` is the value an absent key resolves to (the parser's default is a judgement, and the disclosure rule makes a judgement stateable). It exists so a record is self-describing on the one convention that is easy to misread (Ångström versus Bohr): a reader holding the JSON alone can tell at what scale the geometry was read without consulting the input file. It describes the INPUT, not the numbers — the internal geometry is Bohr under either value |
 | `converged` | bool | True when a convergence criterion fired |
@@ -1276,6 +1276,41 @@ first-iterate integrations, the second a single iterate.
   because the screening's saving was measurable only in-process, and a record
   that named the grid it built could not say what that grid did.
 
+### 3.13 `exact_exchange`
+
+Present exactly when a Kohn-Sham run integrated a functional whose exact exchange
+carries a long-range `erf(omega r)/r` term (`cam_b3lyp`); absent on global
+hybrids, pure functionals and Hartree-Fock runs. It states the functional's
+`ExactExchangeParts()` and what the combined-kernel exchange walk did, summed
+over the SCF's calls:
+
+| Key | Type | Meaning |
+|---|---|---|
+| `full_range` | number | The `1/r` exact-exchange fraction (`0.19` for `cam_b3lyp`) |
+| `long_range` | number | The extra `erf(omega r)/r` fraction (`0.46` for `cam_b3lyp`) |
+| `omega` | number | The range-separation parameter in bohr^-1 (`0.33` for `cam_b3lyp`) |
+| `kernel_fingerprint` | int | `TwoElectronKernel::Fingerprint` of the combined kernel (ordered terms and exact coefficient/parameter bits) |
+| `coulomb_pair_bound_count` | int | Canonical pairs in the Coulomb Schwarz table the J half used |
+| `exchange_pair_bound_count` | int | Canonical pairs in the combined-kernel `Q^K` Schwarz table the K walk used |
+| `j_screened_quartets` | int | J-half screened quartets, summed over the SCF's Fock calls |
+| `j_block_visits` | int | J-half contraction visits counted through the call stats |
+| `k_candidate_quartets` | int | The K walk's kernel-neighbour-list quartets, summed over calls |
+| `k_union_quartets` | int | The K walk's evaluated-union quartets, summed over calls |
+| `k_quartets_evaluated` | int | K-walk integral blocks evaluated, summed over calls |
+| `coulomb_blocks_evaluated` | int | K-walk blocks in which the Coulomb channel was evaluated |
+| `erf_blocks_evaluated` | int | K-walk blocks in which the `erf` channel was evaluated |
+| `k_block_visits` | int | K-walk contraction visits, summed over calls |
+| `kernel_walks` | int | Combined-kernel K-walk calls in the run |
+| `screening_preset` | string | The run's accuracy preset word (`kTight`, `kNormal` or `kLoose`) |
+| `screening_threshold` | number | The density screening threshold of that preset |
+
+The J and K halves are separate walks in this build: the J half is the pure
+Coulomb build (direct machinery or RI-J), and the K half is the direct builder's
+attenuated kernel walk with `Q^K` bounds. `coulomb_blocks_evaluated` and
+`erf_blocks_evaluated` count each evaluated block once per channel whose
+coefficient is non-zero, because the dual-channel recurrence evaluates both
+channels in the same block.
+
 ## 4. Units
 
 | Quantity | Unit |
@@ -1319,6 +1354,18 @@ The errors below are what a user actually sees when a limit is tripped.
   at its own charge rather than refused; `form = "d3"` is charge-independent.
 
 **Method limits (v1, rejected before any computation):**
+
+- **Range-separated exact exchange:** `cam_b3lyp` is wired on the `direct`
+  FastPath and `ri_j_link` builders (and the mixed `direct` Coulomb plus
+  `ri_j_link` exchange pair) only; `lean`, `qfmm`, `ri_jk`, the device builders
+  and the size-ladder default on a small molecule are refused by name
+  (`driver.range-separated.builder-unserved`). Requests for the certified fp32
+  lane or certified-bound enforcement are refused
+  (`driver.range-separated.precision-request-unserved`, the kernel walk runs
+  fp64), and properties that still consume only the full-range scalar -
+  ETS-NOCV (`driver.range-separated.nocv-unserved`), analytic gradients and
+  Hessians of the long-range kernel - are refused rather than built with the
+  long-range part dropped.
 
 - `ri_jk` runs on RHF (`integrals RiFullFockBuilder`, the composed `F = H
   + 2 J_RI - K_RI` with no nested direct-exchange call), on UHF through its
@@ -1526,7 +1573,7 @@ use_diis = true
       ]
     }
   },
-  "schema_version": 56,
+  "schema_version": 57,
   "spin_squared": null,
   "timings_ms": {
     "scf_loop": 0.839,
@@ -1567,7 +1614,7 @@ it and ignore keys they do not use: fields may be added in later versions. The
 number increments when a JSON consumer must notice a change: a key added or
 removed, a unit changed, or a nullability rule changed. An input alias that
 resolves to an existing canonical value does not change the record and does not
-increment it. This build writes `schema_version` **56**.
+increment it. This build writes `schema_version` **57**.
 
 ## 8. Builder selection
 

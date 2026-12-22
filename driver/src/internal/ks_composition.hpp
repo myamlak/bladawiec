@@ -65,6 +65,9 @@
 #include "qcx/scf/uhf.hpp"
 
 #include <Eigen/Core>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <excgrid/kernel.hpp>
 #include <functional>
 #include <memory>
@@ -90,15 +93,52 @@ inline qcx::Error Err(qcx::ErrorCode code, std::string message) {
 ///
 /// The name stays a string end to end (excgrid's registry is name-keyed and
 /// its names are the consumer-facing schema strings); this struct is the
-/// resolved annotation the composition needs - the exact-exchange fraction
-/// that leaves the DFT path, and whether the functional reads the density
-/// gradient, which is the difference between the engine's LDA and GGA arms.
+/// resolved annotation the composition needs - the exact-exchange operator
+/// parts the functional was fitted with (`ExactExchangeParts()`: full-range
+/// 1/r, long-range erf(omega r)/r, omega), and whether the functional reads
+/// the density gradient, which is the difference between the engine's LDA
+/// and GGA arms.
 /// Public aggregate: the fields are the API (the aggregate-struct exemption).
 /// \ingroup qcx-driver
 struct KsFunctional {
     std::string name; ///< The registry name the run asked for.
-    double exchangeFraction = 0.0; ///< c_HF, the exact-exchange fraction in [0, 1].
+    excgrid::ExactExchange exchange{}; ///< ExactExchangeParts(): fullRange, longRange, omega.
     bool usesGradient = false; ///< True when the functional reads sigma (GGA or beyond).
+
+    /// True when the functional needs the long-range K[erf(omega r)/r] operator.
+    /// \returns `exchange.longRange != 0`.
+    [[nodiscard]] bool IsRangeSeparated() const noexcept {
+        return exchange.longRange != 0.0;
+    }
+
+    /// True when any exact exchange leaves the DFT path.
+    /// \returns True for a global or range-separated hybrid.
+    [[nodiscard]] bool HasExactExchange() const noexcept {
+        return exchange.fullRange > 0.0 || exchange.longRange > 0.0;
+    }
+};
+
+/// The per-run range-separated exact-exchange work record: what the
+/// attenuated exchange kernel walk saw, accumulated over the SCF's calls and
+/// carried into the run record. A split-walk implementation (a pure-Coulomb
+/// J half plus a combined-kernel K half) keeps the J and K sides separate:
+/// the kernel-walk counters describe the K walk, the J counters the screened
+/// quartets and contractions of the Coulomb half.
+/// Public aggregate: the fields are the API (the aggregate-struct exemption).
+/// \ingroup qcx-driver
+struct RangeSeparatedExchangeCounters {
+    std::uint64_t kernelFingerprint = 0; ///< TwoElectronKernel::Fingerprint of the K walk.
+    std::size_t coulombPairBoundCount = 0; ///< Canonical pairs in the Coulomb Q table.
+    std::size_t exchangePairBoundCount = 0; ///< Canonical pairs in the combined-kernel Q^K table.
+    std::size_t jScreenedQuartets = 0; ///< J-half screened quartets summed over calls.
+    std::size_t jBlockVisits = 0; ///< J-half contractions counted through the call stats.
+    std::size_t kCandidateQuartets = 0; ///< K-walk neighbour-list quartets summed over calls.
+    std::size_t kUnionQuartets = 0; ///< K-walk union quartets summed over calls.
+    std::size_t kQuartetsEvaluated = 0; ///< K-walk blocks evaluated summed over calls.
+    std::size_t coulombBlocksEvaluated = 0; ///< K-walk blocks with the Coulomb channel engaged.
+    std::size_t erfBlocksEvaluated = 0; ///< K-walk blocks with the erf channel engaged.
+    std::size_t kBlockVisits = 0; ///< K-walk contraction visits summed over calls.
+    std::size_t kernelWalks = 0; ///< Combined-kernel K-walk calls in the run.
 };
 
 /// The shipped functional names, comma-separated, in registry order.
@@ -130,28 +170,24 @@ inline std::string ShippedFunctionalNames() {
     return shipped;
 }
 
-/// Resolves a `method.functional` name against excgrid's shipped registry.
+/// Resolves a `method.functional` name against excgrid's shipped registry,
+/// declaring range-separated exact-exchange support so the registry's
+/// range-separated recipes resolve to their full ExactExchangeParts() rather
+/// than collapsing to the legacy full-range scalar. The run's builder route
+/// decides whether the operator can actually be built; this resolution is
+/// the functional's own description.
 /// \param name The requested functional name.
 /// \returns The resolved functional, or an Error: kInvalidArgument naming the
-/// shipped set for an unknown name; kUnimplemented
-/// (`grid.xc.range-separated-exchange`) for a shipped range-separated name -
-/// never a fallback to some other functional, because a silently substituted
-/// functional is an energy the input did not ask for.
+/// shipped set for an unknown name - never a fallback to some other
+/// functional, because a silently substituted functional is an energy the
+/// input did not ask for.
 /// \ingroup qcx-driver
 inline qcx::Result<KsFunctional> ResolveKsFunctional(std::string_view name) {
-    const auto resolved = excgrid::ResolveFunctional(name, excgrid::ConsumerSupport{});
+    const auto resolved =
+        excgrid::ResolveFunctional(name, excgrid::ConsumerSupport{/*rangeSeparatedExchange=*/true});
 
     if (!resolved.has_value())
     {
-        if (resolved.error() == excgrid::ErrorCode::kUnsupported)
-        {
-            return std::unexpected(qcx::Refuse(
-                qcx::grid::refusal::kXcRangeSeparatedExchange,
-                "method.functional = \"" + std::string(name) +
-                    "\" needs range-separated exact exchange, which qcx does not build yet; "
-                    "the run is refused rather than built with full-range exchange only"));
-        }
-
         return std::unexpected(
             Err(qcx::ErrorCode::kInvalidArgument,
                 "method.functional = \"" + std::string(name) +
@@ -163,7 +199,7 @@ inline qcx::Result<KsFunctional> ResolveKsFunctional(std::string_view name) {
 
     const excgrid::XcFunctional* functional = *resolved;
     return KsFunctional{
-        std::string(name), functional->ExchangeFraction(), functional->UsesGradient()};
+        std::string(name), functional->ExactExchangeParts(), functional->UsesGradient()};
 }
 
 /// The compiled XC evaluation of one spin-density pair: the energy and both
@@ -268,6 +304,45 @@ struct UksCache {
     bool pairValid = false;
 };
 
+/// True when the functional's ExactExchangeParts() asks for any exact exchange.
+/// \param exchange The functional's ExactExchangeParts().
+/// \returns True for a global or range-separated hybrid.
+inline bool HasExactExchange(const excgrid::ExactExchange& exchange) noexcept {
+    return exchange.fullRange > 0.0 || exchange.longRange > 0.0;
+}
+
+/// Validates the exact-exchange operator parts and returns the weight the
+/// exchange half carries in the seam. A global hybrid's half is the unit
+/// Coulomb exchange H - K_C scaled by fullRange; a range-separated half is
+/// already the weighted operator H - (fullRange K_C + longRange K_erf), so
+/// its seam weight is one (the weights are carried by the kernel, never
+/// applied twice).
+/// \param exchange The functional's ExactExchangeParts().
+/// \returns The seam weight, or an Error (kInvalidArgument) for parts
+/// outside [0, 1], a non-finite part, or longRange > 0 without omega > 0.
+inline qcx::Result<double> ExchangeHalfScale(const excgrid::ExactExchange& exchange) {
+    if (!(exchange.fullRange >= 0.0 && exchange.fullRange <= 1.0) ||
+        !(exchange.longRange >= 0.0 && exchange.longRange <= 1.0))
+    {
+        return std::unexpected(Err(qcx::ErrorCode::kInvalidArgument,
+                                   "the exact-exchange fraction must lie in [0, 1]"));
+    }
+
+    if (!std::isfinite(exchange.omega))
+    {
+        return std::unexpected(
+            Err(qcx::ErrorCode::kInvalidArgument, "the exact-exchange omega must be finite"));
+    }
+
+    if (exchange.longRange > 0.0 && !(exchange.omega > 0.0))
+    {
+        return std::unexpected(Err(qcx::ErrorCode::kInvalidArgument,
+                                   "a range-separated exact-exchange part needs omega > 0"));
+    }
+
+    return exchange.longRange > 0.0 ? 1.0 : exchange.fullRange;
+}
+
 /// Exact matrix identity. The caches key on it, and exactness is the point:
 /// these matrices are copies of the loop's own iterate, so a hit means the
 /// identical input to a deterministic build, never a near-miss.
@@ -283,7 +358,7 @@ inline bool SameMatrix(const Eigen::MatrixXd& lhs, const Eigen::MatrixXd& rhs) {
 /// convention): the Coulomb half returns H + 2J(rho) = H + J[D] and the
 /// exchange half returns H - K(rho) = H - K[D]/2, so
 ///
-///     F_KS[D] = coulombHalf + c_HF (exchangeHalf - H) + (V_alpha + V_beta)/2,
+///     F_KS[D] = coulombHalf + w (exchangeHalf - H) + (V_alpha + V_beta)/2,
 ///
 /// the halved potential being the engine's documented closed-shell chain
 /// rule (EvaluateClosedShell returns dE/dD_s, so the restricted potential is
@@ -291,22 +366,29 @@ inline bool SameMatrix(const Eigen::MatrixXd& lhs, const Eigen::MatrixXd& rhs) {
 /// The exchange term is written as a correction to the two halves rather
 /// than as a fresh K build: H - K[D]/2 is exactly what the exchange half
 /// already returned, so K[D] is recovered from it instead of computed twice.
+/// For a global hybrid `exchangeHalf` is H - K_C(rho) and w is fullRange;
+/// for a range-separated functional `exchangeHalf` is the already-weighted
+/// operator H - (fullRange K_C(rho) + longRange K_erf(rho)), so w is one -
+/// the coefficients are owned by the kernel, never applied twice. The energy
+/// contribution uses the same w, so the Fock and the energy see one weighting.
 ///
 /// \param coulombHalf The buildCoulombOnly half; must be callable.
-/// \param exchangeHalf The buildExchangeOnly half; EMPTY when c_HF = 0, in
-/// which case no K build is ever issued (a pure LDA/GGA functional).
+/// \param exchangeHalf The exchange half; EMPTY when the functional carries
+/// no exact exchange, in which case no K build is ever issued (a pure
+/// LDA/GGA functional).
 /// \param coreHamiltonian H, exactly the matrix the halves were created
 /// with (it is subtracted back out of each half, the direct-UHF split's own
 /// arithmetic).
-/// \param exchangeFraction c_HF, the functional's exact-exchange fraction.
+/// \param exchange The functional's ExactExchangeParts(): fullRange,
+/// longRange, omega.
 /// \param xc The compiled XC evaluator; must be callable.
 /// \returns The seam, or an Error (kInvalidArgument) for an empty callable
-/// or for an exchange fraction outside [0, 1].
+/// or for exact-exchange parts outside [0, 1] or a missing omega.
 /// \ingroup qcx-driver
 inline qcx::Result<RksSeam> MakeRksSeam(HalfFockFn coulombHalf,
                                         HalfFockFn exchangeHalf,
                                         const Eigen::MatrixXd& coreHamiltonian,
-                                        double exchangeFraction,
+                                        const excgrid::ExactExchange& exchange,
                                         XcEvaluatorFn xc) {
     // Each empty argument is refused by NAME. The message is the only thing a
     // reader of the error holds, and one message naming both callables cannot
@@ -325,15 +407,17 @@ inline qcx::Result<RksSeam> MakeRksSeam(HalfFockFn coulombHalf,
                                    "evaluator seam"));
     }
 
-    if (!(exchangeFraction >= 0.0 && exchangeFraction <= 1.0))
+    auto scale = detail::ExchangeHalfScale(exchange);
+
+    if (!scale.has_value())
     {
-        return std::unexpected(Err(qcx::ErrorCode::kInvalidArgument,
-                                   "the exact-exchange fraction must lie in [0, 1]"));
+        return std::unexpected(scale.error());
     }
 
-    const bool hasExchange = exchangeHalf && exchangeFraction > 0.0;
+    const double exchangeScale = *scale;
+    const bool hasExchange = exchangeHalf && detail::HasExactExchange(exchange);
 
-    if (exchangeFraction > 0.0 && !exchangeHalf)
+    if (detail::HasExactExchange(exchange) && !exchangeHalf)
     {
         return std::unexpected(Err(qcx::ErrorCode::kInvalidArgument,
                                    "the functional carries a non-zero exact-exchange fraction, so "
@@ -407,7 +491,7 @@ inline qcx::Result<RksSeam> MakeRksSeam(HalfFockFn coulombHalf,
 
     RksSeam seam;
 
-    seam.fock = [ensure, cache, hasExchange, exchangeFraction, coreHamiltonian](
+    seam.fock = [ensure, cache, hasExchange, exchangeScale, coreHamiltonian](
                     const Eigen::MatrixXd& density) -> qcx::Result<Eigen::MatrixXd> {
         const auto filled = ensure(density);
 
@@ -423,7 +507,7 @@ inline qcx::Result<RksSeam> MakeRksSeam(HalfFockFn coulombHalf,
 
         if (hasExchange)
         {
-            fock += exchangeFraction * (cache->exchangeHalf - coreHamiltonian);
+            fock += exchangeScale * (cache->exchangeHalf - coreHamiltonian);
         }
 
         return fock;
@@ -443,7 +527,7 @@ inline qcx::Result<RksSeam> MakeRksSeam(HalfFockFn coulombHalf,
         return cache->coulombHalf - coreHamiltonian;
     };
 
-    seam.contribution = [ensure, cache, hasExchange, exchangeFraction, coreHamiltonian](
+    seam.contribution = [ensure, cache, hasExchange, exchangeScale, coreHamiltonian](
                             const Eigen::MatrixXd& density) -> qcx::Result<double> {
         const auto filled = ensure(density);
 
@@ -459,13 +543,36 @@ inline qcx::Result<RksSeam> MakeRksSeam(HalfFockFn coulombHalf,
             // K[D] = 2 (H - exchangeHalf), so the exact-exchange piece
             // -c_HF 1/4 Tr[D K[D]] is -c_HF/2 Tr[D (H - exchangeHalf)].
             const Eigen::MatrixXd kHalf = coreHamiltonian - cache->exchangeHalf;
-            contribution -= 0.5 * exchangeFraction * (density.cwiseProduct(kHalf)).sum();
+            contribution -= 0.5 * exchangeScale * (density.cwiseProduct(kHalf)).sum();
         }
 
         return contribution;
     };
 
     return seam;
+}
+
+/// Composes the closed-shell Kohn-Sham seam for a global hybrid from its
+/// scalar exact-exchange fraction (the legacy ExactExchange{fullRange, 0, 0}
+/// form of the ExactExchangeParts overload).
+/// \param coulombHalf The buildCoulombOnly half; must be callable.
+/// \param exchangeHalf The buildExchangeOnly half; EMPTY when c_HF = 0.
+/// \param coreHamiltonian H, exactly the matrix the halves were created with.
+/// \param exchangeFraction c_HF, the functional's exact-exchange fraction.
+/// \param xc The compiled XC evaluator; must be callable.
+/// \returns The seam, or an Error (kInvalidArgument) for an empty callable
+/// or for an exchange fraction outside [0, 1].
+/// \ingroup qcx-driver
+inline qcx::Result<RksSeam> MakeRksSeam(HalfFockFn coulombHalf,
+                                        HalfFockFn exchangeHalf,
+                                        const Eigen::MatrixXd& coreHamiltonian,
+                                        double exchangeFraction,
+                                        XcEvaluatorFn xc) {
+    return MakeRksSeam(std::move(coulombHalf),
+                       std::move(exchangeHalf),
+                       coreHamiltonian,
+                       excgrid::ExactExchange{exchangeFraction, 0.0, 0.0},
+                       std::move(xc));
 }
 
 /// Composes the unrestricted Kohn-Sham seam.
@@ -475,17 +582,20 @@ inline qcx::Result<RksSeam> MakeRksSeam(HalfFockFn coulombHalf,
 /// half-sum, whose 2J(rho) is J[D_total]), while an exchange half takes the
 /// RAW per-spin density - the direct-UHF split's convention, so
 ///
-///     F_s = coulombHalf + c_HF (exchangeHalf_s - H) + Vxc_s.
+///     F_s = coulombHalf + w (exchangeHalf_s - H) + Vxc_s.
 ///
-/// The contribution is Exc(d_alpha, d_beta) - c_HF 1/2 sum_s Tr[d_s K[d_s]],
-/// the two-spin exchange piece of the seam's own note.
+/// The contribution is Exc(d_alpha, d_beta) - w 1/2 sum_s Tr[d_s K[d_s]],
+/// the two-spin exchange piece of the seam's own note. The weight w follows
+/// the closed-shell rule: fullRange for a global hybrid's unit Coulomb half,
+/// one for a range-separated half that carries its weighted kernel.
 /// \param coulombHalf The buildCoulombOnly half; must be callable.
-/// \param exchangeHalfAlpha The alpha buildExchangeOnly half; EMPTY when
-/// c_HF = 0.
+/// \param exchangeHalfAlpha The alpha exchange half; EMPTY when the
+/// functional carries no exact exchange.
 /// \param exchangeHalfBeta The beta exchange half; empty exactly when the
 /// alpha one is.
 /// \param coreHamiltonian H, exactly the matrix the halves were created with.
-/// \param exchangeFraction c_HF, the functional's exact-exchange fraction.
+/// \param exchange The functional's ExactExchangeParts(): fullRange,
+/// longRange, omega.
 /// \param xc The compiled XC evaluator; must be callable.
 /// \returns The seam, or an Error (kInvalidArgument) as MakeRksSeam.
 /// \ingroup qcx-driver
@@ -493,7 +603,7 @@ inline qcx::Result<UksSeam> MakeUksSeam(HalfFockFn coulombHalf,
                                         HalfFockFn exchangeHalfAlpha,
                                         HalfFockFn exchangeHalfBeta,
                                         const Eigen::MatrixXd& coreHamiltonian,
-                                        double exchangeFraction,
+                                        const excgrid::ExactExchange& exchange,
                                         XcEvaluatorFn xc) {
     // As MakeRksSeam: each empty argument is refused by name, and the name
     // says which composition refused as well as which argument was empty.
@@ -511,16 +621,18 @@ inline qcx::Result<UksSeam> MakeUksSeam(HalfFockFn coulombHalf,
                                    "evaluator seam"));
     }
 
-    if (!(exchangeFraction >= 0.0 && exchangeFraction <= 1.0))
+    auto scale = detail::ExchangeHalfScale(exchange);
+
+    if (!scale.has_value())
     {
-        return std::unexpected(Err(qcx::ErrorCode::kInvalidArgument,
-                                   "the exact-exchange fraction must lie in [0, 1]"));
+        return std::unexpected(scale.error());
     }
 
+    const double exchangeScale = *scale;
     const bool hasBothExchangeHalves = exchangeHalfAlpha && exchangeHalfBeta;
-    const bool hasExchange = hasBothExchangeHalves && exchangeFraction > 0.0;
+    const bool hasExchange = hasBothExchangeHalves && detail::HasExactExchange(exchange);
 
-    if (exchangeFraction > 0.0 && !hasBothExchangeHalves)
+    if (detail::HasExactExchange(exchange) && !hasBothExchangeHalves)
     {
         // Three ways to be short a half, and each is refused by name: the
         // reader holds the error and not the arguments, so "the pair is
@@ -629,7 +741,7 @@ inline qcx::Result<UksSeam> MakeUksSeam(HalfFockFn coulombHalf,
 
     UksSeam seam;
 
-    seam.fock = [ensureCoulomb, ensurePair, cache, hasExchange, exchangeFraction, coreHamiltonian](
+    seam.fock = [ensureCoulomb, ensurePair, cache, hasExchange, exchangeScale, coreHamiltonian](
                     const Eigen::MatrixXd& densityAlpha, const Eigen::MatrixXd& densityBeta)
         -> qcx::Result<std::pair<Eigen::MatrixXd, Eigen::MatrixXd>> {
         const auto coulombFilled = ensureCoulomb(densityAlpha + densityBeta);
@@ -651,8 +763,8 @@ inline qcx::Result<UksSeam> MakeUksSeam(HalfFockFn coulombHalf,
 
         if (hasExchange)
         {
-            alpha += exchangeFraction * (cache->exchangeHalfAlpha - coreHamiltonian);
-            beta += exchangeFraction * (cache->exchangeHalfBeta - coreHamiltonian);
+            alpha += exchangeScale * (cache->exchangeHalfAlpha - coreHamiltonian);
+            beta += exchangeScale * (cache->exchangeHalfBeta - coreHamiltonian);
         }
 
         return std::pair<Eigen::MatrixXd, Eigen::MatrixXd>{std::move(alpha), std::move(beta)};
@@ -672,7 +784,7 @@ inline qcx::Result<UksSeam> MakeUksSeam(HalfFockFn coulombHalf,
         return cache->coulombHalf - coreHamiltonian;
     };
 
-    seam.contribution = [ensurePair, cache, hasExchange, exchangeFraction, coreHamiltonian](
+    seam.contribution = [ensurePair, cache, hasExchange, exchangeScale, coreHamiltonian](
                             const Eigen::MatrixXd& densityAlpha,
                             const Eigen::MatrixXd& densityBeta) -> qcx::Result<double> {
         const auto pairFilled = ensurePair(densityAlpha, densityBeta);
@@ -688,7 +800,7 @@ inline qcx::Result<UksSeam> MakeUksSeam(HalfFockFn coulombHalf,
         {
             const Eigen::MatrixXd alphaHalf = coreHamiltonian - cache->exchangeHalfAlpha;
             const Eigen::MatrixXd betaHalf = coreHamiltonian - cache->exchangeHalfBeta;
-            contribution -= 0.5 * exchangeFraction *
+            contribution -= 0.5 * exchangeScale *
                             ((densityAlpha.cwiseProduct(alphaHalf)).sum() +
                              (densityBeta.cwiseProduct(betaHalf)).sum());
         }
@@ -697,6 +809,31 @@ inline qcx::Result<UksSeam> MakeUksSeam(HalfFockFn coulombHalf,
     };
 
     return seam;
+}
+
+/// Composes the unrestricted Kohn-Sham seam for a global hybrid from its
+/// scalar exact-exchange fraction (the legacy ExactExchange{fullRange, 0, 0}
+/// form of the ExactExchangeParts overload).
+/// \param coulombHalf The buildCoulombOnly half; must be callable.
+/// \param exchangeHalfAlpha The alpha buildExchangeOnly half; EMPTY when c_HF = 0.
+/// \param exchangeHalfBeta The beta exchange half; empty exactly when alpha is.
+/// \param coreHamiltonian H, exactly the matrix the halves were created with.
+/// \param exchangeFraction c_HF, the functional's exact-exchange fraction.
+/// \param xc The compiled XC evaluator; must be callable.
+/// \returns The seam, or an Error (kInvalidArgument) as MakeRksSeam.
+/// \ingroup qcx-driver
+inline qcx::Result<UksSeam> MakeUksSeam(HalfFockFn coulombHalf,
+                                        HalfFockFn exchangeHalfAlpha,
+                                        HalfFockFn exchangeHalfBeta,
+                                        const Eigen::MatrixXd& coreHamiltonian,
+                                        double exchangeFraction,
+                                        XcEvaluatorFn xc) {
+    return MakeUksSeam(std::move(coulombHalf),
+                       std::move(exchangeHalfAlpha),
+                       std::move(exchangeHalfBeta),
+                       coreHamiltonian,
+                       excgrid::ExactExchange{exchangeFraction, 0.0, 0.0},
+                       std::move(xc));
 }
 
 } // namespace qcx::driver::internal

@@ -4852,6 +4852,8 @@ qcx::Result<JkManyResult> DirectJkFockBuilder::BuildJkMany(
 
     JkManyResult result;
     result.stats.densities = requests.size();
+    result.stats.exchangeKernelFingerprint =
+        exchangeKernel != nullptr ? exchangeKernel->Fingerprint() : 0;
     result.stats.certifiedLaneDemoted = ResolveCertifiedLane(state._options) &&
                                         MixedPrecisionThreshold(state._options.accuracy) > 0.0;
     result.matrices.resize(requests.size());
@@ -4972,6 +4974,13 @@ qcx::Result<JkManyResult> DirectJkFockBuilder::BuildJkMany(
             result.stats.blockVisits = coulombStats.blockVisits + exchangeStats.blockVisits;
             result.stats.certifiedLaneDemoted =
                 coulombStats.certifiedLaneDemoted || exchangeStats.certifiedLaneDemoted;
+            result.stats.coulombPairBoundCount =
+                std::max(coulombStats.coulombPairBoundCount, exchangeStats.coulombPairBoundCount);
+            result.stats.exchangePairBoundCount =
+                std::max(coulombStats.exchangePairBoundCount, exchangeStats.exchangePairBoundCount);
+            result.stats.exchangeKernelFingerprint = exchangeStats.exchangeKernelFingerprint != 0
+                                                         ? exchangeStats.exchangeKernelFingerprint
+                                                         : coulombStats.exchangeKernelFingerprint;
             std::size_t coulombPart = 0;
             std::size_t exchangePart = 0;
 
@@ -5092,6 +5101,9 @@ qcx::Result<JkManyResult> DirectJkFockBuilder::BuildJkMany(
             state._kernelSchwarz.push_back(std::move(entry));
             kernelSchwarz = &state._kernelSchwarz.back();
         }
+
+        result.stats.coulombPairBoundCount = state._schwarz.size();
+        result.stats.exchangePairBoundCount = kernelSchwarz->bounds.size();
     }
 
     const std::vector<double>& schwarz =

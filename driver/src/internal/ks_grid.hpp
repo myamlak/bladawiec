@@ -96,8 +96,10 @@ inline qcx::Result<KsGrid> CreateKsGrid(const qcx::molecule::Molecule& molecule,
                                         const qcx::basisset::BasisSet& basis,
                                         std::string_view functionalName,
                                         const qcx::grid::XcGridSettings& settings,
-                                        double tolerance) {
-    auto engine = qcx::grid::XcGridEngine::Create(molecule, basis, functionalName, settings);
+                                        double tolerance,
+                                        const excgrid::ConsumerSupport& support = {}) {
+    auto engine =
+        qcx::grid::XcGridEngine::Create(molecule, basis, functionalName, settings, support);
 
     if (!engine.has_value())
     {

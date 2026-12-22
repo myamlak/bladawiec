@@ -20,4 +20,4 @@ QcxRefusal(XcDerivativeProvider, "grid.xc.derivative-provider-missing", kUnimple
 QcxRefusal(BraggSlaterRadiusMissing, "grid.becke-partition.bragg-slater-radius", kUnimplemented, kPhase3,
            "excgrid tabulates Bragg-Slater radii for Z = 1..46; a heavier atom's Becke partition is refused, never given a default radius")
 QcxRefusal(XcRangeSeparatedExchange, "grid.xc.range-separated-exchange", kUnimplemented, kPhase2,
-           "a range-separated functional needs the long-range exact-exchange operator, which qcx does not build yet")
+           "the XC grid engine was not created with range-separated exchange support; the long-range exact-exchange operator belongs to the consuming run")

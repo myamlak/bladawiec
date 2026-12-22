@@ -1,0 +1,251 @@
+// The range-separated Kohn-Sham path through the driver: CAM-B3LYP
+// (fullRange 0.19, longRange 0.46, omega 0.33) on the direct FastPath and
+// ri_j_link, the exact-exchange record block, and the named refusals of
+// builders that cannot build the long-range operator yet.
+
+#include "qcx/driver/refusals.hpp"
+#include "qcx/driver/run_driver.hpp"
+#include "qcx/integrals/limits.hpp"
+#include "qcx/io/parse_input.hpp"
+#include "qcx/io/run_input.hpp"
+#include "qcx/io/validate_input.hpp"
+
+#include <cmath>
+#include <cstddef>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <string_view>
+
+namespace {
+
+using qcx::io::MethodType;
+using qcx::io::ParseRunInputFile;
+using qcx::io::RunInput;
+using qcx::io::ValidateInput;
+
+std::filesystem::path TempInputPath(std::string_view tag) {
+    static int counter = 0;
+    return std::filesystem::temp_directory_path() /
+           ("qcx-rsh-input-" + std::string(tag) + "-" + std::to_string(counter++) + ".toml");
+}
+
+qcx::Result<RunInput> ParseFile(const std::filesystem::path& path, std::string_view toml) {
+    {
+        std::ofstream stream(path, std::ios::out | std::ios::binary | std::ios::trunc);
+
+        if (!stream)
+        {
+            return std::unexpected(
+                qcx::Error{qcx::ErrorCode::kIOError, "cannot write " + path.string()});
+        }
+
+        stream << toml;
+
+        if (!stream)
+        {
+            return std::unexpected(
+                qcx::Error{qcx::ErrorCode::kIOError, "cannot write " + path.string()});
+        }
+    }
+
+    return ParseRunInputFile(path);
+}
+
+qcx::Result<qcx::driver::RunOutcome> RunFile(const std::filesystem::path& path,
+                                             std::string_view toml) {
+    auto input = ParseFile(path, toml);
+    std::error_code ignored;
+    std::filesystem::remove(path, ignored);
+
+    if (!input.has_value())
+    {
+        return std::unexpected(input.error());
+    }
+
+    const auto validation = ValidateInput(*input);
+
+    if (!validation.IsValid())
+    {
+        return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                                          "validation: " + validation.issues.front()});
+    }
+
+    return qcx::driver::RunDriverOutcome(*input);
+}
+
+std::string WaterToml(std::string_view methodBody, std::string_view trailing = {}) {
+    return std::string(R"(
+[molecule]
+charge = 0
+multiplicity = 1
+units = "bohr"
+atoms = [
+    ["O", 0.0, 0.0, 0.0],
+    ["H", 1.430428808474167, 1.107157044080814, 0.0],
+    ["H", -1.430428808474167, 1.107157044080814, 0.0],
+]
+
+[basis]
+orbital = "sto-3g"
+
+[method]
+)") + std::string(methodBody) +
+           R"(accuracy = "kTight"
+[scf]
+energy_tolerance = 1e-10
+density_tolerance = 1e-8
+max_iterations = 100
+)" + std::string(trailing);
+}
+
+std::string FormaldehydeToml(std::string_view methodBody, std::string_view trailing = {}) {
+    return std::string(R"(
+[molecule]
+charge = 0
+multiplicity = 1
+units = "bohr"
+atoms = [
+    ["C", 0.0, 0.0, 0.0],
+    ["O", 0.0, 0.0, 2.2827891585479304],
+    ["H", 1.7801220093974754, 0.0, -1.1111589612799528],
+    ["H", -1.7801220093974754, 0.0, -1.1111589612799528],
+]
+
+[basis]
+orbital = "sto-3g"
+
+[method]
+)") + std::string(methodBody) +
+           R"(accuracy = "kTight"
+[scf]
+energy_tolerance = 1e-10
+density_tolerance = 1e-8
+max_iterations = 100
+)" + std::string(trailing);
+}
+
+void ExpectCamRecord(const qcx::io::RunResult& result) {
+    EXPECT_EQ(result.method, MethodType::kRks);
+    ASSERT_TRUE(result.functional.has_value());
+    EXPECT_EQ(*result.functional, "cam_b3lyp");
+    ASSERT_TRUE(result.exactExchange.has_value());
+    const qcx::io::RunExactExchange& exchange = *result.exactExchange;
+    EXPECT_DOUBLE_EQ(exchange.fullRange, 0.19);
+    EXPECT_DOUBLE_EQ(exchange.longRange, 0.46);
+    EXPECT_DOUBLE_EQ(exchange.omega, 0.33);
+    EXPECT_NE(exchange.kernelFingerprint, 0u);
+    EXPECT_GT(exchange.exchangePairBoundCount, 0u);
+    EXPECT_EQ(exchange.coulombPairBoundCount, exchange.exchangePairBoundCount);
+    EXPECT_GT(exchange.kernelWalks, 0u);
+    EXPECT_GT(exchange.kQuartetsEvaluated, 0u);
+    EXPECT_GT(exchange.coulombBlocksEvaluated, 0u);
+    EXPECT_GT(exchange.erfBlocksEvaluated, 0u);
+    EXPECT_EQ(exchange.screeningPreset, "kTight");
+}
+
+TEST(RshScfTest, CamB3LypWaterDirectMatchesPyscf) {
+    const auto path = TempInputPath("water-direct");
+    auto outcome = RunFile(path, WaterToml(R"(type = "rks"
+functional = "cam_b3lyp"
+fock_builder = "direct"
+)"));
+    ASSERT_TRUE(outcome.has_value()) << outcome.error().message;
+    const qcx::io::RunResult& result = outcome->result;
+    ExpectCamRecord(result);
+    EXPECT_TRUE(result.converged);
+    // PySCF 2.14.0 (libxc CAM-B3LYP) on the SAME excgrid grid points
+    // (75 radial / 302 angular, default trim): -75.279537225001. qcx:
+    // -75.279537255538, a residual of 3.05e-8 Eh - the same-grid
+    // excgrid-vs-libxc kernel baseline measured on a PBE water run, so the
+    // pin sits just above it rather than at the 1e-8 Eh total-energy target.
+    EXPECT_NEAR(result.totalEnergyHartree, -75.279537255538, 5e-8);
+}
+
+TEST(RshScfTest, CamB3LypFormaldehydeDirectMatchesPyscf) {
+    const auto path = TempInputPath("formaldehyde-direct");
+    auto outcome = RunFile(path, FormaldehydeToml(R"(type = "rks"
+functional = "cam_b3lyp"
+fock_builder = "direct"
+)"));
+    ASSERT_TRUE(outcome.has_value()) << outcome.error().message;
+    const qcx::io::RunResult& result = outcome->result;
+    ExpectCamRecord(result);
+    EXPECT_TRUE(result.converged);
+    // PySCF 2.14.0 on the same excgrid grid (79,050 points):
+    // -112.895807056833; qcx -112.895807081101, residual 2.43e-8 Eh.
+    EXPECT_NEAR(result.totalEnergyHartree, -112.895807081101, 5e-8);
+}
+
+TEST(RshScfTest, CamB3LypWaterRiJLinkRunsWithTheAttenuatedExchangeHalf) {
+    std::string toml = WaterToml(R"(type = "rks"
+functional = "cam_b3lyp"
+fock_builder = "ri_j_link"
+)");
+    const std::string orbital = "orbital = \"sto-3g\"";
+    const auto pos = toml.find(orbital);
+    ASSERT_NE(pos, std::string::npos);
+    toml.insert(pos + orbital.size(), "\naux = \"sto-3g\"");
+    const auto path = TempInputPath("water-rijlink");
+    auto outcome = RunFile(path, toml);
+    ASSERT_TRUE(outcome.has_value()) << outcome.error().message;
+    const qcx::io::RunResult& result = outcome->result;
+    ExpectCamRecord(result);
+    EXPECT_TRUE(result.converged);
+    EXPECT_GT(result.exactExchange->kernelWalks, 0U);
+    EXPECT_EQ(result.exactExchange->jScreenedQuartets, 0U) << "RI-J contracts no screened quartets";
+}
+
+TEST(RshScfTest, CamB3LypWaterUksDirectMatchesTheRestrictedEnergy) {
+    const auto path = TempInputPath("water-uks-direct");
+    auto outcome = RunFile(path, WaterToml(R"(type = "uks"
+functional = "cam_b3lyp"
+fock_builder = "direct"
+)"));
+    ASSERT_TRUE(outcome.has_value()) << outcome.error().message;
+    const qcx::io::RunResult& result = outcome->result;
+    EXPECT_EQ(result.method, MethodType::kUks);
+    ASSERT_TRUE(result.functional.has_value());
+    EXPECT_EQ(*result.functional, "cam_b3lyp");
+    ASSERT_TRUE(result.exactExchange.has_value());
+    EXPECT_GT(result.exactExchange->kernelWalks, 0U);
+    EXPECT_GT(result.exactExchange->erfBlocksEvaluated, 0U);
+    EXPECT_TRUE(result.converged);
+    EXPECT_NEAR(result.totalEnergyHartree, -75.279537255538, 5e-8);
+}
+
+TEST(RshScfTest, RangeSeparatedRunsRefuseBuildersWithoutTheLongRangeK) {
+    const auto water = TempInputPath("water-lean");
+    auto lean = RunFile(water, WaterToml(R"(type = "rks"
+functional = "cam_b3lyp"
+fock_builder = "lean"
+)"));
+    ASSERT_FALSE(lean.has_value());
+    EXPECT_EQ(lean.error().code, qcx::ErrorCode::kUnimplemented);
+    EXPECT_EQ(lean.error().id, qcx::driver::refusal::kRangeSeparatedBuilderUnserved.id);
+
+    const auto defaultPick = TempInputPath("water-default");
+    auto defaulted = RunFile(defaultPick, WaterToml(R"(type = "rks"
+functional = "cam_b3lyp"
+)"));
+    ASSERT_FALSE(defaulted.has_value());
+    EXPECT_EQ(defaulted.error().id, qcx::driver::refusal::kRangeSeparatedBuilderUnserved.id);
+
+    const auto qfmmPath = TempInputPath("water-qfmm");
+    auto qfmm = RunFile(qfmmPath, WaterToml(R"(type = "rks"
+functional = "cam_b3lyp"
+fock_builder = "qfmm"
+)"));
+    ASSERT_FALSE(qfmm.has_value());
+    EXPECT_EQ(qfmm.error().id, qcx::driver::refusal::kRangeSeparatedBuilderUnserved.id);
+
+    const auto riJkPath = TempInputPath("water-rijkl");
+    auto riJk = RunFile(riJkPath, WaterToml(R"(type = "rks"
+functional = "cam_b3lyp"
+fock_builder = "ri_jk"
+)"));
+    ASSERT_FALSE(riJk.has_value());
+    EXPECT_EQ(riJk.error().id, qcx::driver::refusal::kRangeSeparatedBuilderUnserved.id);
+}
+
+} // namespace

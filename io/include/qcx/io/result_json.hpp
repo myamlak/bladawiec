@@ -1787,6 +1787,33 @@ struct RunXcGrid {
     std::size_t blockTarget = 1024; ///< The spatial re-batching target.
 };
 
+/// The range-separated exact-exchange block of a Kohn-Sham run (schema 57):
+/// the functional's ExactExchangeParts() and the work the combined-kernel
+/// exchange walk did, from `RangeSeparatedExchangeCounters`. Present exactly
+/// when the resolved functional carries a long-range erf(omega r)/r term;
+/// absent on every global hybrid, pure functional and Hartree-Fock run.
+/// Public aggregate: the fields are the API (aggregate-struct exemption).
+/// \ingroup qcx-io
+struct RunExactExchange {
+    double fullRange = 0.0; ///< ExactExchangeParts().fullRange: 1/r exchange fraction.
+    double longRange = 0.0; ///< ExactExchangeParts().longRange: erf(omega r)/r fraction.
+    double omega = 0.0; ///< ExactExchangeParts().omega, bohr^-1.
+    std::uint64_t kernelFingerprint = 0; ///< TwoElectronKernel::Fingerprint of the combined kernel.
+    std::size_t coulombPairBoundCount = 0; ///< Canonical pairs in the Coulomb Q table.
+    std::size_t exchangePairBoundCount = 0; ///< Canonical pairs in the combined-kernel Q^K table.
+    std::size_t jScreenedQuartets = 0; ///< J-half screened quartets summed over calls.
+    std::size_t jBlockVisits = 0; ///< J-half contractions summed over calls.
+    std::size_t kCandidateQuartets = 0; ///< K-walk neighbour-list quartets summed over calls.
+    std::size_t kUnionQuartets = 0; ///< K-walk union quartets summed over calls.
+    std::size_t kQuartetsEvaluated = 0; ///< K-walk blocks evaluated summed over calls.
+    std::size_t coulombBlocksEvaluated = 0; ///< K-walk blocks with the Coulomb channel engaged.
+    std::size_t erfBlocksEvaluated = 0; ///< K-walk blocks with the erf channel engaged.
+    std::size_t kBlockVisits = 0; ///< K-walk contraction visits summed over calls.
+    std::size_t kernelWalks = 0; ///< Combined-kernel K-walk calls in the run.
+    std::string screeningPreset; ///< The run's accuracy preset word.
+    double screeningThreshold = 0.0; ///< The density screening threshold of that preset.
+};
+
 /// One screened exchange-correlation integration's counts (schema 50): the
 /// grid engine's `XcScreeningCounts`, member for member.
 ///
@@ -2331,7 +2358,11 @@ struct RunResult {
     /// force on the charges): present exactly when the run carried an
     /// electrostatic embedding. Keys added, so the number moved; nothing
     /// else changes.
-    static constexpr int kSchemaVersion = 56;
+    ///
+    /// Schema 57 adds `exact_exchange` (the range-separated exact-exchange
+    /// block: ExactExchangeParts() and the kernel-walk counters), present
+    /// exactly when the run integrated a range-separated functional.
+    static constexpr int kSchemaVersion = 57;
 
     bool converged = false; ///< True when a convergence criterion fired.
     int iterations = 0; ///< Iterations spent; the budget when not converged.
@@ -2575,6 +2606,12 @@ struct RunResult {
     /// keys were compile-time defaults no input could reach and no record
     /// could name.
     std::optional<RunXcGrid> xcGrid;
+
+    /// The range-separated exact-exchange block (schema 57, RunExactExchange),
+    /// serialized as "exact_exchange". Present exactly when the run integrated
+    /// a functional whose ExactExchangeParts() carry a long-range term; absent
+    /// on global hybrids, pure functionals and Hartree-Fock runs.
+    std::optional<RunExactExchange> exactExchange;
 
     /// The RESOLVED builder selection in the orthogonal axis vocabulary
     /// (schema 35, RunBuilderAxes), serialized as "builder_axes": the family,

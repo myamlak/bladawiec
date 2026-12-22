@@ -2588,6 +2588,38 @@ RiJkFockBuilder::BuildExchangeHalf(
     {
         FockBuildStats stats;
         stats.fp64QuartetCount = built->stats.quartetsEvaluated;
+        stats.exchangeKernelFingerprint = built->stats.exchangeKernelFingerprint;
+        stats.coulombPairBoundCount = built->stats.coulombPairBoundCount;
+        stats.exchangePairBoundCount = built->stats.exchangePairBoundCount;
+        stats.kernelCandidateQuartets = built->stats.candidateQuartets;
+        stats.kernelUnionQuartets = built->stats.unionQuartets;
+        stats.kernelBlockVisits = built->stats.blockVisits;
+        bool hasCoulomb = false;
+        bool hasErf = false;
+
+        for (const KernelTerm& term : state._options.exchangeKernel->Terms())
+        {
+            if (term.coefficient != 0.0 && term.kind == KernelKind::kCoulomb)
+            {
+                hasCoulomb = true;
+            }
+
+            if (term.coefficient != 0.0 && term.kind == KernelKind::kErf)
+            {
+                hasErf = true;
+            }
+        }
+
+        if (hasCoulomb)
+        {
+            stats.coulombBlocksEvaluated = built->stats.quartetsEvaluated;
+        }
+
+        if (hasErf)
+        {
+            stats.erfBlocksEvaluated = built->stats.quartetsEvaluated;
+        }
+
         *statsOut = stats;
     }
 
