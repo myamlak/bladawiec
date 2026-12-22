@@ -752,3 +752,71 @@ TEST(SnkExchangeTest, CatalogueExchangeErrorAgainstDenseOnWater) {
     EXPECT_LT(level3Symmetric, level1Symmetric);
     EXPECT_LT(level2Symmetric, level2Unfitted);
 }
+
+TEST(SnkExchangeTest, KHatUsesBothDensityOrientations) {
+    auto molecule = qcx::testing::MakeH2oSto3g();
+    ASSERT_TRUE(molecule.has_value()) << molecule.error().message;
+    auto basis = qcx::testing::MakeH2oSto3gBasis();
+    ASSERT_TRUE(basis.has_value()) << basis.error().message;
+    const std::size_t n = 7;
+    Eigen::MatrixXd density = Eigen::MatrixXd::Zero(7, 7);
+
+    for (std::size_t i = 0; i < n; ++i)
+    {
+        for (std::size_t j = 0; j < i; ++j)
+        {
+            density(static_cast<Eigen::Index>(i), static_cast<Eigen::Index>(j)) =
+                0.15 + 0.05 * static_cast<double>((i + 2 * j) % 4);
+        }
+    }
+
+    const Eigen::MatrixXd transposed = density.transpose();
+    const Eigen::MatrixXd symmetrized = 0.5 * (density + transposed);
+    auto densityTensor = ToTensor(density);
+    auto transposedTensor = ToTensor(transposed);
+    auto symmetrizedTensor = ToTensor(symmetrized);
+    ASSERT_TRUE(densityTensor.has_value());
+    ASSERT_TRUE(transposedTensor.has_value());
+    ASSERT_TRUE(symmetrizedTensor.has_value());
+    const SnkGrid grid = MakeGrid(*molecule, 12, 50);
+    SnkOptions options;
+    SnkExchangeStats stats;
+    auto kHat = qcx::integrals::BuildSnkExchangeKHatMatrix(
+        *molecule, *basis, *densityTensor, grid, options, &stats);
+    auto kHatTransposed = qcx::integrals::BuildSnkExchangeKHatMatrix(
+        *molecule, *basis, *transposedTensor, grid, options);
+    auto raw =
+        qcx::integrals::BuildSnkExchangeMatrix(*molecule, *basis, *densityTensor, grid, options);
+    auto rawTransposed =
+        qcx::integrals::BuildSnkExchangeMatrix(*molecule, *basis, *transposedTensor, grid, options);
+    auto kHatSym = qcx::integrals::BuildSnkExchangeKHatMatrix(
+        *molecule, *basis, *symmetrizedTensor, grid, options);
+    auto rawSym = qcx::integrals::BuildSnkExchangeMatrix(
+        *molecule, *basis, *symmetrizedTensor, grid, options);
+    ASSERT_TRUE(kHat.has_value()) << kHat.error().message;
+    ASSERT_TRUE(kHatTransposed.has_value()) << kHatTransposed.error().message;
+    ASSERT_TRUE(raw.has_value()) << raw.error().message;
+    ASSERT_TRUE(rawTransposed.has_value()) << rawTransposed.error().message;
+    ASSERT_TRUE(kHatSym.has_value()) << kHatSym.error().message;
+    ASSERT_TRUE(rawSym.has_value()) << rawSym.error().message;
+
+    const Eigen::MatrixXd kh = ToMatrix(*kHat);
+    const Eigen::MatrixXd kht = ToMatrix(*kHatTransposed);
+    const Eigen::MatrixXd kr = ToMatrix(*raw);
+    const Eigen::MatrixXd krt = ToMatrix(*rawTransposed);
+    const Eigen::MatrixXd khs = ToMatrix(*kHatSym);
+    const Eigen::MatrixXd krs = ToMatrix(*rawSym);
+    const Eigen::MatrixXd expected = 0.5 * (kr + krt.transpose());
+    const Eigen::MatrixXd expectedSym = 0.5 * (krs + krs.transpose());
+    std::cout << "[snk khat] transpose identity " << (kht - kh.transpose()).cwiseAbs().maxCoeff()
+              << " formula " << (kh - expected).cwiseAbs().maxCoeff() << " raw difference "
+              << (kh - kr).cwiseAbs().maxCoeff() << " symmetric formula "
+              << (khs - expectedSym).cwiseAbs().maxCoeff() << "\n";
+    EXPECT_LE((kht - kh.transpose()).cwiseAbs().maxCoeff(), 1e-12);
+    EXPECT_LE((kh - expected).cwiseAbs().maxCoeff(), 1e-12);
+    EXPECT_LE((khs - expectedSym).cwiseAbs().maxCoeff(), 1e-12);
+    EXPECT_GT((kh - kr).cwiseAbs().maxCoeff(), 1e-4);
+    EXPECT_EQ(stats.gridPoints, grid.points.size());
+    EXPECT_GT(stats.potentialBlocks, 0u);
+    EXPECT_EQ(stats.potentialBlocks % 2, 0u);
+}
