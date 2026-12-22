@@ -125,6 +125,38 @@ struct RunGridInput {
     std::size_t blockTarget = 1024; ///< `block_target`; points per spatial block.
 };
 
+/// The overlap-fit word the `[snk] fit` key selects.
+/// \ingroup qcx-io
+enum class SnkFitKind {
+    kSymmetric, ///< `symmetric`: the symmetric-overlap fit (the method).
+    kNone, ///< `none`: the unfitted raw collocation (the negative control, recorded).
+};
+
+/// The word for one sn-K fit; the inverse of the parser mapping
+/// (parse_input.cpp ParseSnkFit).
+/// \param fit The fit selection.
+/// \returns "symmetric" | "none".
+/// \ingroup qcx-io
+std::string_view ToString(SnkFitKind fit) noexcept;
+
+/// The `[snk]` block: the semi-numerical exchange grid and fit settings.
+/// Every key is optional; the defaults are the sn-K catalogue defaults, and
+/// the block is consumed only by a plan whose exchange half is `sn_k`.
+/// Public aggregate: the fields are the API (aggregate-struct exemption).
+/// \ingroup qcx-io
+struct RunSnkInput {
+    std::size_t level =
+        2; ///< `level`; the sn-K grid catalogue level (1 coarse, 2 default, 3 fine).
+    SnkFitKind fit = SnkFitKind::kSymmetric; ///< `fit`; symmetric fit or the negative control.
+    double trimWeight = 1e-15; ///< `trim_weight`; the excgrid point trim.
+    double tauAo = 1e-10; ///< `tau_ao`; the AO shell screen threshold.
+    double tauDensity = 1e-8; ///< `tau_density`; the density (F) screen threshold.
+    std::size_t pointBatch = 128; ///< `point_batch`; points per batch (numbers unchanged).
+    /// `start_level`: RESERVED for a later multi-grid start and REFUSED when
+    /// written, never silently ignored.
+    std::optional<std::size_t> startLevel;
+};
+
 /// The SCF method family.
 /// \ingroup qcx-io
 enum class MethodType {
@@ -924,7 +956,11 @@ enum class IntegralFamily {
     kRiJk,
     /// Octree multipole expansion, far-field M2M/M2L/L2L (the multipole
     /// cap raised L=3 to L=8).
-    kQfmm
+    kQfmm,
+    /// The semi-numerical exchange (sn-K): the exchange half alone, on the
+    /// sn-K grid with the symmetric overlap fit; its Coulomb half is drawn
+    /// from another family.
+    kSemiNumericalK
 };
 
 /// The builder selection's TIER axis: where the selected family's working set
@@ -1249,6 +1285,9 @@ struct RunInput {
     /// one was written (the schema-19 null-honesty rule). Appended last so the
     /// aggregate's earlier fields keep their positions.
     bool guessExplicit = false;
+    /// The `[snk]` block; absent when the file wrote none. Appended last so the
+    /// aggregate's earlier fields keep their positions.
+    std::optional<RunSnkInput> snk;
 };
 
 /// \}

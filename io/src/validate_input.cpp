@@ -444,6 +444,16 @@ ValidationReport ValidateInput(const RunInput& input) {
             "nothing is evaluated on a grid; the Kohn-Sham methods rks, uks and roks do)");
     }
 
+    // The [snk] block configures the semi-numerical exchange builder, so it is
+    // refused unless the plan's exchange half names sn_k; otherwise the block
+    // would be silently dropped.
+    if (input.snk.has_value() && input.builder.exchangeHalf != IntegralFamily::kSemiNumericalK)
+    {
+        report.issues.push_back(
+            "[snk]: the block configures the semi-numerical exchange builder, so it needs "
+            "builder.exchange_half = \"sn_k\"");
+    }
+
     // `[properties] xc_gradient` is the same family's fourth key: the quantity
     // it asks for is the derivative of the exchange-correlation energy the
     // Kohn-Sham lanes integrate, so a run that names no functional has nothing

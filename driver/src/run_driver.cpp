@@ -11836,6 +11836,12 @@ qcx::Result<RunOutcome> RunDriverOutcome(const qcx::io::RunInput& input,
 
             case qcx::io::IntegralFamily::kQfmm:
                 return qcx::io::BuilderKind::kQfmm;
+
+            case qcx::io::IntegralFamily::kSemiNumericalK:
+                // Sn-K consumes no auxiliary basis; this mapping is only read
+                // for the auxiliary-resolution question, where the direct
+                // family's no-aux answer is the right one.
+                return qcx::io::BuilderKind::kDirect;
             }
 
             return qcx::io::BuilderKind::kDirect;

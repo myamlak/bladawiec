@@ -5,6 +5,7 @@
 
 #include "qcx/dispersion/options.hpp"
 #include "qcx/grid/angular_grid.hpp"
+#include "qcx/integrals/refusals.hpp"
 #include "qcx/molecule/molecule.hpp"
 
 #include <algorithm>
@@ -713,6 +714,9 @@ std::string_view ToString(IntegralFamily family) noexcept {
 
     case IntegralFamily::kQfmm:
         return "qfmm";
+
+    case IntegralFamily::kSemiNumericalK:
+        return "sn_k";
     }
 
     return "direct";
@@ -767,6 +771,19 @@ std::string_view ToString(qcx::integrals::ExchangeScreen screen) noexcept {
     }
 
     return "quartet";
+}
+
+std::string_view ToString(SnkFitKind fit) noexcept {
+    switch (fit)
+    {
+    case SnkFitKind::kSymmetric:
+        return "symmetric";
+
+    case SnkFitKind::kNone:
+        return "none";
+    }
+
+    return "symmetric";
 }
 
 std::string DeviceSelectorText(const RunDeviceRequest& request) {
@@ -861,9 +878,29 @@ qcx::Result<IntegralFamily> ParseIntegralFamily(std::string_view name) {
         return IntegralFamily::kQfmm;
     }
 
+    if (name == "sn_k")
+    {
+        return IntegralFamily::kSemiNumericalK;
+    }
+
     return std::unexpected(Err(qcx::ErrorCode::kInvalidArgument,
                                "unknown builder.integral_family \"" + std::string(name) +
-                                   "\" (direct | ri_j_link | ri_jk | qfmm)"));
+                                   "\" (direct | ri_j_link | ri_jk | qfmm | sn_k)"));
+}
+
+qcx::Result<SnkFitKind> ParseSnkFit(std::string_view name) {
+    if (name == "symmetric")
+    {
+        return SnkFitKind::kSymmetric;
+    }
+
+    if (name == "none")
+    {
+        return SnkFitKind::kNone;
+    }
+
+    return std::unexpected(Err(qcx::ErrorCode::kInvalidArgument,
+                               "unknown snk.fit \"" + std::string(name) + "\" (symmetric | none)"));
 }
 
 qcx::Result<qcx::integrals::ExchangeScreen> ParseExchangeScreen(std::string_view name) {
@@ -1229,6 +1266,15 @@ qcx::Result<void> ResolveBuilderBlock(RunInput& input, toml::table& table) {
         family = *parsed;
     }
 
+    if (familyName->has_value() && family == IntegralFamily::kSemiNumericalK)
+    {
+        return std::unexpected(
+            Err(qcx::ErrorCode::kInvalidArgument,
+                "builder.integral_family = \"sn_k\" names the semi-numerical exchange provider, "
+                "which supplies only the exchange half: name a Coulomb half family "
+                "(integral_family or coulomb_half) and set exchange_half = \"sn_k\""));
+    }
+
     StorageTier tier = StorageTier::kInMemory;
 
     if (tierName->has_value())
@@ -1286,10 +1332,19 @@ qcx::Result<void> ResolveBuilderBlock(RunInput& input, toml::table& table) {
         {
             return std::unexpected(Err(qcx::ErrorCode::kInvalidArgument,
                                        "unknown builder.exchange_half \"" + **exchangeHalfName +
-                                           "\" (direct | ri_j_link | ri_jk | qfmm)"));
+                                           "\" (direct | ri_j_link | ri_jk | qfmm | sn_k)"));
         }
 
         exchangeHalf = *parsed;
+    }
+
+    if (coulombHalfName->has_value() && coulombHalf == IntegralFamily::kSemiNumericalK)
+    {
+        return std::unexpected(
+            Err(qcx::ErrorCode::kInvalidArgument,
+                "builder.coulomb_half = \"sn_k\" names the semi-numerical exchange provider, "
+                "which supplies only the exchange half; the Coulomb half must come from another "
+                "family (direct | ri_j_link | ri_jk | qfmm)"));
     }
 
     // The lean tier names the direct family's member, so it is legal exactly
@@ -1413,6 +1468,12 @@ qcx::Result<void> ResolveBuilderBlock(RunInput& input, toml::table& table) {
     case IntegralFamily::kQfmm:
         input.method.builder = BuilderKind::kQfmm;
         break;
+
+    case IntegralFamily::kSemiNumericalK:
+        return std::unexpected(
+            Err(qcx::ErrorCode::kInvalidArgument,
+                "builder.integral_family = \"sn_k\" supplies only the exchange half; write "
+                "builder.exchange_half = \"sn_k\" with a Coulomb half family"));
     }
 
     return {};
@@ -2345,6 +2406,145 @@ qcx::Result<RunInput> ParseRunInput(std::string_view tomlText) {
         }
 
         input.grid = gridSettings;
+    }
+
+    // The [snk] block: the semi-numerical exchange grid and fit settings.
+    // Every key is optional and defaults to the sn-K catalogue defaults;
+    // start_level is reserved for a later multi-grid start and refused by
+    // name rather than silently ignored.
+    const auto snk = table["snk"];
+
+    if (snk.is_table())
+    {
+        RunSnkInput snkSettings;
+
+        auto level = ReadInt(snk, "snk.level");
+
+        if (!level.has_value())
+        {
+            return std::unexpected(level.error());
+        }
+
+        if (level->has_value())
+        {
+            if (**level < 1 || **level > 3)
+            {
+                return std::unexpected(
+                    Err(qcx::ErrorCode::kInvalidArgument,
+                        "snk.level must be a catalogue level (1 coarse, 2 default, 3 fine)"));
+            }
+
+            snkSettings.level = static_cast<std::size_t>(**level);
+        }
+
+        auto fitName = ReadString(snk, "snk.fit");
+
+        if (!fitName.has_value())
+        {
+            return std::unexpected(fitName.error());
+        }
+
+        if (fitName->has_value())
+        {
+            auto parsed = ParseSnkFit(**fitName);
+
+            if (!parsed.has_value())
+            {
+                return std::unexpected(parsed.error());
+            }
+
+            snkSettings.fit = *parsed;
+        }
+
+        auto trimWeight = ReadDouble(snk, "snk.trim_weight");
+
+        if (!trimWeight.has_value())
+        {
+            return std::unexpected(trimWeight.error());
+        }
+
+        if (trimWeight->has_value() && !(std::isfinite(**trimWeight) && **trimWeight >= 0.0))
+        {
+            return std::unexpected(Err(qcx::ErrorCode::kInvalidArgument,
+                                       "snk.trim_weight must be a finite number >= 0"));
+        }
+
+        if (trimWeight->has_value())
+        {
+            snkSettings.trimWeight = **trimWeight;
+        }
+
+        auto tauAo = ReadDouble(snk, "snk.tau_ao");
+
+        if (!tauAo.has_value())
+        {
+            return std::unexpected(tauAo.error());
+        }
+
+        if (tauAo->has_value() && !(std::isfinite(**tauAo) && **tauAo >= 0.0))
+        {
+            return std::unexpected(
+                Err(qcx::ErrorCode::kInvalidArgument, "snk.tau_ao must be a finite number >= 0"));
+        }
+
+        if (tauAo->has_value())
+        {
+            snkSettings.tauAo = **tauAo;
+        }
+
+        auto tauDensity = ReadDouble(snk, "snk.tau_density");
+
+        if (!tauDensity.has_value())
+        {
+            return std::unexpected(tauDensity.error());
+        }
+
+        if (tauDensity->has_value() && !(std::isfinite(**tauDensity) && **tauDensity >= 0.0))
+        {
+            return std::unexpected(Err(qcx::ErrorCode::kInvalidArgument,
+                                       "snk.tau_density must be a finite number >= 0"));
+        }
+
+        if (tauDensity->has_value())
+        {
+            snkSettings.tauDensity = **tauDensity;
+        }
+
+        auto pointBatch = ReadInt(snk, "snk.point_batch");
+
+        if (!pointBatch.has_value())
+        {
+            return std::unexpected(pointBatch.error());
+        }
+
+        if (pointBatch->has_value() && **pointBatch < 1)
+        {
+            return std::unexpected(
+                Err(qcx::ErrorCode::kInvalidArgument, "snk.point_batch must be >= 1"));
+        }
+
+        if (pointBatch->has_value())
+        {
+            snkSettings.pointBatch = static_cast<std::size_t>(**pointBatch);
+        }
+
+        auto startLevel = ReadInt(snk, "snk.start_level");
+
+        if (!startLevel.has_value())
+        {
+            return std::unexpected(startLevel.error());
+        }
+
+        if (startLevel->has_value())
+        {
+            snkSettings.startLevel = static_cast<std::size_t>(**startLevel);
+            return std::unexpected(
+                qcx::Refuse(qcx::integrals::refusal::kSnkStartLevel,
+                            "snk.start_level is reserved for a later multi-grid start and is not "
+                            "implemented; the final grid (snk.level) is the only grid"));
+        }
+
+        input.snk = snkSettings;
     }
 
     // The [dispersion] block: the London dispersion correction the run adds to

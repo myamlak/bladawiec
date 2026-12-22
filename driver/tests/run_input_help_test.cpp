@@ -836,6 +836,38 @@ const DefaultClaim kDefaultClaims[] = {
          return documents.written.grid.has_value() &&
                 documents.written.grid->blockTarget == qcx::io::RunGridInput{}.blockTarget;
      }},
+    // The [snk] keys' defaults live in RunSnkInput; the block is an absent
+    // optional until a file writes it.
+    {"snk.level",
+     [](const DefaultPair& documents) {
+         return documents.written.snk.has_value() &&
+                documents.written.snk->level == qcx::io::RunSnkInput{}.level;
+     }},
+    {"snk.fit",
+     [](const DefaultPair& documents) {
+         return documents.written.snk.has_value() &&
+                documents.written.snk->fit == qcx::io::RunSnkInput{}.fit;
+     }},
+    {"snk.trim_weight",
+     [](const DefaultPair& documents) {
+         return documents.written.snk.has_value() &&
+                documents.written.snk->trimWeight == qcx::io::RunSnkInput{}.trimWeight;
+     }},
+    {"snk.tau_ao",
+     [](const DefaultPair& documents) {
+         return documents.written.snk.has_value() &&
+                documents.written.snk->tauAo == qcx::io::RunSnkInput{}.tauAo;
+     }},
+    {"snk.tau_density",
+     [](const DefaultPair& documents) {
+         return documents.written.snk.has_value() &&
+                documents.written.snk->tauDensity == qcx::io::RunSnkInput{}.tauDensity;
+     }},
+    {"snk.point_batch",
+     [](const DefaultPair& documents) {
+         return documents.written.snk.has_value() &&
+                documents.written.snk->pointBatch == qcx::io::RunSnkInput{}.pointBatch;
+     }},
 };
 
 // The substitute values the liveness check tries, in order: something that
@@ -854,7 +886,8 @@ constexpr const char* kAlternativeValues[] = {"true",
                                               "\"kLoose\"",
                                               "\"gwh\"",
                                               "\"qfmm\"",
-                                              "\"disk\""};
+                                              "\"disk\"",
+                                              "\"none\""};
 
 // One passthrough key's default: the value the ENGINE's own option struct
 // holds, which is what an omitted key leaves in place. The schema cannot state

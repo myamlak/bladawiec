@@ -7,6 +7,7 @@
 
 #include "qcx/io/parse_input.hpp"
 #include "qcx/io/result_json.hpp"
+#include "qcx/io/validate_input.hpp"
 
 #include <bit>
 #include <cstdint>
@@ -31,6 +32,7 @@ using qcx::io::RunInput;
 using qcx::io::RunProperties;
 using qcx::io::RunResult;
 using qcx::io::SerializeRunResultJson;
+using qcx::io::SnkFitKind;
 using qcx::io::ToString;
 
 const char* kExampleH2Toml = R"(
@@ -3034,4 +3036,67 @@ TEST(ParseInputTest, TheRecordCarriesTheResolvedAxesAndTheDeprecation) {
     EXPECT_NE(json.find("\"requested_by\": \"fock_builder\""), std::string::npos) << json;
     EXPECT_NE(json.find("\"legacy_spelling\": \"lean\""), std::string::npos) << json;
     EXPECT_NE(json.find("\"deprecated_key\": \"method.fock_builder\""), std::string::npos) << json;
+}
+
+// The [snk] block: the Q-711 defaults are pinned on a written block whose keys
+// are all omitted, fit=none is the negative control, start_level is refused by
+// id, and sn_k is exchange-only on the builder vocabulary.
+TEST(ParseInputTest, TheSnkBlockDefaultsAndRefusedStartLevelArePinned) {
+    const auto defaults =
+        ParseRunInput(BuilderSelectionToml("", "[builder]\nexchange_half = \"sn_k\"\n[snk]\n"));
+    ASSERT_TRUE(defaults.has_value()) << defaults.error().message;
+    ASSERT_TRUE(defaults->builder.exchangeHalf.has_value());
+    EXPECT_EQ(*defaults->builder.exchangeHalf, qcx::io::IntegralFamily::kSemiNumericalK);
+    ASSERT_TRUE(defaults->snk.has_value());
+    EXPECT_EQ(defaults->snk->level, 2u);
+    EXPECT_EQ(defaults->snk->fit, SnkFitKind::kSymmetric);
+    EXPECT_DOUBLE_EQ(defaults->snk->trimWeight, 1e-15);
+    EXPECT_DOUBLE_EQ(defaults->snk->tauAo, 1e-10);
+    EXPECT_DOUBLE_EQ(defaults->snk->tauDensity, 1e-8);
+    EXPECT_EQ(defaults->snk->pointBatch, 128u);
+    EXPECT_FALSE(defaults->snk->startLevel.has_value());
+    EXPECT_TRUE(qcx::io::ValidateInput(*defaults).IsValid());
+
+    const auto control = ParseRunInput(
+        BuilderSelectionToml("",
+                             "[builder]\nexchange_half = \"sn_k\"\n[snk]\nfit = \"none\"\n"
+                             "tau_ao = 0.0\ntau_density = 0.0\n"));
+    ASSERT_TRUE(control.has_value()) << control.error().message;
+    ASSERT_TRUE(control->snk.has_value());
+    EXPECT_EQ(control->snk->fit, SnkFitKind::kNone);
+    EXPECT_DOUBLE_EQ(control->snk->tauAo, 0.0);
+    EXPECT_DOUBLE_EQ(control->snk->tauDensity, 0.0);
+
+    const auto unknownFit = ParseRunInput(
+        BuilderSelectionToml("", "[builder]\nexchange_half = \"sn_k\"\n[snk]\nfit = \"full\"\n"));
+    ASSERT_FALSE(unknownFit.has_value());
+    EXPECT_EQ(unknownFit.error().code, qcx::ErrorCode::kInvalidArgument);
+    EXPECT_NE(unknownFit.error().message.find("snk.fit"), std::string::npos)
+        << "message: " << unknownFit.error().message;
+    EXPECT_NE(unknownFit.error().message.find("symmetric | none"), std::string::npos)
+        << "message: " << unknownFit.error().message;
+
+    const auto startLevel = ParseRunInput(
+        BuilderSelectionToml("", "[builder]\nexchange_half = \"sn_k\"\n[snk]\nstart_level = 1\n"));
+    ASSERT_FALSE(startLevel.has_value());
+    EXPECT_EQ(startLevel.error().code, qcx::ErrorCode::kUnimplemented);
+    EXPECT_EQ(startLevel.error().id, "integrals.snk-start-level");
+
+    const auto wholeFamily =
+        ParseRunInput(BuilderSelectionToml("", "[builder]\nintegral_family = \"sn_k\"\n"));
+    ASSERT_FALSE(wholeFamily.has_value());
+    EXPECT_EQ(wholeFamily.error().code, qcx::ErrorCode::kInvalidArgument);
+    EXPECT_NE(wholeFamily.error().message.find("exchange_half"), std::string::npos)
+        << "message: " << wholeFamily.error().message;
+
+    const auto coulombHalf =
+        ParseRunInput(BuilderSelectionToml("", "[builder]\ncoulomb_half = \"sn_k\"\n"));
+    ASSERT_FALSE(coulombHalf.has_value());
+    EXPECT_EQ(coulombHalf.error().code, qcx::ErrorCode::kInvalidArgument);
+    EXPECT_NE(coulombHalf.error().message.find("coulomb_half"), std::string::npos)
+        << "message: " << coulombHalf.error().message;
+
+    const auto orphanBlock = ParseRunInput(BuilderSelectionToml("", "[snk]\nlevel = 1\n"));
+    ASSERT_TRUE(orphanBlock.has_value()) << orphanBlock.error().message;
+    EXPECT_FALSE(qcx::io::ValidateInput(*orphanBlock).IsValid());
 }

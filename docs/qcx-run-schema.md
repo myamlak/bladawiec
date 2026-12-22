@@ -1626,7 +1626,7 @@ Two optional keys refine the whole-builder selection per half:
 | key | values | meaning |
 |---|---|---|
 | `[builder] coulomb_half` | `direct` \| `ri_j_link` \| `ri_jk` \| `qfmm` | the family whose half adapter supplies J |
-| `[builder] exchange_half` | the same four words | the family whose half adapter supplies K |
+| `[builder] exchange_half` | the same four words plus `sn_k` | the family whose half adapter supplies K; `sn_k` is the exchange-only semi-numerical provider |
 
 An unwritten half defaults to the resolved whole-selection family (the
 `integral_family` axis if written, otherwise the size ladder's pick), so one
@@ -1647,7 +1647,12 @@ exchange_half = "ri_jk"
 `ri_jk` is the tree's density-fitted K (occ-RI-K from the full-RI builder).
 `exchange_half = "ri_j_link"` is also accepted and names the RI-J link
 family's exchange half, the nested direct kernel; the record's
-`fock_plan.exchange.kernel` says `"exact"` there.
+`fock_plan.exchange.kernel` says `"exact"` there. `exchange_half = "sn_k"` names
+the semi-numerical exchange provider (provider class `semi_numerical`, kernel
+`semi_numerical`, bare `K` accounting); it is exchange-only, so
+`integral_family = "sn_k"` and `coulomb_half = "sn_k"` are refused. The provider
+table entry carries `capabilities.secondDerivatives = false`, so a plan that
+needs second derivatives (Hessian, CPHF-on-nuclei) is refused before costing.
 
 A half key is refused together with `[method] fock_builder`, and a pair that breaks
 a constraint is refused naming the constraint and the half: the separate
@@ -1696,3 +1701,15 @@ builds). The per-call `.stats` trace line carries `exchange_screen`,
 `link_density_kind` (`scf-full` or `scf-increment`, the density provenance of
 the driver's SCF rows; the CI-lite library test labels its own synthetic row
 `model_banded`, so it never reads as converged-SCF evidence).
+
+
+### 8.8 The semi-numerical exchange block: `[snk]`
+
+The `[snk]` block configures the sn-K grid and fit when `[builder] exchange_half =
+"sn_k"`; on any other plan the block is refused rather than silently ignored.
+Every key is optional and defaults to the sn-K catalogue defaults:
+`level = 2` (1 coarse, 2 default, 3 fine), `fit = "symmetric"` (`symmetric` or
+`none`, the recorded negative control), `trim_weight = 1e-15`,
+`tau_ao = 1e-10`, `tau_density = 1e-8`, and `point_batch = 128`. The key
+`start_level` is reserved for a later multi-grid start and is refused with
+`integrals.snk-start-level` when written.
