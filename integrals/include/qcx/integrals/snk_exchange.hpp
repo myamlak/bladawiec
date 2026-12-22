@@ -9,6 +9,7 @@
 #include <Eigen/Core>
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <vector>
 
@@ -30,10 +31,11 @@
 /// K_sn(D) = Y^T W G with G_g = A(g) F_g. The raw (unfitted) collocation is
 /// Y = X.
 ///
-/// The grid is supplied by the caller: the sn-K level catalogue and its
-/// derivative provider are the driver-side policy, while this surface owns
-/// the point arithmetic. The potential blocks use the same point-source
-/// McMurchie-Davidson machinery as the external point-charge builder.
+/// The grid may be supplied by the caller or built from the sn-K level
+/// catalogue (BuildSnkGrid); the derivative provider supplies the grid's
+/// geometric motion for a moving-grid gradient. The potential blocks use the
+/// same point-source McMurchie-Davidson machinery as the external point-charge
+/// builder.
 
 namespace qcx::integrals {
 
@@ -44,6 +46,12 @@ enum class SnkOverlapFit : std::uint8_t {
     kSymmetric =
         1, ///< Y = X Q_s, Q_s = (I + S_num^{-1} S)/2: the variational, closed-form-gradient fit.
 };
+
+/// The floor on the smallest eigenvalue of S^{-1/2} S_num S^{-1/2} below
+/// which the symmetric overlap fit is refused as too coarse. Measured on the
+/// catalogue: level 1/2/3 on butane/def2-SVP give 0.887 / 0.962 / 0.986; the
+/// fitted level-1 butane grid is coarser than the first-order fit tolerates.
+inline constexpr double kSnkFitMetricFloor = 0.92;
 
 /// A fixed quadrature point set for the semi-numerical exchange.
 ///
@@ -56,6 +64,67 @@ struct SnkGrid {
     /// gradient); empty leaves the ownership unstated.
     std::vector<std::size_t> pointAtoms;
 };
+
+/// The grid's geometric motion with respect to the 3N nuclear coordinates:
+/// the excgrid derivative provider's first-order arrays, flattened to the
+/// grid's point order.
+/// Public aggregate: the fields are the API (aggregate-struct exemption).
+/// \ingroup qcx-integrals
+struct SnkGridMotion {
+    std::size_t nuclearCoordinateCount = 0; ///< 3N, atom-major like the gradient.
+    /// d(position)/dR, shape {points, 3, 3N}: element (p*3 + c)*3N + q is
+    /// d r_{p,c} / d R_q.
+    std::vector<double> pointDerivative;
+    /// d(weight)/dR, shape {points, 3N}: element p*3N + q is d w_p / d R_q.
+    std::vector<double> weightDerivative;
+};
+
+/// One atom's row of a built sn-K grid: its logical level and the point
+/// counts the excgrid build record states for it.
+/// Public aggregate: the fields are the API (aggregate-struct exemption).
+/// \ingroup qcx-integrals
+struct SnkAtomGridRecord {
+    std::size_t atomIndex = 0; ///< Molecule atom index.
+    std::uint16_t level = 0; ///< Logical sn-K catalogue level.
+    std::size_t radialPoints = 0; ///< Radial points the level gave it.
+    std::size_t angularPoints = 0; ///< Maximum angular points the level gave it.
+    std::size_t retainedPoints = 0; ///< Final points of this atom in the grid.
+};
+
+/// Options for building an sn-K grid from the level catalogue.
+/// Public aggregate: the fields are the API (aggregate-struct exemption).
+/// \ingroup qcx-integrals
+struct SnkGridBuildOptions {
+    std::uint16_t level = 2; ///< Catalogue level (1 coarse, 2 default, 3 fine).
+    /// The excgrid weight trim; zero keeps every point (use zero for a
+    /// finite-difference gradient so a point never crosses the trim).
+    double trimWeight = 0.0;
+    double alpha = 0.5; ///< Radial mapping scale, Bohr.
+    std::size_t radialExponent = 2; ///< Radial mapping exponent.
+    std::size_t blockTarget = 1024; ///< Spatial block target.
+    /// Also evaluate the excgrid grid derivative provider and fill motion.
+    bool includeMotion = false;
+};
+
+/// A grid built from the sn-K level catalogue, with its per-atom records and,
+/// when requested, its geometric motion.
+/// Public aggregate: the fields are the API (aggregate-struct exemption).
+/// \ingroup qcx-integrals
+struct SnkGridBuild {
+    SnkGrid grid; ///< Points, weights and owning atoms in block order.
+    SnkGridMotion motion; ///< Filled only when includeMotion was set.
+    std::vector<SnkAtomGridRecord> atoms; ///< One row per atom.
+    std::uint16_t level = 0; ///< The logical level requested.
+};
+
+/// Builds an sn-K quadrature grid from the sn-K level catalogue.
+/// \param molecule Molecule (Bohr).
+/// \param options Level, trim, radial settings and whether to include motion.
+/// \returns The grid, its per-atom records and optional motion, or an Error
+/// (kInvalidArgument for an unknown level or a grid-build failure).
+/// \ingroup qcx-integrals
+qcx::Result<SnkGridBuild> BuildSnkGrid(const qcx::molecule::Molecule& molecule,
+                                       const SnkGridBuildOptions& options = {});
 
 /// Options for the semi-numerical exchange builder.
 /// Public aggregate: the fields are the API (aggregate-struct exemption).
@@ -159,5 +228,29 @@ qcx::Result<SnkExchangeGradient> ComputeSnkExchangeGradient(
     const qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>& density,
     const SnkGrid& grid,
     const SnkOptions& options = {});
+
+/// Assembles the full moving-grid nuclear gradient of the semi-numerical
+/// exchange energy at fixed density: the fixed-grid basis and collocation
+/// derivative plus the grid response (point motion and Becke weight motion
+/// from \p motion, including their collocation-fit response).
+/// \param molecule Molecule providing the basis centres (Bohr).
+/// \param basisSet Basis set; every shell must satisfy l <= 6.
+/// \param density The n x n AO density in the exchange kernel's convention.
+/// \param grid The fixed quadrature point set the grid was built from.
+/// \param options The overlap fit and point trim; AO and density screening
+/// must be zero (refused by name otherwise).
+/// \param motion The grid's point and weight derivatives for the same point
+/// order, shape and geometry as \p grid.
+/// \returns The moving-grid gradient, its energy and the counted work, or an
+/// Error (kInvalidArgument for a shape mismatch or invalid motion, the named
+/// sn-K gradient screening refusal, or a non-positive-definite S_num).
+/// \ingroup qcx-integrals
+qcx::Result<SnkExchangeGradient> ComputeSnkExchangeGradient(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basisSet,
+    const qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>& density,
+    const SnkGrid& grid,
+    const SnkOptions& options,
+    const SnkGridMotion& motion);
 
 } // namespace qcx::integrals

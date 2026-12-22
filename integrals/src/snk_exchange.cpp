@@ -1,5 +1,5 @@
 // Semi-numerical exchange (sn-K / COSX) on a fixed quadrature point set.
-// The equations are those of Q-711 section 1 (derived there from the energy
+// The equations are derived from the energy
 // quadratic form): with X_gm = chi_m(r_g), S_num = X^T W X, the symmetric
 // overlap fit is Y = X Q_s, Q_s = (I + S_num^{-1} S)/2; F = Y D,
 // G_g = A(g) F_g and K_sn(D) = Y^T W G. The potential A(g) is the
@@ -22,6 +22,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -90,6 +91,58 @@ qcx::Result<Eigen::MatrixXd> SymmetricOverlapFit(const Eigen::MatrixXd& overlaps
     const Eigen::Index n = overlaps.rows();
     const Eigen::MatrixXd weighted = x.transpose() * weights.asDiagonal() * x;
     const Eigen::MatrixXd sNum = 0.5 * (weighted + weighted.transpose());
+
+    // The fit metric first: a grid whose numerical overlap is too far from
+    // the analytic one is refused before the fit can amplify its error, and
+    // before LLT can merely report a non-positive matrix without saying why.
+    const Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> overlapSolver(overlaps);
+
+    if (overlapSolver.info() != Eigen::Success)
+    {
+        return std::unexpected(qcx::Error{
+            qcx::ErrorCode::kInvalidArgument,
+            "sn-K symmetric overlap fit: the analytic overlap eigendecomposition failed"});
+    }
+
+    const Eigen::VectorXd eigenvalues = overlapSolver.eigenvalues();
+    const Eigen::MatrixXd vectors = overlapSolver.eigenvectors();
+    Eigen::MatrixXd inverseSqrt = Eigen::MatrixXd::Zero(n, n);
+
+    for (Eigen::Index a = 0; a < n; ++a)
+    {
+        if (eigenvalues(a) > 0.0)
+        {
+            inverseSqrt += vectors.col(a) * vectors.col(a).transpose() / std::sqrt(eigenvalues(a));
+        }
+    }
+
+    const Eigen::MatrixXd metric = inverseSqrt * sNum * inverseSqrt;
+    const Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> metricSolver(metric);
+
+    if (metricSolver.info() != Eigen::Success)
+    {
+        return std::unexpected(
+            qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                       "sn-K symmetric overlap fit: the fit-metric eigendecomposition failed"});
+    }
+
+    const double minEigenvalue = metricSolver.eigenvalues().minCoeff();
+
+    if (statsOut != nullptr)
+    {
+        statsOut->fitMetricMinEigenvalue = minEigenvalue;
+    }
+
+    if (!(minEigenvalue >= kSnkFitMetricFloor))
+    {
+        return std::unexpected(qcx::Refuse(
+            refusal::kSnkGridTooCoarse,
+            "sn-K overlap-fit metric: the smallest eigenvalue is " + std::to_string(minEigenvalue) +
+                ", below the floor " + std::to_string(kSnkFitMetricFloor) +
+                "; the grid is too coarse for the first-order fit. Choose a finer snk.level or "
+                "switch the fit off"));
+    }
+
     const Eigen::LLT<Eigen::MatrixXd> factor(sNum);
 
     if (factor.info() != Eigen::Success)
@@ -102,35 +155,6 @@ qcx::Result<Eigen::MatrixXd> SymmetricOverlapFit(const Eigen::MatrixXd& overlaps
 
     const Eigen::MatrixXd q = factor.solve(overlaps);
     const Eigen::MatrixXd qs = 0.5 * (Eigen::MatrixXd::Identity(n, n) + q);
-
-    if (statsOut != nullptr)
-    {
-        const Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> overlapSolver(overlaps);
-
-        if (overlapSolver.info() == Eigen::Success)
-        {
-            const Eigen::VectorXd eigenvalues = overlapSolver.eigenvalues();
-            const Eigen::MatrixXd vectors = overlapSolver.eigenvectors();
-            Eigen::MatrixXd inverseSqrt = Eigen::MatrixXd::Zero(n, n);
-
-            for (Eigen::Index a = 0; a < n; ++a)
-            {
-                if (eigenvalues(a) > 0.0)
-                {
-                    inverseSqrt +=
-                        vectors.col(a) * vectors.col(a).transpose() / std::sqrt(eigenvalues(a));
-                }
-            }
-
-            const Eigen::MatrixXd metric = inverseSqrt * sNum * inverseSqrt;
-            const Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> metricSolver(metric);
-
-            if (metricSolver.info() == Eigen::Success)
-            {
-                statsOut->fitMetricMinEigenvalue = metricSolver.eigenvalues().minCoeff();
-            }
-        }
-    }
 
     *maxAbsDeviationOut = (qs - Eigen::MatrixXd::Identity(n, n)).cwiseAbs().maxCoeff();
     return qs;
@@ -488,11 +512,15 @@ qcx::Result<CpuTensor2> BuildSnkExchangeMatrix(const qcx::molecule::Molecule& mo
     return std::move(*matrix);
 }
 
-qcx::Result<SnkExchangeGradient> ComputeSnkExchangeGradient(const qcx::molecule::Molecule& molecule,
-                                                            const qcx::basisset::BasisSet& basisSet,
-                                                            const CpuTensor2& density,
-                                                            const SnkGrid& grid,
-                                                            const SnkOptions& options) {
+namespace {
+
+qcx::Result<SnkExchangeGradient> ComputeSnkExchangeGradientImpl(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basisSet,
+    const CpuTensor2& density,
+    const SnkGrid& grid,
+    const SnkOptions& options,
+    const SnkGridMotion* motion) {
     if (grid.points.size() != grid.weights.size())
     {
         return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
@@ -554,8 +582,10 @@ qcx::Result<SnkExchangeGradient> ComputeSnkExchangeGradient(const qcx::molecule:
 
     std::vector<std::array<double, 3>> points;
     std::vector<double> weights;
+    std::vector<std::size_t> sourcePoint;
     points.reserve(grid.points.size());
     weights.reserve(grid.weights.size());
+    sourcePoint.reserve(grid.points.size());
 
     for (std::size_t p = 0; p < grid.points.size(); ++p)
     {
@@ -575,9 +605,24 @@ qcx::Result<SnkExchangeGradient> ComputeSnkExchangeGradient(const qcx::molecule:
 
         points.push_back(grid.points[p]);
         weights.push_back(weight);
+        sourcePoint.push_back(p);
     }
 
     const std::size_t nAtoms = molecule.AtomCount();
+    const std::size_t nuclearCoordinates = 3 * nAtoms;
+    const std::size_t nPoints = points.size();
+
+    if (motion != nullptr &&
+        (motion->nuclearCoordinateCount != nuclearCoordinates ||
+         motion->pointDerivative.size() != grid.points.size() * 3 * nuclearCoordinates ||
+         motion->weightDerivative.size() != grid.points.size() * nuclearCoordinates))
+    {
+        return std::unexpected(
+            qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                       "sn-K grid motion: expected shape {grid points, 3, 3N} for positions and "
+                       "{grid points, 3N} for weights at the grid's point order"});
+    }
+
     const std::size_t nShells = pairList->shells.size();
     std::vector<std::size_t> atomOfFunction(n, 0);
 
@@ -593,7 +638,6 @@ qcx::Result<SnkExchangeGradient> ComputeSnkExchangeGradient(const qcx::molecule:
     }
 
     const Eigen::Index en = static_cast<Eigen::Index>(n);
-    const std::size_t nPoints = points.size();
     Eigen::MatrixXd x(static_cast<Eigen::Index>(nPoints), en);
     std::vector<double> xGrad(nPoints * 3 * n, 0.0);
     std::vector<double> row(n);
@@ -766,6 +810,7 @@ qcx::Result<SnkExchangeGradient> ComputeSnkExchangeGradient(const qcx::molecule:
     atomCenters.emplace_back(0.0, 0.0, 0.0);
     std::vector<double> sourceCharges(nAtoms + 1, 0.0);
     sourceCharges[nAtoms] = 1.0;
+    std::vector<double> pointExplicitA(nPoints * 3, 0.0);
     internal::MdDerivativeScratch derivativeScratch;
 
     for (std::size_t start = 0; start < nPairs;)
@@ -854,6 +899,14 @@ qcx::Result<SnkExchangeGradient> ComputeSnkExchangeGradient(const qcx::molecule:
                     }
                 }
 
+                if (motion != nullptr)
+                {
+                    for (std::size_t axis = 0; axis < 3; ++axis)
+                    {
+                        coordinates.push_back(3 * nAtoms + axis);
+                    }
+                }
+
                 std::vector<double> derivativeBlocks(coordinates.size() * pair.nFuncs, 0.0);
                 auto derivative = internal::BuildNuclearPairDerivative(pair,
                                                                        braAtom,
@@ -891,8 +944,14 @@ qcx::Result<SnkExchangeGradient> ComputeSnkExchangeGradient(const qcx::molecule:
                         contraction *= 2.0;
                     }
 
-                    gradient(static_cast<Eigen::Index>(3 * atom + axis)) +=
-                        0.25 * weights[p] * contraction;
+                    if (atom < nAtoms)
+                    {
+                        gradient(static_cast<Eigen::Index>(3 * atom + axis)) +=
+                            0.25 * weights[p] * contraction;
+                    } else
+                    {
+                        pointExplicitA[p * 3 + axis] += 0.25 * weights[p] * contraction;
+                    }
                 }
             }
 
@@ -909,6 +968,72 @@ qcx::Result<SnkExchangeGradient> ComputeSnkExchangeGradient(const qcx::molecule:
     {
         h.row(static_cast<Eigen::Index>(p)) =
             weights[p] * (g.row(static_cast<Eigen::Index>(p)) * dense->transpose());
+    }
+
+    std::vector<double> pointEnergyGradient(nPoints * 3, 0.0);
+    std::vector<double> weightEnergyGradient(nPoints, 0.0);
+
+    if (motion != nullptr)
+    {
+        pointEnergyGradient = pointExplicitA;
+        const Eigen::MatrixXd nmat = x.transpose() * h;
+        Eigen::MatrixXd snInverse = Eigen::MatrixXd::Zero(en, en);
+
+        if (fitted && nPoints > 0)
+        {
+            const Eigen::LLT<Eigen::MatrixXd> snFactor(sn);
+
+            if (snFactor.info() != Eigen::Success)
+            {
+                return std::unexpected(qcx::Error{
+                    qcx::ErrorCode::kInvalidArgument,
+                    "sn-K grid motion: the numerical overlap matrix is not positive definite"});
+            }
+
+            snInverse = snFactor.solve(Eigen::MatrixXd::Identity(en, en));
+        }
+
+        for (std::size_t p = 0; p < nPoints; ++p)
+        {
+            const Eigen::RowVectorXd xRow = x.row(static_cast<Eigen::Index>(p));
+            const Eigen::RowVectorXd hRow = h.row(static_cast<Eigen::Index>(p));
+
+            for (std::size_t c = 0; c < 3; ++c)
+            {
+                Eigen::RowVectorXd aoGradientRow(en);
+
+                for (std::size_t m = 0; m < n; ++m)
+                {
+                    aoGradientRow(static_cast<Eigen::Index>(m)) = xGrad[(p * n + m) * 3 + c];
+                }
+
+                const Eigen::RowVectorXd dXQ = aoGradientRow * qs;
+                double contribution = -0.5 * dXQ.cwiseProduct(hRow).sum();
+
+                if (fitted)
+                {
+                    const Eigen::MatrixXd dSn = weights[p] * (aoGradientRow.transpose() * xRow +
+                                                              xRow.transpose() * aoGradientRow);
+                    const Eigen::MatrixXd dQs = -0.5 * snInverse * (dSn * q);
+                    contribution += -0.5 * dQs.cwiseProduct(nmat).sum();
+                }
+
+                pointEnergyGradient[p * 3 + c] += contribution;
+            }
+
+            double weightContribution = -0.25 * (f.row(static_cast<Eigen::Index>(p)).array() *
+                                                 g.row(static_cast<Eigen::Index>(p)).array())
+                                                    .sum();
+
+            if (fitted)
+            {
+                const Eigen::MatrixXd dSnWeight = xRow.transpose() * xRow;
+                const Eigen::MatrixXd dQsWeight = -0.5 * snInverse * (dSnWeight * q);
+                weightContribution += -0.5 * dQsWeight.cwiseProduct(nmat).sum();
+            }
+
+            weightEnergyGradient[p] = weightContribution;
+        }
     }
 
     for (std::size_t atom = 0; atom < nAtoms; ++atom)
@@ -945,6 +1070,31 @@ qcx::Result<SnkExchangeGradient> ComputeSnkExchangeGradient(const qcx::molecule:
         }
     }
 
+    if (motion != nullptr)
+    {
+        for (std::size_t coordinate = 0; coordinate < nuclearCoordinates; ++coordinate)
+        {
+            double contribution = 0.0;
+
+            for (std::size_t p = 0; p < nPoints; ++p)
+            {
+                const std::size_t source = sourcePoint[p];
+
+                for (std::size_t c = 0; c < 3; ++c)
+                {
+                    contribution +=
+                        pointEnergyGradient[p * 3 + c] *
+                        motion->pointDerivative[(source * 3 + c) * nuclearCoordinates + coordinate];
+                }
+
+                contribution += weightEnergyGradient[p] *
+                                motion->weightDerivative[source * nuclearCoordinates + coordinate];
+            }
+
+            gradient(static_cast<Eigen::Index>(coordinate)) += contribution;
+        }
+    }
+
     double exchangeEnergy = 0.0;
 
     for (std::size_t p = 0; p < nPoints; ++p)
@@ -960,6 +1110,25 @@ qcx::Result<SnkExchangeGradient> ComputeSnkExchangeGradient(const qcx::molecule:
     result.exchangeEnergy = exchangeEnergy;
     result.stats = stats;
     return result;
+}
+
+} // namespace
+
+qcx::Result<SnkExchangeGradient> ComputeSnkExchangeGradient(const qcx::molecule::Molecule& molecule,
+                                                            const qcx::basisset::BasisSet& basisSet,
+                                                            const CpuTensor2& density,
+                                                            const SnkGrid& grid,
+                                                            const SnkOptions& options) {
+    return ComputeSnkExchangeGradientImpl(molecule, basisSet, density, grid, options, nullptr);
+}
+
+qcx::Result<SnkExchangeGradient> ComputeSnkExchangeGradient(const qcx::molecule::Molecule& molecule,
+                                                            const qcx::basisset::BasisSet& basisSet,
+                                                            const CpuTensor2& density,
+                                                            const SnkGrid& grid,
+                                                            const SnkOptions& options,
+                                                            const SnkGridMotion& motion) {
+    return ComputeSnkExchangeGradientImpl(molecule, basisSet, density, grid, options, &motion);
 }
 
 } // namespace qcx::integrals

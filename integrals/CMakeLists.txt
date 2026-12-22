@@ -190,6 +190,7 @@ add_library(qcx-integrals ${QCX_MODULE_LIBRARY_TYPE}
   src/qfmm_fock_build.cpp
   src/qfmm_hf_build.cpp
   src/snk_exchange.cpp
+  src/snk_grid.cpp
 )
 target_include_directories(qcx-integrals PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
