@@ -176,8 +176,11 @@ Fixture MakeFixture() {
 
 // One MO integral (pq|rs) from the flattened MO tensor.
 double Eri(const std::vector<double>& mo, int p, int q, int r, int s) {
-    constexpr int n = 2;
-    return mo[static_cast<std::size_t>(((p * n + q) * n + r) * n + s)];
+    std::size_t index = static_cast<std::size_t>(p);
+    index = index * 2 + static_cast<std::size_t>(q);
+    index = index * 2 + static_cast<std::size_t>(r);
+    index = index * 2 + static_cast<std::size_t>(s);
+    return mo[index];
 }
 
 TEST(DirectPairedResponseTest, TheClosedShellPlusActionMatchesTheDenseOrbitalHessian) {

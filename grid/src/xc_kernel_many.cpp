@@ -35,7 +35,9 @@ struct SpinResponse {
 // \param gradientContracted Scratch of 3 * AOCount(); the selected slots hold
 // (D_s grad phi), mu-major.
 // \returns The density, gradient and kinetic-energy-density responses.
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): the scratch pair.
+// Parameter order is the call-site order; BEGIN/END because the diagnostic
+// lands on later parameter lines of the multi-line definition.
+// NOLINTBEGIN(bugprone-easily-swappable-parameters)
 SpinResponse ContractTrial(const Eigen::MatrixXd& density,
                            double scale,
                            std::span<const double> values,
@@ -86,6 +88,8 @@ SpinResponse ContractTrial(const Eigen::MatrixXd& density,
 
     return response;
 }
+
+// NOLINTEND(bugprone-easily-swappable-parameters)
 
 // The reference field's component value at one point.
 // \param id The component.
@@ -171,7 +175,9 @@ double ResponseValue(excgrid::Component id,
 // \param gradCoefficient The gradient-response coefficient vector.
 // \param hTau The contracted kinetic-energy-density-response coefficient.
 // \param target The AO matrix to add into.
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): the potential's coefficients.
+// Parameter order is the call-site order; BEGIN/END because the diagnostic
+// lands on later parameter lines of the multi-line definition.
+// NOLINTBEGIN(bugprone-easily-swappable-parameters)
 void AccumulatePotential(std::span<const double> values,
                          std::span<const double> gradients,
                          std::span<const std::size_t> selectedAos,
@@ -198,6 +204,8 @@ void AccumulatePotential(std::span<const double> values,
         }
     }
 }
+
+// NOLINTEND(bugprone-easily-swappable-parameters)
 
 // The dot product of two three-vectors.
 double Dot3(const std::array<double, 3>& left, const std::array<double, 3>& right) noexcept {

@@ -22,7 +22,7 @@ namespace {
 // operator, answering (A + B), (A - B) or A on each trial.
 class DensePairedOperator final : public PairedResponseOperator {
 public:
-    DensePairedOperator(RotationSpace space, Eigen::MatrixXd a, Eigen::MatrixXd b) :
+    DensePairedOperator(const RotationSpace& space, Eigen::MatrixXd a, Eigen::MatrixXd b) :
         _space(space), _a(std::move(a)), _b(std::move(b)) {}
 
     const RotationSpace& Space() const noexcept override {

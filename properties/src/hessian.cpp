@@ -118,7 +118,6 @@ qcx::Result<TotalHessian> ComputeTotalHessianCore(
     const std::size_t numVirtual = reference.numVirtual;
     const std::size_t numOrbitals = numOccupied + numVirtual;
     const std::size_t displacements = 3 * molecule.AtomCount();
-    const Eigen::Index basis = static_cast<Eigen::Index>(numBasis);
     const Eigen::Index occupied = static_cast<Eigen::Index>(numOccupied);
     const Eigen::Index virtuals = static_cast<Eigen::Index>(numVirtual);
     const Eigen::Index orbitals = static_cast<Eigen::Index>(numOrbitals);
@@ -652,9 +651,9 @@ qcx::Result<TotalHessian> ComputeTotalHessianCore(
 
             for (int irrep = 0; irrep < order; ++irrep)
             {
-                const std::size_t startCol = symmetry->blockStart[static_cast<std::size_t>(irrep)];
-                const std::size_t endCol =
-                    symmetry->blockStart[static_cast<std::size_t>(irrep + 1)];
+                const std::size_t irrepIndex = static_cast<std::size_t>(irrep);
+                const std::size_t startCol = symmetry->blockStart[irrepIndex];
+                const std::size_t endCol = symmetry->blockStart[irrepIndex + 1];
                 const std::size_t blockSize = endCol - startCol;
 
                 if (blockSize == 0)
@@ -855,10 +854,10 @@ qcx::Result<TotalHessian> ComputeTotalHessianCore(
 
             for (int irrep = 0; irrep < order; ++irrep)
             {
-                result.irrepLabels.emplace_back(table.irrepLabels[static_cast<std::size_t>(irrep)]);
-                result.irrepBlockSizes.push_back(
-                    symmetry->blockStart[static_cast<std::size_t>(irrep + 1)] -
-                    symmetry->blockStart[static_cast<std::size_t>(irrep)]);
+                const std::size_t irrepIndex = static_cast<std::size_t>(irrep);
+                result.irrepLabels.emplace_back(table.irrepLabels[irrepIndex]);
+                result.irrepBlockSizes.push_back(symmetry->blockStart[irrepIndex + 1] -
+                                                 symmetry->blockStart[irrepIndex]);
             }
 
             result.stationarityResidual = pairedReference->stationarityResidual;
@@ -1159,7 +1158,8 @@ qcx::Result<TotalHessian> ComputeTotalHessianCore(
     }
 
     TotalHessian result;
-    result.hessian = explicitHessian + responseContraction;
+    const Eigen::MatrixXd totalHessian = explicitHessian + responseContraction;
+    result.hessian = 0.5 * (totalHessian + totalHessian.transpose());
     result.responseContraction = responseContraction;
     result.responseAsymmetry = responseAsymmetry;
     result.stationarityResidual = pairedReference->stationarityResidual;

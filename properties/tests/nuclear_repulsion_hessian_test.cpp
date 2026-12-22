@@ -59,6 +59,7 @@ Eigen::VectorXd NuclearRepulsionGradient(const Molecule& molecule) {
     return gradient;
 }
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): coordinate and displacement.
 qcx::Result<Molecule> DisplacedMolecule(const Molecule& molecule,
                                         std::size_t coordinate,
                                         double delta) {

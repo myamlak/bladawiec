@@ -144,6 +144,7 @@ std::optional<KernelFixture> MakeKernelFixture(std::string_view functionalName) 
 
 // The symmetric AO trial matrix of the amplitude x_ai = 1: its spin density
 // response is C_a C_i^T + C_i C_a^T.
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): occupied and virtual slots.
 Eigen::MatrixXd TrialDensity(const KernelFixture& fixture, std::size_t occupied, std::size_t virt) {
     const Eigen::VectorXd virtualColumn =
         fixture.orbitals.col(static_cast<Eigen::Index>(fixture.numOccupied + virt));
@@ -241,6 +242,7 @@ private:
 // capability report and nothing else.
 class SyntheticFunctional final : public excgrid::XcFunctional {
 public:
+    // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): required and spanned masks.
     SyntheticFunctional(excgrid::ComponentMask required, excgrid::ComponentMask spanned) :
         _required(required), _spanned(spanned) {}
 

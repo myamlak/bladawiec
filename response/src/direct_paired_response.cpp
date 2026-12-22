@@ -59,7 +59,7 @@ qcx::Result<DirectPairedResponse> DirectPairedResponse::Create(
     const qcx::molecule::Molecule& molecule,
     const qcx::basisset::BasisSet& basisSet,
     const ResponseReference& reference,
-    RotationSpace space,
+    const RotationSpace& space,
     const qcx::grid::XcKernelMany* kernel,
     const DirectPairedResponseOptions& options) {
     if (space.coupling != SpinCoupling::kSinglet)

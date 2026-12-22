@@ -25,7 +25,7 @@ namespace {
 // (A + B), (A - B) and A, with the diagonal of A as the preconditioner.
 class DenseOperator final : public PairedResponseOperator {
 public:
-    DenseOperator(RotationSpace space, Eigen::MatrixXd a, Eigen::MatrixXd b) :
+    DenseOperator(const RotationSpace& space, Eigen::MatrixXd a, Eigen::MatrixXd b) :
         _space(space), _a(std::move(a)), _b(std::move(b)) {}
 
     const RotationSpace& Space() const noexcept override {
@@ -79,6 +79,7 @@ private:
     Eigen::MatrixXd _b;
 };
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): occupied and virtual counts.
 RotationSpace SpaceOf(std::size_t occupied, std::size_t virt) {
     RotationSpace space;
     space.occupiedAlpha = occupied;

@@ -65,6 +65,8 @@ Eigen::MatrixXd MatrixOf(const CpuTensor2& tensor) {
 
 } // namespace
 
+// The parameter order follows the public factory declaration.
+// NOLINTBEGIN(bugprone-easily-swappable-parameters)
 qcx::Result<FockResponse> FockResponse::Create(
     const qcx::molecule::Molecule& molecule,
     const qcx::basisset::BasisSet& basisSet,
@@ -72,6 +74,7 @@ qcx::Result<FockResponse> FockResponse::Create(
     double exchangeFraction,
     const qcx::grid::XcKernelMany* kernel,
     const qcx::integrals::FockBuildOptions& buildOptions) {
+    // NOLINTEND(bugprone-easily-swappable-parameters)
     FockResponse response;
     response._exchangeFraction = exchangeFraction;
     response._kernel = kernel;
@@ -108,6 +111,7 @@ qcx::Result<std::vector<Eigen::MatrixXd>> FockResponse::Apply(
         std::vector<CpuTensor2> tensors;
         std::vector<qcx::integrals::JkRequest> requests;
         tensors.reserve(count);
+        requests.reserve(count);
 
         for (std::size_t k = 0; k < count; ++k)
         {

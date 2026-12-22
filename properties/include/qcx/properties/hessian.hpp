@@ -118,6 +118,8 @@ struct TotalHessian {
     /// The computational group's irrep label and block size per irrep row, on
     /// the symmetry-adapted path.
     std::vector<std::string> irrepLabels;
+    /// The number of SALC rows in each irrep block, in the same order as
+    /// irrepLabels; empty on the Cartesian path.
     std::vector<std::size_t> irrepBlockSizes;
     /// The reference's `max|2 F_ai|` at the rebuilt reference Fock.
     double stationarityResidual = 0.0;
