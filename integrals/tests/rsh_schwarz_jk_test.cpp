@@ -224,6 +224,38 @@ TEST(RshSchwarzTest, CombinedKernelDiagonalBoundsEveryQuartetOrRefuses) {
     EXPECT_EQ(refusedGaussian.error().id, qcx::integrals::refusal::kKernelKindUnserved.id);
 }
 
+TEST(RshSchwarzTest, ChunkedKernelSweepMatchesTheSingleChunk) {
+    auto molecule = qcx::testing::MakeH2oSto3g();
+    ASSERT_TRUE(molecule.has_value()) << molecule.error().message;
+    auto basis = qcx::testing::MakeH2oSto3gBasis();
+    ASSERT_TRUE(basis.has_value()) << basis.error().message;
+    auto cam = TwoElectronKernel::Create(
+        {KernelTerm{KernelKind::kCoulomb, 0.19, 0.0}, KernelTerm{KernelKind::kErf, 0.46, 0.33}});
+    ASSERT_TRUE(cam.has_value());
+
+    auto singleChunk = qcx::integrals::ComputeSchwarzBounds(*molecule, *basis, *cam, 0);
+    ASSERT_TRUE(singleChunk.has_value()) << singleChunk.error().message;
+    auto pairChunks = qcx::integrals::ComputeSchwarzBounds(*molecule, *basis, *cam, 1);
+    ASSERT_TRUE(pairChunks.has_value()) << pairChunks.error().message;
+    ASSERT_EQ(pairChunks->size(), singleChunk->size());
+
+    for (std::size_t p = 0; p < singleChunk->size(); ++p)
+    {
+        EXPECT_EQ((*pairChunks)[p], (*singleChunk)[p]) << "pair " << p;
+    }
+
+    auto pureChunked = qcx::integrals::ComputeSchwarzBounds(*molecule, *basis, 1);
+    ASSERT_TRUE(pureChunked.has_value()) << pureChunked.error().message;
+    auto pureSingle = qcx::integrals::ComputeSchwarzBounds(*molecule, *basis);
+    ASSERT_TRUE(pureSingle.has_value()) << pureSingle.error().message;
+    ASSERT_EQ(pureChunked->size(), pureSingle->size());
+
+    for (std::size_t p = 0; p < pureSingle->size(); ++p)
+    {
+        EXPECT_EQ((*pureChunked)[p], (*pureSingle)[p]) << "pair " << p;
+    }
+}
+
 TEST(RshJkTest, BuildJkManyContractsCombinedExchangeOnItsOwnBounds) {
     auto molecule = qcx::testing::MakeH2oSto3g();
     ASSERT_TRUE(molecule.has_value()) << molecule.error().message;

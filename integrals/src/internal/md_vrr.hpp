@@ -340,6 +340,12 @@ void RunVrrQuadrupleAttenuated(const MdPrimPair& braPrim,
         }
     }
 
+    // The erf channel: erf(w r)/r = (2/sqrt(pi)) int_0^w exp(-t^2 r^2) dt.
+    // Integrating the two Gaussian products against exp(-t^2 r12^2) and
+    // completing the square gives a single closed Gaussian with exponent
+    // rho*kappa (kappa = w^2/(w^2+rho)) and a sqrt(kappa) prefactor, so the
+    // erf seeds are sqrt(kappa) * B * F_m(rho*kappa*R^2) with the recurrence
+    // parameter rho*kappa - a separate recurrence from the Coulomb rho one.
     const double omegaSquared = omega * omega;
     double kappa = 1.0;
     double alphaOmega = rho;

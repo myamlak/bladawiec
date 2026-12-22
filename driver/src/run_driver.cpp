@@ -3753,6 +3753,8 @@ void FillKernelWalkStats(const qcx::integrals::TwoElectronKernel& kernel,
     out.kernelCandidateQuartets = stats.candidateQuartets;
     out.kernelUnionQuartets = stats.unionQuartets;
     out.kernelBlockVisits = stats.blockVisits;
+    out.significantPairCount = stats.significantPairCount;
+    out.primitiveProductSum = stats.primitiveProductSum;
     bool hasCoulomb = false;
     bool hasErf = false;
 

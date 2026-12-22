@@ -33,12 +33,14 @@ inline constexpr double kCombinedSchwarzBoundInflation =
 /// \param store The pair data store (the listed pairs' transforms built).
 /// \param pairIndices The canonical pair indices to sweep.
 /// \param kernel The interaction kernel, or null for pure Coulomb.
+/// \param maxBatchBytes The per-class batch cap for the sweep.
 /// \param bounds The per-pair output vector (sized by the caller).
 /// \returns Success, or an Error from batch assembly or the batch run.
 qcx::Result<void> ComputeDiagonalSchwarzBounds(const ShellPairList& pairList,
                                                const std::vector<MdPairData>& store,
                                                const std::vector<std::size_t>& pairIndices,
                                                const TwoElectronKernel* kernel,
+                                               std::size_t maxBatchBytes,
                                                std::vector<double>& bounds);
 
 } // namespace qcx::integrals::internal

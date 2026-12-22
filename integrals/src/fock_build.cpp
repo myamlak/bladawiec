@@ -4848,7 +4848,30 @@ qcx::Result<JkManyResult> DirectJkFockBuilder::BuildJkMany(
                 "LightPath chunk loop are not composed with it"));
     }
 
-    const bool attenuatedExchange = exchangeKernel != nullptr && !exchangeKernel->IsPureCoulomb();
+    const bool nonPureKernel = exchangeKernel != nullptr && !exchangeKernel->IsPureCoulomb();
+
+    if (nonPureKernel)
+    {
+        auto admitted = internal::ValidateServedKernel(*exchangeKernel);
+
+        if (!admitted.has_value())
+        {
+            return std::unexpected(admitted.error());
+        }
+    }
+
+    bool anyExchangePart = false;
+
+    for (const JkRequest& request : requests)
+    {
+        if (request.exchange)
+        {
+            anyExchangePart = true;
+            break;
+        }
+    }
+
+    const bool attenuatedExchange = nonPureKernel && anyExchangePart;
 
     JkManyResult result;
     result.stats.densities = requests.size();
@@ -4860,13 +4883,6 @@ qcx::Result<JkManyResult> DirectJkFockBuilder::BuildJkMany(
 
     if (attenuatedExchange)
     {
-        auto admitted = internal::ValidateServedKernel(*exchangeKernel);
-
-        if (!admitted.has_value())
-        {
-            return std::unexpected(admitted.error());
-        }
-
         // J is Coulomb only and K carries the attenuated kernel: a request
         // that asks for both spans two operators, so the call splits into a
         // pure-Coulomb J walk and an exchange-kernel K walk, each screened on
@@ -4972,15 +4988,16 @@ qcx::Result<JkManyResult> DirectJkFockBuilder::BuildJkMany(
                 coulombStats.quartetsEvaluated + exchangeStats.quartetsEvaluated;
             result.stats.batches = coulombStats.batches + exchangeStats.batches;
             result.stats.blockVisits = coulombStats.blockVisits + exchangeStats.blockVisits;
+            result.stats.significantPairCount =
+                coulombStats.significantPairCount + exchangeStats.significantPairCount;
+            result.stats.primitiveProductSum =
+                coulombStats.primitiveProductSum + exchangeStats.primitiveProductSum;
             result.stats.certifiedLaneDemoted =
                 coulombStats.certifiedLaneDemoted || exchangeStats.certifiedLaneDemoted;
             result.stats.coulombPairBoundCount =
                 std::max(coulombStats.coulombPairBoundCount, exchangeStats.coulombPairBoundCount);
             result.stats.exchangePairBoundCount =
                 std::max(coulombStats.exchangePairBoundCount, exchangeStats.exchangePairBoundCount);
-            result.stats.exchangeKernelFingerprint = exchangeStats.exchangeKernelFingerprint != 0
-                                                         ? exchangeStats.exchangeKernelFingerprint
-                                                         : coulombStats.exchangeKernelFingerprint;
             std::size_t coulombPart = 0;
             std::size_t exchangePart = 0;
 
@@ -5085,8 +5102,12 @@ qcx::Result<JkManyResult> DirectJkFockBuilder::BuildJkMany(
             }
 
             entry.bounds.assign(allPairs.size(), 0.0);
-            auto evaluated = internal::ComputeDiagonalSchwarzBounds(
-                state._pairList, state._pairStore, allPairs, exchangeKernel, entry.bounds);
+            auto evaluated = internal::ComputeDiagonalSchwarzBounds(state._pairList,
+                                                                    state._pairStore,
+                                                                    allPairs,
+                                                                    exchangeKernel,
+                                                                    state._options.maxBatchBytes,
+                                                                    entry.bounds);
 
             if (!evaluated.has_value())
             {
@@ -5098,6 +5119,24 @@ qcx::Result<JkManyResult> DirectJkFockBuilder::BuildJkMany(
                                         state._options.accuracy,
                                         entry.rowOffsets,
                                         entry.indices);
+
+            if (state._options.workspaceBudget != nullptr)
+            {
+                const std::size_t chargedBytes = entry.bounds.capacity() * sizeof(double) +
+                                                 entry.rowOffsets.capacity() * sizeof(std::size_t) +
+                                                 entry.indices.capacity() * sizeof(std::size_t);
+
+                if (!state._options.workspaceBudget->Reserve(chargedBytes))
+                {
+                    return std::unexpected(qcx::Refuse(
+                        refusal::kFastPathBudgetFit,
+                        "the range-separated kernel Schwarz bounds and neighbour list need " +
+                            std::to_string(chargedBytes) +
+                            " bytes, which do not fit the workspace budget's remaining capacity; "
+                            "raise memory_cap_gib"));
+                }
+            }
+
             state._kernelSchwarz.push_back(std::move(entry));
             kernelSchwarz = &state._kernelSchwarz.back();
         }
@@ -5286,6 +5325,30 @@ qcx::Result<JkManyResult> DirectJkFockBuilder::BuildJkMany(
     candidateMasks = {};
     internal::SortScreenedTasks(state._pairList, unionTasks);
     result.stats.unionQuartets = unionTasks.size();
+
+    if (attenuatedExchange)
+    {
+        std::vector<unsigned char> seen(state._pairList.pairs.size(), 0);
+        std::size_t distinctPairs = 0;
+
+        for (const internal::MdQuartetTask& task : unionTasks)
+        {
+            if (seen[task.braPair] == 0)
+            {
+                seen[task.braPair] = 1;
+                ++distinctPairs;
+            }
+
+            if (seen[task.ketPair] == 0)
+            {
+                seen[task.ketPair] = 1;
+                ++distinctPairs;
+            }
+        }
+
+        result.stats.significantPairCount = distinctPairs;
+    }
+
     std::vector<std::uint64_t> masks(unionTasks.size(), 0);
 
     for (std::size_t u = 0; u < unionTasks.size(); ++u)
@@ -5359,6 +5422,17 @@ qcx::Result<JkManyResult> DirectJkFockBuilder::BuildJkMany(
             }
 
             const std::size_t base = batch.boundsBase;
+
+            if (attenuatedExchange)
+            {
+                for (const internal::MdQuartetTask& task : batch.tasks)
+                {
+                    result.stats.primitiveProductSum +=
+                        state._pairStore[task.braPair].primPairs.size() *
+                        state._pairStore[task.ketPair].primPairs.size();
+                }
+            }
+
             batch.kernel = attenuatedExchange ? exchangeKernel : nullptr;
             auto half = assembler.AssembleBatch(std::move(batch), false);
 

@@ -2594,6 +2594,8 @@ RiJkFockBuilder::BuildExchangeHalf(
         stats.kernelCandidateQuartets = built->stats.candidateQuartets;
         stats.kernelUnionQuartets = built->stats.unionQuartets;
         stats.kernelBlockVisits = built->stats.blockVisits;
+        stats.significantPairCount = built->stats.significantPairCount;
+        stats.primitiveProductSum = built->stats.primitiveProductSum;
         bool hasCoulomb = false;
         bool hasErf = false;
 

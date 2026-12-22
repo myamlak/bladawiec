@@ -99,6 +99,12 @@ struct JkManyStats {
     std::size_t quartetsEvaluated = 0; ///< Integral blocks evaluated (assembled).
     std::size_t batches = 0; ///< Class batches the single walk emitted.
     std::size_t blockVisits = 0; ///< Kernel contractions: one per (quartet, part that kept it).
+    /// The attenuated kernel walk's distinct canonical pairs in the union
+    /// (zero on the pure path).
+    std::size_t significantPairCount = 0;
+    /// The attenuated kernel walk's primitive-pair product summed over the
+    /// evaluated quartets (zero on the pure path).
+    std::size_t primitiveProductSum = 0;
     /// True when the builder's options engage the certified fp32 lane: this
     /// entry runs every quartet in fp64 (the lane's per-quartet routing is a
     /// per-density decision, and the union pass evaluates each quartet once).
