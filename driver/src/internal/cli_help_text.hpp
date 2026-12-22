@@ -181,10 +181,12 @@ input file keys (a key marked required must be written):
                                     effect, on a family that has no disk rung
 [builder]
     integral_family = "direct"      optional; direct | ri_j_link | ri_jk |
-                                    qfmm; where the integrals come from. An
-                                    absent [builder] block leaves the size
+                                    qfmm | sn_k; where the integrals come from.
+                                    An absent [builder] block leaves the size
                                     ladder in charge; an axis left out of a
-                                    written block reads direct
+                                    written block reads direct. sn_k is the
+                                    exchange-only semi-numerical provider and
+                                    is written at exchange_half
     storage_tier = "in_memory"      optional; lean | in_memory; where that
                                     family's working set lives - the tier a
                                     selection resolves, not a rung. "lean" is
@@ -210,10 +212,11 @@ input file keys (a key marked required must be written):
                                     when no family axis is written; the role
                                     is the key's, not the word's
     exchange_half = "ri_jk"         optional; direct | ri_j_link | ri_jk |
-                                    qfmm; the family whose half adapter
+                                    qfmm | sn_k; the family whose half adapter
                                     supplies the exchange half. ri_jk is the
                                     density-fitted exchange; ri_j_link is
-                                    that family's exact nested direct kernel
+                                    that family's exact nested direct kernel;
+                                    sn_k is the semi-numerical exchange
     exchange_screen = "quartet"     optional; quartet | link | none; the screen
                                     that chooses the exchange quartets. link
                                     is the LinK sorted-list walk on the exact
@@ -281,6 +284,21 @@ input file keys (a key marked required must be written):
     trim_weight = 1e-15             the smallest |weight| kept; a finite number
                                     >= 0
     block_target = 1024             the points per spatial block; >= 1
+[snk] read by builder.exchange_half = "sn_k"
+    level = 2                       the sn-K grid catalogue level: 1 coarse,
+                                    2 default, 3 fine
+    fit = "symmetric"               symmetric | none; the overlap-fit
+                                    collocation (none is the negative control,
+                                    recorded)
+    trim_weight = 1e-15             the smallest |weight| kept; a finite number
+                                    >= 0
+    tau_ao = 1e-10                  the AO shell screen threshold; a finite
+                                    number >= 0
+    tau_density = 1e-8              the density (F) screen threshold; a finite
+                                    number >= 0
+    point_batch = 128               points per batch; >= 1
+    start_level = (refused)         refused: the multi-grid sn-K start is
+                                    reserved and not implemented
 [guess]
     type = "core"                   core | gwh | sad | restart; the initial
                                     guess. "core" is the method's own default
