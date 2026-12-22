@@ -3,20 +3,28 @@
 // fit metric is reported, and the raw K_sn is distinct from its symmetrised
 // Fock matrix.
 
+#include "alkane_sto3g.hpp"
 #include "h2o_sto3g.hpp"
+#include "qcx/basisset/basis_set.hpp"
+#include "qcx/grid/ao_evaluator.hpp"
 #include "qcx/grid/molecular_grid.hpp"
 #include "qcx/integrals/eri_dense.hpp"
+#include "qcx/integrals/one_electron.hpp"
 #include "qcx/integrals/refusals.hpp"
 #include "qcx/integrals/shell_pairs.hpp"
 #include "qcx/integrals/snk_exchange.hpp"
 #include "tensor_conversions.hpp"
 
 #include <Eigen/Core>
+#include <Eigen/Dense>
+#include <Eigen/Eigenvalues>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <gtest/gtest.h>
 #include <iostream>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -414,4 +422,260 @@ TEST(SnkExchangeTest, FixedGridGradientMatchesFrozenGridFiniteDifference) {
     EXPECT_LE(worst, 1e-8);
 }
 
+TEST(SnkExchangeTest, CatalogueBuildsLevelsWithRecordsAndMotion) {
+    auto molecule = qcx::testing::MakeH2oSto3g();
+    ASSERT_TRUE(molecule.has_value()) << molecule.error().message;
+
+    qcx::integrals::SnkGridBuildOptions coarse;
+    coarse.level = 1;
+    auto coarseBuild = qcx::integrals::BuildSnkGrid(*molecule, coarse);
+    ASSERT_TRUE(coarseBuild.has_value()) << coarseBuild.error().message;
+    EXPECT_EQ(coarseBuild->level, 1u);
+    EXPECT_EQ(coarseBuild->grid.points.size(), coarseBuild->grid.weights.size());
+    EXPECT_EQ(coarseBuild->grid.points.size(), coarseBuild->grid.pointAtoms.size());
+    ASSERT_EQ(coarseBuild->atoms.size(), molecule->AtomCount());
+    EXPECT_TRUE(coarseBuild->motion.pointDerivative.empty());
+    std::size_t retainedSum = 0;
+
+    for (std::size_t atom = 0; atom < coarseBuild->atoms.size(); ++atom)
+    {
+        const auto& record = coarseBuild->atoms[atom];
+        EXPECT_EQ(record.atomIndex, atom);
+        EXPECT_EQ(record.level, 1u);
+        EXPECT_GT(record.retainedPoints, 0u);
+        retainedSum += record.retainedPoints;
+    }
+
+    EXPECT_EQ(retainedSum, coarseBuild->grid.points.size());
+
+    qcx::integrals::SnkGridBuildOptions fine;
+    fine.level = 3;
+    auto fineBuild = qcx::integrals::BuildSnkGrid(*molecule, fine);
+    ASSERT_TRUE(fineBuild.has_value()) << fineBuild.error().message;
+    EXPECT_GT(fineBuild->grid.points.size(), coarseBuild->grid.points.size());
+    EXPECT_EQ(fineBuild->atoms.size(), molecule->AtomCount());
+
+    qcx::integrals::SnkGridBuildOptions moved;
+    moved.level = 1;
+    moved.includeMotion = true;
+    auto movedBuild = qcx::integrals::BuildSnkGrid(*molecule, moved);
+    ASSERT_TRUE(movedBuild.has_value()) << movedBuild.error().message;
+    const std::size_t points = movedBuild->grid.points.size();
+    const std::size_t coordinates = 3 * molecule->AtomCount();
+    EXPECT_EQ(movedBuild->motion.nuclearCoordinateCount, coordinates);
+    EXPECT_EQ(movedBuild->motion.pointDerivative.size(), points * 3 * coordinates);
+    EXPECT_EQ(movedBuild->motion.weightDerivative.size(), points * coordinates);
+
+    qcx::integrals::SnkGridBuildOptions invalid;
+    invalid.level = 4;
+    auto refused = qcx::integrals::BuildSnkGrid(*molecule, invalid);
+    ASSERT_FALSE(refused.has_value());
+    EXPECT_EQ(refused.error().code, qcx::ErrorCode::kInvalidArgument);
+}
+
+TEST(SnkExchangeTest, MovingGridGradientMatchesMovingGridFiniteDifference) {
+    auto molecule = qcx::testing::MakeH2oSto3g();
+    ASSERT_TRUE(molecule.has_value()) << molecule.error().message;
+    auto basis = qcx::testing::MakeH2oSto3gBasis();
+    ASSERT_TRUE(basis.has_value()) << basis.error().message;
+    const Eigen::MatrixXd density = MakeLocalisedDensity(7);
+    auto densityTensor = ToTensor(density);
+    ASSERT_TRUE(densityTensor.has_value());
+
+    qcx::integrals::SnkGridBuildOptions gridOptions;
+    gridOptions.level = 1;
+    gridOptions.includeMotion = true;
+    auto built = qcx::integrals::BuildSnkGrid(*molecule, gridOptions);
+    ASSERT_TRUE(built.has_value()) << built.error().message;
+
+    SnkOptions testOptions;
+    auto gradient = qcx::integrals::ComputeSnkExchangeGradient(
+        *molecule, *basis, *densityTensor, built->grid, testOptions, built->motion);
+    ASSERT_TRUE(gradient.has_value()) << gradient.error().message;
+    ASSERT_EQ(gradient->gradient.size(), 9);
+
+    auto explicitK = qcx::integrals::BuildSnkExchangeMatrix(
+        *molecule, *basis, *densityTensor, built->grid, testOptions);
+    ASSERT_TRUE(explicitK.has_value()) << explicitK.error().message;
+    const double explicitEnergy = ExchangeEnergy(density, ToMatrix(*explicitK));
+    EXPECT_NEAR(gradient->exchangeEnergy, explicitEnergy, 1e-12);
+
+    constexpr double kStep = 1e-4;
+    double worst = 0.0;
+
+    for (std::size_t atom = 0; atom < molecule->AtomCount(); ++atom)
+    {
+        for (std::size_t axis = 0; axis < 3; ++axis)
+        {
+            double energies[2] = {};
+
+            for (std::size_t side = 0; side < 2; ++side)
+            {
+                auto displaced =
+                    DisplacedMolecule(*molecule, atom, axis, side == 0 ? kStep : -kStep);
+                ASSERT_TRUE(displaced.has_value()) << displaced.error().message;
+                qcx::integrals::SnkGridBuildOptions displacedGridOptions;
+                displacedGridOptions.level = gridOptions.level;
+                auto displacedGrid = qcx::integrals::BuildSnkGrid(*displaced, displacedGridOptions);
+                ASSERT_TRUE(displacedGrid.has_value()) << displacedGrid.error().message;
+                auto k = qcx::integrals::BuildSnkExchangeMatrix(
+                    *displaced, *basis, *densityTensor, displacedGrid->grid, testOptions);
+                ASSERT_TRUE(k.has_value()) << k.error().message;
+                energies[side] = ExchangeEnergy(density, ToMatrix(*k));
+            }
+
+            const double difference = (energies[0] - energies[1]) / (2.0 * kStep);
+            const std::size_t entry = 3 * atom + axis;
+            worst = std::max(
+                worst, std::abs(gradient->gradient(static_cast<Eigen::Index>(entry)) - difference));
+        }
+    }
+
+    std::cout << "[snk moving gradient] level 1 points " << built->grid.points.size()
+              << " h = " << kStep << " Bohr worst |analytic moving-grid - FD| = " << worst
+              << " Hartree/Bohr\n";
+    EXPECT_LE(worst, 1e-6);
+}
+
 } // namespace
+
+namespace {
+
+double OverlapFitMetricMinEigenvalue(const qcx::molecule::Molecule& molecule,
+                                     const qcx::basisset::BasisSet& basis,
+                                     const SnkGrid& grid) {
+    auto overlap = qcx::integrals::BuildOverlapMatrix(molecule, basis);
+    EXPECT_TRUE(overlap.has_value());
+    const Eigen::MatrixXd s = ToMatrix(*overlap);
+    const Eigen::Index n = s.rows();
+    auto evaluator = qcx::grid::AoEvaluator::Create(molecule, basis);
+    EXPECT_TRUE(evaluator.has_value());
+    Eigen::MatrixXd x(static_cast<Eigen::Index>(grid.points.size()), n);
+    Eigen::VectorXd weights(static_cast<Eigen::Index>(grid.points.size()));
+    std::vector<double> row(static_cast<std::size_t>(n));
+
+    for (std::size_t p = 0; p < grid.points.size(); ++p)
+    {
+        evaluator->Evaluate(grid.points[p], row);
+
+        for (Eigen::Index m = 0; m < n; ++m)
+        {
+            x(static_cast<Eigen::Index>(p), m) = row[static_cast<std::size_t>(m)];
+        }
+
+        weights(static_cast<Eigen::Index>(p)) = grid.weights[p];
+    }
+
+    const Eigen::MatrixXd weighted = x.transpose() * weights.asDiagonal() * x;
+    const Eigen::MatrixXd sn = 0.5 * (weighted + weighted.transpose());
+    const Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> overlapSolver(s);
+    Eigen::MatrixXd inverseSqrt = Eigen::MatrixXd::Zero(n, n);
+
+    for (Eigen::Index a = 0; a < n; ++a)
+    {
+        if (overlapSolver.eigenvalues()(a) > 0.0)
+        {
+            inverseSqrt += overlapSolver.eigenvectors().col(a) *
+                           overlapSolver.eigenvectors().col(a).transpose() /
+                           std::sqrt(overlapSolver.eigenvalues()(a));
+        }
+    }
+
+    const Eigen::MatrixXd metric = inverseSqrt * sn * inverseSqrt;
+    return Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd>(metric).eigenvalues().minCoeff();
+}
+
+} // namespace
+
+TEST(SnkExchangeTest, CataloguePointCountsAndFitMetricsAreMeasured) {
+    auto water = qcx::testing::MakeH2oSto3g();
+    ASSERT_TRUE(water.has_value()) << water.error().message;
+    auto waterBasis = qcx::testing::MakeH2oSto3gBasis();
+    ASSERT_TRUE(waterBasis.has_value()) << waterBasis.error().message;
+    auto butane = qcx::testing::MakeAlkaneSto3g(4);
+    ASSERT_TRUE(butane.has_value()) << butane.error().message;
+    const std::array<int, 2> elements{6, 1};
+    auto butaneBasis = qcx::basisset::ParseNwchemDirectoryFiltered(
+        std::string(QcxBasisDataDir) + "/def2-svp", elements);
+    ASSERT_TRUE(butaneBasis.has_value()) << butaneBasis.error().message;
+
+    double level1Butane = 0.0;
+    double level2Butane = 0.0;
+    double level3Butane = 0.0;
+
+    for (std::uint16_t level = 1; level <= 3; ++level)
+    {
+        qcx::integrals::SnkGridBuildOptions options;
+        options.level = level;
+        auto waterGrid = qcx::integrals::BuildSnkGrid(*water, options);
+        ASSERT_TRUE(waterGrid.has_value()) << waterGrid.error().message;
+        auto butaneGrid = qcx::integrals::BuildSnkGrid(*butane, options);
+        ASSERT_TRUE(butaneGrid.has_value()) << butaneGrid.error().message;
+        const double waterMetric =
+            OverlapFitMetricMinEigenvalue(*water, *waterBasis, waterGrid->grid);
+        const double butaneMetric =
+            OverlapFitMetricMinEigenvalue(*butane, *butaneBasis, butaneGrid->grid);
+        std::cout << "[snk catalogue] level " << level << " water points "
+                  << waterGrid->grid.points.size() << " metric " << waterMetric << " butane points "
+                  << butaneGrid->grid.points.size() << " metric " << butaneMetric << "\n";
+        EXPECT_TRUE(std::isfinite(waterMetric));
+        EXPECT_TRUE(std::isfinite(butaneMetric));
+
+        if (level == 1)
+        {
+            level1Butane = butaneMetric;
+        } else if (level == 2)
+        {
+            level2Butane = butaneMetric;
+        } else
+        {
+            level3Butane = butaneMetric;
+        }
+
+        for (const auto& record : butaneGrid->atoms)
+        {
+            EXPECT_EQ(record.level, level);
+            EXPECT_GT(record.retainedPoints, 0u);
+        }
+    }
+
+    EXPECT_LT(level1Butane, qcx::integrals::kSnkFitMetricFloor);
+    EXPECT_GT(level2Butane, qcx::integrals::kSnkFitMetricFloor);
+    EXPECT_GT(level3Butane, level2Butane);
+
+    for (const auto [radial, angular] : {std::pair<std::size_t, std::size_t>{10, 26},
+                                         std::pair<std::size_t, std::size_t>{12, 50},
+                                         std::pair<std::size_t, std::size_t>{20, 74}})
+    {
+        const SnkGrid grid = MakeGrid(*water, radial, angular);
+        std::cout << "[snk catalogue] test grid " << radial << "x" << angular << " points "
+                  << grid.points.size() << " metric "
+                  << OverlapFitMetricMinEigenvalue(*water, *waterBasis, grid) << "\n";
+    }
+}
+
+TEST(SnkExchangeTest, CoarseButaneGridIsRefusedByFitMetric) {
+    auto molecule = qcx::testing::MakeAlkaneSto3g(4);
+    ASSERT_TRUE(molecule.has_value()) << molecule.error().message;
+    const std::array<int, 2> elements{6, 1};
+    auto basis = qcx::basisset::ParseNwchemDirectoryFiltered(
+        std::string(QcxBasisDataDir) + "/def2-svp", elements);
+    ASSERT_TRUE(basis.has_value()) << basis.error().message;
+    auto overlap = qcx::integrals::BuildOverlapMatrix(*molecule, *basis);
+    ASSERT_TRUE(overlap.has_value()) << overlap.error().message;
+    const std::size_t n = overlap->Shape()[0];
+    auto densityTensor = ToTensor(MakeLocalisedDensity(n));
+    ASSERT_TRUE(densityTensor.has_value());
+
+    qcx::integrals::SnkGridBuildOptions gridOptions;
+    gridOptions.level = 1;
+    auto grid = qcx::integrals::BuildSnkGrid(*molecule, gridOptions);
+    ASSERT_TRUE(grid.has_value()) << grid.error().message;
+
+    SnkOptions options;
+    auto k = qcx::integrals::BuildSnkExchangeMatrix(
+        *molecule, *basis, *densityTensor, grid->grid, options);
+    ASSERT_FALSE(k.has_value());
+    EXPECT_EQ(k.error().code, qcx::ErrorCode::kInvalidArgument);
+    EXPECT_EQ(k.error().id, qcx::integrals::refusal::kSnkGridTooCoarse.id);
+}
