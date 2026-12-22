@@ -356,6 +356,21 @@ struct FockBuildStats {
     /// serially, so this is a true wall span at every chunk count. Zero
     /// when the strong form did not run.
     std::chrono::nanoseconds strongFormWallTime{};
+    /// The attenuated exchange-kernel walk of a range-separated exchange
+    /// half (BuildJkMany with a combined kernel; zero on every other build):
+    /// the kernel fingerprint, the canonical pair counts of the Coulomb and
+    /// combined exchange Schwarz bound tables, the kernel neighbour list's
+    /// candidate quartets, the walk's union quartets, the four-channel
+    /// evaluation counts (Coulomb and erf channels per evaluated block), and
+    /// the contraction visits.
+    std::uint64_t exchangeKernelFingerprint = 0;
+    std::size_t coulombPairBoundCount = 0;
+    std::size_t exchangePairBoundCount = 0;
+    std::size_t kernelCandidateQuartets = 0;
+    std::size_t kernelUnionQuartets = 0;
+    std::size_t coulombBlocksEvaluated = 0;
+    std::size_t erfBlocksEvaluated = 0;
+    std::size_t kernelBlockVisits = 0;
 };
 
 /// The QFMM near-field restriction: when engaged, BuildFock only screens and

@@ -82,6 +82,13 @@ struct JkMatrices {
 /// \ingroup qcx-integrals
 struct JkManyStats {
     std::size_t densities = 0; ///< Requests in the call.
+    /// The exchange kernel fingerprint the call ran (TwoElectronKernel::
+    /// Fingerprint); zero when no exchange kernel was passed.
+    std::uint64_t exchangeKernelFingerprint = 0;
+    /// The canonical pair counts of the Coulomb and combined exchange Schwarz
+    /// bound tables the attenuated kernel walk used; zero on the pure path.
+    std::size_t coulombPairBoundCount = 0;
+    std::size_t exchangePairBoundCount = 0;
     std::size_t parts = 0; ///< Screened (request, J-or-K) parts: one screen each.
     std::size_t candidateQuartets = 0; ///< The Schwarz neighbor list's quartets (per screen).
     /// Per part, the quartets its own density-weighted screen kept, in part

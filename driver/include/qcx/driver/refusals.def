@@ -80,6 +80,14 @@ QcxRefusal(MixedHalfCompositionUnserved, "driver.mixed-half.composition-unserved
            "the mixed-half wiring serves a direct Coulomb half against an ri_j_link or ri_jk exchange half only")
 QcxRefusal(MixedHalfPerSpinUnserved, "driver.mixed-half.per-spin-unserved", kUnimplemented, kPhase2,
            "the mixed-half composition is wired on the restricted lanes only")
+QcxRefusal(RangeSeparatedBuilderUnserved, "driver.range-separated.builder-unserved", kUnimplemented,
+           kPhase2,
+           "range-separated exact exchange is wired on the direct FastPath and ri_j_link builders only")
+QcxRefusal(RangeSeparatedNocvUnserved, "driver.range-separated.nocv-unserved", kUnimplemented, kPhase2,
+           "ETS-NOCV on a range-separated functional is not wired yet")
+QcxRefusal(RangeSeparatedPrecisionRequestUnserved,
+           "driver.range-separated.precision-request-unserved", kUnimplemented, kPhase2,
+           "the certified fp32 lane and certified-bound enforcement requests are not wired on the range-separated kernel walk")
 QcxRefusal(GpuBuilderCudaBuildAbsent, "driver.builder.gpu-cuda-build-absent", kUnimplemented, kPhase5,
            "fock_builder = gpu requires a build with the CUDA implementation")
 QcxRefusal(StorageModuleAbsent, "driver.storage.module-absent", kUnimplemented, kPhase2,

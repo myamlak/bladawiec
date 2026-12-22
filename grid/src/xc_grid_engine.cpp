@@ -327,8 +327,9 @@ qcx::Result<XcGridEngine> XcGridEngine::Create(const qcx::molecule::Molecule& mo
                                                const qcx::basisset::BasisSet& basis,
                                                std::string_view functionalName,
                                                const XcGridSettings& settings,
-                                               const XcSymmetry& symmetry) {
-    const auto resolved = excgrid::ResolveFunctional(functionalName, excgrid::ConsumerSupport{});
+                                               const XcSymmetry& symmetry,
+                                               const excgrid::ConsumerSupport& support) {
+    const auto resolved = excgrid::ResolveFunctional(functionalName, support);
 
     if (!resolved.has_value())
     {

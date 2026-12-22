@@ -23,11 +23,14 @@
 #include "internal/ks_composition.hpp"
 #include "qcx/grid/refusals.hpp"
 #include "qcx/grid/xc_grid_engine.hpp"
+#include "qcx/integrals/eri_batch.hpp"
 #include "qcx/integrals/fock_build.hpp"
 #include "qcx/integrals/lean_fock_build.hpp"
 #include "qcx/integrals/one_electron.hpp"
 #include "qcx/integrals/ri_engine.hpp"
+#include "qcx/integrals/shell_pairs.hpp"
 #include "qcx/integrals/two_electron.hpp"
+#include "qcx/integrals/two_electron_kernel.hpp"
 #include "qcx/molecule/mass_properties.hpp"
 #include "tensor_conversions.hpp"
 
@@ -195,18 +198,18 @@ TEST(KsCompositionTest, ResolvesAShippedFunctionalAndRefusesAnUnknownOne) {
     const auto b3lyp = ResolveKsFunctional("b3lyp");
     ASSERT_TRUE(b3lyp.has_value()) << b3lyp.error().message;
     EXPECT_EQ(b3lyp->name, "b3lyp");
-    EXPECT_DOUBLE_EQ(b3lyp->exchangeFraction, 0.20);
+    EXPECT_DOUBLE_EQ(b3lyp->exchange.fullRange, 0.20);
     EXPECT_TRUE(b3lyp->usesGradient);
 
     const auto pbe = ResolveKsFunctional("pbe");
     ASSERT_TRUE(pbe.has_value()) << pbe.error().message;
-    EXPECT_DOUBLE_EQ(pbe->exchangeFraction, 0.0);
+    EXPECT_DOUBLE_EQ(pbe->exchange.fullRange, 0.0);
     EXPECT_TRUE(pbe->usesGradient);
 
     // An LDA: no gradient, no exact exchange.
     const auto svwn = ResolveKsFunctional("svwn");
     ASSERT_TRUE(svwn.has_value()) << svwn.error().message;
-    EXPECT_DOUBLE_EQ(svwn->exchangeFraction, 0.0);
+    EXPECT_DOUBLE_EQ(svwn->exchange.fullRange, 0.0);
     EXPECT_FALSE(svwn->usesGradient);
 
     // An unknown name is refused WITH the shipped set - never substituted.
@@ -216,13 +219,18 @@ TEST(KsCompositionTest, ResolvesAShippedFunctionalAndRefusesAnUnknownOne) {
     EXPECT_NE(unknown.error().message.find("b3lyp"), std::string::npos);
     EXPECT_NE(unknown.error().message.find("pbe"), std::string::npos);
 
-    // A shipped range-separated name is refused by its own row, not treated
-    // as unknown and never built with full-range exchange only.
+    // A shipped range-separated name resolves with its full ExactExchangeParts
+    // (fullRange 0.19, longRange 0.46, omega 0.33), never collapsed to the
+    // legacy full-range scalar.
     const auto rangeSeparated = ResolveKsFunctional("cam_b3lyp");
-    ASSERT_FALSE(rangeSeparated.has_value());
-    EXPECT_EQ(rangeSeparated.error().code, qcx::ErrorCode::kUnimplemented);
-    EXPECT_EQ(rangeSeparated.error().id, qcx::grid::refusal::kXcRangeSeparatedExchange.id);
-    EXPECT_NE(rangeSeparated.error().message.find("cam_b3lyp"), std::string::npos);
+    ASSERT_TRUE(rangeSeparated.has_value()) << rangeSeparated.error().message;
+    EXPECT_EQ(rangeSeparated->name, "cam_b3lyp");
+    EXPECT_TRUE(rangeSeparated->IsRangeSeparated());
+    EXPECT_TRUE(rangeSeparated->HasExactExchange());
+    EXPECT_DOUBLE_EQ(rangeSeparated->exchange.fullRange, 0.19);
+    EXPECT_DOUBLE_EQ(rangeSeparated->exchange.longRange, 0.46);
+    EXPECT_DOUBLE_EQ(rangeSeparated->exchange.omega, 0.33);
+    EXPECT_TRUE(rangeSeparated->usesGradient);
 }
 
 TEST(KsCompositionTest, RksPlacesEveryTermAndScalesTheExchangeByTheFraction) {
@@ -281,6 +289,141 @@ TEST(KsCompositionTest, RksPlacesEveryTermAndScalesTheExchangeByTheFraction) {
     const double fullExchange = -0.25 * (density.cwiseProduct(kOf(density))).sum();
     EXPECT_GT(std::abs(fraction * fullExchange), 1e-6);
     EXPECT_NEAR(*contribution - xc->energy, fraction * fullExchange, 1e-13);
+}
+
+TEST(KsCompositionTest, RksRangeSeparatedHalfCarriesTheWeightedOperatorOnce) {
+    const Eigen::MatrixXd core = MakeTestCore();
+    const Eigen::MatrixXd density = MakeTestDensity();
+    const excgrid::ExactExchange parts{0.19, 0.46, 0.33};
+
+    const auto jOf = [&](const Eigen::MatrixXd& d) {
+        return 0.5 * d.trace() * Eigen::MatrixXd::Identity(3, 3) + 0.25 * d;
+    };
+    // Two distinguishable channel operators: the exchange half returns the
+    // already-weighted H - (fullRange K_C + longRange K_erf), the contract a
+    // range-separated builder meets.
+    const auto fullRangeOf = [&](const Eigen::MatrixXd& d) {
+        return 0.3 * d.trace() * Eigen::MatrixXd::Identity(3, 3) + 0.6 * d;
+    };
+    const auto longRangeOf = [&](const Eigen::MatrixXd& d) {
+        return -0.2 * d.trace() * Eigen::MatrixXd::Identity(3, 3) + 0.4 * d;
+    };
+    const auto kTotalOf = [&](const Eigen::MatrixXd& d) {
+        return parts.fullRange * fullRangeOf(d) + parts.longRange * longRangeOf(d);
+    };
+
+    const HalfFockFn coulombHalf = [&](const Eigen::MatrixXd& rho) -> qcx::Result<Eigen::MatrixXd> {
+        return core + 2.0 * jOf(rho);
+    };
+    const HalfFockFn exchangeHalf =
+        [&](const Eigen::MatrixXd& rho) -> qcx::Result<Eigen::MatrixXd> {
+        return core - kTotalOf(rho);
+    };
+
+    const SyntheticFunctional functional{0.7};
+    const auto seam =
+        MakeRksSeam(coulombHalf, exchangeHalf, core, parts, MakeSyntheticEvaluator(functional));
+    ASSERT_TRUE(seam.has_value()) << seam.error().message;
+
+    const Eigen::MatrixXd rho = 0.5 * density;
+    const auto xc = EvaluateSynthetic(functional, rho, rho);
+    ASSERT_TRUE(xc.has_value());
+
+    // Weight one on the already-weighted half: F = H + J + Vxc - K_total[D]/2,
+    // not a second multiplication by fullRange or by fullRange + longRange.
+    const Eigen::MatrixXd expectedFock = core + jOf(density) +
+                                         0.5 * (xc->potentialAlpha + xc->potentialBeta) -
+                                         0.5 * kTotalOf(density);
+    const auto fock = seam->fock(density);
+    ASSERT_TRUE(fock.has_value()) << fock.error().message;
+    EXPECT_NEAR((*fock - expectedFock).cwiseAbs().maxCoeff(), 0.0, 1e-13);
+
+    const auto contribution = seam->contribution(density);
+    ASSERT_TRUE(contribution.has_value()) << contribution.error().message;
+    const double expectedExchange = -0.25 * (density.cwiseProduct(kTotalOf(density))).sum();
+    EXPECT_NEAR(*contribution, xc->energy + expectedExchange, 1e-13);
+
+    // Wrong-split controls: weighting the half again by fullRange (the legacy
+    // scalar path) or dropping the long-range part moves the energy far beyond
+    // the 1e-13 arithmetic bar.
+    const double doubleWeighted =
+        -0.25 * parts.fullRange * (density.cwiseProduct(kTotalOf(density))).sum();
+    const double longRangeDropped =
+        -0.25 * (density.cwiseProduct(parts.fullRange * fullRangeOf(density))).sum();
+    EXPECT_GT(std::abs(doubleWeighted - expectedExchange), 1e-4);
+    EXPECT_GT(std::abs(longRangeDropped - expectedExchange), 1e-4);
+
+    // The scalar overload is the global-hybrid special case (longRange 0):
+    // identical arithmetic to ExactExchange{fraction, 0, 0} on a unit half.
+    const HalfFockFn unitHalf = [&](const Eigen::MatrixXd& rho) -> qcx::Result<Eigen::MatrixXd> {
+        return core - fullRangeOf(rho);
+    };
+    const auto scalar = MakeRksSeam(
+        coulombHalf, unitHalf, core, parts.fullRange, MakeSyntheticEvaluator(functional));
+    ASSERT_TRUE(scalar.has_value()) << scalar.error().message;
+    const auto globalParts = MakeRksSeam(coulombHalf,
+                                         unitHalf,
+                                         core,
+                                         excgrid::ExactExchange{parts.fullRange, 0.0, 0.0},
+                                         MakeSyntheticEvaluator(functional));
+    ASSERT_TRUE(globalParts.has_value()) << globalParts.error().message;
+    const auto scalarFock = scalar->fock(density);
+    const auto globalFock = globalParts->fock(density);
+    ASSERT_TRUE(scalarFock.has_value() && globalFock.has_value());
+    EXPECT_EQ(*scalarFock, *globalFock);
+}
+
+TEST(KsCompositionTest, RangeSeparatedPartsAreValidatedAndUksUsesWeightOne) {
+    const Eigen::MatrixXd core = MakeTestCore();
+    const Eigen::MatrixXd density = MakeTestDensity();
+    const HalfFockFn identityHalf =
+        [&](const Eigen::MatrixXd& rho) -> qcx::Result<Eigen::MatrixXd> { return core + rho; };
+    const XcEvaluatorFn evaluator = MakeSyntheticEvaluator(SyntheticFunctional{0.5});
+
+    // longRange > 0 without omega > 0, a negative fraction, and a fraction
+    // above one are refused rather than silently weakened.
+    const auto missingOmega = MakeRksSeam(
+        identityHalf, identityHalf, core, excgrid::ExactExchange{0.2, 0.4, 0.0}, evaluator);
+    ASSERT_FALSE(missingOmega.has_value());
+    EXPECT_EQ(missingOmega.error().code, qcx::ErrorCode::kInvalidArgument);
+    const auto negative = MakeRksSeam(
+        identityHalf, identityHalf, core, excgrid::ExactExchange{0.2, -0.1, 0.3}, evaluator);
+    ASSERT_FALSE(negative.has_value());
+    const auto oversized = MakeRksSeam(
+        identityHalf, identityHalf, core, excgrid::ExactExchange{1.2, 0.0, 0.0}, evaluator);
+    ASSERT_FALSE(oversized.has_value());
+    const auto missingHalf = MakeRksSeam(
+        identityHalf, HalfFockFn{}, core, excgrid::ExactExchange{0.0, 0.46, 0.33}, evaluator);
+    ASSERT_FALSE(missingHalf.has_value());
+
+    // Unrestricted range-separated seam: the same weight-one contract per
+    // spin on the RAW spin densities.
+    const excgrid::ExactExchange parts{0.19, 0.46, 0.33};
+    const auto kOf = [&](const Eigen::MatrixXd& d) { return 0.5 * d; };
+    const HalfFockFn exchangeHalf =
+        [&](const Eigen::MatrixXd& rho) -> qcx::Result<Eigen::MatrixXd> { return core - kOf(rho); };
+    const auto seam = MakeUksSeam(identityHalf, exchangeHalf, exchangeHalf, core, parts, evaluator);
+    ASSERT_TRUE(seam.has_value()) << seam.error().message;
+    const Eigen::MatrixXd alpha = 0.4 * density;
+    const Eigen::MatrixXd beta = 0.2 * density;
+    const auto fock = seam->fock(alpha, beta);
+    ASSERT_TRUE(fock.has_value()) << fock.error().message;
+    const auto xc = EvaluateSynthetic(SyntheticFunctional{0.5}, alpha, beta);
+    ASSERT_TRUE(xc.has_value());
+    const Eigen::MatrixXd coulombExpected = core + 0.5 * (alpha + beta);
+    EXPECT_NEAR(
+        (fock->first - (coulombExpected + xc->potentialAlpha - kOf(alpha))).cwiseAbs().maxCoeff(),
+        0.0,
+        1e-13);
+    EXPECT_NEAR(
+        (fock->second - (coulombExpected + xc->potentialBeta - kOf(beta))).cwiseAbs().maxCoeff(),
+        0.0,
+        1e-13);
+    const auto contribution = seam->contribution(alpha, beta);
+    ASSERT_TRUE(contribution.has_value());
+    const double expectedExchange =
+        -0.5 * ((alpha.cwiseProduct(kOf(alpha))).sum() + (beta.cwiseProduct(kOf(beta))).sum());
+    EXPECT_NEAR(*contribution, xc->energy + expectedExchange, 1e-13);
 }
 
 TEST(KsCompositionTest, RksPureFunctionalNeverBuildsTheExchangeHalf) {
@@ -1399,6 +1542,96 @@ qcx::Result<Integrals> MakeIntegrals() {
                      n};
 }
 
+// The Coulomb or combined-kernel J/K supermatrices of an s-only H2/STO-3G
+// fixture, evaluated through the batched ERI engine for every ordered shell
+// quartet (one function per shell).
+JkSuper BuildKernelJkSuper(const qcx::molecule::Molecule& molecule,
+                           const qcx::basisset::BasisSet& basisSet,
+                           const qcx::integrals::TwoElectronKernel& kernel,
+                           std::size_t n) {
+    auto tensor = CpuTensor4::Create({n, n, n, n});
+    EXPECT_TRUE(tensor.has_value());
+    auto pairList = qcx::integrals::BuildShellPairs(molecule, basisSet);
+    EXPECT_TRUE(pairList.has_value());
+    const std::size_t shells = pairList->shells.size();
+    qcx::integrals::EriBatchOptions options;
+    options.kernel = kernel;
+
+    for (std::size_t i = 0; i < shells; ++i)
+    {
+        for (std::size_t j = 0; j < shells; ++j)
+        {
+            for (std::size_t k = 0; k < shells; ++k)
+            {
+                for (std::size_t l = 0; l < shells; ++l)
+                {
+                    const std::vector<qcx::integrals::ShellQuartet> quartets = {
+                        qcx::integrals::ShellQuartet{i, j, k, l}};
+                    auto batch =
+                        qcx::integrals::ComputeEriBatch(molecule, basisSet, quartets, options);
+                    EXPECT_TRUE(batch.has_value());
+                    EXPECT_EQ(batch->values.size(), 1U);
+                    (*tensor)(i, j, k, l) = batch->values[0];
+                }
+            }
+        }
+    }
+
+    tensor->MarkHostDirty();
+    return BuildJkSuper(*tensor, n);
+}
+
+double RunRksForExchange(const Integrals& integrals,
+                         const SyntheticFunctional& functional,
+                         const qcx::integrals::TwoElectronKernel& kernel,
+                         const excgrid::ExactExchange& parts) {
+    const JkSuper kernelSuper =
+        BuildKernelJkSuper(integrals.molecule, integrals.basis, kernel, integrals.n);
+    const HalfFockFn exchangeHalf =
+        [&](const Eigen::MatrixXd& rho) -> qcx::Result<Eigen::MatrixXd> {
+        return integrals.core - ExchangeOf(kernelSuper, rho);
+    };
+    const auto seam = MakeRksSeam(MakeCoulombHalf(integrals.super, integrals.core),
+                                  exchangeHalf,
+                                  integrals.core,
+                                  parts,
+                                  MakeSyntheticEvaluator(functional));
+    EXPECT_TRUE(seam.has_value());
+    const qcx::scf::RhfOptions options;
+    const auto run = qcx::scf::RunRhfScf(integrals.molecule,
+                                         integrals.overlap,
+                                         integrals.core,
+                                         options,
+                                         seam->fock,
+                                         seam->coulomb,
+                                         seam->contribution);
+    EXPECT_TRUE(run.has_value());
+    EXPECT_TRUE(run->converged);
+    return run->totalEnergy;
+}
+
+double RunGlobalHybridForExchange(const Integrals& integrals,
+                                  const SyntheticFunctional& functional,
+                                  double fraction) {
+    const auto seam = MakeRksSeam(MakeCoulombHalf(integrals.super, integrals.core),
+                                  MakeExchangeHalf(integrals.super, integrals.core),
+                                  integrals.core,
+                                  fraction,
+                                  MakeSyntheticEvaluator(functional));
+    EXPECT_TRUE(seam.has_value());
+    const qcx::scf::RhfOptions options;
+    const auto run = qcx::scf::RunRhfScf(integrals.molecule,
+                                         integrals.overlap,
+                                         integrals.core,
+                                         options,
+                                         seam->fock,
+                                         seam->coulomb,
+                                         seam->contribution);
+    EXPECT_TRUE(run.has_value());
+    EXPECT_TRUE(run->converged);
+    return run->totalEnergy;
+}
+
 // The expected Kohn-Sham energy at one density, recomputed here:
 // Tr[D H] + 1/2 Tr[D J[D]] + Exc - c_HF 1/4 Tr[D K[D]].
 double ExpectedRksEnergy(const Integrals& integrals,
@@ -1466,6 +1699,44 @@ TEST(KsCompositionTest, RksRunConvergesToTheKohnShamEnergy) {
                 ExpectedRksEnergy(*integrals, pureRun->density, functional, 0.0),
                 1e-11);
     EXPECT_GT(std::abs(pureRun->totalEnergy - run->totalEnergy), 1e-6);
+}
+
+TEST(KsCompositionTest, RksEndpointHybridsAgreeWithGlobalHybrids) {
+    // T7 endpoint hybrids: omega -> 0 makes the erf long-range term vanish
+    // (K_total -> fullRange K_C) and omega -> infinity makes it the full
+    // Coulomb kernel (K_total -> (fullRange + longRange) K_C). The SCF total
+    // energy at each endpoint matches the corresponding global hybrid.
+    const auto integrals = MakeIntegrals();
+    ASSERT_TRUE(integrals.has_value()) << integrals.error().message;
+    const SyntheticFunctional functional{0.6};
+    constexpr double kFullRange = 0.19;
+    constexpr double kLongRange = 0.46;
+
+    const auto smallKernel = qcx::integrals::TwoElectronKernel::Create(
+        {qcx::integrals::KernelTerm{qcx::integrals::KernelKind::kCoulomb, kFullRange, 0.0},
+         qcx::integrals::KernelTerm{qcx::integrals::KernelKind::kErf, kLongRange, 1e-8}});
+    ASSERT_TRUE(smallKernel.has_value());
+    const double smallRsh = RunRksForExchange(
+        *integrals, functional, *smallKernel, excgrid::ExactExchange{kFullRange, kLongRange, 1e-8});
+    const double globalFullRange = RunGlobalHybridForExchange(*integrals, functional, kFullRange);
+    // The residual is the O(omega) leading term of erf(omega r)/r at
+    // omega = 1e-8: 5.19e-9 Eh on this fixture, the physical small-omega
+    // limit rather than a composition error.
+    EXPECT_NEAR(smallRsh, globalFullRange, 1e-8);
+
+    const auto largeKernel = qcx::integrals::TwoElectronKernel::Create(
+        {qcx::integrals::KernelTerm{qcx::integrals::KernelKind::kCoulomb, kFullRange, 0.0},
+         qcx::integrals::KernelTerm{qcx::integrals::KernelKind::kErf, kLongRange, 1e8}});
+    ASSERT_TRUE(largeKernel.has_value());
+    const double largeRsh = RunRksForExchange(
+        *integrals, functional, *largeKernel, excgrid::ExactExchange{kFullRange, kLongRange, 1e8});
+    const double globalAll =
+        RunGlobalHybridForExchange(*integrals, functional, kFullRange + kLongRange);
+    EXPECT_NEAR(largeRsh, globalAll, 1e-9);
+
+    // The two endpoints are distinguishable global hybrids: the test cannot
+    // pass by returning one fixed energy.
+    EXPECT_GT(std::abs(globalAll - globalFullRange), 1e-3);
 }
 
 TEST(KsCompositionTest, UksRunConvergesToTheKohnShamEnergy) {
