@@ -650,6 +650,9 @@ struct RiDerivativeWalk {
     std::size_t nAtoms = 0; ///< The geometry's atom count.
     MdEriDerivativeScratch* scratch = nullptr; ///< The tier's scratch.
     std::vector<Eigen::VectorXd> singletonDensity; ///< d^(a) per coordinate, cached.
+    /// Test control: omit the M^(xy) w term from w^(xy) only (the planted
+    /// metric-second-derivative mutant); false on every production path.
+    bool omitMetricSecondDerivative = false;
 
     /// One target tuple's derivative, by the sub-tuple recursion.
     /// \param target The target's `order` coordinates, in request order.
@@ -743,6 +746,12 @@ struct RiDerivativeWalk {
 
                 for (unsigned sub = mask; sub != 0U; sub = (sub - 1U) & mask)
                 {
+                    if (omitMetricSecondDerivative && order == 2 && sub == mask &&
+                        PopCount(mask) == 2)
+                    {
+                        continue;
+                    }
+
                     const std::size_t subSize = GatherSubTuple(target, sub, subTuple);
                     Eigen::VectorXd applied =
                         Eigen::VectorXd::Zero(static_cast<Eigen::Index>(vectorSize));
@@ -781,13 +790,14 @@ struct RiDerivativeWalk {
 
 } // namespace
 
-qcx::Result<RiCoulombDerivative> ComputeRiCoulombDerivative(
+qcx::Result<RiCoulombDerivative> ComputeRiCoulombDerivativeWithControl(
     const qcx::molecule::Molecule& molecule,
     const qcx::basisset::BasisSet& basisSet,
     const qcx::basisset::BasisSet& auxBasisSet,
     const CpuTensor2& density,
     std::span<const std::size_t> coordinates,
-    const RiCoulombDerivativeOptions& options) {
+    const RiCoulombDerivativeOptions& options,
+    bool omitMetricSecondDerivative) {
     if (options.order < 1 || options.order > internal::kMaxMdDerivativeOrder)
     {
         return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
@@ -1254,6 +1264,7 @@ qcx::Result<RiCoulombDerivative> ComputeRiCoulombDerivative(
     walk.nAtoms = nAtoms;
     walk.scratch = &scratch;
     walk.singletonDensity.resize(3 * nAtoms);
+    walk.omitMetricSecondDerivative = omitMetricSecondDerivative;
 
     for (std::size_t tuple = 0; tuple < tuples; ++tuple)
     {
@@ -1269,6 +1280,28 @@ qcx::Result<RiCoulombDerivative> ComputeRiCoulombDerivative(
     }
 
     return result;
+}
+
+qcx::Result<RiCoulombDerivative> ComputeRiCoulombDerivative(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basisSet,
+    const qcx::basisset::BasisSet& auxBasisSet,
+    const CpuTensor2& density,
+    std::span<const std::size_t> coordinates,
+    const RiCoulombDerivativeOptions& options) {
+    return ComputeRiCoulombDerivativeWithControl(
+        molecule, basisSet, auxBasisSet, density, coordinates, options, false);
+}
+
+qcx::Result<RiCoulombDerivative> ComputeRiCoulombDerivativeOmittingMetricSecondDerivativeForTesting(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basisSet,
+    const qcx::basisset::BasisSet& auxBasisSet,
+    const CpuTensor2& density,
+    std::span<const std::size_t> coordinates,
+    const RiCoulombDerivativeOptions& options) {
+    return ComputeRiCoulombDerivativeWithControl(
+        molecule, basisSet, auxBasisSet, density, coordinates, options, true);
 }
 
 qcx::Result<RiCoulombDerivative> ComputeRiCoulombDerivative(
@@ -1336,6 +1369,477 @@ qcx::Result<RiCoulombGradient> ComputeRiCoulombGradient(const qcx::molecule::Mol
     result.counts.auxShells = derivative->counts.auxShells;
     result.counts.tensorQuartets = derivative->counts.tensorQuartets;
     result.counts.metricQuartets = derivative->counts.metricQuartets;
+    return result;
+}
+
+qcx::Result<RiCoulombFockDerivative> ComputeRiCoulombFockDerivative(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basisSet,
+    const qcx::basisset::BasisSet& auxBasisSet,
+    const CpuTensor2& density,
+    std::span<const double> moCoefficients,
+    std::size_t numOccupied,
+    std::size_t numVirtual,
+    const RiCoulombFockDerivativeOptions& options) {
+    if (options.maxBatchBytes == 0)
+    {
+        return std::unexpected(
+            qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                       "the RI Coulomb derivative batch byte cap must be positive"});
+    }
+
+    auto pairList = CheckedShellPairs(molecule, basisSet);
+
+    if (!pairList.has_value())
+    {
+        return std::unexpected(pairList.error());
+    }
+
+    auto auxPairList = CheckedShellPairs(molecule, auxBasisSet);
+
+    if (!auxPairList.has_value())
+    {
+        return std::unexpected(auxPairList.error());
+    }
+
+    const std::size_t n = pairList->functionCount;
+    const std::size_t nAux = auxPairList->functionCount;
+    const std::size_t nMo = numOccupied + numVirtual;
+
+    if (density.Shape()[0] != n || density.Shape()[1] != n)
+    {
+        return std::unexpected(
+            qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                       "the density matrix is not nBasis x nBasis for this basis set"});
+    }
+
+    if (nMo > n)
+    {
+        return std::unexpected(qcx::Error{
+            qcx::ErrorCode::kInvalidArgument,
+            "the " + std::to_string(numOccupied) + " occupied and " + std::to_string(numVirtual) +
+                " virtual orbitals exceed the " + std::to_string(n) + " basis functions"});
+    }
+
+    if (moCoefficients.size() != n * nMo)
+    {
+        return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                                          "the MO coefficient span holds " +
+                                              std::to_string(moCoefficients.size()) +
+                                              " values, not the " + std::to_string(n * nMo) +
+                                              " of nBasis x (numOccupied + "
+                                              "numVirtual)"});
+    }
+
+    const std::size_t nAtoms = molecule.AtomCount();
+    const std::size_t coordinateCount = 3 * nAtoms;
+    RiCoulombFockDerivative result;
+    result.occupiedVirtual =
+        Eigen::MatrixXd::Zero(static_cast<Eigen::Index>(coordinateCount * numVirtual),
+                              static_cast<Eigen::Index>(numOccupied));
+    result.occupiedOccupied =
+        Eigen::MatrixXd::Zero(static_cast<Eigen::Index>(coordinateCount * numOccupied),
+                              static_cast<Eigen::Index>(numOccupied));
+    result.counts.orbitalPairs = pairList->pairs.size();
+    result.counts.auxShells = nAux == 0 ? 0 : auxPairList->shells.size();
+    result.counts.metricQuartets = auxPairList->pairs.size();
+    result.counts.coordinates = coordinateCount;
+
+    if (n == 0 || nAux == 0 || pairList->pairs.empty() || nMo == 0)
+    {
+        return result;
+    }
+
+    auto shells = internal::FlattenShells(molecule, basisSet, *pairList);
+
+    if (!shells.has_value())
+    {
+        return std::unexpected(shells.error());
+    }
+
+    auto auxShells = internal::FlattenShells(molecule, auxBasisSet, *auxPairList);
+
+    if (!auxShells.has_value())
+    {
+        return std::unexpected(auxShells.error());
+    }
+
+    RiEngineOptions engineOptions;
+    engineOptions.accuracy = options.accuracy;
+    engineOptions.maxBatchBytes = options.maxBatchBytes;
+    engineOptions.metricFloorEpsilon = options.metricFloorEpsilon;
+    auto metric = BuildBlockedAuxMetric(molecule, auxBasisSet, engineOptions);
+
+    if (!metric.has_value())
+    {
+        return std::unexpected(metric.error());
+    }
+
+    internal::FlooredMetricInverse inverse;
+    auto factored = inverse.Init(*metric, options.metricFloorEpsilon);
+
+    if (!factored.has_value())
+    {
+        return std::unexpected(factored.error());
+    }
+
+    Eigen::MatrixXd densityMatrix(static_cast<Eigen::Index>(n), static_cast<Eigen::Index>(n));
+
+    for (std::size_t u = 0; u < n; ++u)
+    {
+        for (std::size_t v = 0; v < n; ++v)
+        {
+            densityMatrix(static_cast<Eigen::Index>(u), static_cast<Eigen::Index>(v)) =
+                density(u, v);
+        }
+    }
+
+    const MoMatrix coefficients(
+        moCoefficients.data(), static_cast<Eigen::Index>(n), static_cast<Eigen::Index>(nMo));
+
+    std::vector<MdShellInput> phantoms;
+    phantoms.reserve(auxShells->size());
+
+    for (const MdShellInput& shell : *auxShells)
+    {
+        phantoms.push_back(internal::PhantomShell({shell.cx, shell.cy, shell.cz}));
+    }
+
+    internal::RiTaskScreen screen;
+
+    if (options.useDensityScreening)
+    {
+        auto pairBounds = ComputeTwoElectronPairBounds(molecule, basisSet);
+
+        if (!pairBounds.has_value())
+        {
+            return std::unexpected(pairBounds.error());
+        }
+
+        auto auxPairBounds = ComputeTwoElectronPairBounds(molecule, auxBasisSet);
+
+        if (!auxPairBounds.has_value())
+        {
+            return std::unexpected(auxPairBounds.error());
+        }
+
+        screen.active = true;
+        screen.threshold =
+            SchwarzThreshold(options.accuracy) / (1.0 + internal::kNeighborListSlack);
+        screen.pairBounds = std::move(*pairBounds);
+        screen.pairDensity = internal::BuildShellPairMaxDensity(densityMatrix, *pairList);
+        screen.auxDiagonalBounds.resize(auxShells->size());
+
+        for (std::size_t auxShell = 0; auxShell < auxShells->size(); ++auxShell)
+        {
+            screen.auxDiagonalBounds[auxShell] =
+                (*auxPairBounds)[PairIndexOf(auxShell, auxShell, *auxPairList)];
+        }
+
+        Eigen::VectorXd energyDensity = Eigen::VectorXd::Zero(static_cast<Eigen::Index>(nAux));
+        MdEriDerivativeScratch scratch;
+        std::vector<double> value;
+
+        for (std::size_t pairIndex = 0; pairIndex < pairList->pairs.size(); ++pairIndex)
+        {
+            const ShellPairIndex& pair = pairList->pairs[pairIndex];
+            const ShellInfo& braInfo = pairList->shells[pair.i];
+            const ShellInfo& ketInfo = pairList->shells[pair.j];
+            const std::size_t nI = ShellFunctionCount(braInfo);
+            const std::size_t nJ = ShellFunctionCount(ketInfo);
+            const double pairFactor = static_cast<double>(internal::PairMultiplicity(pair));
+
+            for (std::size_t auxShell = 0; auxShell < auxShells->size(); ++auxShell)
+            {
+                const ShellInfo& auxInfo = auxPairList->shells[auxShell];
+
+                if (!EnergyPredicate(screen.pairBounds[pairIndex],
+                                     screen.auxDiagonalBounds[auxShell],
+                                     screen.threshold))
+                {
+                    continue;
+                }
+
+                MdEriDerivativeQuartet quartet =
+                    internal::TaskQuartet(*shells, pair, *auxShells, phantoms, auxShell);
+                quartet.atoms = {
+                    braInfo.atomIndex, ketInfo.atomIndex, auxInfo.atomIndex, auxInfo.atomIndex};
+                const std::size_t nK = ShellFunctionCount(auxInfo);
+                value.assign(nI * nJ * nK, 0.0);
+                internal::BuildEriQuartetValue(quartet, 1, value, scratch);
+                internal::AccumulateTaskDensity(
+                    value,
+                    nI,
+                    nJ,
+                    nK,
+                    pairFactor,
+                    densityMatrix,
+                    braInfo.functionOffset,
+                    ketInfo.functionOffset,
+                    auxInfo.functionOffset,
+                    std::span<double>(energyDensity.data(),
+                                      static_cast<std::size_t>(energyDensity.size())));
+            }
+        }
+
+        const Eigen::VectorXd initialCoefficients = inverse.Apply(energyDensity);
+        screen.auxWeightMax.resize(auxShells->size());
+
+        for (std::size_t auxShell = 0; auxShell < auxShells->size(); ++auxShell)
+        {
+            const ShellInfo& auxInfo = auxPairList->shells[auxShell];
+            screen.auxWeightMax[auxShell] = internal::AuxiliaryWeightMax(
+                initialCoefficients, auxInfo.functionOffset, ShellFunctionCount(auxInfo));
+        }
+    }
+
+    Eigen::VectorXd auxiliaryDensity = Eigen::VectorXd::Zero(static_cast<Eigen::Index>(nAux));
+    MdEriDerivativeScratch scratch;
+    std::vector<double> value;
+
+    for (std::size_t pairIndex = 0; pairIndex < pairList->pairs.size(); ++pairIndex)
+    {
+        const ShellPairIndex& pair = pairList->pairs[pairIndex];
+        const ShellInfo& braInfo = pairList->shells[pair.i];
+        const ShellInfo& ketInfo = pairList->shells[pair.j];
+        const std::size_t nI = ShellFunctionCount(braInfo);
+        const std::size_t nJ = ShellFunctionCount(ketInfo);
+        const double pairFactor = static_cast<double>(internal::PairMultiplicity(pair));
+
+        for (std::size_t auxShell = 0; auxShell < auxShells->size(); ++auxShell)
+        {
+            if (!screen.Retains(pairIndex, auxShell, pairFactor))
+            {
+                continue;
+            }
+
+            const ShellInfo& auxInfo = auxPairList->shells[auxShell];
+            MdEriDerivativeQuartet quartet =
+                internal::TaskQuartet(*shells, pair, *auxShells, phantoms, auxShell);
+            quartet.atoms = {
+                braInfo.atomIndex, ketInfo.atomIndex, auxInfo.atomIndex, auxInfo.atomIndex};
+            const std::size_t nK = ShellFunctionCount(auxInfo);
+            value.assign(nI * nJ * nK, 0.0);
+            internal::BuildEriQuartetValue(quartet, 1, value, scratch);
+            internal::AccumulateTaskDensity(
+                value,
+                nI,
+                nJ,
+                nK,
+                pairFactor,
+                densityMatrix,
+                braInfo.functionOffset,
+                ketInfo.functionOffset,
+                auxInfo.functionOffset,
+                std::span<double>(auxiliaryDensity.data(),
+                                  static_cast<std::size_t>(auxiliaryDensity.size())));
+            ++result.counts.tensorQuartets;
+        }
+    }
+
+    const Eigen::VectorXd coefficientsW = inverse.Apply(auxiliaryDensity);
+    result.energy = 0.5 * auxiliaryDensity.dot(coefficientsW);
+
+    std::vector<Eigen::MatrixXd> fockAO(
+        coordinateCount,
+        Eigen::MatrixXd::Zero(static_cast<Eigen::Index>(n), static_cast<Eigen::Index>(n)));
+
+    if (coordinateCount == 0)
+    {
+        return result;
+    }
+
+    std::vector<Eigen::VectorXd> coefficientDerivatives(coordinateCount);
+
+    for (std::size_t coordinate = 0; coordinate < coordinateCount; ++coordinate)
+    {
+        const std::size_t single = coordinate;
+        Eigen::VectorXd densityDerivative = Eigen::VectorXd::Zero(static_cast<Eigen::Index>(nAux));
+        auto walked =
+            internal::AccumulateAuxiliaryDensityDerivative(*shells,
+                                                           *pairList,
+                                                           *auxShells,
+                                                           *auxPairList,
+                                                           phantoms,
+                                                           densityMatrix,
+                                                           screen,
+                                                           std::span<const std::size_t>(&single, 1),
+                                                           densityDerivative,
+                                                           scratch,
+                                                           nAtoms);
+
+        if (!walked.has_value())
+        {
+            return std::unexpected(walked.error());
+        }
+
+        Eigen::VectorXd metricTerm = Eigen::VectorXd::Zero(static_cast<Eigen::Index>(nAux));
+        auto applied = internal::ApplyMetricDerivative(*auxShells,
+                                                       *auxPairList,
+                                                       phantoms,
+                                                       std::span<const std::size_t>(&single, 1),
+                                                       coefficientsW,
+                                                       metricTerm,
+                                                       scratch,
+                                                       nAtoms);
+
+        if (!applied.has_value())
+        {
+            return std::unexpected(applied.error());
+        }
+
+        coefficientDerivatives[coordinate] = inverse.Apply(densityDerivative - metricTerm);
+    }
+
+    std::vector<std::size_t> active;
+    std::vector<double> derivativeBlock;
+
+    for (std::size_t pairIndex = 0; pairIndex < pairList->pairs.size(); ++pairIndex)
+    {
+        const ShellPairIndex& pair = pairList->pairs[pairIndex];
+        const ShellInfo& braInfo = pairList->shells[pair.i];
+        const ShellInfo& ketInfo = pairList->shells[pair.j];
+        const std::size_t nI = ShellFunctionCount(braInfo);
+        const std::size_t nJ = ShellFunctionCount(ketInfo);
+        const double pairFactor = static_cast<double>(internal::PairMultiplicity(pair));
+
+        for (std::size_t auxShell = 0; auxShell < auxShells->size(); ++auxShell)
+        {
+            if (!screen.Retains(pairIndex, auxShell, pairFactor))
+            {
+                continue;
+            }
+
+            const ShellInfo& auxInfo = auxPairList->shells[auxShell];
+            MdEriDerivativeQuartet quartet =
+                internal::TaskQuartet(*shells, pair, *auxShells, phantoms, auxShell);
+            quartet.atoms = {
+                braInfo.atomIndex, ketInfo.atomIndex, auxInfo.atomIndex, auxInfo.atomIndex};
+            const std::size_t nK = ShellFunctionCount(auxInfo);
+            const std::size_t elements = nI * nJ * nK;
+            value.assign(elements, 0.0);
+            internal::BuildEriQuartetValue(quartet, 1, value, scratch);
+
+            for (std::size_t coordinate = 0; coordinate < coordinateCount; ++coordinate)
+            {
+                const Eigen::VectorXd& coefficientDerivative = coefficientDerivatives[coordinate];
+
+                for (std::size_t fa = 0; fa < nI; ++fa)
+                {
+                    for (std::size_t fb = 0; fb < nJ; ++fb)
+                    {
+                        const Eigen::Index row =
+                            static_cast<Eigen::Index>(braInfo.functionOffset + fa);
+                        const Eigen::Index column =
+                            static_cast<Eigen::Index>(ketInfo.functionOffset + fb);
+
+                        for (std::size_t fp = 0; fp < nK; ++fp)
+                        {
+                            const double integral =
+                                value[EriBlockIndex(fa, fb, fp, 0, nI, nJ, nK, 1)];
+                            const double contribution =
+                                integral * coefficientDerivative(static_cast<Eigen::Index>(
+                                               auxInfo.functionOffset + fp));
+                            fockAO[coordinate](row, column) += contribution;
+
+                            if (pair.i != pair.j)
+                            {
+                                fockAO[coordinate](column, row) += contribution;
+                            }
+                        }
+                    }
+                }
+            }
+
+            active.clear();
+
+            for (const std::size_t atom : {braInfo.atomIndex, ketInfo.atomIndex, auxInfo.atomIndex})
+            {
+                for (int axis = 0; axis < 3; ++axis)
+                {
+                    const std::size_t coordinate = 3 * atom + static_cast<std::size_t>(axis);
+
+                    if (std::find(active.begin(), active.end(), coordinate) == active.end())
+                    {
+                        active.push_back(coordinate);
+                    }
+                }
+            }
+
+            for (const std::size_t coordinate : active)
+            {
+                const std::size_t single = coordinate;
+                derivativeBlock.assign(elements, 0.0);
+                auto differentiated =
+                    internal::BuildEriQuartetDerivative(quartet,
+                                                        1,
+                                                        std::span<const std::size_t>(&single, 1),
+                                                        derivativeBlock,
+                                                        scratch,
+                                                        nAtoms);
+
+                if (!differentiated.has_value())
+                {
+                    return std::unexpected(differentiated.error());
+                }
+
+                for (std::size_t fa = 0; fa < nI; ++fa)
+                {
+                    for (std::size_t fb = 0; fb < nJ; ++fb)
+                    {
+                        const Eigen::Index row =
+                            static_cast<Eigen::Index>(braInfo.functionOffset + fa);
+                        const Eigen::Index column =
+                            static_cast<Eigen::Index>(ketInfo.functionOffset + fb);
+
+                        for (std::size_t fp = 0; fp < nK; ++fp)
+                        {
+                            const double derivativeValue =
+                                derivativeBlock[EriBlockIndex(fa, fb, fp, 0, nI, nJ, nK, 1)];
+                            const double contribution =
+                                derivativeValue * coefficientsW(static_cast<Eigen::Index>(
+                                                      auxInfo.functionOffset + fp));
+                            fockAO[coordinate](row, column) += contribution;
+
+                            if (pair.i != pair.j)
+                            {
+                                fockAO[coordinate](column, row) += contribution;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    for (std::size_t coordinate = 0; coordinate < coordinateCount; ++coordinate)
+    {
+        const Eigen::MatrixXd block = coefficients.transpose() * fockAO[coordinate] * coefficients;
+
+        for (std::size_t virtualOrbital = 0; virtualOrbital < numVirtual; ++virtualOrbital)
+        {
+            for (std::size_t occupied = 0; occupied < numOccupied; ++occupied)
+            {
+                result.occupiedVirtual(
+                    static_cast<Eigen::Index>(coordinate * numVirtual + virtualOrbital),
+                    static_cast<Eigen::Index>(occupied)) =
+                    block(static_cast<Eigen::Index>(numOccupied + virtualOrbital),
+                          static_cast<Eigen::Index>(occupied));
+            }
+        }
+
+        for (std::size_t rowOrbital = 0; rowOrbital < numOccupied; ++rowOrbital)
+        {
+            for (std::size_t column = 0; column < numOccupied; ++column)
+            {
+                result.occupiedOccupied(
+                    static_cast<Eigen::Index>(coordinate * numOccupied + rowOrbital),
+                    static_cast<Eigen::Index>(column)) =
+                    block(static_cast<Eigen::Index>(rowOrbital), static_cast<Eigen::Index>(column));
+            }
+        }
+    }
+
     return result;
 }
 

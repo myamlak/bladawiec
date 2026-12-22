@@ -2590,6 +2590,163 @@ qcx::Result<qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>> RiJkFockBuilde
     return std::move(*tensor);
 }
 
+qcx::Result<std::vector<qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>>>
+RiJkFockBuilder::BuildCoulombMany(
+    std::span<const qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>> densities) const {
+    const State& state = *_state;
+
+    if (densities.empty())
+    {
+        return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                                          "BuildCoulombMany needs at least one density"});
+    }
+
+    const std::size_t n = state._exchange.CoreHamiltonian().Shape()[0];
+    const Eigen::Index n2 = static_cast<Eigen::Index>(n * n);
+    std::vector<qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>> results;
+    results.reserve(densities.size());
+
+    for (std::size_t index = 0; index < densities.size(); ++index)
+    {
+        if (densities[index].Shape()[0] != n || densities[index].Shape()[1] != n)
+        {
+            return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                                              "BuildCoulombMany density " + std::to_string(index) +
+                                                  " is not nBasis x nBasis for this basis set"});
+        }
+
+        auto output = qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>::Create({n, n});
+
+        if (!output.has_value())
+        {
+            return std::unexpected(output.error());
+        }
+
+        results.push_back(std::move(*output));
+    }
+
+    if (_state->_lightRung.has_value())
+    {
+        for (std::size_t index = 0; index < densities.size(); ++index)
+        {
+            const auto& density = densities[index];
+            Eigen::VectorXd dVec(n2);
+
+            for (std::size_t u = 0; u < n; ++u)
+            {
+                for (std::size_t v = 0; v < n; ++v)
+                {
+                    dVec(static_cast<Eigen::Index>(u * n + v)) = density(u, v);
+                }
+            }
+
+            auto coulombVector = BuildRiCoulombVector(dVec, n);
+
+            if (!coulombVector.has_value())
+            {
+                return std::unexpected(coulombVector.error());
+            }
+
+            for (std::size_t u = 0; u < n; ++u)
+            {
+                for (std::size_t v = 0; v < n; ++v)
+                {
+                    results[index](u, v) = (*coulombVector)(static_cast<Eigen::Index>(u * n + v));
+                }
+            }
+
+            results[index].MarkHostDirty();
+        }
+
+        return results;
+    }
+
+    const auto product = [&state](const Eigen::MatrixXd& a, const Eigen::MatrixXd& b) {
+#ifdef QcxHasCuda
+        if (state._options.useCudaGemm)
+        {
+            return CublasProduct(a, b);
+        }
+#endif
+        return qcx::linalg::DenseMultiply(a, b);
+    };
+
+    const Eigen::Index bytesPerDensity = 8 * n2;
+
+    for (std::size_t start = 0; start < densities.size();)
+    {
+        std::size_t count = static_cast<std::size_t>(std::max<Eigen::Index>(
+            1, static_cast<Eigen::Index>(state._options.maxBatchBytes) / bytesPerDensity));
+        count = std::min(count, densities.size() - start);
+        Eigen::MatrixXd dMatrix(n2, static_cast<Eigen::Index>(count));
+
+        for (std::size_t offset = 0; offset < count; ++offset)
+        {
+            const auto& density = densities[start + offset];
+            const Eigen::Index column = static_cast<Eigen::Index>(offset);
+
+            for (std::size_t u = 0; u < n; ++u)
+            {
+                for (std::size_t v = 0; v < n; ++v)
+                {
+                    dMatrix(static_cast<Eigen::Index>(u * n + v), column) = density(u, v);
+                }
+            }
+        }
+
+        const Eigen::MatrixXd riTranspose = state._riMatrix.transpose();
+        auto vColumns = product(riTranspose, dMatrix);
+
+        if (!vColumns.has_value())
+        {
+            return std::unexpected(vColumns.error());
+        }
+
+        const Eigen::MatrixXd transformed =
+            state._metricEigenvectors * (state._inverseMetricEigenvalues.asDiagonal() *
+                                         (state._metricEigenvectors.transpose() * *vColumns));
+        auto jColumns = product(state._riMatrix, transformed);
+
+        if (!jColumns.has_value())
+        {
+            return std::unexpected(jColumns.error());
+        }
+
+        for (std::size_t offset = 0; offset < count; ++offset)
+        {
+            const Eigen::Index column = static_cast<Eigen::Index>(offset);
+
+            for (std::size_t u = 0; u < n; ++u)
+            {
+                for (std::size_t v = 0; v < n; ++v)
+                {
+                    results[start + offset](u, v) =
+                        2.0 * (*jColumns)(static_cast<Eigen::Index>(u * n + v), column);
+                }
+            }
+
+            results[start + offset].MarkHostDirty();
+        }
+
+        start += count;
+    }
+
+    return results;
+}
+
+qcx::Result<JkManyResult> RiJkFockBuilder::BuildExchangeMany(
+    std::span<const JkRequest> requests) const {
+    std::vector<JkRequest> exchangeRequests;
+    exchangeRequests.reserve(requests.size());
+
+    for (const JkRequest& request : requests)
+    {
+        exchangeRequests.push_back(JkRequest{request.density, request.symmetry, false, true});
+    }
+
+    return _state->_exchange.BuildJkMany(exchangeRequests);
+}
+
 qcx::Result<Eigen::VectorXd> RiJkFockBuilder::BuildRiCoulombVector(
     const Eigen::VectorXd& densityVector, std::size_t n) const {
     const State& state = *_state;

@@ -243,12 +243,17 @@ TEST(ResponseReferenceTest, ANonStationaryReferenceAndAFittedRouteAreRefusedByNa
     EXPECT_EQ(refused.error().id, refusal::kResponseReferenceNotStationary.id);
 
     TotalGradientOptions fitted = options;
-    fitted.route = TwoElectronGradientRoute::kRiJLink;
+    fitted.route = TwoElectronGradientRoute::kRiJk;
     fitted.ri = TotalGradientRiOptions{};
     fitted.ri->auxBasis = &(*basis);
     const auto unserved = BuildResponseReference(*molecule, *basis, *reference, fitted);
     ASSERT_FALSE(unserved.has_value());
     EXPECT_EQ(unserved.error().id, refusal::kResponseReferenceRouteUnserved.id);
+
+    fitted.route = TwoElectronGradientRoute::kQfmm;
+    const auto qfmm = BuildResponseReference(*molecule, *basis, *reference, fitted);
+    ASSERT_FALSE(qfmm.has_value());
+    EXPECT_EQ(qfmm.error().id, refusal::kResponseReferenceRouteUnserved.id);
 
     // A Kohn-Sham potential shaped by another basis is refused before any
     // build.

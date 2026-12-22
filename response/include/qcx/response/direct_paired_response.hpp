@@ -18,6 +18,10 @@ namespace qcx::basisset {
 class BasisSet;
 }
 
+namespace qcx::integrals {
+class RiJkFockBuilder;
+}
+
 namespace qcx::grid {
 class XcKernelMany;
 }
@@ -43,6 +47,14 @@ struct DirectPairedResponseOptions {
     /// The Fock builder's parallel chunk override: 0 = auto, 1 = serial, >= 2
     /// a fixed split.
     std::size_t maxParallelChunks = 0;
+    /// The fitted RI-J builder the reference and this action share, or null for
+    /// the direct two-electron action. Set, the Coulomb term is the builder's
+    /// batched RI-J Coulomb action (2 J_RI(Q)) and the exact-exchange term,
+    /// when the reference's fraction is nonzero, is the builder's nested direct
+    /// exchange in one batched call; the direct builder is not created. Not
+    /// owned: it must outlive the operator, and the builder's basis must be the
+    /// basis set Create was given.
+    const integrals::RiJkFockBuilder* fittedBuilder = nullptr;
 };
 
 /// The direct paired response operator, closed-shell singlet (A + B).

@@ -6,6 +6,7 @@
 
 #include "qcx/properties/hessian.hpp"
 
+#include "internal/fitted_response.hpp"
 #include "internal/fock_response.hpp"
 #include "internal/hessian_symmetry.hpp"
 #include "internal/hessian_terms.hpp"
@@ -16,6 +17,7 @@
 #include "qcx/grid/xc_kernel_many.hpp"
 #include "qcx/integrals/fock_build.hpp"
 #include "qcx/integrals/one_electron.hpp"
+#include "qcx/integrals/ri_gradient.hpp"
 #include "qcx/integrals/two_electron.hpp"
 #include "qcx/memory/tensor.hpp"
 #include "qcx/molecule/mass_properties.hpp"
@@ -96,7 +98,8 @@ qcx::Result<TotalHessian> ComputeTotalHessianCore(
     const qcx::basisset::BasisSet& basisSet,
     const qcx::scf::ScfGradientReference& reference,
     const TotalHessianOptions& options,
-    std::vector<Eigen::MatrixXd>* densityDerivativesOut) {
+    std::vector<Eigen::MatrixXd>* densityDerivativesOut,
+    internal::HessianResponseRoute responseRoute = internal::HessianResponseRoute::kMatch) {
     if (!(options.stationarityTolerance > 0.0) || !(options.responseTolerance > 0.0) ||
         options.responseMaxIterations == 0 || options.responseBatchSize == 0)
     {
@@ -193,16 +196,118 @@ qcx::Result<TotalHessian> ComputeTotalHessianCore(
             exchangeFraction, 0.5 * (evaluation->potentialAlpha + evaluation->potentialBeta)};
     }
 
-    TotalGradientOptions referenceOptions;
-    referenceOptions.eri = options.eri;
-    referenceOptions.stationarityTolerance = std::numeric_limits<double>::max();
-    referenceOptions.route = TwoElectronGradientRoute::kExact;
-    auto pairedReference =
-        BuildResponseReference(molecule, basisSet, reference, referenceOptions, kohnSham);
-
-    if (!pairedReference.has_value())
+    if (options.route == TwoElectronGradientRoute::kQfmm ||
+        options.route == TwoElectronGradientRoute::kSnK)
     {
-        return std::unexpected(pairedReference.error());
+        return std::unexpected(
+            qcx::Refuse(refusal::kHessianBuilderUnserved,
+                        "total hessian: the closed-shell Hessian serves the direct and ri_j_link "
+                        "two-electron routes; the requested builder is not served"));
+    }
+
+    if (options.route == TwoElectronGradientRoute::kRiJk)
+    {
+        if (exchangeFraction != 0.0)
+        {
+            return std::unexpected(qcx::Refuse(
+                refusal::kHessianRiJkExchangeUnserved,
+                "total hessian: the ri_jk route with nonzero exact exchange needs an RI-K "
+                "Hessian and RI-K response action, which are not implemented"));
+        }
+
+        return std::unexpected(
+            qcx::Refuse(refusal::kHessianBuilderUnserved,
+                        "total hessian: the ri_jk route is not served by the fitted Hessian"));
+    }
+
+    const bool fittedGround = options.route == TwoElectronGradientRoute::kRiJLink;
+
+    if (fittedGround && (!options.ri.has_value() || options.ri->auxBasis == nullptr))
+    {
+        return std::unexpected(
+            Invalid("total hessian: a fitted two-electron route needs the auxiliary basis the "
+                    "SCF fitted with; none was given, and a Hessian of another fit would "
+                    "differentiate an energy the reference did not converge"));
+    }
+
+    const bool responseUsesFitted =
+        responseRoute == internal::HessianResponseRoute::kMatch
+            ? fittedGround
+            : responseRoute == internal::HessianResponseRoute::kFittedRiJ;
+
+    if (responseUsesFitted && (!options.ri.has_value() || options.ri->auxBasis == nullptr))
+    {
+        return std::unexpected(
+            Invalid("total hessian: the fitted response route needs the auxiliary basis the "
+                    "response action fits with; none was given"));
+    }
+
+    std::optional<internal::FittedResponseContext> fittedContext;
+
+    if (fittedGround || responseUsesFitted)
+    {
+        internal::FittedResponseSettings settings;
+        settings.route = TwoElectronGradientRoute::kRiJLink;
+        settings.auxBasis = options.ri->auxBasis;
+        settings.metricFloorEpsilon = options.ri->metricFloorEpsilon;
+        settings.accuracy = options.eri.accuracy;
+        settings.maxBatchBytes = options.eri.maxBatchBytes;
+        auto created =
+            internal::FittedResponseContext::Create(molecule, basisSet, numBasis, settings);
+
+        if (!created.has_value())
+        {
+            return std::unexpected(created.error());
+        }
+
+        fittedContext.emplace(std::move(*created));
+    }
+
+    std::optional<qcx::response::ResponseReference> pairedReference;
+
+    if (fittedGround)
+    {
+        auto validated = internal::ValidateClosedShellReference(molecule, reference);
+
+        if (!validated.has_value())
+        {
+            return std::unexpected(validated.error());
+        }
+
+        auto fittedFock =
+            fittedContext->ReferenceFock(reference.density,
+                                         kohnSham.has_value() ? &kohnSham->potential : nullptr,
+                                         exchangeFraction);
+
+        if (!fittedFock.has_value())
+        {
+            return std::unexpected(fittedFock.error());
+        }
+
+        auto built = internal::BuildPairedReferenceFromFock(
+            molecule, reference, *fittedFock, exchangeFraction, std::numeric_limits<double>::max());
+
+        if (!built.has_value())
+        {
+            return std::unexpected(built.error());
+        }
+
+        pairedReference.emplace(std::move(*built));
+    } else
+    {
+        TotalGradientOptions referenceOptions;
+        referenceOptions.eri = options.eri;
+        referenceOptions.stationarityTolerance = std::numeric_limits<double>::max();
+        referenceOptions.route = TwoElectronGradientRoute::kExact;
+        auto built =
+            BuildResponseReference(molecule, basisSet, reference, referenceOptions, kohnSham);
+
+        if (!built.has_value())
+        {
+            return std::unexpected(built.error());
+        }
+
+        pairedReference.emplace(std::move(*built));
     }
 
     if (pairedReference->stationarityResidual > options.stationarityTolerance)
@@ -256,8 +361,45 @@ qcx::Result<TotalHessian> ComputeTotalHessianCore(
         return std::unexpected(twoElectron.error());
     }
 
+    std::optional<qcx::integrals::RiCoulombDerivative> riCoulombHessian;
+    Eigen::MatrixXd coulombHessian;
+
+    if (fittedGround)
+    {
+        qcx::integrals::RiCoulombDerivativeOptions derivativeOptions;
+        derivativeOptions.order = 2;
+        derivativeOptions.useDensityScreening = options.useDensityScreening;
+        derivativeOptions.accuracy = options.eri.accuracy;
+        derivativeOptions.metricFloorEpsilon = options.ri->metricFloorEpsilon;
+        derivativeOptions.maxBatchBytes = options.eri.maxBatchBytes;
+        auto derivative = qcx::integrals::ComputeRiCoulombDerivative(
+            molecule, basisSet, *options.ri->auxBasis, *densityTensor, derivativeOptions);
+
+        if (!derivative.has_value())
+        {
+            return std::unexpected(derivative.error());
+        }
+
+        coulombHessian = Eigen::MatrixXd::Zero(static_cast<Eigen::Index>(displacements),
+                                               static_cast<Eigen::Index>(displacements));
+
+        for (std::size_t row = 0; row < displacements; ++row)
+        {
+            for (std::size_t column = 0; column < displacements; ++column)
+            {
+                coulombHessian(static_cast<Eigen::Index>(row), static_cast<Eigen::Index>(column)) =
+                    derivative->values(static_cast<Eigen::Index>(row * displacements + column));
+            }
+        }
+
+        riCoulombHessian = std::move(*derivative);
+    } else
+    {
+        coulombHessian = twoElectron->coulombHessian;
+    }
+
     Eigen::MatrixXd explicitHessian = oneElectron->kineticHessian + oneElectron->nuclearHessian -
-                                      oneElectron->overlapHessian + twoElectron->coulombHessian -
+                                      oneElectron->overlapHessian + coulombHessian -
                                       exchangeFraction * twoElectron->exchangeHessian +
                                       internal::NuclearRepulsionHessian(molecule);
 
@@ -342,6 +484,46 @@ qcx::Result<TotalHessian> ComputeTotalHessianCore(
         return std::unexpected(twoDerivative.error());
     }
 
+    std::optional<qcx::integrals::RiCoulombFockDerivative> riDerivative;
+
+    if (fittedGround)
+    {
+        qcx::integrals::RiCoulombFockDerivativeOptions derivativeOptions;
+        derivativeOptions.accuracy = options.eri.accuracy;
+        derivativeOptions.useDensityScreening = options.useDensityScreening;
+        derivativeOptions.metricFloorEpsilon = options.ri->metricFloorEpsilon;
+        derivativeOptions.maxBatchBytes = options.eri.maxBatchBytes;
+        auto derivative = qcx::integrals::ComputeRiCoulombFockDerivative(molecule,
+                                                                         basisSet,
+                                                                         *options.ri->auxBasis,
+                                                                         *densityTensor,
+                                                                         RowMajor(coefficients),
+                                                                         numOccupied,
+                                                                         numVirtual,
+                                                                         derivativeOptions);
+
+        if (!derivative.has_value())
+        {
+            return std::unexpected(derivative.error());
+        }
+
+        riDerivative = std::move(*derivative);
+    }
+
+    const Eigen::MatrixXd& coulombOccupiedVirtual =
+        fittedGround ? riDerivative->occupiedVirtual : twoDerivative->coulombOccupiedVirtual;
+    const Eigen::MatrixXd& coulombOccupiedOccupied =
+        fittedGround ? riDerivative->occupiedOccupied : twoDerivative->coulombOccupiedOccupied;
+    const std::string builderFamily = fittedGround ? "ri_j_link" : "direct";
+    const double metricFloorEpsilon = fittedGround ? options.ri->metricFloorEpsilon : 0.0;
+    const double riCoulombEnergy = riCoulombHessian ? riCoulombHessian->energy : 0.0;
+    const std::size_t riCoulombTensorQuartets =
+        riCoulombHessian ? riCoulombHessian->counts.tensorQuartets : 0;
+    const std::size_t riCoulombMetricQuartets =
+        riCoulombHessian ? riCoulombHessian->counts.metricQuartets : 0;
+    const std::size_t riFockDerivativeTensorQuartets =
+        riDerivative ? riDerivative->counts.tensorQuartets : 0;
+
     std::vector<Eigen::MatrixXd> overlapDerivative(displacements);
     std::vector<Eigen::MatrixXd> fockOccDerivative(displacements);
     std::vector<std::vector<double>> rawRightHandSide(displacements,
@@ -375,7 +557,7 @@ qcx::Result<TotalHessian> ComputeTotalHessianCore(
                 const Eigen::Index row = static_cast<Eigen::Index>(coordinate * numOccupied + i);
                 double value =
                     oneDerivative->occupiedOccupied(row, static_cast<Eigen::Index>(j)) +
-                    twoDerivative->coulombOccupiedOccupied(row, static_cast<Eigen::Index>(j)) -
+                    coulombOccupiedOccupied(row, static_cast<Eigen::Index>(j)) -
                     0.5 * exchangeFraction *
                         twoDerivative->exchangeOccupiedOccupied(row, static_cast<Eigen::Index>(j));
 
@@ -397,7 +579,7 @@ qcx::Result<TotalHessian> ComputeTotalHessianCore(
                 const Eigen::Index row = static_cast<Eigen::Index>(coordinate * numVirtual + a);
                 double value =
                     oneDerivative->occupiedVirtual(row, static_cast<Eigen::Index>(i)) +
-                    twoDerivative->coulombOccupiedVirtual(row, static_cast<Eigen::Index>(i)) -
+                    coulombOccupiedVirtual(row, static_cast<Eigen::Index>(i)) -
                     0.5 * exchangeFraction *
                         twoDerivative->exchangeOccupiedVirtual(row, static_cast<Eigen::Index>(i));
 
@@ -421,8 +603,14 @@ qcx::Result<TotalHessian> ComputeTotalHessianCore(
     fockBuildOptions.useDensityScreening = options.eri.screen;
     fockBuildOptions.usePerElementScreening = options.eri.screen;
     fockBuildOptions.useCertifiedMixedPrecision = false;
-    auto fockResponse = internal::FockResponse::Create(
-        molecule, basisSet, numBasis, exchangeFraction, kernel.get(), fockBuildOptions);
+    auto fockResponse =
+        internal::FockResponse::Create(molecule,
+                                       basisSet,
+                                       numBasis,
+                                       exchangeFraction,
+                                       kernel.get(),
+                                       fockBuildOptions,
+                                       responseUsesFitted ? fittedContext->Builder() : nullptr);
 
     if (!fockResponse.has_value())
     {
@@ -647,6 +835,9 @@ qcx::Result<TotalHessian> ComputeTotalHessianCore(
             TotalHessianCounts counts;
             counts.oneElectronPairs = oneElectron->counts.orbitalPairs;
             counts.twoElectronQuartets = twoElectron->counts.quartets;
+            counts.riCoulombTensorQuartets = riCoulombTensorQuartets;
+            counts.riCoulombMetricQuartets = riCoulombMetricQuartets;
+            counts.riFockDerivativeTensorQuartets = riFockDerivativeTensorQuartets;
             double asymmetry = 0.0;
 
             for (int irrep = 0; irrep < order; ++irrep)
@@ -696,6 +887,8 @@ qcx::Result<TotalHessian> ComputeTotalHessianCore(
                     operatorOptions.accuracy = options.eri.accuracy;
                     operatorOptions.useDensityScreening = options.eri.screen;
                     operatorOptions.usePerElementScreening = options.eri.screen;
+                    operatorOptions.fittedBuilder =
+                        responseUsesFitted ? fittedContext->Builder() : nullptr;
                     auto operatorPair = qcx::response::DirectPairedResponse::Create(
                         molecule, basisSet, *pairedReference, space, kernel.get(), operatorOptions);
 
@@ -867,6 +1060,10 @@ qcx::Result<TotalHessian> ComputeTotalHessianCore(
             result.responseIterations = std::move(iterations);
             result.responseResiduals = std::move(residuals);
             result.counts = counts;
+            result.builderFamily = builderFamily;
+            result.exchangeFraction = exchangeFraction;
+            result.metricFloorEpsilon = metricFloorEpsilon;
+            result.riCoulombEnergy = riCoulombEnergy;
             return result;
         }
     }
@@ -1011,6 +1208,7 @@ qcx::Result<TotalHessian> ComputeTotalHessianCore(
     operatorOptions.accuracy = options.eri.accuracy;
     operatorOptions.useDensityScreening = options.eri.screen;
     operatorOptions.usePerElementScreening = options.eri.screen;
+    operatorOptions.fittedBuilder = responseUsesFitted ? fittedContext->Builder() : nullptr;
     auto operatorPair = qcx::response::DirectPairedResponse::Create(
         molecule, basisSet, *pairedReference, space, kernel.get(), operatorOptions);
 
@@ -1175,6 +1373,13 @@ qcx::Result<TotalHessian> ComputeTotalHessianCore(
     result.counts.responseDensities = solved->work.densities;
     result.counts.responseKernelCalls = solved->work.kernelCalls;
     result.counts.responseGridPasses = solved->work.gridPasses;
+    result.counts.riCoulombTensorQuartets = riCoulombTensorQuartets;
+    result.counts.riCoulombMetricQuartets = riCoulombMetricQuartets;
+    result.counts.riFockDerivativeTensorQuartets = riFockDerivativeTensorQuartets;
+    result.builderFamily = builderFamily;
+    result.exchangeFraction = exchangeFraction;
+    result.metricFloorEpsilon = metricFloorEpsilon;
+    result.riCoulombEnergy = riCoulombEnergy;
     return result;
 }
 
@@ -1199,6 +1404,18 @@ qcx::Result<TotalHessian> ComputeHessianWithDensityDerivatives(
     cartesianOptions.symmetryAdapted = false;
     return ComputeTotalHessianCore(
         molecule, basisSet, reference, cartesianOptions, &densityDerivatives);
+}
+
+qcx::Result<TotalHessian> ComputeTotalHessianWithResponseRoute(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basisSet,
+    const qcx::scf::ScfGradientReference& reference,
+    const TotalHessianOptions& options,
+    HessianResponseRoute responseRoute) {
+    TotalHessianOptions cartesianOptions = options;
+    cartesianOptions.symmetryAdapted = false;
+    return ComputeTotalHessianCore(
+        molecule, basisSet, reference, cartesianOptions, nullptr, responseRoute);
 }
 
 } // namespace internal

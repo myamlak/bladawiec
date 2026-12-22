@@ -22,7 +22,13 @@ QcxRefusal(HessianGridNotSymmetric, "properties.hessian-grid-not-symmetric", kIn
 QcxRefusal(ResponseReferenceNotStationary, "properties.response-reference-not-stationary", kInvalidArgument, kContract,
            "the reference's max|2 F_ai| exceeds the stationarity gate of the paired response reference")
 QcxRefusal(ResponseReferenceRouteUnserved, "properties.response-reference-route-unserved", kUnimplemented, kPhase2,
-           "the paired response reference is built from the exact two-electron route; the fitted builders are not served")
+           "the paired response reference is built from the exact or ri_j_link two-electron route; other fitted builders are not served")
+QcxRefusal(GradientBuilderUnserved, "properties.gradient-builder-unserved", kUnimplemented, kPhase2,
+           "the gradient serves the direct, ri_j_link and ri_jk two-electron routes; qfmm and sn-K are not served")
+QcxRefusal(HessianBuilderUnserved, "properties.hessian-builder-unserved", kUnimplemented, kPhase2,
+           "the closed-shell Hessian serves the direct and ri_j_link two-electron routes; other builders are not served")
+QcxRefusal(HessianRiJkExchangeUnserved, "properties.hessian-ri-jk-exchange-unserved", kUnimplemented, kPhase2,
+           "the ri_jk Hessian with nonzero exact exchange needs an RI-K Hessian and response action, which are not implemented")
 QcxRefusal(NocvRestrictedOpenShell, "properties.nocv.restricted-open-shell", kUnimplemented, kPhase4,
            "ETS-NOCV on a restricted open-shell determinant is not served")
 QcxRefusal(AufbauTableRange, "properties.aufbau.table-range", kUnimplemented, kPhase7,

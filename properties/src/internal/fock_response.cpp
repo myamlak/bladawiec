@@ -5,6 +5,7 @@
 
 #include "qcx/grid/xc_kernel_many.hpp"
 #include "qcx/integrals/jk_many.hpp"
+#include "qcx/integrals/ri_engine.hpp"
 #include "qcx/memory/tensor.hpp"
 #include "qcx/molecule/molecule.hpp"
 
@@ -73,11 +74,19 @@ qcx::Result<FockResponse> FockResponse::Create(
     std::size_t numBasis,
     double exchangeFraction,
     const qcx::grid::XcKernelMany* kernel,
-    const qcx::integrals::FockBuildOptions& buildOptions) {
+    const qcx::integrals::FockBuildOptions& buildOptions,
+    const qcx::integrals::RiJkFockBuilder* fittedBuilder) {
     // NOLINTEND(bugprone-easily-swappable-parameters)
     FockResponse response;
     response._exchangeFraction = exchangeFraction;
     response._kernel = kernel;
+    response._fittedBuilder = fittedBuilder;
+
+    if (fittedBuilder != nullptr)
+    {
+        return response;
+    }
+
     const Eigen::Index basis = static_cast<Eigen::Index>(numBasis);
 
     auto zeroCore = MatrixTensor(Eigen::MatrixXd::Zero(basis, basis));
@@ -105,52 +114,148 @@ qcx::Result<std::vector<Eigen::MatrixXd>> FockResponse::Apply(
         directions.size(),
         Eigen::MatrixXd::Zero(static_cast<Eigen::Index>(basis), static_cast<Eigen::Index>(basis)));
 
-    for (std::size_t start = 0; start < directions.size(); start += kMaxRequestsPerBuild)
+    if (_fittedBuilder != nullptr)
     {
-        const std::size_t count = std::min(kMaxRequestsPerBuild, directions.size() - start);
-        std::vector<CpuTensor2> tensors;
-        std::vector<qcx::integrals::JkRequest> requests;
-        tensors.reserve(count);
-        requests.reserve(count);
+        std::vector<CpuTensor2> halfTensors;
+        halfTensors.reserve(directions.size());
 
-        for (std::size_t k = 0; k < count; ++k)
+        for (const Eigen::MatrixXd& direction : directions)
         {
-            auto tensor = MatrixTensor(directions[start + k]);
+            auto tensor = MatrixTensor(0.5 * direction);
 
             if (!tensor.has_value())
             {
                 return std::unexpected(tensor.error());
             }
 
-            tensors.push_back(std::move(*tensor));
+            halfTensors.push_back(std::move(*tensor));
         }
 
-        for (std::size_t k = 0; k < count; ++k)
+        if (!halfTensors.empty())
         {
-            requests.push_back(
-                qcx::integrals::JkRequest{&tensors[k],
-                                          qcx::integrals::DensitySymmetry::kSymmetric,
-                                          true,
-                                          _exchangeFraction != 0.0});
-        }
+            // BuildCoulombMany takes the density as the Fock builder's
+            // contraction does and returns 2 J_RI(input); the half direction
+            // gives J_RI(D), the Coulomb response the direct path's J(D) is.
+            auto coulomb = _fittedBuilder->BuildCoulombMany(halfTensors);
 
-        auto built = _builder->BuildJkMany(requests);
-
-        if (!built.has_value())
-        {
-            return std::unexpected(built.error());
-        }
-
-        for (std::size_t k = 0; k < count; ++k)
-        {
-            Eigen::MatrixXd response = MatrixOf(*built->matrices[k].coulomb);
-
-            if (_exchangeFraction != 0.0)
+            if (!coulomb.has_value())
             {
-                response -= 0.5 * _exchangeFraction * MatrixOf(*built->matrices[k].exchange);
+                return std::unexpected(coulomb.error());
             }
 
-            result[start + k] = std::move(response);
+            if (coulomb->size() != directions.size())
+            {
+                return std::unexpected(
+                    qcx::Error{qcx::ErrorCode::kInternalError,
+                               "fock response: the fitted builder returned the wrong Coulomb "
+                               "matrix count"});
+            }
+
+            for (std::size_t k = 0; k < directions.size(); ++k)
+            {
+                result[k] = MatrixOf((*coulomb)[k]);
+            }
+        }
+
+        if (_exchangeFraction != 0.0)
+        {
+            for (std::size_t start = 0; start < directions.size(); start += kMaxRequestsPerBuild)
+            {
+                const std::size_t count = std::min(kMaxRequestsPerBuild, directions.size() - start);
+                std::vector<CpuTensor2> tensors;
+                std::vector<qcx::integrals::JkRequest> requests;
+                tensors.reserve(count);
+                requests.reserve(count);
+
+                for (std::size_t k = 0; k < count; ++k)
+                {
+                    auto tensor = MatrixTensor(directions[start + k]);
+
+                    if (!tensor.has_value())
+                    {
+                        return std::unexpected(tensor.error());
+                    }
+
+                    tensors.push_back(std::move(*tensor));
+                }
+
+                for (std::size_t k = 0; k < count; ++k)
+                {
+                    requests.push_back(qcx::integrals::JkRequest{
+                        &tensors[k], qcx::integrals::DensitySymmetry::kSymmetric, false, true});
+                }
+
+                auto built = _fittedBuilder->BuildExchangeMany(requests);
+
+                if (!built.has_value())
+                {
+                    return std::unexpected(built.error());
+                }
+
+                for (std::size_t k = 0; k < count; ++k)
+                {
+                    if (!built->matrices[k].exchange.has_value())
+                    {
+                        return std::unexpected(
+                            qcx::Error{qcx::ErrorCode::kInternalError,
+                                       "fock response: the fitted builder returned no exchange "
+                                       "matrix"});
+                    }
+
+                    result[start + k] -=
+                        0.5 * _exchangeFraction * MatrixOf(*built->matrices[k].exchange);
+                }
+            }
+        }
+    } else
+    {
+        for (std::size_t start = 0; start < directions.size(); start += kMaxRequestsPerBuild)
+        {
+            const std::size_t count = std::min(kMaxRequestsPerBuild, directions.size() - start);
+            std::vector<CpuTensor2> tensors;
+            std::vector<qcx::integrals::JkRequest> requests;
+            tensors.reserve(count);
+            requests.reserve(count);
+
+            for (std::size_t k = 0; k < count; ++k)
+            {
+                auto tensor = MatrixTensor(directions[start + k]);
+
+                if (!tensor.has_value())
+                {
+                    return std::unexpected(tensor.error());
+                }
+
+                tensors.push_back(std::move(*tensor));
+            }
+
+            for (std::size_t k = 0; k < count; ++k)
+            {
+                requests.push_back(
+                    qcx::integrals::JkRequest{&tensors[k],
+                                              qcx::integrals::DensitySymmetry::kSymmetric,
+                                              true,
+                                              _exchangeFraction != 0.0});
+            }
+
+            auto built = _builder->BuildJkMany(requests);
+
+            if (!built.has_value())
+            {
+                return std::unexpected(built.error());
+            }
+
+            for (std::size_t k = 0; k < count; ++k)
+            {
+                Eigen::MatrixXd response = MatrixOf(*built->matrices[k].coulomb);
+
+                if (_exchangeFraction != 0.0)
+                {
+                    response -= 0.5 * _exchangeFraction * MatrixOf(*built->matrices[k].exchange);
+                }
+
+                result[start + k] = std::move(response);
+            }
         }
     }
 

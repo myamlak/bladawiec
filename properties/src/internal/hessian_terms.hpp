@@ -10,6 +10,7 @@
 #include "qcx/properties/hessian.hpp"
 
 #include <Eigen/Core>
+#include <cstdint>
 #include <vector>
 
 namespace qcx::basisset {
@@ -35,6 +36,36 @@ namespace qcx::properties::internal {
 /// \param molecule The molecule whose nuclear charges and coordinates are read.
 /// \returns The 3N x 3N Hessian, Hartree/Bohr^2, atom-major.
 Eigen::MatrixXd NuclearRepulsionHessian(const qcx::molecule::Molecule& molecule);
+
+/// The response-operator pairing control: which two-electron action the
+/// response terms use, independent of the fixed-density/reference route. The
+/// match pairing is the production Hessian; the two mixed pairings are test
+/// controls proving a fitted ground state and a direct response (or the
+/// reverse) fail the finite-difference gate.
+/// \ingroup qcx-properties
+enum class HessianResponseRoute : std::uint8_t {
+    kMatch = 0, ///< The response uses the same two-electron family as the reference.
+    kDirectExact = 1, ///< The response uses the direct exact two-electron action.
+    kFittedRiJ = 2, ///< The response uses the RI-J-link fitted action.
+};
+
+/// Assembles the Cartesian-path Hessian with an explicit response-route
+/// pairing (the mixed-builder controls' entry). The fitted response route
+/// needs `options.ri` with its auxiliary basis even when the reference route
+/// is kExact, because the response action is then RI-J while the reference is
+/// exact.
+/// \param molecule The molecule.
+/// \param basisSet The basis set.
+/// \param reference The converged closed-shell reference.
+/// \param options The Hessian options.
+/// \param responseRoute The response pairing; kMatch is ComputeTotalHessian.
+/// \returns The Hessian, or the same errors as ComputeTotalHessian.
+qcx::Result<TotalHessian> ComputeTotalHessianWithResponseRoute(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basisSet,
+    const qcx::scf::ScfGradientReference& reference,
+    const TotalHessianOptions& options,
+    HessianResponseRoute responseRoute);
 
 /// Diagnostic entry point for the coupled-perturbed density-derivative gate:
 /// runs the Cartesian path and hands back the AO density derivatives D^(x),
