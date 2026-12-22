@@ -23,9 +23,10 @@ namespace {
 // The Fock builders use the same tolerance for the symmetry of a density.
 constexpr double kDensitySymmetryTolerance = 1e-9;
 
-// The full-range names qcx can build, comma-separated, for the unknown-name
-// message. The range-separated names are refused by their own row and are
-// not advertised as usable here.
+// The default-support full-range names qcx can build, comma-separated, for
+// the unknown-name message. The range-separated names are refused by their
+// own row unless the caller declares support for them and are not advertised
+// as usable with the default ConsumerSupport.
 std::string ShippedFunctionalNames() {
     std::string names;
 
@@ -338,7 +339,9 @@ qcx::Result<XcGridEngine> XcGridEngine::Create(const qcx::molecule::Molecule& mo
             return std::unexpected(qcx::Refuse(
                 refusal::kXcRangeSeparatedExchange,
                 "XcGridEngine::Create: functional '" + std::string(functionalName) +
-                    "' needs range-separated exact exchange, which qcx does not build yet"));
+                    "' needs range-separated exact exchange, which this grid build was not "
+                    "created with; the consuming run must declare range-separated exchange "
+                    "support and build the long-range exact-exchange operator itself"));
         }
 
         return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,

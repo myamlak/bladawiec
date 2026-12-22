@@ -158,7 +158,12 @@ inline std::string ShippedFunctionalNames() {
 
     for (const std::string_view candidate : excgrid::FunctionalNames())
     {
-        if (excgrid::FindFunctional(candidate) == nullptr)
+        // Resolve with the driver's declared range-separated support, so the
+        // shipped list names every functional ResolveKsFunctional accepts
+        // (FindFunctional excludes range-separated names by design).
+        const auto resolved = excgrid::ResolveFunctional(candidate, excgrid::ConsumerSupport{true});
+
+        if (!resolved.has_value())
         {
             continue;
         }

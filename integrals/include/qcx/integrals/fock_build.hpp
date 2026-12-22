@@ -356,20 +356,22 @@ struct FockBuildStats {
     /// serially, so this is a true wall span at every chunk count. Zero
     /// when the strong form did not run.
     std::chrono::nanoseconds strongFormWallTime{};
-    /// The attenuated exchange-kernel walk of a range-separated exchange
-    /// half (BuildJkMany with a combined kernel; zero on every other build):
-    /// the kernel fingerprint, the canonical pair counts of the Coulomb and
-    /// combined exchange Schwarz bound tables, the kernel neighbour list's
-    /// candidate quartets, the walk's union quartets, the four-channel
-    /// evaluation counts (Coulomb and erf channels per evaluated block), and
-    /// the contraction visits.
+    /// The kernel fingerprint of a range-separated exchange walk
+    /// (BuildJkMany with a combined kernel); zero on every other build.
     std::uint64_t exchangeKernelFingerprint = 0;
+    /// Canonical pairs in the Coulomb Schwarz bound table (kernel walk only).
     std::size_t coulombPairBoundCount = 0;
+    /// Canonical pairs in the combined-kernel Q^K Schwarz bound table.
     std::size_t exchangePairBoundCount = 0;
+    /// The kernel neighbour list's candidate quartets (kernel walk only).
     std::size_t kernelCandidateQuartets = 0;
+    /// The kernel walk's union quartets (kernel walk only).
     std::size_t kernelUnionQuartets = 0;
+    /// Kernel-walk blocks in which the Coulomb channel was evaluated.
     std::size_t coulombBlocksEvaluated = 0;
+    /// Kernel-walk blocks in which the erf channel was evaluated.
     std::size_t erfBlocksEvaluated = 0;
+    /// The kernel walk's contraction visits (kernel walk only).
     std::size_t kernelBlockVisits = 0;
 };
 

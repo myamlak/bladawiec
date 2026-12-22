@@ -149,6 +149,8 @@ TEST(RshSchwarzTest, CombinedKernelDiagonalBoundsEveryQuartetOrRefuses) {
             {KernelTerm{KernelKind::kCoulomb, 0.3, 0.0}, KernelTerm{KernelKind::kErf, -0.3, 0.5}}),
         KernelOf(
             {KernelTerm{KernelKind::kCoulomb, 2.5, 0.0}, KernelTerm{KernelKind::kErf, 1.7, 0.4}}),
+        KernelOf(
+            {KernelTerm{KernelKind::kCoulomb, 1.0, 0.0}, KernelTerm{KernelKind::kErf, -1.0, 50.0}}),
     };
 
     for (const TwoElectronKernel& kernel : kernels)
@@ -188,16 +190,15 @@ TEST(RshSchwarzTest, CombinedKernelDiagonalBoundsEveryQuartetOrRefuses) {
                     worstRatio = std::max(worstRatio, magnitude / bound);
                 }
 
-                EXPECT_LE(magnitude, bound * (1.0 + 1e-12))
-                    << "quartet (" << quartet.i << "," << quartet.j << "|" << quartet.k << ","
-                    << quartet.l << ") element " << e;
+                EXPECT_LE(magnitude, bound) << "quartet (" << quartet.i << "," << quartet.j << "|"
+                                            << quartet.k << "," << quartet.l << ") element " << e;
             }
 
             offset += block;
         }
 
         EXPECT_EQ(offset, batch->values.size());
-        EXPECT_LE(worstRatio, 1.0 + 1e-12);
+        EXPECT_LE(worstRatio, 1.0);
     }
 
     auto negativeCoulomb = TwoElectronKernel::Create(

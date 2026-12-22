@@ -10,15 +10,25 @@
 #include "qcx/integrals/two_electron_kernel.hpp"
 
 #include <cstddef>
+#include <limits>
 #include <vector>
 
 namespace qcx::integrals::internal {
 
+/// The upward inflation applied to a combined-kernel Schwarz bound: 64 ulp
+/// covers the rounding of the majorant diagonal evaluation below.
+inline constexpr double kCombinedSchwarzBoundInflation =
+    1.0 + 64.0 * std::numeric_limits<double>::epsilon();
+
 /// Evaluates the diagonal (ab|ab) quartet of every listed pair through the
 /// fp64 batch pipeline with \p kernel (null is pure Coulomb) and writes
 /// Q_ab = sqrt(max diagonal) into \p bounds at the pair's canonical index.
-/// A combined Coulomb-plus-erf kernel inflates every bound by 64 ulp upward
-/// so the bound stays conservative against the dual-channel rounding.
+/// For a combined Coulomb-plus-erf kernel K = A/r + B erf(w r)/r inside the
+/// admitted cone the bound is computed from the pointwise majorant
+/// M/r with M = max(A, A + B) (A >= 0, A + B >= 0 makes M/r >= K(r) for
+/// every r, and every channel's rounding rides under the positive M/r
+/// diagonal), inflated by kCombinedSchwarzBoundInflation; a cancellation
+/// between channels can therefore never under-bound the true diagonal.
 /// \param pairList The shell/pair list.
 /// \param store The pair data store (the listed pairs' transforms built).
 /// \param pairIndices The canonical pair indices to sweep.
