@@ -24,6 +24,7 @@
 #include <cstddef>
 #include <gtest/gtest.h>
 #include <iostream>
+#include <limits>
 #include <utility>
 #include <vector>
 
@@ -678,4 +679,76 @@ TEST(SnkExchangeTest, CoarseButaneGridIsRefusedByFitMetric) {
     ASSERT_FALSE(k.has_value());
     EXPECT_EQ(k.error().code, qcx::ErrorCode::kInvalidArgument);
     EXPECT_EQ(k.error().id, qcx::integrals::refusal::kSnkGridTooCoarse.id);
+}
+
+TEST(SnkExchangeTest, CatalogueExchangeErrorAgainstDenseOnWater) {
+    auto molecule = qcx::testing::MakeH2oSto3g();
+    ASSERT_TRUE(molecule.has_value()) << molecule.error().message;
+    auto basis = qcx::testing::MakeH2oSto3gBasis();
+    ASSERT_TRUE(basis.has_value()) << basis.error().message;
+    const Eigen::MatrixXd density = MakeLocalisedDensity(7);
+    auto densityTensor = ToTensor(density);
+    ASSERT_TRUE(densityTensor.has_value());
+    qcx::integrals::EriDenseOptions eriOptions;
+    eriOptions.screen = false;
+    auto eri = qcx::integrals::BuildEriTensorGeneral(*molecule, *basis, eriOptions);
+    ASSERT_TRUE(eri.has_value()) << eri.error().message;
+    const Eigen::MatrixXd exactK = DenseK(*eri, density);
+    const double exactEnergy = ExchangeEnergy(density, exactK);
+    double level1Symmetric = 0.0;
+    double level2Symmetric = 0.0;
+    double level3Symmetric = 0.0;
+    double level2Unfitted = 0.0;
+
+    for (std::uint16_t level = 1; level <= 3; ++level)
+    {
+        for (const SnkOverlapFit fit : {SnkOverlapFit::kSymmetric, SnkOverlapFit::kNone})
+        {
+            qcx::integrals::SnkGridBuildOptions gridOptions;
+            gridOptions.level = level;
+            auto grid = qcx::integrals::BuildSnkGrid(*molecule, gridOptions);
+            ASSERT_TRUE(grid.has_value()) << grid.error().message;
+            SnkOptions options;
+            options.overlapFit = fit;
+            SnkExchangeStats stats;
+            auto k = qcx::integrals::BuildSnkExchangeMatrix(
+                *molecule, *basis, *densityTensor, grid->grid, options, &stats);
+
+            if (!k.has_value())
+            {
+                std::cout << "[snk accuracy] level " << level << " fit "
+                          << (fit == SnkOverlapFit::kSymmetric ? "symmetric" : "none")
+                          << " refused id=" << k.error().id << "\n";
+                continue;
+            }
+
+            const Eigen::MatrixXd raw = ToMatrix(*k);
+            const Eigen::MatrixXd sym = 0.5 * (raw + raw.transpose());
+            const double energyError = std::abs(ExchangeEnergy(density, raw) - exactEnergy);
+            std::cout << "[snk accuracy] level " << level << " fit "
+                      << (fit == SnkOverlapFit::kSymmetric ? "symmetric" : "none") << " points "
+                      << stats.keptPoints << " energy error " << energyError << " K error "
+                      << (sym - exactK).cwiseAbs().maxCoeff() << "\n";
+
+            if (fit == SnkOverlapFit::kSymmetric)
+            {
+                if (level == 1)
+                {
+                    level1Symmetric = energyError;
+                } else if (level == 2)
+                {
+                    level2Symmetric = energyError;
+                } else
+                {
+                    level3Symmetric = energyError;
+                }
+            } else if (level == 2)
+            { level2Unfitted = energyError; }
+        }
+    }
+
+    EXPECT_LE(level2Symmetric, 1e-5);
+    EXPECT_LE(level3Symmetric, 1e-6);
+    EXPECT_LT(level3Symmetric, level1Symmetric);
+    EXPECT_LT(level2Symmetric, level2Unfitted);
 }

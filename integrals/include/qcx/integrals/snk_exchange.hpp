@@ -49,7 +49,7 @@ enum class SnkOverlapFit : std::uint8_t {
 
 /// The floor on the smallest eigenvalue of S^{-1/2} S_num S^{-1/2} below
 /// which the symmetric overlap fit is refused as too coarse. Measured on the
-/// catalogue: level 1/2/3 on butane/def2-SVP give 0.887 / 0.962 / 0.986; the
+/// catalogue: level 1/2/3 on butane/def2-SVP give 0.887 / 0.995 / 0.996; the
 /// fitted level-1 butane grid is coarser than the first-order fit tolerates.
 inline constexpr double kSnkFitMetricFloor = 0.92;
 
