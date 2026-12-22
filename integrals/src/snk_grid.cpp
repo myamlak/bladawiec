@@ -26,46 +26,58 @@ namespace {
 
 using GridLevels = std::array<excgrid::GridLevelDefinition, 3>;
 
-const std::array<excgrid::AngularRegion, 15> kDefaultSchedule = {{
-    // H-He.
-    {0.25, 26, excgrid::kPruningRowHydrogenHelium},
-    {0.5, 38, excgrid::kPruningRowHydrogenHelium},
+const std::array<excgrid::AngularRegion, 21> kDefaultSchedule = {{
+    // H.
+    {0.25, 14, excgrid::kPruningRowHydrogenHelium},
+    {0.5, 26, excgrid::kPruningRowHydrogenHelium},
     {1.0, 50, excgrid::kPruningRowHydrogenHelium},
-    {4.5, 86, excgrid::kPruningRowHydrogenHelium},
-    {std::numeric_limits<double>::infinity(), 110, excgrid::kPruningRowHydrogenHelium},
-    // Li-Ne.
-    {0.1667, 38, excgrid::kPruningRowLithiumNeon},
-    {0.5, 50, excgrid::kPruningRowLithiumNeon},
-    {0.9, 74, excgrid::kPruningRowLithiumNeon},
-    {3.5, 110, excgrid::kPruningRowLithiumNeon},
-    {std::numeric_limits<double>::infinity(), 194, excgrid::kPruningRowLithiumNeon},
-    // Heavier.
-    {0.1, 50, excgrid::kPruningRowHeavier},
-    {0.4, 74, excgrid::kPruningRowHeavier},
-    {0.8, 110, excgrid::kPruningRowHeavier},
-    {2.5, 146, excgrid::kPruningRowHeavier},
-    {std::numeric_limits<double>::infinity(), 194, excgrid::kPruningRowHeavier},
+    {4.5, 230, excgrid::kPruningRowHydrogenHelium},
+    {8.0, 170, excgrid::kPruningRowHydrogenHelium},
+    {16.0, 86, excgrid::kPruningRowHydrogenHelium},
+    {std::numeric_limits<double>::infinity(), 26, excgrid::kPruningRowHydrogenHelium},
+    // L.
+    {0.1667, 14, excgrid::kPruningRowLithiumNeon},
+    {0.5, 26, excgrid::kPruningRowLithiumNeon},
+    {0.9, 50, excgrid::kPruningRowLithiumNeon},
+    {3.5, 230, excgrid::kPruningRowLithiumNeon},
+    {8.0, 170, excgrid::kPruningRowLithiumNeon},
+    {16.0, 86, excgrid::kPruningRowLithiumNeon},
+    {std::numeric_limits<double>::infinity(), 26, excgrid::kPruningRowLithiumNeon},
+    // V.
+    {0.1, 14, excgrid::kPruningRowHeavier},
+    {0.4, 26, excgrid::kPruningRowHeavier},
+    {0.8, 50, excgrid::kPruningRowHeavier},
+    {2.5, 230, excgrid::kPruningRowHeavier},
+    {5.0, 170, excgrid::kPruningRowHeavier},
+    {10.0, 86, excgrid::kPruningRowHeavier},
+    {std::numeric_limits<double>::infinity(), 26, excgrid::kPruningRowHeavier},
 }};
 
-const std::array<excgrid::AngularRegion, 15> kFineSchedule = {{
-    // H-He.
-    {0.25, 50, excgrid::kPruningRowHydrogenHelium},
-    {0.5, 74, excgrid::kPruningRowHydrogenHelium},
+const std::array<excgrid::AngularRegion, 21> kFineSchedule = {{
+    // H.
+    {0.25, 14, excgrid::kPruningRowHydrogenHelium},
+    {0.5, 50, excgrid::kPruningRowHydrogenHelium},
     {1.0, 110, excgrid::kPruningRowHydrogenHelium},
-    {4.5, 146, excgrid::kPruningRowHydrogenHelium},
-    {std::numeric_limits<double>::infinity(), 230, excgrid::kPruningRowHydrogenHelium},
-    // Li-Ne.
-    {0.1667, 74, excgrid::kPruningRowLithiumNeon},
-    {0.5, 110, excgrid::kPruningRowLithiumNeon},
-    {0.9, 146, excgrid::kPruningRowLithiumNeon},
-    {3.5, 194, excgrid::kPruningRowLithiumNeon},
-    {std::numeric_limits<double>::infinity(), 302, excgrid::kPruningRowLithiumNeon},
-    // Heavier.
-    {0.1, 86, excgrid::kPruningRowHeavier},
-    {0.4, 110, excgrid::kPruningRowHeavier},
-    {0.8, 146, excgrid::kPruningRowHeavier},
-    {2.5, 194, excgrid::kPruningRowHeavier},
-    {std::numeric_limits<double>::infinity(), 302, excgrid::kPruningRowHeavier},
+    {4.5, 302, excgrid::kPruningRowHydrogenHelium},
+    {8.0, 194, excgrid::kPruningRowHydrogenHelium},
+    {16.0, 110, excgrid::kPruningRowHydrogenHelium},
+    {std::numeric_limits<double>::infinity(), 26, excgrid::kPruningRowHydrogenHelium},
+    // L.
+    {0.1667, 14, excgrid::kPruningRowLithiumNeon},
+    {0.5, 50, excgrid::kPruningRowLithiumNeon},
+    {0.9, 110, excgrid::kPruningRowLithiumNeon},
+    {3.5, 302, excgrid::kPruningRowLithiumNeon},
+    {8.0, 194, excgrid::kPruningRowLithiumNeon},
+    {16.0, 110, excgrid::kPruningRowLithiumNeon},
+    {std::numeric_limits<double>::infinity(), 26, excgrid::kPruningRowLithiumNeon},
+    // V.
+    {0.1, 14, excgrid::kPruningRowHeavier},
+    {0.4, 50, excgrid::kPruningRowHeavier},
+    {0.8, 110, excgrid::kPruningRowHeavier},
+    {2.5, 302, excgrid::kPruningRowHeavier},
+    {5.0, 194, excgrid::kPruningRowHeavier},
+    {10.0, 110, excgrid::kPruningRowHeavier},
+    {std::numeric_limits<double>::infinity(), 26, excgrid::kPruningRowHeavier},
 }};
 
 const GridLevels kLevel1Definitions = {{
@@ -75,15 +87,15 @@ const GridLevels kLevel1Definitions = {{
 }};
 
 const GridLevels kLevel2Definitions = {{
-    {201, 40, 194, "snk-default-h-he", std::span<const excgrid::AngularRegion>(kDefaultSchedule)},
-    {202, 40, 194, "snk-default-li-ne", std::span<const excgrid::AngularRegion>(kDefaultSchedule)},
-    {203, 40, 194, "snk-default-heavy", std::span<const excgrid::AngularRegion>(kDefaultSchedule)},
+    {201, 60, 230, "snk-default-h-he", std::span<const excgrid::AngularRegion>(kDefaultSchedule)},
+    {202, 60, 230, "snk-default-li-ne", std::span<const excgrid::AngularRegion>(kDefaultSchedule)},
+    {203, 60, 230, "snk-default-heavy", std::span<const excgrid::AngularRegion>(kDefaultSchedule)},
 }};
 
 const GridLevels kLevel3Definitions = {{
-    {301, 50, 302, "snk-fine-h-he", std::span<const excgrid::AngularRegion>(kFineSchedule)},
-    {302, 50, 302, "snk-fine-li-ne", std::span<const excgrid::AngularRegion>(kFineSchedule)},
-    {303, 50, 302, "snk-fine-heavy", std::span<const excgrid::AngularRegion>(kFineSchedule)},
+    {301, 75, 302, "snk-fine-h-he", std::span<const excgrid::AngularRegion>(kFineSchedule)},
+    {302, 75, 302, "snk-fine-li-ne", std::span<const excgrid::AngularRegion>(kFineSchedule)},
+    {303, 75, 302, "snk-fine-heavy", std::span<const excgrid::AngularRegion>(kFineSchedule)},
 }};
 
 std::span<const excgrid::GridLevelDefinition> DefinitionsFor(std::uint16_t level) {
