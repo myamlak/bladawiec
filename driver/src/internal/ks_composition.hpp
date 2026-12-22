@@ -21,17 +21,21 @@
 //     E_x_exact = -c_HF 1/4 Tr[D K[D]] (closed shell)
 //               = -c_HF 1/2 sum_s Tr[d_s K[d_s]] (unrestricted)
 //
-// The exchange fraction c_HF comes from the functional itself
-// (excgrid::XcFunctional::ExchangeFraction), and the engine's Exc already
-// carries the DFT half of the exchange at weight (1 - c_HF) - the published
-// hybrid recipes in excgrid's registry are composed that way, so the two
-// pieces are disjoint and summing them is the whole energy.
+// The exact exchange comes from the functional's ExactExchangeParts():
+// fullRange K[1/r] + longRange K[erf(omega r)/r] (a global hybrid has
+// longRange = 0 and omega = 0), and the engine's Exc already carries the DFT
+// half of the exchange at the complementary weight - the published recipes
+// in excgrid's registry are composed that way, so the two pieces are disjoint
+// and summing them is the whole energy. The exchange half is unit-weighted
+// for a range-separated functional (its kernel carries fullRange and
+// longRange) and scaled by fullRange for a global hybrid's unit-Coulomb half;
+// one weight, owned once, applies to both the Fock and the energy term.
 //
 // The exchange term is the reason this composition needs the K half at all.
-// It is NOT the Hartree-Fock term: it is scaled by c_HF, and a pure LDA/GGA
-// functional has c_HF = 0, in which case no exchange half is ever built - a
-// DFT run then costs one Coulomb-only Fock build per iteration, which is
-// strictly less work than the Hartree-Fock fused build it replaces.
+// It is NOT the Hartree-Fock term: a pure LDA/GGA functional asks for no
+// exact exchange, in which case no exchange half is ever built - a DFT run
+// then costs one Coulomb-only Fock build per iteration, which is strictly
+// less work than the Hartree-Fock fused build it replaces.
 //
 // The per-density work cache. The SCF loop asks its three questions about
 // ONE density in a fixed order (rhf.cpp / uhf.cpp): the Fock build on the
