@@ -1114,6 +1114,81 @@ qcx::Result<SnkExchangeGradient> ComputeSnkExchangeGradientImpl(
 
 } // namespace
 
+qcx::Result<CpuTensor2> BuildSnkExchangeKHatMatrix(const qcx::molecule::Molecule& molecule,
+                                                   const qcx::basisset::BasisSet& basisSet,
+                                                   const CpuTensor2& density,
+                                                   const SnkGrid& grid,
+                                                   const SnkOptions& options,
+                                                   SnkExchangeStats* statsOut) {
+    const std::size_t n = density.Shape()[0];
+
+    if (density.Shape()[1] != n)
+    {
+        return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                                          "density must be n x n with n the AO count"});
+    }
+
+    auto transposed = CpuTensor2::Create({n, n});
+
+    if (!transposed.has_value())
+    {
+        return std::unexpected(transposed.error());
+    }
+
+    for (std::size_t i = 0; i < n; ++i)
+    {
+        for (std::size_t j = 0; j < n; ++j)
+        {
+            (*transposed)(i, j) = density(j, i);
+        }
+    }
+
+    transposed->MarkHostDirty();
+
+    SnkExchangeStats directStats;
+    SnkExchangeStats transposedStats;
+    auto direct = BuildSnkExchangeMatrix(molecule, basisSet, density, grid, options, &directStats);
+
+    if (!direct.has_value())
+    {
+        return std::unexpected(direct.error());
+    }
+
+    auto flipped =
+        BuildSnkExchangeMatrix(molecule, basisSet, *transposed, grid, options, &transposedStats);
+
+    if (!flipped.has_value())
+    {
+        return std::unexpected(flipped.error());
+    }
+
+    auto result = CpuTensor2::Create({n, n});
+
+    if (!result.has_value())
+    {
+        return std::unexpected(result.error());
+    }
+
+    for (std::size_t i = 0; i < n; ++i)
+    {
+        for (std::size_t j = 0; j < n; ++j)
+        {
+            (*result)(i, j) = 0.5 * ((*direct)(i, j) + (*flipped)(j, i));
+        }
+    }
+
+    result->MarkHostDirty();
+
+    if (statsOut != nullptr)
+    {
+        *statsOut = directStats;
+        statsOut->potentialBlocks += transposedStats.potentialBlocks;
+        statsOut->skippedPotentialBlocks += transposedStats.skippedPotentialBlocks;
+    }
+
+    return std::move(*result);
+}
+
 qcx::Result<SnkExchangeGradient> ComputeSnkExchangeGradient(const qcx::molecule::Molecule& molecule,
                                                             const qcx::basisset::BasisSet& basisSet,
                                                             const CpuTensor2& density,

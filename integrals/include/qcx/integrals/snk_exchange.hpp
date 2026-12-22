@@ -188,6 +188,30 @@ qcx::Result<qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>> BuildSnkExchan
     const SnkOptions& options = {},
     SnkExchangeStats* statsOut = nullptr);
 
+/// Builds the energy-consistent exchange matrix K_hat(P) used by every
+/// response consumer: 1/2 [K_sn(P) + K_sn(P^T)^T].
+///
+/// K_sn(P) as evaluated is not symmetric for a general density; the response
+/// derivatives require the operator that differentiates the sn-K energy
+/// functional, which is K_hat. For a symmetric density K_hat is the
+/// symmetrised SCF Fock matrix; for an asymmetric density it equals neither
+/// K_sn(P) nor its transpose alone.
+/// \param molecule Molecule providing the basis centres (Bohr).
+/// \param basisSet Basis set; every shell must satisfy l <= 6.
+/// \param density The n x n AO density P (general, not symmetrised).
+/// \param grid The quadrature point set (points, weights).
+/// \param options The overlap fit and point trim.
+/// \param statsOut Null, or receives the work of the two builds combined.
+/// \returns The n x n matrix K_hat(P), or an Error as BuildSnkExchangeMatrix.
+/// \ingroup qcx-integrals
+qcx::Result<qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>> BuildSnkExchangeKHatMatrix(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basisSet,
+    const qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>& density,
+    const SnkGrid& grid,
+    const SnkOptions& options = {},
+    SnkExchangeStats* statsOut = nullptr);
+
 /// The fixed-grid nuclear gradient of the semi-numerical exchange energy
 /// E_x = -1/4 Tr[D K_sn(D)] at fixed density.
 ///
