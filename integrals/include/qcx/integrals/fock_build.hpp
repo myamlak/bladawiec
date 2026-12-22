@@ -1171,7 +1171,10 @@ public:
     /// Q^K for K), and a call with both a J part and a K part runs two walks
     /// (a pure-Coulomb J walk and an exchange-kernel K walk) whose stats sum
     /// in part order. Any other kernel is refused by name
-    /// ([integrals.kernel-kind-unserved]).
+    /// ([integrals.kernel-kind-unserved]). The kernel Schwarz bounds and
+    /// neighbour list are cached on the builder keyed by the kernel
+    /// fingerprint, so concurrent BuildJkMany calls on one builder are not
+    /// supported (the single-threaded SCF loop calls it serially).
     /// \param executionContext Optional execution context
     /// (backend/execution_context.hpp). Null, or a context whose Size() is 1,
     /// runs the serial build unchanged - the same code path, byte for byte.

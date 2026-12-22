@@ -117,8 +117,8 @@ qcx::Result<std::vector<double>> ComputeSchwarzBoundsImpl(const qcx::molecule::M
         }
 
         internal::BuildChunkPairData(store, *shells, *pairList, chunkPairs);
-        auto evaluated =
-            internal::ComputeDiagonalSchwarzBounds(*pairList, store, chunkPairs, kernel, bounds);
+        auto evaluated = internal::ComputeDiagonalSchwarzBounds(
+            *pairList, store, chunkPairs, kernel, EriBatchOptions{}.maxBatchBytes, bounds);
 
         if (!evaluated.has_value())
         {
@@ -146,6 +146,7 @@ qcx::Result<void> ComputeDiagonalSchwarzBounds(const ShellPairList& pairList,
                                                const std::vector<MdPairData>& store,
                                                const std::vector<std::size_t>& pairIndices,
                                                const TwoElectronKernel* kernel,
+                                               std::size_t maxBatchBytes,
                                                std::vector<double>& bounds) {
     std::vector<ShellQuartet> chunkQuartets;
     chunkQuartets.reserve(pairIndices.size());
@@ -193,7 +194,6 @@ qcx::Result<void> ComputeDiagonalSchwarzBounds(const ShellPairList& pairList,
     }
 
     std::vector<ShellQuartet> computed;
-    const std::size_t maxBatchBytes = EriBatchOptions{}.maxBatchBytes;
     auto batches = AssembleClassBatches(store, pairList, chunkQuartets, maxBatchBytes, computed);
 
     if (!batches.has_value())

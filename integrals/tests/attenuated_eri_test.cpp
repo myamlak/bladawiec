@@ -4,8 +4,10 @@
 // admission refusals.
 
 #include "h2_sto3g.hpp"
+#include "h2o_sto3g.hpp"
 #include "qcx/basisset/basis_set.hpp"
 #include "qcx/integrals/eri_batch.hpp"
+#include "qcx/integrals/eri_block_layout.hpp"
 #include "qcx/integrals/refusals.hpp"
 #include "qcx/integrals/two_electron_kernel.hpp"
 #include "qcx/molecule/molecule.hpp"
@@ -144,6 +146,64 @@ TEST(AttenuatedEriTest, TheErfEndpointLimitsApproachCoulombAndZero) {
     EXPECT_NEAR(*large, *coulomb, 1e-10);
     EXPECT_GT(*small, 0.0);
     EXPECT_LT(*small, 1e-6);
+}
+
+TEST(AttenuatedEriTest, ErfPShellQuartetMatchesTheHighPrecisionReference) {
+    // A p/s quartet on water/STO-3G (O 2p shell, O 2s shell, H 1s, H 1s)
+    // exercises the recurrence and the two-channel sum at l = 1. The
+    // reference values are 60-digit mpmath evaluations of the same
+    // independent McMurchie-Davidson scheme (tools/gen_md_reference.py
+    // functions), with the erf channel's kappa/alphaOmega seed and
+    // recurrence. qcx canonicalizes (4,3|0,0) to (0,0|4,3), so the p
+    // functions sit in the ket shell.
+    auto molecule = qcx::testing::MakeH2oSto3g();
+    ASSERT_TRUE(molecule.has_value()) << molecule.error().message;
+    auto basis = qcx::testing::MakeH2oSto3gBasis();
+    ASSERT_TRUE(basis.has_value()) << basis.error().message;
+    auto pairList = qcx::integrals::BuildShellPairs(*molecule, *basis);
+    ASSERT_TRUE(pairList.has_value()) << pairList.error().message;
+    ASSERT_EQ(pairList->shells.size(), 5U);
+    ASSERT_EQ(pairList->shells[4].angularMomentum, 1);
+
+    const qcx::integrals::ShellQuartet requested{4, 3, 0, 0};
+    const std::vector<qcx::integrals::ShellQuartet> quartets = {requested};
+
+    auto erf = TwoElectronKernel::Create({KernelTerm{KernelKind::kErf, 1.0, 0.33}});
+    ASSERT_TRUE(erf.has_value());
+    EriBatchOptions erfOptions;
+    erfOptions.kernel = *erf;
+    auto erfBatch = qcx::integrals::ComputeEriBatch(*molecule, *basis, quartets, erfOptions);
+    ASSERT_TRUE(erfBatch.has_value()) << erfBatch.error().message;
+    ASSERT_EQ(erfBatch->computed.size(), 1U);
+    const qcx::integrals::ShellQuartet computed = erfBatch->computed[0];
+    ASSERT_EQ(computed.i, 0U);
+    ASSERT_EQ(computed.j, 0U);
+    ASSERT_EQ(computed.k, 3U);
+    ASSERT_EQ(computed.l, 4U);
+    ASSERT_EQ(erfBatch->values.size(), 3U);
+    const double erfReference[3] = {0.011962384368948180186, 0.0, -0.015455205122766259129};
+
+    for (std::size_t fk = 0; fk < 3; ++fk)
+    {
+        const std::size_t index = qcx::integrals::EriBlockIndex(0, 0, fk, 0, 1, 1, 3, 1);
+        EXPECT_NEAR(erfBatch->values[index], erfReference[fk], 1e-14) << "fk " << fk;
+    }
+
+    auto cam = TwoElectronKernel::Create(
+        {KernelTerm{KernelKind::kCoulomb, 0.19, 0.0}, KernelTerm{KernelKind::kErf, 0.46, 0.33}});
+    ASSERT_TRUE(cam.has_value());
+    EriBatchOptions camOptions;
+    camOptions.kernel = *cam;
+    auto camBatch = qcx::integrals::ComputeEriBatch(*molecule, *basis, quartets, camOptions);
+    ASSERT_TRUE(camBatch.has_value()) << camBatch.error().message;
+    ASSERT_EQ(camBatch->values.size(), 3U);
+    const double camReference[3] = {0.020453192823649922606, 0.0, -0.026425190894680715870};
+
+    for (std::size_t fk = 0; fk < 3; ++fk)
+    {
+        const std::size_t index = qcx::integrals::EriBlockIndex(0, 0, fk, 0, 1, 1, 3, 1);
+        EXPECT_NEAR(camBatch->values[index], camReference[fk], 1e-14) << "fk " << fk;
+    }
 }
 
 TEST(AttenuatedEriTest, TheKernelConeIsExactAndTheBatchRefusesOutsideIt) {

@@ -7,6 +7,7 @@
 #include "qcx/driver/run_driver.hpp"
 #include "qcx/integrals/limits.hpp"
 #include "qcx/io/parse_input.hpp"
+#include "qcx/io/result_json.hpp"
 #include "qcx/io/run_input.hpp"
 #include "qcx/io/validate_input.hpp"
 
@@ -269,6 +270,60 @@ fock_builder = "ri_j_link"
     ASSERT_FALSE(ri.has_value());
     EXPECT_EQ(ri.error().code, qcx::ErrorCode::kInvalidArgument);
     EXPECT_NE(ri.error().message.find("needs method.functional"), std::string::npos);
+}
+
+TEST(RshScfTest, SerializedRecordCarriesExactExchangeOnlyForRangeSeparated) {
+    const auto camPath = TempInputPath("water-cam-json");
+    auto cam = RunFile(camPath, WaterToml(R"(type = "rks"
+functional = "cam_b3lyp"
+fock_builder = "direct"
+)"));
+    ASSERT_TRUE(cam.has_value()) << cam.error().message;
+    ASSERT_TRUE(cam->result.exactExchange.has_value());
+    const std::string camJson = qcx::io::SerializeRunResultJson(cam->result);
+    EXPECT_NE(camJson.find("\"exact_exchange\""), std::string::npos);
+    EXPECT_NE(camJson.find("\"full_range\": 0.19"), std::string::npos);
+    EXPECT_NE(camJson.find("\"long_range\": 0.46"), std::string::npos);
+    EXPECT_NE(camJson.find("\"kernel_fingerprint\""), std::string::npos);
+
+    const auto b3lypPath = TempInputPath("water-b3lyp-json");
+    auto b3lyp = RunFile(b3lypPath, WaterToml(R"(type = "rks"
+functional = "b3lyp"
+fock_builder = "direct"
+)"));
+    ASSERT_TRUE(b3lyp.has_value()) << b3lyp.error().message;
+    EXPECT_FALSE(b3lyp->result.exactExchange.has_value());
+    const std::string b3lypJson = qcx::io::SerializeRunResultJson(b3lyp->result);
+    EXPECT_EQ(b3lypJson.find("\"exact_exchange\""), std::string::npos);
+}
+
+TEST(RshScfTest, CamB3LypMixedHalfAndRoksRunsConverge) {
+    std::string mixedToml = WaterToml(R"(type = "rks"
+functional = "cam_b3lyp"
+)");
+    const std::string orbital = "orbital = \"sto-3g\"";
+    const auto pos = mixedToml.find(orbital);
+    ASSERT_NE(pos, std::string::npos);
+    mixedToml.insert(pos + orbital.size(), "\naux = \"sto-3g\"");
+    mixedToml += "[builder]\ncoulomb_half = \"direct\"\nexchange_half = \"ri_j_link\"\n";
+    auto mixed = RunFile(TempInputPath("water-mixed-rsh"), mixedToml);
+    ASSERT_TRUE(mixed.has_value()) << mixed.error().message;
+    ExpectCamRecord(mixed->result);
+    EXPECT_TRUE(mixed->result.converged);
+    EXPECT_GT(mixed->result.exactExchange->kernelWalks, 0U);
+
+    auto roks = RunFile(TempInputPath("water-roks-rsh"),
+                        WaterToml(R"(type = "roks"
+functional = "cam_b3lyp"
+fock_builder = "direct"
+)",
+                                  "[symmetry]\nfull_group = false\n"));
+    ASSERT_TRUE(roks.has_value()) << roks.error().message;
+    EXPECT_EQ(roks->result.method, MethodType::kRoks);
+    ASSERT_TRUE(roks->result.exactExchange.has_value());
+    EXPECT_TRUE(roks->result.converged);
+    EXPECT_GT(roks->result.exactExchange->kernelWalks, 0U);
+    EXPECT_NEAR(roks->result.totalEnergyHartree, -75.279537255538, 5e-8);
 }
 
 TEST(RshScfTest, RangeSeparatedRunsRefuseBuildersWithoutTheLongRangeK) {
