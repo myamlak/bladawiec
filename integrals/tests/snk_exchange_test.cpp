@@ -4,6 +4,7 @@
 // Fock matrix.
 
 #include "alkane_sto3g.hpp"
+#include "h2o_ccpvdz.hpp"
 #include "h2o_sto3g.hpp"
 #include "qcx/basisset/basis_set.hpp"
 #include "qcx/grid/ao_evaluator.hpp"
@@ -22,9 +23,13 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <fstream>
 #include <gtest/gtest.h>
 #include <iostream>
 #include <limits>
+#include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -819,4 +824,132 @@ TEST(SnkExchangeTest, KHatUsesBothDensityOrientations) {
     EXPECT_EQ(stats.gridPoints, grid.points.size());
     EXPECT_GT(stats.potentialBlocks, 0u);
     EXPECT_EQ(stats.potentialBlocks % 2, 0u);
+}
+
+namespace {
+
+struct SnkOracleFixture {
+    SnkGrid grid;
+    Eigen::MatrixXd density;
+    Eigen::MatrixXd k;
+};
+
+std::optional<SnkOracleFixture> ReadSnkOracleFixture(const std::string& fileName) {
+    const std::string path = std::string(QcxIntegralsDataDir) + "/" + fileName;
+    std::ifstream stream(path, std::ios::binary);
+
+    if (!stream)
+    {
+        return std::nullopt;
+    }
+
+    char magic[8] = {};
+    stream.read(magic, 8);
+
+    if (!stream || std::string(magic, 8) != "QCXSNK01")
+    {
+        return std::nullopt;
+    }
+
+    std::uint64_t nao = 0;
+    std::uint64_t pointCount = 0;
+    stream.read(reinterpret_cast<char*>(&nao), sizeof(nao));
+    stream.read(reinterpret_cast<char*>(&pointCount), sizeof(pointCount));
+
+    if (!stream)
+    {
+        return std::nullopt;
+    }
+
+    SnkOracleFixture fixture;
+    fixture.grid.points.resize(static_cast<std::size_t>(pointCount));
+    fixture.grid.weights.resize(static_cast<std::size_t>(pointCount));
+
+    for (std::size_t p = 0; p < fixture.grid.points.size(); ++p)
+    {
+        stream.read(reinterpret_cast<char*>(fixture.grid.points[p].data()), 3 * sizeof(double));
+    }
+
+    stream.read(reinterpret_cast<char*>(fixture.grid.weights.data()),
+                static_cast<std::streamsize>(fixture.grid.weights.size() * sizeof(double)));
+
+    if (!stream)
+    {
+        return std::nullopt;
+    }
+
+    const auto n = static_cast<Eigen::Index>(nao);
+    fixture.density.resize(n, n);
+    fixture.k.resize(n, n);
+
+    for (Eigen::Index i = 0; i < n; ++i)
+    {
+        for (Eigen::Index j = 0; j < n; ++j)
+        {
+            stream.read(reinterpret_cast<char*>(&fixture.density(i, j)), sizeof(double));
+        }
+    }
+
+    for (Eigen::Index i = 0; i < n; ++i)
+    {
+        for (Eigen::Index j = 0; j < n; ++j)
+        {
+            stream.read(reinterpret_cast<char*>(&fixture.k(i, j)), sizeof(double));
+        }
+    }
+
+    if (!stream)
+    {
+        return std::nullopt;
+    }
+
+    return fixture;
+}
+
+void CheckSnkOracleFixture(const std::string& fileName,
+                           const qcx::molecule::Molecule& molecule,
+                           const qcx::basisset::BasisSet& basis) {
+    const auto fixtureOption = ReadSnkOracleFixture(fileName);
+    ASSERT_TRUE(fixtureOption.has_value()) << fileName;
+    const SnkOracleFixture& fixture = *fixtureOption;
+    ASSERT_EQ(fixture.density.rows(), fixture.k.rows());
+    auto density = ToTensor(fixture.density);
+    ASSERT_TRUE(density.has_value()) << density.error().message;
+    SnkOptions options;
+    SnkExchangeStats stats;
+    auto k = qcx::integrals::BuildSnkExchangeMatrix(
+        molecule, basis, *density, fixture.grid, options, &stats);
+    ASSERT_TRUE(k.has_value()) << k.error().message;
+    const Eigen::MatrixXd value = ToMatrix(*k);
+    ASSERT_EQ(value.rows(), fixture.k.rows());
+    const double maxError = (value - fixture.k).cwiseAbs().maxCoeff();
+    const double referenceScale = fixture.k.cwiseAbs().maxCoeff();
+    std::cout << "[snk oracle] " << fileName << ": points=" << fixture.grid.points.size()
+              << " max|K-K_pyscf|=" << maxError << " max|K_pyscf|=" << referenceScale
+              << " fit_metric=" << stats.fitMetricMinEigenvalue.value_or(-1.0) << "\n";
+    EXPECT_LE(maxError, 1e-11);
+    ASSERT_TRUE(stats.fitMetricMinEigenvalue.has_value());
+    EXPECT_GT(*stats.fitMetricMinEigenvalue, 0.0);
+}
+
+} // namespace
+
+TEST(SnkExchangeTest, PyscfSgxSymmetricFitOracleMatchesWithin1eMinus11) {
+    auto waterMolecule = qcx::testing::MakeH2oCcpvdz();
+    ASSERT_TRUE(waterMolecule.has_value()) << waterMolecule.error().message;
+    auto waterBasis = qcx::testing::MakeH2oCcpvdzBasis();
+    ASSERT_TRUE(waterBasis.has_value()) << waterBasis.error().message;
+
+    for (int level = 0; level <= 3; ++level)
+    {
+        CheckSnkOracleFixture("snk_oracle_water_ccpvdz_l" + std::to_string(level) + ".bin",
+                              *waterMolecule,
+                              *waterBasis);
+    }
+
+    auto butane = qcx::testing::MakeAlkaneSto3g(4);
+    ASSERT_TRUE(butane.has_value()) << butane.error().message;
+    auto butaneBasis = qcx::testing::MakeAlkaneSto3gBasis();
+    ASSERT_TRUE(butaneBasis.has_value()) << butaneBasis.error().message;
+    CheckSnkOracleFixture("snk_oracle_butane_sto3g_l0.bin", *butane, *butaneBasis);
 }
