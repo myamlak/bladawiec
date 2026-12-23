@@ -163,7 +163,33 @@ struct SnkExchangeStats {
     /// The largest |Q_s - I| element when the symmetric fit ran (zero for the
     /// unfitted collocation): how far the fit moved the collocation.
     double fitMaxAbsDeviation = 0.0;
+    /// Kept points with at least one shell above the AO screen threshold.
+    std::size_t livePoints = 0;
 };
+
+/// Counts the screened potential work of an sn-K build without evaluating
+/// the potential integrals.
+///
+/// The count is the dry screening pass: it applies the same point trim, AO
+/// shell screen, density (F) screen and overlap-pair list as an evaluation,
+/// streaming points so it never materialises the grid-by-AO matrix. The
+/// returned stats carry gridPoints, keptPoints, livePoints, potentialBlocks
+/// (the ordered (point, shell pair n-s) blocks that would be evaluated, with
+/// F shell s active and n in the overlap-pair list of s) and
+/// skippedPotentialBlocks.
+/// \param molecule Molecule (Bohr).
+/// \param basisSet Basis set.
+/// \param density The n x n AO density.
+/// \param grid The quadrature point set.
+/// \param options The overlap fit (unused for counting), trim and screens.
+/// \returns The counted stats, or an Error for invalid input.
+/// \ingroup qcx-integrals
+qcx::Result<SnkExchangeStats> CountSnkPotentialBlocks(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basisSet,
+    const qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>& density,
+    const SnkGrid& grid,
+    const SnkOptions& options = {});
 
 /// Builds the semi-numerical exchange matrix K_sn(P) as evaluated (not
 /// symmetrised) on the given point set.

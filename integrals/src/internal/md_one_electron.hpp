@@ -357,6 +357,151 @@ inline void BuildNuclearPair(const MdPairData& pair,
     }
 }
 
+/// The point-charge potential block of one canonical pair, (nFuncsA x
+/// nFuncsB) row-major, using the pair's precomputed ket transforms.
+///
+/// Same value and nuclear-attraction sign as BuildNuclearPair with one unit
+/// charge, but it reuses the contracted transform instead of re-folding the
+/// E table per point and keeps all scratch off the heap. Built for the
+/// sn-K point walk, which calls it once per (point, shell pair).
+inline void BuildNuclearPairPoint(
+    const MdPairData& pair, double qx, double qy, double qz, double* block) {
+    const int l1 = pair.la + pair.lb;
+    const int nHerm = Hermite3DCount(l1);
+    constexpr int kMaxPointL = 2 * kMaxShellL;
+    constexpr std::size_t kMaxPointHermite =
+        static_cast<std::size_t>((kMaxPointL + 1) * (kMaxPointL + 2) * (kMaxPointL + 3) / 6);
+    std::array<double, kMaxPointHermite> g{};
+    std::array<double, kMaxPointHermite> slice{};
+    std::array<double, kMaxPointHermite> prevSlice{};
+    std::array<double, kMaxPointL + 1> seeds{};
+    static thread_local std::vector<double> accum;
+    std::fill(block, block + pair.nFuncs, 0.0);
+
+    if (accum.size() < pair.nFuncs)
+    {
+        accum.resize(pair.nFuncs);
+    }
+
+    std::fill(accum.begin(), accum.begin() + static_cast<std::ptrdiff_t>(pair.nFuncs), 0.0);
+
+    for (std::size_t primIdx = 0; primIdx < pair.primPairs.size(); ++primIdx)
+    {
+        const MdPrimPair& prim = pair.primPairs[primIdx];
+        const double pref = 2.0 * std::numbers::pi / prim.p * prim.prefactor;
+        std::fill(g.begin(), g.begin() + nHerm, 0.0);
+
+        const double dcx = prim.px - qx;
+        const double dcy = prim.py - qy;
+        const double dcz = prim.pz - qz;
+        const double alpha = prim.p;
+        const double x = alpha * (dcx * dcx + dcy * dcy + dcz * dcz);
+        double tmp[1 + kMaxBoysOrder];
+        BoysAllOrders(l1, x, tmp);
+
+        for (int m = 0; m <= l1; ++m)
+        {
+            seeds[static_cast<std::size_t>(m)] = pref * tmp[m];
+        }
+
+        const double c2 = -2.0 * alpha;
+        const double c1x = -2.0 * alpha * dcx;
+        const double c1y = -2.0 * alpha * dcy;
+        const double c1z = -2.0 * alpha * dcz;
+        g[0] += seeds[0];
+
+        for (int sliceT = 1; sliceT <= l1; ++sliceT)
+        {
+            slice[0] = seeds[static_cast<std::size_t>(sliceT)];
+
+            for (int n = 1; n <= sliceT; ++n)
+            {
+                const int off = kH2Prefix[n];
+                const int off1 = kH2Prefix[n - 1];
+                const int off2 = n >= 2 ? kH2Prefix[n - 2] : 0;
+
+                for (int ty = 0; ty <= n; ++ty)
+                {
+                    for (int tz = 0; tz <= n - ty; ++tz)
+                    {
+                        const int tx = n - ty - tz;
+                        const int sub = SubIndex3(ty, tz, n);
+                        double value = 0.0;
+
+                        if (tx >= 1)
+                        {
+                            value = c1x * slice[off1 + SubIndex3(ty, tz, n - 1)];
+
+                            if (tx >= 2)
+                            {
+                                value += c2 * static_cast<double>(tx - 1) *
+                                         prevSlice[off2 + SubIndex3(ty, tz, n - 2)];
+                            }
+                        } else if (ty >= 1)
+                        {
+                            value = c1y * slice[off1 + SubIndex3(ty - 1, tz, n - 1)];
+
+                            if (ty >= 2)
+                            {
+                                value += c2 * static_cast<double>(ty - 1) *
+                                         prevSlice[off2 + SubIndex3(ty - 2, tz, n - 2)];
+                            }
+                        } else
+                        {
+                            value = c1z * slice[off1 + SubIndex3(ty, tz - 1, n - 1)];
+
+                            if (tz >= 2)
+                            {
+                                value += c2 * static_cast<double>(tz - 1) *
+                                         prevSlice[off2 + SubIndex3(ty, tz - 2, n - 2)];
+                            }
+                        }
+
+                        slice[off + sub] = value;
+                    }
+                }
+            }
+
+            const int off = kH2Prefix[sliceT];
+
+            for (int sub = 0; sub < Hermite2DCount(sliceT); ++sub)
+            {
+                g[off + sub] += slice[off + sub];
+            }
+
+            slice.swap(prevSlice);
+        }
+
+        const std::vector<double>& ket = pair.ketTransforms[primIdx];
+
+        for (int t = 0; t < nHerm; ++t)
+        {
+            int tier = 0;
+
+            while (tier < kMaxPointL && kH2Prefix[tier + 1] <= t)
+            {
+                ++tier;
+            }
+
+            const double weighted = (tier % 2 == 0) ? g[t] : -g[t];
+            const double* row = ket.data() + static_cast<std::size_t>(t) * pair.nFuncs;
+
+            for (std::size_t f = 0; f < pair.nFuncs; ++f)
+            {
+                accum[f] += row[f] * weighted;
+            }
+        }
+    }
+
+    for (std::size_t fB = 0; fB < pair.nFuncsB; ++fB)
+    {
+        for (std::size_t fA = 0; fA < pair.nFuncsA; ++fA)
+        {
+            block[fA * pair.nFuncsB + fB] -= accum[fB * pair.nFuncsA + fA];
+        }
+    }
+}
+
 /// The dipole block of one canonical pair in one Cartesian direction,
 /// (nFuncsA x nFuncsB) row-major: <u| r_k - R_k |v> through the Hermite
 /// identity u_k Lambda_t = Lambda_{t+e_k}/(2p) + t_k Lambda_{t-e_k}

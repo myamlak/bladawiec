@@ -9,9 +9,11 @@
 
 #include "internal/footprint.hpp"
 #include "internal/md_batch.hpp"
+#include "internal/md_defs.hpp"
 #include "internal/md_derivative.hpp"
 #include "internal/md_one_electron.hpp"
 #include "qcx/grid/ao_evaluator.hpp"
+#include "qcx/grid/shell_screening.hpp"
 #include "qcx/integrals/one_electron.hpp"
 #include "qcx/integrals/refusals.hpp"
 #include "qcx/integrals/shell_pairs.hpp"
@@ -22,6 +24,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <numbers>
 #include <string>
 #include <utility>
 #include <vector>
@@ -160,7 +163,471 @@ qcx::Result<Eigen::MatrixXd> SymmetricOverlapFit(const Eigen::MatrixXd& overlaps
     return qs;
 }
 
+// A conservative L1 bound on the unit-sphere magnitude of any real solid
+// harmonic of order l in the evaluator's Schlegel normalization.  The
+// tabulated Racah rows are scaled by sqrt(4 pi / (2l + 1)) exactly as the
+// grid module's evaluator rows are.
+double SolidHarmonicUnitBound(int angularMomentum) {
+    if (angularMomentum == 0)
+    {
+        return 1.0;
+    }
+
+    int cartesianCount = (angularMomentum + 1) * (angularMomentum + 2) / 2;
+    double largestRow = 0.0;
+
+    for (int m = 0; m < 2 * angularMomentum + 1; ++m)
+    {
+        double rowSum = 0.0;
+
+        for (int c = 0; c < cartesianCount; ++c)
+        {
+            rowSum += std::abs(internal::kSolidHarmonicG[angularMomentum][m][c]);
+        }
+
+        largestRow = std::max(largestRow, rowSum);
+    }
+
+    return std::sqrt(4.0 * std::numbers::pi / static_cast<double>(2 * angularMomentum + 1)) *
+           largestRow;
+}
+
+// The grid module's radial normalization for one spherical primitive.
+double EvaluatorRadialNormalization(int angularMomentum, double exponent) {
+    if (angularMomentum == 0)
+    {
+        return std::pow(2.0 * exponent / std::numbers::pi, 0.75);
+    }
+
+    double doubleFactorial = 1.0;
+
+    for (int k = 3; k <= 2 * angularMomentum - 1; k += 2)
+    {
+        doubleFactorial *= static_cast<double>(k);
+    }
+
+    return std::pow(2.0, angularMomentum + 1.25) *
+           std::pow(exponent, 0.5 * angularMomentum + 0.75) /
+           std::sqrt(2.0 * std::pow(std::numbers::pi, 1.5) * doubleFactorial);
+}
+
+// An upper bound on the value any function of one basis shell can take at
+// any point, times the envelope decay beyond its radial maximum.  The shell
+// list order matches BuildShellEnvelopes and the evaluator's shell ranges.
+qcx::Result<std::vector<double>> ShellAmplitudeBounds(const qcx::molecule::Molecule& molecule,
+                                                      const qcx::basisset::BasisSet& basisSet) {
+    std::vector<double> bounds;
+
+    for (std::size_t atomIndex = 0; atomIndex < molecule.AtomCount(); ++atomIndex)
+    {
+        const qcx::molecule::Atom& atom = molecule.Atoms()[atomIndex];
+        const qcx::basisset::ElementBasis* element = basisSet.Find(atom.atomicNumber);
+
+        if (element == nullptr)
+        {
+            return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                                              "sn-K screening: no basis entry for " + atom.symbol});
+        }
+
+        for (const qcx::basisset::Shell& shell : element->shells)
+        {
+            double minExponent = shell.exponents.empty() ? 0.0 : shell.exponents[0];
+
+            for (const double exponent : shell.exponents)
+            {
+                minExponent = std::min(minExponent, exponent);
+            }
+
+            if (!(minExponent > 0.0))
+            {
+                return std::unexpected(
+                    qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                               "sn-K screening: shell has no positive exponent"});
+            }
+
+            const int l = shell.angularMomentum;
+            const double radialMax =
+                l == 0 ? 1.0
+                       : std::pow(std::sqrt(static_cast<double>(l) / (2.0 * minExponent)), l) *
+                             std::exp(-0.5 * static_cast<double>(l));
+            const double harmonicBound = shell.isSpherical ? SolidHarmonicUnitBound(l) : 1.0;
+            double largestContraction = 0.0;
+
+            for (const std::vector<double>& coefficients : shell.coefficients)
+            {
+                double sum = 0.0;
+
+                for (std::size_t p = 0; p < shell.exponents.size(); ++p)
+                {
+                    const double normalization =
+                        shell.isSpherical
+                            ? EvaluatorRadialNormalization(l, shell.exponents[p])
+                            : std::pow(2.0 * shell.exponents[p] / std::numbers::pi, 0.75);
+                    sum += std::abs(coefficients[p]) * normalization;
+                }
+
+                largestContraction = std::max(largestContraction, sum);
+            }
+
+            bounds.push_back(harmonicBound * largestContraction * radialMax);
+        }
+    }
+
+    return bounds;
+}
+
 } // namespace
+
+qcx::Result<SnkExchangeStats> CountSnkPotentialBlocks(const qcx::molecule::Molecule& molecule,
+                                                      const qcx::basisset::BasisSet& basisSet,
+                                                      const CpuTensor2& density,
+                                                      const SnkGrid& grid,
+                                                      const SnkOptions& options) {
+    if (grid.points.size() != grid.weights.size())
+    {
+        return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                                          "sn-K grid: points and weights must have equal size"});
+    }
+
+    if (!grid.pointAtoms.empty() && grid.pointAtoms.size() != grid.points.size())
+    {
+        return std::unexpected(
+            qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                       "sn-K grid: pointAtoms must be empty or one atom index per point"});
+    }
+
+    if (!(options.trimWeight >= 0.0) || !std::isfinite(options.trimWeight) ||
+        !(options.aoThreshold >= 0.0) || !std::isfinite(options.aoThreshold) ||
+        !(options.densityThreshold >= 0.0) || !std::isfinite(options.densityThreshold))
+    {
+        return std::unexpected(qcx::Error{
+            qcx::ErrorCode::kInvalidArgument,
+            "sn-K options: trimWeight and the screening thresholds must be finite and >= 0"});
+    }
+
+    auto pairList = BuildShellPairs(molecule, basisSet);
+
+    if (!pairList.has_value())
+    {
+        return std::unexpected(pairList.error());
+    }
+
+    const std::size_t nShells = pairList->shells.size();
+    auto shells = internal::FlattenShells(molecule, basisSet, *pairList);
+
+    if (!shells.has_value())
+    {
+        return std::unexpected(shells.error());
+    }
+
+    const std::size_t n = pairList->functionCount;
+
+    if (density.Shape()[0] != n || density.Shape()[1] != n)
+    {
+        return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                                          "density must be n x n with n the AO count"});
+    }
+
+    auto evaluator = qcx::grid::AoEvaluator::Create(molecule, basisSet);
+
+    if (!evaluator.has_value())
+    {
+        return std::unexpected(evaluator.error());
+    }
+
+    auto envelopes = qcx::grid::BuildShellEnvelopes(molecule, basisSet, evaluator->ShellRanges());
+
+    if (!envelopes.has_value())
+    {
+        return std::unexpected(envelopes.error());
+    }
+
+    auto amplitudeBounds = ShellAmplitudeBounds(molecule, basisSet);
+
+    if (!amplitudeBounds.has_value())
+    {
+        return std::unexpected(amplitudeBounds.error());
+    }
+
+    if (envelopes->size() != nShells || amplitudeBounds->size() != nShells)
+    {
+        return std::unexpected(
+            qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                       "sn-K screening: shell metadata does not match the shell-pair list"});
+    }
+
+    std::vector<std::size_t> shellOfFunction(n, 0);
+    std::vector<std::size_t> shellOffset(nShells, 0);
+    std::vector<std::size_t> shellFunctions(nShells, 0);
+
+    for (std::size_t s = 0; s < nShells; ++s)
+    {
+        shellOffset[s] = pairList->shells[s].functionOffset;
+        shellFunctions[s] = ShellFunctionCount(pairList->shells[s]);
+
+        for (std::size_t f = 0; f < shellFunctions[s]; ++f)
+        {
+            shellOfFunction[shellOffset[s] + f] = s;
+        }
+    }
+
+    // The overlap-pair list: shell pairs whose analytic overlap has an
+    // element above the pair threshold; deg[s] counts s's overlapping shells
+    // including itself (the ordered (n, s) work of one active shell s).
+    auto overlapTensor = BuildOverlapMatrix(molecule, basisSet);
+
+    if (!overlapTensor.has_value())
+    {
+        return std::unexpected(overlapTensor.error());
+    }
+
+    constexpr double kPairOverlapThreshold = 1e-10;
+    std::vector<unsigned char> overlapPair(nShells * nShells, 0);
+
+    for (std::size_t i = 0; i < n; ++i)
+    {
+        for (std::size_t j = 0; j < n; ++j)
+        {
+            if (std::abs((*overlapTensor)(i, j)) > kPairOverlapThreshold)
+            {
+                const std::size_t si = shellOfFunction[i];
+                const std::size_t sj = shellOfFunction[j];
+                overlapPair[si * nShells + sj] = 1;
+                overlapPair[sj * nShells + si] = 1;
+            }
+        }
+    }
+
+    std::vector<std::size_t> overlapDegree(nShells, 0);
+    std::size_t totalDegree = 0;
+
+    for (std::size_t s = 0; s < nShells; ++s)
+    {
+        for (std::size_t t = 0; t < nShells; ++t)
+        {
+            overlapDegree[s] += overlapPair[s * nShells + t];
+        }
+
+        totalDegree += overlapDegree[s];
+    }
+
+    Eigen::MatrixXd pShellMax = Eigen::MatrixXd::Zero(static_cast<Eigen::Index>(nShells),
+                                                      static_cast<Eigen::Index>(nShells));
+
+    for (std::size_t i = 0; i < n; ++i)
+    {
+        for (std::size_t j = 0; j < n; ++j)
+        {
+            const double value = std::abs(density(i, j));
+            const std::size_t si = shellOfFunction[i];
+            const std::size_t sj = shellOfFunction[j];
+            pShellMax(static_cast<Eigen::Index>(si), static_cast<Eigen::Index>(sj)) = std::max(
+                pShellMax(static_cast<Eigen::Index>(si), static_cast<Eigen::Index>(sj)), value);
+        }
+    }
+
+    struct DensityNeighbor {
+        std::size_t shell = 0;
+        double value = 0.0;
+    };
+
+    std::vector<std::vector<DensityNeighbor>> densityNeighbors(nShells);
+
+    if (options.densityThreshold > 0.0)
+    {
+        for (std::size_t l = 0; l < nShells; ++l)
+        {
+            auto& row = densityNeighbors[l];
+            row.reserve(nShells);
+
+            for (std::size_t s = 0; s < nShells; ++s)
+            {
+                const double value =
+                    pShellMax(static_cast<Eigen::Index>(l), static_cast<Eigen::Index>(s));
+
+                if (value > 0.0 && value * (*amplitudeBounds)[l] > options.densityThreshold)
+                {
+                    row.push_back(DensityNeighbor{s, value});
+                }
+            }
+
+            std::sort(
+                row.begin(), row.end(), [](const DensityNeighbor& a, const DensityNeighbor& b) {
+                    return a.value > b.value;
+                });
+        }
+    }
+
+    std::vector<double> cutoffSquared(nShells, -1.0);
+
+    if (options.aoThreshold > 0.0)
+    {
+        for (std::size_t s = 0; s < nShells; ++s)
+        {
+            if (!((*amplitudeBounds)[s] > options.aoThreshold))
+            {
+                continue;
+            }
+
+            const double radius = (*envelopes)[s].extentRadius +
+                                  std::sqrt(std::log((*amplitudeBounds)[s] / options.aoThreshold) /
+                                            (*envelopes)[s].minExponent);
+            cutoffSquared[s] = radius * radius;
+        }
+    }
+
+    SnkExchangeStats stats;
+    stats.gridPoints = grid.points.size();
+    std::vector<std::array<double, 3>> keptPoints;
+    std::vector<std::size_t> keptIndices;
+    keptPoints.reserve(grid.points.size());
+    keptIndices.reserve(grid.points.size());
+
+    for (std::size_t p = 0; p < grid.points.size(); ++p)
+    {
+        const double weight = grid.weights[p];
+
+        if (!std::isfinite(weight) || std::abs(weight) < options.trimWeight)
+        {
+            continue;
+        }
+
+        if (!std::isfinite(grid.points[p][0]) || !std::isfinite(grid.points[p][1]) ||
+            !std::isfinite(grid.points[p][2]))
+        {
+            return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                                              "sn-K grid: point coordinates must be finite"});
+        }
+
+        keptPoints.push_back(grid.points[p]);
+        keptIndices.push_back(p);
+    }
+
+    stats.keptPoints = keptPoints.size();
+
+    std::vector<double> values(n, 0.0);
+    std::vector<std::size_t> selected;
+    std::vector<std::size_t> activeShells;
+    std::vector<double> activeValues;
+    std::vector<double> fBound(nShells, 0.0);
+    std::vector<std::size_t> touched;
+    selected.reserve(nShells);
+    activeShells.reserve(nShells);
+    activeValues.reserve(nShells);
+    touched.reserve(nShells);
+
+    for (std::size_t k = 0; k < keptPoints.size(); ++k)
+    {
+        const std::array<double, 3>& point = keptPoints[k];
+        selected.clear();
+
+        if (options.aoThreshold > 0.0)
+        {
+            for (std::size_t s = 0; s < nShells; ++s)
+            {
+                if (cutoffSquared[s] < 0.0)
+                {
+                    continue;
+                }
+
+                const double dx = point[0] - (*envelopes)[s].center[0];
+                const double dy = point[1] - (*envelopes)[s].center[1];
+                const double dz = point[2] - (*envelopes)[s].center[2];
+
+                if (dx * dx + dy * dy + dz * dz <= cutoffSquared[s])
+                {
+                    selected.push_back(s);
+                }
+            }
+        } else
+        {
+            for (std::size_t s = 0; s < nShells; ++s)
+            {
+                selected.push_back(s);
+            }
+        }
+
+        if (selected.empty())
+        {
+            continue;
+        }
+
+        evaluator->EvaluateSelected(point, selected, values);
+        activeShells.clear();
+        activeValues.clear();
+
+        for (const std::size_t s : selected)
+        {
+            double maximum = 0.0;
+
+            for (std::size_t f = 0; f < shellFunctions[s]; ++f)
+            {
+                maximum = std::max(maximum, std::abs(values[shellOffset[s] + f]));
+            }
+
+            if (options.aoThreshold > 0.0 && maximum <= options.aoThreshold)
+            {
+                maximum = 0.0;
+            }
+
+            if (maximum > 0.0)
+            {
+                activeShells.push_back(s);
+                activeValues.push_back(maximum);
+            }
+        }
+
+        if (activeShells.empty())
+        {
+            continue;
+        }
+
+        ++stats.livePoints;
+        std::size_t contribution = 0;
+
+        if (options.densityThreshold > 0.0)
+        {
+            touched.clear();
+
+            for (std::size_t index = 0; index < activeShells.size(); ++index)
+            {
+                const std::size_t l = activeShells[index];
+                const double xValue = activeValues[index];
+
+                for (const DensityNeighbor& neighbor : densityNeighbors[l])
+                {
+                    const double product = xValue * neighbor.value;
+
+                    if (product <= options.densityThreshold)
+                    {
+                        break;
+                    }
+
+                    if (fBound[neighbor.shell] == 0.0)
+                    {
+                        touched.push_back(neighbor.shell);
+                    }
+
+                    fBound[neighbor.shell] = std::max(fBound[neighbor.shell], product);
+                }
+            }
+
+            for (const std::size_t s : touched)
+            {
+                contribution += overlapDegree[s];
+                fBound[s] = 0.0;
+            }
+        } else
+        {
+            contribution = totalDegree;
+        }
+
+        stats.potentialBlocks += contribution;
+        stats.skippedPotentialBlocks += totalDegree - contribution;
+    }
+
+    return stats;
+}
 
 qcx::Result<CpuTensor2> BuildSnkExchangeMatrix(const qcx::molecule::Molecule& molecule,
                                                const qcx::basisset::BasisSet& basisSet,
@@ -396,11 +863,11 @@ qcx::Result<CpuTensor2> BuildSnkExchangeMatrix(const qcx::molecule::Molecule& mo
 
         std::vector<double> block(maxPairFuncs);
 
+        std::vector<double> pointContribution(en, 0.0);
+
         for (std::size_t p = 0; p < points.size(); ++p)
         {
-            std::vector<Eigen::Vector3d> center{
-                Eigen::Vector3d(points[p][0], points[p][1], points[p][2])};
-            Eigen::VectorXd g = Eigen::VectorXd::Zero(en);
+            std::fill(pointContribution.begin(), pointContribution.end(), 0.0);
 
             for (const std::size_t pairIdx : chunkPairs)
             {
@@ -423,7 +890,8 @@ qcx::Result<CpuTensor2> BuildSnkExchangeMatrix(const qcx::molecule::Molecule& mo
                     }
 
                     ++stats.potentialBlocks;
-                    internal::BuildNuclearPair(pair, {1.0}, center, block.data());
+                    internal::BuildNuclearPairPoint(
+                        pair, points[p][0], points[p][1], points[p][2], block.data());
 
                     for (std::size_t fa = 0; fa < pair.nFuncsA; ++fa)
                     {
@@ -434,7 +902,7 @@ qcx::Result<CpuTensor2> BuildSnkExchangeMatrix(const qcx::molecule::Molecule& mo
                             sum += block[fa * pair.nFuncsB + fb] * f(p, oJ + fb);
                         }
 
-                        g(oI + fa) -= sum;
+                        pointContribution[oI + fa] -= sum;
                     }
 
                     continue;
@@ -447,7 +915,8 @@ qcx::Result<CpuTensor2> BuildSnkExchangeMatrix(const qcx::molecule::Molecule& mo
                 }
 
                 ++stats.potentialBlocks;
-                internal::BuildNuclearPair(pair, {1.0}, center, block.data());
+                internal::BuildNuclearPairPoint(
+                    pair, points[p][0], points[p][1], points[p][2], block.data());
 
                 if (needGI)
                 {
@@ -460,7 +929,7 @@ qcx::Result<CpuTensor2> BuildSnkExchangeMatrix(const qcx::molecule::Molecule& mo
                             sum += block[fa * pair.nFuncsB + fb] * f(p, oJ + fb);
                         }
 
-                        g(oI + fa) -= sum;
+                        pointContribution[oI + fa] -= sum;
                     }
                 }
 
@@ -475,12 +944,14 @@ qcx::Result<CpuTensor2> BuildSnkExchangeMatrix(const qcx::molecule::Molecule& mo
                             sum += block[fa * pair.nFuncsB + fb] * f(p, oI + fa);
                         }
 
-                        g(oJ + fb) -= sum;
+                        pointContribution[oJ + fb] -= sum;
                     }
                 }
             }
 
-            k += weights[p] * (y.row(static_cast<Eigen::Index>(p)).transpose() * g.transpose());
+            Eigen::Map<const Eigen::VectorXd> contributionMap(pointContribution.data(), en);
+            k.noalias() += weights[p] * (y.row(static_cast<Eigen::Index>(p)).transpose() *
+                                         contributionMap.transpose());
         }
 
         internal::ReleaseChunkPairData(store, chunkPairs);
