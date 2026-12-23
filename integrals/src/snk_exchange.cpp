@@ -12,6 +12,7 @@
 #include "internal/md_defs.hpp"
 #include "internal/md_derivative.hpp"
 #include "internal/md_one_electron.hpp"
+#include "qcx/backend/cpu_backend.hpp"
 #include "qcx/grid/ao_evaluator.hpp"
 #include "qcx/grid/shell_screening.hpp"
 #include "qcx/integrals/one_electron.hpp"
@@ -22,9 +23,15 @@
 #include <Eigen/Eigenvalues>
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
+#include <condition_variable>
 #include <cstddef>
+#include <cstring>
+#include <mutex>
 #include <numbers>
+#include <optional>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -276,13 +283,1641 @@ qcx::Result<std::vector<double>> ShellAmplitudeBounds(const qcx::molecule::Molec
     return bounds;
 }
 
-} // namespace
+// ---------------------------------------------------------------------------
+// Batched screening and potential-kernel support (Q-745).
 
-qcx::Result<SnkExchangeStats> CountSnkPotentialBlocks(const qcx::molecule::Molecule& molecule,
-                                                      const qcx::basisset::BasisSet& basisSet,
-                                                      const CpuTensor2& density,
-                                                      const SnkGrid& grid,
-                                                      const SnkOptions& options) {
+using SnkRowMatrix = Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
+
+constexpr int kSnkKernelPoints = 128;
+constexpr int kSnkKernelMaxL = 8;
+constexpr std::size_t kSnkKernelMaxPairFunctions = 169;
+
+constexpr int SnkProtoHermiteCount(int total) {
+    return (total + 1) * (total + 2) * (total + 3) / 6;
+}
+
+// The Hermite ordering of the batched kernel: total degree ascending, then
+// tx descending, ty descending: (tx, ty, tz) with tz = n - tx - ty.
+std::vector<std::array<int, 3>> SnkProtoHermiteOrder(int total) {
+    std::vector<std::array<int, 3>> order;
+
+    for (int n = 0; n <= total; ++n)
+    {
+        for (int tx = n; tx >= 0; --tx)
+        {
+            for (int ty = n - tx; ty >= 0; --ty)
+            {
+                order.push_back({tx, ty, n - tx - ty});
+            }
+        }
+    }
+
+    return order;
+}
+
+struct SnkShellData {
+    int angularMomentum = 0;
+    bool isSpherical = true;
+    std::size_t rows = 0;
+    std::size_t functions = 0;
+    std::size_t offset = 0;
+    std::array<double, 3> center{};
+    double minExponent = 0.0;
+    double extentRadius = 0.0;
+    double harmonicBound = 1.0;
+    double amplitudeBound = 0.0;
+    double envelopeZ = 0.0;
+    double envelopeAmp = 0.0;
+    double cutoffSq = -1.0;
+};
+
+// The L1 bound of one Racah solid-harmonic row on the unit sphere, the
+// angular convention of the MD pair transforms.
+double SnkRacahHarmonicBound(int angularMomentum) {
+    if (angularMomentum == 0)
+    {
+        return 1.0;
+    }
+
+    const int cartesianCount = (angularMomentum + 1) * (angularMomentum + 2) / 2;
+    double largest = 0.0;
+
+    for (int m = 0; m < 2 * angularMomentum + 1; ++m)
+    {
+        double sum = 0.0;
+
+        for (int c = 0; c < cartesianCount; ++c)
+        {
+            sum += std::abs(internal::kSolidHarmonicG[angularMomentum][m][c]);
+        }
+
+        largest = std::max(largest, sum);
+    }
+
+    return largest;
+}
+
+// The Gaussian-envelope replacement of Q-745 section 3.1:
+// r^l exp(-z r^2) <= c_l(z) exp(-z' r^2), z' = z/2 for l > 0 and z' = z,
+// c_l = 1 for l = 0.
+double SnkEnvelopeFactor(int angularMomentum, double exponent) {
+    if (angularMomentum == 0)
+    {
+        return 1.0;
+    }
+
+    return std::pow(static_cast<double>(angularMomentum) / (std::exp(1.0) * exponent),
+                    0.5 * static_cast<double>(angularMomentum));
+}
+
+double SnkEnvelopeExponent(int angularMomentum, double exponent) {
+    return angularMomentum == 0 ? exponent : 0.5 * exponent;
+}
+
+qcx::Result<std::vector<SnkShellData>> BuildSnkShellData(
+    const std::vector<internal::MdShellInput>& shells, std::span<const ShellInfo> shellInfo) {
+    std::vector<SnkShellData> data;
+    data.reserve(shells.size());
+
+    for (std::size_t s = 0; s < shells.size(); ++s)
+    {
+        const internal::MdShellContractions& contractions = shells[s].contractions;
+        const int l = contractions.angularMomentum;
+        const std::size_t nAng = contractions.isSpherical
+                                     ? static_cast<std::size_t>(2 * l + 1)
+                                     : static_cast<std::size_t>((l + 1) * (l + 2) / 2);
+        double minExponent = contractions.exponents.empty() ? 0.0 : contractions.exponents[0];
+
+        for (const double exponent : contractions.exponents)
+        {
+            minExponent = std::min(minExponent, exponent);
+        }
+
+        if (!(minExponent > 0.0))
+        {
+            return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                                              "sn-K shell has no positive exponent"});
+        }
+
+        SnkShellData entry;
+        entry.angularMomentum = l;
+        entry.isSpherical = contractions.isSpherical;
+        entry.rows = contractions.rows;
+        entry.functions = contractions.rows * nAng;
+        entry.offset = shellInfo[s].functionOffset;
+        entry.center = {shells[s].cx, shells[s].cy, shells[s].cz};
+        entry.minExponent = minExponent;
+        entry.extentRadius = l == 0 ? 0.0 : std::sqrt(static_cast<double>(l) / (2.0 * minExponent));
+        entry.harmonicBound = contractions.isSpherical ? SnkRacahHarmonicBound(l) : 1.0;
+        const double radialMax =
+            l == 0 ? 1.0
+                   : std::pow(entry.extentRadius, l) * std::exp(-0.5 * static_cast<double>(l));
+        double maxRow = 0.0;
+
+        for (const std::vector<double>& row : contractions.normalized)
+        {
+            double sum = 0.0;
+
+            for (const double value : row)
+            {
+                sum += std::abs(value);
+            }
+
+            maxRow = std::max(maxRow, sum);
+        }
+
+        entry.amplitudeBound = entry.harmonicBound * maxRow * radialMax;
+        entry.envelopeZ = SnkEnvelopeExponent(l, minExponent);
+        entry.envelopeAmp = entry.harmonicBound * maxRow * SnkEnvelopeFactor(l, minExponent);
+        data.push_back(entry);
+    }
+
+    return data;
+}
+
+double SnkPairPotentialBoundCenter(const SnkShellData& metaA,
+                                   const internal::MdShellContractions& shellA,
+                                   const SnkShellData& metaB,
+                                   const internal::MdShellContractions& shellB) {
+    const double dx = metaA.center[0] - metaB.center[0];
+    const double dy = metaA.center[1] - metaB.center[1];
+    const double dz = metaA.center[2] - metaB.center[2];
+    const double r2 = dx * dx + dy * dy + dz * dz;
+    double sum = 0.0;
+
+    for (const std::vector<double>& rowA : shellA.normalized)
+    {
+        for (std::size_t pA = 0; pA < shellA.exponents.size(); ++pA)
+        {
+            const double zA = SnkEnvelopeExponent(metaA.angularMomentum, shellA.exponents[pA]);
+            const double ampA =
+                std::abs(rowA[pA]) * SnkEnvelopeFactor(metaA.angularMomentum, shellA.exponents[pA]);
+
+            if (ampA == 0.0)
+            {
+                continue;
+            }
+
+            for (const std::vector<double>& rowB : shellB.normalized)
+            {
+                for (std::size_t pB = 0; pB < shellB.exponents.size(); ++pB)
+                {
+                    const double zB =
+                        SnkEnvelopeExponent(metaB.angularMomentum, shellB.exponents[pB]);
+                    const double ampB =
+                        std::abs(rowB[pB]) *
+                        SnkEnvelopeFactor(metaB.angularMomentum, shellB.exponents[pB]);
+
+                    if (ampB == 0.0)
+                    {
+                        continue;
+                    }
+
+                    const double p = zA + zB;
+                    const double mu = zA * zB / p;
+                    sum += ampA * ampB * std::exp(-mu * r2) * (2.0 * std::numbers::pi / p);
+                }
+            }
+        }
+    }
+
+    return metaA.harmonicBound * metaB.harmonicBound * sum;
+}
+
+struct SnkPairNeighbor {
+    std::size_t partner = 0;
+    std::size_t pairSlot = 0;
+};
+
+struct SnkPairPotentialEnvelope {
+    double exponent = 0.0;
+    double prefactor = 0.0;
+    std::array<double, 3> center{};
+};
+
+struct SnkFilteredPairList {
+    std::vector<ShellPairIndex> pairs;
+    std::vector<double> bound;
+    std::vector<SnkPairPotentialEnvelope> envelopes;
+    std::vector<std::vector<SnkPairNeighbor>> neighbors;
+    std::size_t orderedDegreeSum = 0;
+};
+
+SnkFilteredPairList BuildSnkFilteredPairList(const std::vector<internal::MdShellInput>& shells,
+                                             const std::vector<SnkShellData>& meta,
+                                             const ShellPairList& fullPairList,
+                                             double pairThreshold) {
+    SnkFilteredPairList filtered;
+    filtered.neighbors.resize(meta.size());
+
+    for (const ShellPairIndex& pair : fullPairList.pairs)
+    {
+        const double bound = SnkPairPotentialBoundCenter(
+            meta[pair.i], shells[pair.i].contractions, meta[pair.j], shells[pair.j].contractions);
+
+        if (!(bound > pairThreshold))
+        {
+            continue;
+        }
+
+        const std::size_t slot = filtered.pairs.size();
+        const SnkShellData& metaA = meta[pair.i];
+        const SnkShellData& metaB = meta[pair.j];
+        const double zA = metaA.envelopeZ;
+        const double zB = metaB.envelopeZ;
+        const double p = zA + zB;
+        const double mu = zA * zB / p;
+        const double dx = metaA.center[0] - metaB.center[0];
+        const double dy = metaA.center[1] - metaB.center[1];
+        const double dz = metaA.center[2] - metaB.center[2];
+        SnkPairPotentialEnvelope envelope;
+        envelope.exponent = p;
+        envelope.prefactor =
+            metaA.envelopeAmp * metaB.envelopeAmp * std::exp(-mu * (dx * dx + dy * dy + dz * dz));
+        envelope.center = {(zA * metaA.center[0] + zB * metaB.center[0]) / p,
+                           (zA * metaA.center[1] + zB * metaB.center[1]) / p,
+                           (zA * metaA.center[2] + zB * metaB.center[2]) / p};
+        filtered.pairs.push_back(pair);
+        filtered.bound.push_back(bound);
+        filtered.envelopes.push_back(envelope);
+        filtered.neighbors[pair.i].push_back({pair.j, slot});
+
+        if (pair.j != pair.i)
+        {
+            filtered.neighbors[pair.j].push_back({pair.i, slot});
+        }
+    }
+
+    std::size_t degreeSum = 0;
+
+    for (const ShellPairIndex& pair : filtered.pairs)
+    {
+        degreeSum += pair.i == pair.j ? 1 : 2;
+    }
+
+    filtered.orderedDegreeSum = degreeSum;
+    return filtered;
+}
+
+struct SnkBatch {
+    std::vector<std::size_t> indices;
+    std::array<double, 3> center{};
+    double radius = 0.0;
+};
+
+SnkBatch MakeSnkBatch(const std::vector<std::size_t>& indices,
+                      const std::vector<std::array<double, 3>>& points) {
+    SnkBatch batch;
+    batch.indices = indices;
+    std::array<double, 3> low{points[indices[0]]};
+    std::array<double, 3> high{points[indices[0]]};
+
+    for (const std::size_t index : indices)
+    {
+        for (int axis = 0; axis < 3; ++axis)
+        {
+            low[axis] = std::min(low[axis], points[index][axis]);
+            high[axis] = std::max(high[axis], points[index][axis]);
+        }
+    }
+
+    double radiusSq = 0.0;
+
+    for (int axis = 0; axis < 3; ++axis)
+    {
+        batch.center[axis] = 0.5 * (low[axis] + high[axis]);
+        const double half = 0.5 * (high[axis] - low[axis]);
+        radiusSq += half * half;
+    }
+
+    batch.radius = std::sqrt(radiusSq);
+    return batch;
+}
+
+void SplitSnkBatchRecursive(std::vector<std::size_t> indices,
+                            std::size_t maxPoints,
+                            const std::vector<std::array<double, 3>>& points,
+                            std::vector<SnkBatch>& output) {
+    if (indices.size() <= maxPoints)
+    {
+        output.push_back(MakeSnkBatch(indices, points));
+        return;
+    }
+
+    std::array<double, 3> low{points[indices[0]]};
+    std::array<double, 3> high{points[indices[0]]};
+
+    for (const std::size_t index : indices)
+    {
+        for (int axis = 0; axis < 3; ++axis)
+        {
+            low[axis] = std::min(low[axis], points[index][axis]);
+            high[axis] = std::max(high[axis], points[index][axis]);
+        }
+    }
+
+    int axis = 0;
+
+    for (int candidate = 1; candidate < 3; ++candidate)
+    {
+        if (high[candidate] - low[candidate] > high[axis] - low[axis])
+        {
+            axis = candidate;
+        }
+    }
+
+    std::sort(indices.begin(), indices.end(), [&](std::size_t a, std::size_t b) {
+        if (points[a][axis] != points[b][axis])
+        {
+            return points[a][axis] < points[b][axis];
+        }
+
+        return a < b;
+    });
+    const std::size_t blocks = (indices.size() + maxPoints - 1) / maxPoints;
+    std::size_t split = (blocks / 2) * maxPoints;
+
+    if (split == 0 || split >= indices.size())
+    {
+        split = indices.size() / 2;
+    }
+
+    std::vector<std::size_t> left(indices.begin(),
+                                  indices.begin() + static_cast<std::ptrdiff_t>(split));
+    std::vector<std::size_t> right(indices.begin() + static_cast<std::ptrdiff_t>(split),
+                                   indices.end());
+    SplitSnkBatchRecursive(std::move(left), maxPoints, points, output);
+    SplitSnkBatchRecursive(std::move(right), maxPoints, points, output);
+}
+
+std::vector<SnkBatch> BuildSnkBatches(const std::vector<std::array<double, 3>>& points,
+                                      std::size_t maxPoints) {
+    std::vector<std::size_t> indices(points.size());
+
+    for (std::size_t i = 0; i < indices.size(); ++i)
+    {
+        indices[i] = i;
+    }
+
+    std::vector<SnkBatch> batches;
+    SplitSnkBatchRecursive(std::move(indices), maxPoints, points, batches);
+    return batches;
+}
+
+struct SnkShellRowBlock {
+    std::size_t shell = 0;
+    std::size_t rowStart = 0;
+    std::size_t functions = 0;
+};
+
+struct SnkBatchX {
+    std::size_t pointCount = 0;
+    std::vector<std::size_t> pointIndices;
+    std::vector<double> weights;
+    SnkRowMatrix x;
+    std::vector<std::size_t> aoGlobal;
+    std::vector<SnkShellRowBlock> blocks;
+    std::vector<double> shellMax;
+};
+
+qcx::Result<SnkBatchX> EvaluateSnkBatchX(const qcx::grid::AoEvaluator& evaluator,
+                                         const std::vector<SnkShellData>& meta,
+                                         const std::vector<std::array<double, 3>>& points,
+                                         const std::vector<double>& weights,
+                                         const SnkBatch& batch,
+                                         double aoThreshold,
+                                         std::size_t nAo,
+                                         std::vector<double>& globalRow) {
+    SnkBatchX output;
+    std::vector<std::size_t> candidateShells;
+
+    for (std::size_t s = 0; s < meta.size(); ++s)
+    {
+        if (aoThreshold <= 0.0)
+        {
+            candidateShells.push_back(s);
+            continue;
+        }
+
+        if (meta[s].cutoffSq < 0.0)
+        {
+            continue;
+        }
+
+        const double dx = meta[s].center[0] - batch.center[0];
+        const double dy = meta[s].center[1] - batch.center[1];
+        const double dz = meta[s].center[2] - batch.center[2];
+        const double distance = std::sqrt(dx * dx + dy * dy + dz * dz);
+        const double cutoff = std::sqrt(meta[s].cutoffSq);
+
+        if (distance <= cutoff + batch.radius + 1e-12)
+        {
+            candidateShells.push_back(s);
+        }
+    }
+
+    if (candidateShells.empty())
+    {
+        return output;
+    }
+
+    std::size_t candidateFunctions = 0;
+
+    for (const std::size_t s : candidateShells)
+    {
+        candidateFunctions += meta[s].functions;
+    }
+
+    const std::size_t batchPoints = batch.indices.size();
+    SnkRowMatrix xAll(static_cast<Eigen::Index>(candidateFunctions),
+                      static_cast<Eigen::Index>(batchPoints));
+    std::vector<std::size_t> liveBatchPositions;
+    liveBatchPositions.reserve(batchPoints);
+    std::vector<double> rowMax(candidateShells.size(), 0.0);
+    std::vector<double> pointShellMax(candidateShells.size(), 0.0);
+
+    if (globalRow.size() < nAo)
+    {
+        globalRow.assign(nAo, 0.0);
+    }
+
+    for (std::size_t b = 0; b < batchPoints; ++b)
+    {
+        evaluator.EvaluateSelected(points[batch.indices[b]], candidateShells, globalRow);
+        std::size_t localRow = 0;
+        bool live = aoThreshold <= 0.0;
+
+        for (std::size_t c = 0; c < candidateShells.size(); ++c)
+        {
+            const std::size_t s = candidateShells[c];
+            const std::size_t offset = meta[s].offset;
+            const std::size_t count = meta[s].functions;
+            double maximum = 0.0;
+
+            for (std::size_t f = 0; f < count; ++f)
+            {
+                maximum = std::max(maximum, std::abs(globalRow[offset + f]));
+            }
+
+            const bool survives = aoThreshold <= 0.0 || maximum > aoThreshold;
+            pointShellMax[c] = survives ? maximum : 0.0;
+
+            if (survives)
+            {
+                live = true;
+            }
+
+            for (std::size_t f = 0; f < count; ++f)
+            {
+                xAll(static_cast<Eigen::Index>(localRow + f), static_cast<Eigen::Index>(b)) =
+                    survives ? globalRow[offset + f] : 0.0;
+            }
+
+            localRow += count;
+        }
+
+        if (live)
+        {
+            liveBatchPositions.push_back(b);
+
+            for (std::size_t c = 0; c < candidateShells.size(); ++c)
+            {
+                rowMax[c] = std::max(rowMax[c], pointShellMax[c]);
+            }
+        }
+    }
+
+    if (liveBatchPositions.empty())
+    {
+        return output;
+    }
+
+    output.pointCount = liveBatchPositions.size();
+    output.pointIndices.reserve(output.pointCount);
+    output.weights.reserve(output.pointCount);
+
+    for (const std::size_t b : liveBatchPositions)
+    {
+        output.pointIndices.push_back(batch.indices[b]);
+        output.weights.push_back(weights[batch.indices[b]]);
+    }
+
+    std::size_t keptFunctions = 0;
+
+    for (std::size_t c = 0; c < candidateShells.size(); ++c)
+    {
+        if (rowMax[c] > 0.0)
+        {
+            keptFunctions += meta[candidateShells[c]].functions;
+        }
+    }
+
+    output.x = SnkRowMatrix(static_cast<Eigen::Index>(keptFunctions),
+                            static_cast<Eigen::Index>(output.pointCount));
+    output.aoGlobal.reserve(keptFunctions);
+    std::size_t sourceRow = 0;
+    std::size_t outputRow = 0;
+
+    for (std::size_t c = 0; c < candidateShells.size(); ++c)
+    {
+        const std::size_t s = candidateShells[c];
+        const std::size_t count = meta[s].functions;
+
+        if (!(rowMax[c] > 0.0))
+        {
+            sourceRow += count;
+            continue;
+        }
+
+        output.blocks.push_back({s, outputRow, count});
+        output.shellMax.push_back(rowMax[c]);
+
+        for (std::size_t f = 0; f < count; ++f)
+        {
+            output.aoGlobal.push_back(meta[s].offset + f);
+        }
+
+        for (std::size_t f = 0; f < count; ++f)
+        {
+            for (std::size_t live = 0; live < output.pointCount; ++live)
+            {
+                const std::size_t b = liveBatchPositions[live];
+                output.x(static_cast<Eigen::Index>(outputRow + f),
+                         static_cast<Eigen::Index>(live)) =
+                    xAll(static_cast<Eigen::Index>(sourceRow + f), static_cast<Eigen::Index>(b));
+            }
+        }
+
+        sourceRow += count;
+        outputRow += count;
+    }
+
+    if (outputRow != keptFunctions || static_cast<std::size_t>(output.x.rows()) != keptFunctions)
+    {
+        return std::unexpected(
+            qcx::Error{qcx::ErrorCode::kInternalError, "sn-K batch X row count mismatch"});
+    }
+
+    return output;
+}
+
+qcx::Result<Eigen::MatrixXd> SnkOverlapFitFromSNum(const Eigen::MatrixXd& overlaps,
+                                                   const Eigen::MatrixXd& sNum,
+                                                   SnkExchangeStats* statsOut,
+                                                   double* maxAbsDeviationOut) {
+    const Eigen::Index n = overlaps.rows();
+    const Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> overlapSolver(overlaps);
+
+    if (overlapSolver.info() != Eigen::Success)
+    {
+        return std::unexpected(qcx::Error{
+            qcx::ErrorCode::kInvalidArgument,
+            "sn-K symmetric overlap fit: the analytic overlap eigendecomposition failed"});
+    }
+
+    const Eigen::VectorXd eigenvalues = overlapSolver.eigenvalues();
+    const Eigen::MatrixXd vectors = overlapSolver.eigenvectors();
+    Eigen::MatrixXd inverseSqrt = Eigen::MatrixXd::Zero(n, n);
+
+    for (Eigen::Index a = 0; a < n; ++a)
+    {
+        if (eigenvalues(a) > 0.0)
+        {
+            inverseSqrt += vectors.col(a) * vectors.col(a).transpose() / std::sqrt(eigenvalues(a));
+        }
+    }
+
+    const Eigen::MatrixXd metric = inverseSqrt * sNum * inverseSqrt;
+    const Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> metricSolver(metric);
+
+    if (metricSolver.info() != Eigen::Success)
+    {
+        return std::unexpected(
+            qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                       "sn-K symmetric overlap fit: the fit-metric eigendecomposition failed"});
+    }
+
+    const double minEigenvalue = metricSolver.eigenvalues().minCoeff();
+
+    if (statsOut != nullptr)
+    {
+        statsOut->fitMetricMinEigenvalue = minEigenvalue;
+    }
+
+    if (!(minEigenvalue >= kSnkFitMetricFloor))
+    {
+        return std::unexpected(qcx::Refuse(
+            refusal::kSnkGridTooCoarse,
+            "sn-K overlap-fit metric: the smallest eigenvalue is " + std::to_string(minEigenvalue) +
+                ", below the floor " + std::to_string(kSnkFitMetricFloor) +
+                "; the grid is too coarse for the first-order fit. Choose a finer snk.level or "
+                "switch the fit off"));
+    }
+
+    const Eigen::LLT<Eigen::MatrixXd> factor(sNum);
+
+    if (factor.info() != Eigen::Success)
+    {
+        return std::unexpected(qcx::Error{
+            qcx::ErrorCode::kInvalidArgument,
+            "sn-K symmetric overlap fit: the numerical overlap matrix is not positive definite "
+            "on this grid"});
+    }
+
+    const Eigen::MatrixXd q = factor.solve(overlaps);
+    const Eigen::MatrixXd qs = 0.5 * (Eigen::MatrixXd::Identity(n, n) + q);
+    *maxAbsDeviationOut = (qs - Eigen::MatrixXd::Identity(n, n)).cwiseAbs().maxCoeff();
+    return qs;
+}
+
+std::vector<double> BuildSnkShellDensityBound(const Eigen::MatrixXd& pPrime,
+                                              const std::vector<SnkShellData>& meta,
+                                              std::size_t n) {
+    const std::size_t nShells = meta.size();
+    std::vector<std::size_t> shellOfFunction(n, 0);
+
+    for (std::size_t s = 0; s < nShells; ++s)
+    {
+        for (std::size_t f = 0; f < meta[s].functions; ++f)
+        {
+            shellOfFunction[meta[s].offset + f] = s;
+        }
+    }
+
+    std::vector<double> shellBound(nShells * nShells, 0.0);
+    std::vector<double> columnSum(nShells, 0.0);
+
+    for (std::size_t col = 0; col < n; ++col)
+    {
+        std::fill(columnSum.begin(), columnSum.end(), 0.0);
+
+        for (std::size_t row = 0; row < n; ++row)
+        {
+            columnSum[shellOfFunction[row]] +=
+                std::abs(pPrime(static_cast<Eigen::Index>(row), static_cast<Eigen::Index>(col)));
+        }
+
+        const std::size_t s = shellOfFunction[col];
+
+        for (std::size_t l = 0; l < nShells; ++l)
+        {
+            shellBound[l * nShells + s] = std::max(shellBound[l * nShells + s], columnSum[l]);
+        }
+    }
+
+    return shellBound;
+}
+
+struct SnkDensityPanel {
+    Eigen::MatrixXd pPrime;
+    std::vector<double> shellBound;
+};
+
+struct SnkPanelBatchData {
+    std::vector<unsigned char> active;
+    std::vector<int> fRowStart;
+    std::vector<int> gRowStart;
+    std::vector<std::size_t> activeShells;
+    std::vector<std::size_t> gAoGlobal;
+    std::vector<double> fShellMax;
+    SnkRowMatrix f;
+    SnkRowMatrix g;
+};
+
+void BuildSnkPanelBatch(const SnkDensityPanel& panel,
+                        const SnkBatchX& batchX,
+                        const std::vector<SnkShellData>& meta,
+                        double densityThreshold,
+                        bool needF,
+                        SnkPanelBatchData& out) {
+    const std::size_t nShells = meta.size();
+    out.active.assign(nShells, 0);
+    out.fRowStart.assign(nShells, -1);
+    out.gRowStart.assign(nShells, -1);
+    out.fShellMax.assign(nShells, 0.0);
+    out.activeShells.clear();
+    out.f = SnkRowMatrix();
+    out.g = SnkRowMatrix();
+
+    if (densityThreshold <= 0.0 && !needF)
+    {
+        for (std::size_t s = 0; s < nShells; ++s)
+        {
+            out.active[s] = 1;
+            out.activeShells.push_back(s);
+        }
+
+        return;
+    }
+
+    std::vector<double> fBound(nShells, 0.0);
+    const std::size_t selectedCount = batchX.blocks.size();
+    std::vector<std::size_t> selectedShells;
+
+    if (densityThreshold > 0.0)
+    {
+        for (std::size_t b = 0; b < selectedCount; ++b)
+        {
+            const double value = batchX.shellMax[b];
+
+            if (!(value > 0.0))
+            {
+                continue;
+            }
+
+            const std::size_t l = batchX.blocks[b].shell;
+            const double* row = panel.shellBound.data() + l * nShells;
+
+            for (std::size_t s = 0; s < nShells; ++s)
+            {
+                fBound[s] += value * row[s];
+            }
+        }
+
+        for (std::size_t s = 0; s < nShells; ++s)
+        {
+            if (fBound[s] > densityThreshold)
+            {
+                selectedShells.push_back(s);
+            }
+        }
+    } else
+    {
+        selectedShells.reserve(nShells);
+
+        for (std::size_t s = 0; s < nShells; ++s)
+        {
+            selectedShells.push_back(s);
+        }
+    }
+
+    if (selectedShells.empty())
+    {
+        return;
+    }
+
+    std::size_t columnCount = 0;
+    std::vector<std::size_t> columnGlobal;
+
+    for (const std::size_t s : selectedShells)
+    {
+        out.fRowStart[s] = static_cast<int>(columnCount);
+        columnCount += meta[s].functions;
+
+        for (std::size_t f = 0; f < meta[s].functions; ++f)
+        {
+            columnGlobal.push_back(meta[s].offset + f);
+        }
+    }
+
+    const std::size_t rowCount = batchX.aoGlobal.size();
+    const std::size_t pointCount = batchX.pointCount;
+    SnkRowMatrix pSub(static_cast<Eigen::Index>(columnCount), static_cast<Eigen::Index>(rowCount));
+
+    for (std::size_t r = 0; r < columnCount; ++r)
+    {
+        const std::size_t sGlobal = columnGlobal[r];
+
+        for (std::size_t c = 0; c < rowCount; ++c)
+        {
+            const std::size_t lGlobal = batchX.aoGlobal[c];
+            pSub(static_cast<Eigen::Index>(r), static_cast<Eigen::Index>(c)) = panel.pPrime(
+                static_cast<Eigen::Index>(lGlobal), static_cast<Eigen::Index>(sGlobal));
+        }
+    }
+
+    out.f.noalias() = pSub * batchX.x;
+
+    for (std::size_t index = 0; index < selectedShells.size(); ++index)
+    {
+        const std::size_t s = selectedShells[index];
+        const std::size_t count = meta[s].functions;
+        double maximum = 0.0;
+
+        for (std::size_t f = 0; f < count; ++f)
+        {
+            const double* row =
+                out.f.data() +
+                static_cast<std::size_t>(out.fRowStart[s] + static_cast<int>(f)) * pointCount;
+
+            for (std::size_t g = 0; g < pointCount; ++g)
+            {
+                maximum = std::max(maximum, std::abs(row[g]));
+            }
+        }
+
+        out.fShellMax[s] = maximum;
+
+        if (densityThreshold <= 0.0 || maximum > densityThreshold)
+        {
+            out.active[s] = 1;
+            out.activeShells.push_back(s);
+        }
+    }
+}
+
+struct SnkBatchPlan {
+    bool allPairs = false;
+    std::vector<std::size_t> pairSlots;
+    std::size_t contractionsPerPoint = 0;
+};
+
+void BuildSnkBatchPlan(const SnkFilteredPairList& filtered,
+                       const std::vector<SnkPanelBatchData>& panels,
+                       double densityThreshold,
+                       bool needPairList,
+                       std::vector<unsigned int>& pairStamp,
+                       unsigned int& stamp,
+                       SnkBatchPlan& plan) {
+    plan.allPairs = false;
+    plan.pairSlots.clear();
+    plan.contractionsPerPoint = 0;
+
+    if (densityThreshold <= 0.0)
+    {
+        plan.allPairs = true;
+        plan.contractionsPerPoint = panels.size() * filtered.orderedDegreeSum;
+
+        if (needPairList)
+        {
+            plan.pairSlots.resize(filtered.pairs.size());
+
+            for (std::size_t slot = 0; slot < filtered.pairs.size(); ++slot)
+            {
+                plan.pairSlots[slot] = slot;
+            }
+        }
+
+        return;
+    }
+
+    ++stamp;
+
+    if (stamp == 0)
+    {
+        std::fill(pairStamp.begin(), pairStamp.end(), 0);
+        stamp = 1;
+    }
+
+    for (const SnkPanelBatchData& panel : panels)
+    {
+        for (const std::size_t shell : panel.activeShells)
+        {
+            for (const SnkPairNeighbor& neighbor : filtered.neighbors[shell])
+            {
+                if (pairStamp[neighbor.pairSlot] != stamp)
+                {
+                    pairStamp[neighbor.pairSlot] = stamp;
+                    plan.pairSlots.push_back(neighbor.pairSlot);
+                }
+            }
+        }
+    }
+
+    std::sort(plan.pairSlots.begin(), plan.pairSlots.end());
+
+    for (const std::size_t slot : plan.pairSlots)
+    {
+        const ShellPairIndex& pair = filtered.pairs[slot];
+
+        for (const SnkPanelBatchData& panel : panels)
+        {
+            const bool activeI = panel.active[pair.i] != 0;
+            const bool activeJ = panel.active[pair.j] != 0;
+
+            if (pair.i == pair.j)
+            {
+                if (activeI)
+                {
+                    ++plan.contractionsPerPoint;
+                }
+            } else
+            {
+                plan.contractionsPerPoint += static_cast<std::size_t>(activeI ? 1 : 0) +
+                                             static_cast<std::size_t>(activeJ ? 1 : 0);
+            }
+        }
+    }
+}
+
+constexpr int kSnkBoysLM = 12;
+constexpr int kSnkBoysNT = 8;
+constexpr int kSnkBoysNX = 640;
+constexpr double kSnkBoysDX = 0.125;
+constexpr double kSnkBoysXM = kSnkBoysNX * kSnkBoysDX - 1.0;
+
+struct SnkBoysTable {
+    alignas(64) double values[kSnkBoysLM + kSnkBoysNT + 1][kSnkBoysNX + 1]{};
+
+    SnkBoysTable() {
+        constexpr int kM = kSnkBoysLM + kSnkBoysNT;
+
+        for (int i = 0; i <= kSnkBoysNX; ++i)
+        {
+            const double x = static_cast<double>(i) * kSnkBoysDX;
+            double t = 1.0 / static_cast<double>(2 * kM + 1);
+            double sum = t;
+
+            for (int k = 1; k < 400; ++k)
+            {
+                t *= 2.0 * x / static_cast<double>(2 * kM + 2 * k + 1);
+                sum += t;
+
+                if (t < 1e-17 * sum)
+                {
+                    break;
+                }
+            }
+
+            double f = std::exp(-x) * sum;
+            values[kM][i] = f;
+
+            for (int m = kM; m > 0; --m)
+            {
+                f = (2.0 * x * f + std::exp(-x)) / static_cast<double>(2 * m - 1);
+                values[m - 1][i] = f;
+            }
+        }
+    }
+};
+
+const SnkBoysTable& SnkGetBoysTable() {
+    static const SnkBoysTable table;
+    return table;
+}
+
+struct SnkKernelPrim {
+    double p = 0.0;
+    std::array<double, 3> center{};
+    std::vector<double> transform;
+};
+
+struct SnkKernelPair {
+    bool fastSupported = false;
+    std::size_t shellA = 0;
+    std::size_t shellB = 0;
+    int la = 0;
+    int lb = 0;
+    int lTotal = 0;
+    int nHerm = 0;
+    std::size_t nAngA = 0;
+    std::size_t nAngB = 0;
+    std::size_t nFuncsA = 0;
+    std::size_t nFuncsB = 0;
+    std::vector<SnkKernelPrim> prims;
+};
+
+std::vector<SnkKernelPair> BuildSnkKernelPairs(const std::vector<internal::MdShellInput>& shells,
+                                               const std::vector<SnkShellData>& meta,
+                                               const SnkFilteredPairList& filtered) {
+    std::vector<SnkKernelPair> kernelPairs;
+    kernelPairs.reserve(filtered.pairs.size());
+
+    for (std::size_t slot = 0; slot < filtered.pairs.size(); ++slot)
+    {
+        const ShellPairIndex& pairIndex = filtered.pairs[slot];
+        const internal::MdShellContractions& shellA = shells[pairIndex.i].contractions;
+        const internal::MdShellContractions& shellB = shells[pairIndex.j].contractions;
+        const int la = shellA.angularMomentum;
+        const int lb = shellB.angularMomentum;
+        const int lTotal = la + lb;
+        SnkKernelPair pair;
+        pair.shellA = pairIndex.i;
+        pair.shellB = pairIndex.j;
+        pair.la = la;
+        pair.lb = lb;
+        pair.lTotal = lTotal;
+        pair.nAngA = shellA.isSpherical ? static_cast<std::size_t>(2 * la + 1)
+                                        : static_cast<std::size_t>((la + 1) * (la + 2) / 2);
+        pair.nAngB = shellB.isSpherical ? static_cast<std::size_t>(2 * lb + 1)
+                                        : static_cast<std::size_t>((lb + 1) * (lb + 2) / 2);
+        pair.nFuncsA = meta[pairIndex.i].functions;
+        pair.nFuncsB = meta[pairIndex.j].functions;
+
+        if (lTotal > kSnkKernelMaxL || pair.nFuncsA * pair.nFuncsB > kSnkKernelMaxPairFunctions)
+        {
+            kernelPairs.push_back(std::move(pair));
+            continue;
+        }
+
+        pair.fastSupported = true;
+        const auto order = SnkProtoHermiteOrder(lTotal);
+        pair.nHerm = static_cast<int>(order.size());
+        const int nHerm = pair.nHerm;
+        const int nAngA = static_cast<int>(pair.nAngA);
+        const int nAngB = static_cast<int>(pair.nAngB);
+        const std::array<double, 3> centerA = meta[pairIndex.i].center;
+        const std::array<double, 3> centerB = meta[pairIndex.j].center;
+        const double dx = centerA[0] - centerB[0];
+        const double dy = centerA[1] - centerB[1];
+        const double dz = centerA[2] - centerB[2];
+        const double r2 = dx * dx + dy * dy + dz * dz;
+        std::vector<double> folded;
+
+        for (std::size_t primA = 0; primA < shellA.exponents.size(); ++primA)
+        {
+            const double a = shellA.exponents[primA];
+
+            for (std::size_t primB = 0; primB < shellB.exponents.size(); ++primB)
+            {
+                const double b = shellB.exponents[primB];
+                const double p = a + b;
+                const std::array<double, 3> productCenter = {(a * centerA[0] + b * centerB[0]) / p,
+                                                             (a * centerA[1] + b * centerB[1]) / p,
+                                                             (a * centerA[2] + b * centerB[2]) / p};
+                const std::array<double, 3> shiftA = {productCenter[0] - centerA[0],
+                                                      productCenter[1] - centerA[1],
+                                                      productCenter[2] - centerA[2]};
+                const std::array<double, 3> shiftB = {productCenter[0] - centerB[0],
+                                                      productCenter[1] - centerB[1],
+                                                      productCenter[2] - centerB[2]};
+                const auto tables = internal::BuildPerAxisTables(la, lb, shiftA, shiftB, p);
+                internal::FoldPairETable(
+                    la, lb, 0, tables, shellA.isSpherical, shellB.isSpherical, folded);
+                const double prefactor = (2.0 * std::numbers::pi / p) * std::exp(-(a * b / p) * r2);
+                SnkKernelPrim prim;
+                prim.p = p;
+                prim.center = productCenter;
+                prim.transform.assign(pair.nFuncsA * pair.nFuncsB * static_cast<std::size_t>(nHerm),
+                                      0.0);
+
+                for (std::size_t rowA = 0; rowA < shellA.rows; ++rowA)
+                {
+                    const double coeffA = shellA.normalized[rowA][primA];
+
+                    if (coeffA == 0.0)
+                    {
+                        continue;
+                    }
+
+                    for (std::size_t rowB = 0; rowB < shellB.rows; ++rowB)
+                    {
+                        const double coeffB = shellB.normalized[rowB][primB];
+
+                        if (coeffB == 0.0)
+                        {
+                            continue;
+                        }
+
+                        const double weight = prefactor * coeffA * coeffB;
+
+                        for (int fa = 0; fa < nAngA; ++fa)
+                        {
+                            const std::size_t fA = rowA * pair.nAngA + static_cast<std::size_t>(fa);
+
+                            for (int fb = 0; fb < nAngB; ++fb)
+                            {
+                                const std::size_t fB =
+                                    rowB * pair.nAngB + static_cast<std::size_t>(fb);
+                                const std::size_t functionPair = fA * pair.nFuncsB + fB;
+                                const double* source =
+                                    folded.data() + (static_cast<std::size_t>(fa) * pair.nAngB +
+                                                     static_cast<std::size_t>(fb)) *
+                                                        static_cast<std::size_t>(nHerm);
+                                double* target = prim.transform.data() +
+                                                 functionPair * static_cast<std::size_t>(nHerm);
+
+                                for (int h = 0; h < nHerm; ++h)
+                                {
+                                    const int tx = order[static_cast<std::size_t>(h)][0];
+                                    const int ty = order[static_cast<std::size_t>(h)][1];
+                                    const int tz = order[static_cast<std::size_t>(h)][2];
+                                    const int qcxIndex = internal::Hermite3DIndex(tx, ty, tz);
+                                    target[h] +=
+                                        weight * source[static_cast<std::size_t>(qcxIndex)];
+                                }
+                            }
+                        }
+                    }
+                }
+
+                pair.prims.push_back(std::move(prim));
+            }
+        }
+
+        kernelPairs.push_back(std::move(pair));
+    }
+
+    return kernelPairs;
+}
+
+int SnkProtoHermiteIndex(int tx, int ty, int tz) {
+    const int n = tx + ty + tz;
+    const int prefix = SnkProtoHermiteCount(n - 1);
+    const int a = n - tx;
+    return prefix + a * (a + 1) / 2 + tz;
+}
+
+template <int L>
+void SnkHermiteBatch(const SnkKernelPrim& prim,
+                     const double* xs,
+                     const double* ys,
+                     const double* zs,
+                     int np,
+                     double (*R)[kSnkKernelPoints]) {
+    constexpr int kNHerm = SnkProtoHermiteCount(L);
+    const SnkBoysTable& table = SnkGetBoysTable();
+    alignas(64) double xbuf[kSnkKernelPoints];
+    alignas(64) double ybuf[kSnkKernelPoints];
+    alignas(64) double zbuf[kSnkKernelPoints];
+    alignas(64) double tbuf[kSnkKernelPoints];
+    alignas(64) double exbuf[kSnkKernelPoints];
+    alignas(64) double boys[L + 1][kSnkKernelPoints];
+    const double p = prim.p;
+    const double m2 = -2.0 * p;
+
+    for (int g = 0; g < np; ++g)
+    {
+        xbuf[g] = prim.center[0] - xs[g];
+        ybuf[g] = prim.center[1] - ys[g];
+        zbuf[g] = prim.center[2] - zs[g];
+        const double t = p * (xbuf[g] * xbuf[g] + ybuf[g] * ybuf[g] + zbuf[g] * zbuf[g]);
+        tbuf[g] = t;
+        exbuf[g] = std::exp(-t);
+    }
+
+    const double* rows[kSnkBoysNT];
+
+    for (int k = 0; k < kSnkBoysNT; ++k)
+    {
+        rows[k] = table.values[L + k];
+    }
+
+    for (int g = 0; g < np; ++g)
+    {
+        const double clamped = tbuf[g] < kSnkBoysXM ? tbuf[g] : kSnkBoysXM;
+        const int i = static_cast<int>(clamped * (1.0 / kSnkBoysDX) + 0.5);
+        const double d = static_cast<double>(i) * kSnkBoysDX - clamped;
+        double s = rows[7][i];
+        s = rows[6][i] + s * d * (1.0 / 7.0);
+        s = rows[5][i] + s * d * (1.0 / 6.0);
+        s = rows[4][i] + s * d * 0.2;
+        s = rows[3][i] + s * d * 0.25;
+        s = rows[2][i] + s * d * (1.0 / 3.0);
+        s = rows[1][i] + s * d * 0.5;
+        s = rows[0][i] + s * d;
+        boys[L][g] = s;
+    }
+
+    for (int m = L; m > 0; --m)
+    {
+        for (int g = 0; g < np; ++g)
+        {
+            boys[m - 1][g] =
+                (2.0 * tbuf[g] * boys[m][g] + exbuf[g]) / static_cast<double>(2 * m - 1);
+        }
+    }
+
+    bool far = false;
+
+    for (int g = 0; g < np; ++g)
+    {
+        far = far || tbuf[g] >= kSnkBoysXM;
+    }
+
+    if (far)
+    {
+        for (int g = 0; g < np; ++g)
+        {
+            if (tbuf[g] >= kSnkBoysXM)
+            {
+                double f = 0.5 * std::sqrt(std::numbers::pi / tbuf[g]);
+
+                for (int m = 0; m <= L; ++m)
+                {
+                    boys[m][g] = f;
+                    f *= static_cast<double>(2 * m + 1) / (2.0 * tbuf[g]);
+                }
+            }
+        }
+    }
+
+    double factor = 1.0;
+
+    for (int m = 0; m <= L; ++m)
+    {
+        for (int g = 0; g < np; ++g)
+        {
+            boys[m][g] *= factor;
+        }
+
+        factor *= m2;
+    }
+
+    if constexpr (L == 0)
+    {
+        std::memcpy(R[0], boys[0], sizeof(double) * static_cast<std::size_t>(np));
+        return;
+    } else
+    {
+        alignas(64) static thread_local double W[2][kNHerm][kSnkKernelPoints];
+        const std::vector<std::array<int, 3>> order = SnkProtoHermiteOrder(L);
+        int current = 0;
+        std::memcpy(W[0][0], boys[L], sizeof(double) * static_cast<std::size_t>(np));
+
+        for (int m = L - 1; m >= 0; --m)
+        {
+            auto* source = W[current];
+            auto* target = m != 0 ? W[current ^ 1] : R;
+            std::memcpy(target[0], boys[m], sizeof(double) * static_cast<std::size_t>(np));
+            const int H = SnkProtoHermiteCount(L - m);
+
+            for (int h = 1; h < H; ++h)
+            {
+                const auto k = order[static_cast<std::size_t>(h)];
+                const double* coordinatePointer = nullptr;
+                const double* a = nullptr;
+                const double* b = nullptr;
+                double coefficient = 0.0;
+
+                if (k[0] != 0)
+                {
+                    coordinatePointer = xbuf;
+                    a = source[SnkProtoHermiteIndex(k[0] - 1, k[1], k[2])];
+
+                    if (k[0] > 1)
+                    {
+                        b = source[SnkProtoHermiteIndex(k[0] - 2, k[1], k[2])];
+                        coefficient = static_cast<double>(k[0] - 1);
+                    }
+                } else if (k[1] != 0)
+                {
+                    coordinatePointer = ybuf;
+                    a = source[SnkProtoHermiteIndex(k[0], k[1] - 1, k[2])];
+
+                    if (k[1] > 1)
+                    {
+                        b = source[SnkProtoHermiteIndex(k[0], k[1] - 2, k[2])];
+                        coefficient = static_cast<double>(k[1] - 1);
+                    }
+                } else
+                {
+                    coordinatePointer = zbuf;
+                    a = source[SnkProtoHermiteIndex(k[0], k[1], k[2] - 1)];
+
+                    if (k[2] > 1)
+                    {
+                        b = source[SnkProtoHermiteIndex(k[0], k[1], k[2] - 2)];
+                        coefficient = static_cast<double>(k[2] - 1);
+                    }
+                }
+
+                double* row = target[h];
+
+                if (b != nullptr)
+                {
+                    for (int g = 0; g < np; ++g)
+                    {
+                        row[g] = coordinatePointer[g] * a[g] + coefficient * b[g];
+                    }
+                } else
+                {
+                    for (int g = 0; g < np; ++g)
+                    {
+                        row[g] = coordinatePointer[g] * a[g];
+                    }
+                }
+            }
+
+            current ^= 1;
+        }
+    }
+}
+
+template <int L>
+void SnkEvaluatePotentialFixed(const SnkKernelPair& pair,
+                               const double* xs,
+                               const double* ys,
+                               const double* zs,
+                               int np,
+                               double* V) {
+    constexpr int kNHerm = SnkProtoHermiteCount(L);
+    alignas(64) static thread_local double R[kNHerm][kSnkKernelPoints];
+    const std::size_t functionCount = pair.nFuncsA * pair.nFuncsB;
+    std::fill(V, V + functionCount * static_cast<std::size_t>(np), 0.0);
+
+    for (const SnkKernelPrim& prim : pair.prims)
+    {
+        SnkHermiteBatch<L>(prim, xs, ys, zs, np, R);
+
+        for (std::size_t f = 0; f < functionCount; ++f)
+        {
+            double* v = V + f * static_cast<std::size_t>(np);
+            const double* e = prim.transform.data() + f * static_cast<std::size_t>(kNHerm);
+
+            for (int h = 0; h + 3 < kNHerm; h += 4)
+            {
+                const double a = e[h];
+                const double b = e[h + 1];
+                const double c = e[h + 2];
+                const double d = e[h + 3];
+
+                if (a == 0.0 && b == 0.0 && c == 0.0 && d == 0.0)
+                {
+                    continue;
+                }
+
+                const double* rh0 = R[h];
+                const double* rh1 = R[h + 1];
+                const double* rh2 = R[h + 2];
+                const double* rh3 = R[h + 3];
+
+                for (int g = 0; g < np; ++g)
+                {
+                    v[g] += a * rh0[g] + b * rh1[g] + c * rh2[g] + d * rh3[g];
+                }
+            }
+
+            for (int h = kNHerm - (kNHerm % 4); h < kNHerm; ++h)
+            {
+                const double a = e[h];
+
+                if (a == 0.0)
+                {
+                    continue;
+                }
+
+                const double* rh = R[h];
+
+                for (int g = 0; g < np; ++g)
+                {
+                    v[g] += a * rh[g];
+                }
+            }
+        }
+    }
+}
+
+bool SnkEvaluatePotential(const SnkKernelPair& pair,
+                          const double* xs,
+                          const double* ys,
+                          const double* zs,
+                          int np,
+                          double* V) {
+    switch (pair.lTotal)
+    {
+    case 0:
+        SnkEvaluatePotentialFixed<0>(pair, xs, ys, zs, np, V);
+        return true;
+    case 1:
+        SnkEvaluatePotentialFixed<1>(pair, xs, ys, zs, np, V);
+        return true;
+    case 2:
+        SnkEvaluatePotentialFixed<2>(pair, xs, ys, zs, np, V);
+        return true;
+    case 3:
+        SnkEvaluatePotentialFixed<3>(pair, xs, ys, zs, np, V);
+        return true;
+    case 4:
+        SnkEvaluatePotentialFixed<4>(pair, xs, ys, zs, np, V);
+        return true;
+    case 5:
+        SnkEvaluatePotentialFixed<5>(pair, xs, ys, zs, np, V);
+        return true;
+    case 6:
+        SnkEvaluatePotentialFixed<6>(pair, xs, ys, zs, np, V);
+        return true;
+    case 7:
+        SnkEvaluatePotentialFixed<7>(pair, xs, ys, zs, np, V);
+        return true;
+    case 8:
+        SnkEvaluatePotentialFixed<8>(pair, xs, ys, zs, np, V);
+        return true;
+    default:
+        return false;
+    }
+}
+
+void SnkContractKernelPair(const SnkKernelPair& pair,
+                           std::vector<SnkPanelBatchData>& panels,
+                           const double* V,
+                           int np) {
+    const std::size_t nA = pair.nFuncsA;
+    const std::size_t nB = pair.nFuncsB;
+    const std::size_t stride = static_cast<std::size_t>(np);
+
+    for (SnkPanelBatchData& panel : panels)
+    {
+        const bool activeA = panel.active[pair.shellA] != 0;
+        const bool activeB = panel.active[pair.shellB] != 0;
+
+        if (!activeA && !activeB)
+        {
+            continue;
+        }
+
+        if (pair.shellA == pair.shellB)
+        {
+            if (!activeA || panel.fRowStart[pair.shellA] < 0 || panel.gRowStart[pair.shellA] < 0)
+            {
+                continue;
+            }
+
+            const double* fBlock =
+                panel.f.data() + static_cast<std::size_t>(panel.fRowStart[pair.shellA]) * stride;
+            double* gBlock =
+                panel.g.data() + static_cast<std::size_t>(panel.gRowStart[pair.shellA]) * stride;
+
+            for (std::size_t fa = 0; fa < nA; ++fa)
+            {
+                double* gRow = gBlock + fa * stride;
+
+                for (std::size_t fb = 0; fb < nB; ++fb)
+                {
+                    const double* v = V + (fa * nB + fb) * stride;
+                    const double* fRow = fBlock + fb * stride;
+
+                    for (int g = 0; g < np; ++g)
+                    {
+                        gRow[g] += v[g] * fRow[g];
+                    }
+                }
+            }
+
+            continue;
+        }
+
+        if (activeB && panel.fRowStart[pair.shellB] >= 0 && panel.gRowStart[pair.shellA] >= 0)
+        {
+            const double* fBlock =
+                panel.f.data() + static_cast<std::size_t>(panel.fRowStart[pair.shellB]) * stride;
+            double* gBlock =
+                panel.g.data() + static_cast<std::size_t>(panel.gRowStart[pair.shellA]) * stride;
+
+            for (std::size_t fa = 0; fa < nA; ++fa)
+            {
+                double* gRow = gBlock + fa * stride;
+
+                for (std::size_t fb = 0; fb < nB; ++fb)
+                {
+                    const double* v = V + (fa * nB + fb) * stride;
+                    const double* fRow = fBlock + fb * stride;
+
+                    for (int g = 0; g < np; ++g)
+                    {
+                        gRow[g] += v[g] * fRow[g];
+                    }
+                }
+            }
+        }
+
+        if (activeA && panel.fRowStart[pair.shellA] >= 0 && panel.gRowStart[pair.shellB] >= 0)
+        {
+            const double* fBlock =
+                panel.f.data() + static_cast<std::size_t>(panel.fRowStart[pair.shellA]) * stride;
+            double* gBlock =
+                panel.g.data() + static_cast<std::size_t>(panel.gRowStart[pair.shellB]) * stride;
+
+            for (std::size_t fa = 0; fa < nA; ++fa)
+            {
+                const double* fRow = fBlock + fa * stride;
+
+                for (std::size_t fb = 0; fb < nB; ++fb)
+                {
+                    const double* v = V + (fa * nB + fb) * stride;
+                    double* gRow = gBlock + fb * stride;
+
+                    for (int g = 0; g < np; ++g)
+                    {
+                        gRow[g] += v[g] * fRow[g];
+                    }
+                }
+            }
+        }
+    }
+}
+
+double SnkPairBatchPotentialBound(const SnkPairPotentialEnvelope& envelope, const SnkBatch& batch) {
+    const double dx = envelope.center[0] - batch.center[0];
+    const double dy = envelope.center[1] - batch.center[1];
+    const double dz = envelope.center[2] - batch.center[2];
+    const double distance = std::sqrt(dx * dx + dy * dy + dz * dz) - batch.radius;
+    const double p = envelope.exponent;
+    const double centerBound = 2.0 * std::numbers::pi / p;
+
+    if (distance <= 0.0)
+    {
+        return envelope.prefactor * centerBound;
+    }
+
+    const double farBound = std::pow(std::numbers::pi / p, 1.5) / distance;
+    return envelope.prefactor * std::min(centerBound, farBound);
+}
+
+void ApplySnkKScreen(const SnkFilteredPairList& filtered,
+                     const std::vector<SnkPanelBatchData>& panels,
+                     const SnkBatchX& batchX,
+                     const SnkBatch& batch,
+                     double kThreshold,
+                     SnkBatchPlan& plan) {
+    if (kThreshold <= 0.0 || plan.pairSlots.empty())
+    {
+        return;
+    }
+
+    double weightTimesX = 0.0;
+    const std::size_t rowCount = static_cast<std::size_t>(batchX.x.rows());
+    const std::size_t pointCount = batchX.pointCount;
+
+    for (std::size_t g = 0; g < pointCount; ++g)
+    {
+        double maxX = 0.0;
+
+        for (std::size_t row = 0; row < rowCount; ++row)
+        {
+            maxX = std::max(maxX, std::abs(batchX.x.data()[row * pointCount + g]));
+        }
+
+        weightTimesX = std::max(weightTimesX, std::abs(batchX.weights[g]) * maxX);
+    }
+
+    if (!(weightTimesX > 0.0))
+    {
+        plan.pairSlots.clear();
+        plan.contractionsPerPoint = 0;
+        plan.allPairs = false;
+        return;
+    }
+
+    std::vector<std::size_t> keptPairs;
+    keptPairs.reserve(plan.pairSlots.size());
+
+    for (const std::size_t slot : plan.pairSlots)
+    {
+        const ShellPairIndex& pair = filtered.pairs[slot];
+        const double potentialBound = SnkPairBatchPotentialBound(filtered.envelopes[slot], batch);
+        bool keep = false;
+
+        if (potentialBound > 0.0)
+        {
+            for (const SnkPanelBatchData& panel : panels)
+            {
+                const bool activeI = panel.active[pair.i] != 0;
+                const bool activeJ = panel.active[pair.j] != 0;
+
+                if (!activeI && !activeJ)
+                {
+                    continue;
+                }
+
+                const double maxFI = activeI ? panel.fShellMax[pair.i] : 0.0;
+                const double maxFJ = activeJ ? panel.fShellMax[pair.j] : 0.0;
+                const double maxF = std::max(maxFI, maxFJ);
+                const double contributionBound = weightTimesX * potentialBound * maxF;
+
+                if (contributionBound > kThreshold)
+                {
+                    keep = true;
+                    break;
+                }
+            }
+        }
+
+        if (keep)
+        {
+            keptPairs.push_back(slot);
+        }
+    }
+
+    plan.pairSlots = std::move(keptPairs);
+    plan.allPairs = false;
+    plan.contractionsPerPoint = 0;
+
+    for (const std::size_t slot : plan.pairSlots)
+    {
+        const ShellPairIndex& pair = filtered.pairs[slot];
+
+        for (const SnkPanelBatchData& panel : panels)
+        {
+            const bool activeI = panel.active[pair.i] != 0;
+            const bool activeJ = panel.active[pair.j] != 0;
+
+            if (pair.i == pair.j)
+            {
+                if (activeI)
+                {
+                    ++plan.contractionsPerPoint;
+                }
+            } else
+            {
+                plan.contractionsPerPoint += static_cast<std::size_t>(activeI ? 1 : 0) +
+                                             static_cast<std::size_t>(activeJ ? 1 : 0);
+            }
+        }
+    }
+}
+
+struct SnkCoreOutput {
+    std::vector<Eigen::MatrixXd> matrices;
+    SnkExchangeStats stats;
+};
+
+qcx::Result<SnkCoreOutput> RunSnkCore(const qcx::molecule::Molecule& molecule,
+                                      const qcx::basisset::BasisSet& basisSet,
+                                      std::span<const Eigen::MatrixXd> densities,
+                                      const SnkGrid& grid,
+                                      const SnkOptions& options,
+                                      bool needKernel) {
     if (grid.points.size() != grid.weights.size())
     {
         return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
@@ -298,36 +1933,73 @@ qcx::Result<SnkExchangeStats> CountSnkPotentialBlocks(const qcx::molecule::Molec
 
     if (!(options.trimWeight >= 0.0) || !std::isfinite(options.trimWeight) ||
         !(options.aoThreshold >= 0.0) || !std::isfinite(options.aoThreshold) ||
-        !(options.densityThreshold >= 0.0) || !std::isfinite(options.densityThreshold))
+        !(options.densityThreshold >= 0.0) || !std::isfinite(options.densityThreshold) ||
+        !(options.pairThreshold >= 0.0) || !std::isfinite(options.pairThreshold) ||
+        !(options.kThreshold >= 0.0) || !std::isfinite(options.kThreshold) ||
+        options.pointBatch == 0)
     {
-        return std::unexpected(qcx::Error{
-            qcx::ErrorCode::kInvalidArgument,
-            "sn-K options: trimWeight and the screening thresholds must be finite and >= 0"});
+        return std::unexpected(
+            qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                       "sn-K options: thresholds must be finite and >= 0, and pointBatch > 0"});
     }
 
-    auto pairList = BuildShellPairs(molecule, basisSet);
+    auto fullPairList = BuildShellPairs(molecule, basisSet);
 
-    if (!pairList.has_value())
+    if (!fullPairList.has_value())
     {
-        return std::unexpected(pairList.error());
+        return std::unexpected(fullPairList.error());
     }
 
-    const std::size_t nShells = pairList->shells.size();
-    auto shells = internal::FlattenShells(molecule, basisSet, *pairList);
+    auto shells = internal::FlattenShells(molecule, basisSet, *fullPairList);
 
     if (!shells.has_value())
     {
         return std::unexpected(shells.error());
     }
 
-    const std::size_t n = pairList->functionCount;
+    const std::size_t n = fullPairList->functionCount;
 
-    if (density.Shape()[0] != n || density.Shape()[1] != n)
+    for (const Eigen::MatrixXd& density : densities)
     {
-        return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
-                                          "density must be n x n with n the AO count"});
+        if (static_cast<std::size_t>(density.rows()) != n ||
+            static_cast<std::size_t>(density.cols()) != n)
+        {
+            return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                                              "density must be n x n with n the AO count"});
+        }
     }
 
+    auto metaResult = BuildSnkShellData(*shells, fullPairList->shells);
+
+    if (!metaResult.has_value())
+    {
+        return std::unexpected(metaResult.error());
+    }
+
+    std::vector<SnkShellData>& meta = *metaResult;
+
+    for (SnkShellData& shell : meta)
+    {
+        if (options.aoThreshold > 0.0)
+        {
+            if (!(shell.amplitudeBound > options.aoThreshold))
+            {
+                shell.cutoffSq = -1.0;
+            } else
+            {
+                const double radius =
+                    shell.extentRadius +
+                    std::sqrt(std::log(shell.amplitudeBound / options.aoThreshold) /
+                              shell.minExponent);
+                shell.cutoffSq = radius * radius;
+            }
+        } else
+        {
+            shell.cutoffSq = -1.0;
+        }
+    }
+
+    auto filtered = BuildSnkFilteredPairList(*shells, meta, *fullPairList, options.pairThreshold);
     auto evaluator = qcx::grid::AoEvaluator::Create(molecule, basisSet);
 
     if (!evaluator.has_value())
@@ -335,153 +2007,13 @@ qcx::Result<SnkExchangeStats> CountSnkPotentialBlocks(const qcx::molecule::Molec
         return std::unexpected(evaluator.error());
     }
 
-    auto envelopes = qcx::grid::BuildShellEnvelopes(molecule, basisSet, evaluator->ShellRanges());
-
-    if (!envelopes.has_value())
-    {
-        return std::unexpected(envelopes.error());
-    }
-
-    auto amplitudeBounds = ShellAmplitudeBounds(molecule, basisSet);
-
-    if (!amplitudeBounds.has_value())
-    {
-        return std::unexpected(amplitudeBounds.error());
-    }
-
-    if (envelopes->size() != nShells || amplitudeBounds->size() != nShells)
-    {
-        return std::unexpected(
-            qcx::Error{qcx::ErrorCode::kInvalidArgument,
-                       "sn-K screening: shell metadata does not match the shell-pair list"});
-    }
-
-    std::vector<std::size_t> shellOfFunction(n, 0);
-    std::vector<std::size_t> shellOffset(nShells, 0);
-    std::vector<std::size_t> shellFunctions(nShells, 0);
-
-    for (std::size_t s = 0; s < nShells; ++s)
-    {
-        shellOffset[s] = pairList->shells[s].functionOffset;
-        shellFunctions[s] = ShellFunctionCount(pairList->shells[s]);
-
-        for (std::size_t f = 0; f < shellFunctions[s]; ++f)
-        {
-            shellOfFunction[shellOffset[s] + f] = s;
-        }
-    }
-
-    // The overlap-pair list: shell pairs whose analytic overlap has an
-    // element above the pair threshold; deg[s] counts s's overlapping shells
-    // including itself (the ordered (n, s) work of one active shell s).
-    auto overlapTensor = BuildOverlapMatrix(molecule, basisSet);
-
-    if (!overlapTensor.has_value())
-    {
-        return std::unexpected(overlapTensor.error());
-    }
-
-    constexpr double kPairOverlapThreshold = 1e-10;
-    std::vector<unsigned char> overlapPair(nShells * nShells, 0);
-
-    for (std::size_t i = 0; i < n; ++i)
-    {
-        for (std::size_t j = 0; j < n; ++j)
-        {
-            if (std::abs((*overlapTensor)(i, j)) > kPairOverlapThreshold)
-            {
-                const std::size_t si = shellOfFunction[i];
-                const std::size_t sj = shellOfFunction[j];
-                overlapPair[si * nShells + sj] = 1;
-                overlapPair[sj * nShells + si] = 1;
-            }
-        }
-    }
-
-    std::vector<std::size_t> overlapDegree(nShells, 0);
-    std::size_t totalDegree = 0;
-
-    for (std::size_t s = 0; s < nShells; ++s)
-    {
-        for (std::size_t t = 0; t < nShells; ++t)
-        {
-            overlapDegree[s] += overlapPair[s * nShells + t];
-        }
-
-        totalDegree += overlapDegree[s];
-    }
-
-    Eigen::MatrixXd pShellMax = Eigen::MatrixXd::Zero(static_cast<Eigen::Index>(nShells),
-                                                      static_cast<Eigen::Index>(nShells));
-
-    for (std::size_t i = 0; i < n; ++i)
-    {
-        for (std::size_t j = 0; j < n; ++j)
-        {
-            const double value = std::abs(density(i, j));
-            const std::size_t si = shellOfFunction[i];
-            const std::size_t sj = shellOfFunction[j];
-            pShellMax(static_cast<Eigen::Index>(si), static_cast<Eigen::Index>(sj)) = std::max(
-                pShellMax(static_cast<Eigen::Index>(si), static_cast<Eigen::Index>(sj)), value);
-        }
-    }
-
-    struct DensityNeighbor {
-        std::size_t shell = 0;
-        double value = 0.0;
-    };
-
-    std::vector<std::vector<DensityNeighbor>> densityNeighbors(nShells);
-
-    if (options.densityThreshold > 0.0)
-    {
-        for (std::size_t l = 0; l < nShells; ++l)
-        {
-            auto& row = densityNeighbors[l];
-            row.reserve(nShells);
-
-            for (std::size_t s = 0; s < nShells; ++s)
-            {
-                const double value =
-                    pShellMax(static_cast<Eigen::Index>(l), static_cast<Eigen::Index>(s));
-
-                if (value > 0.0 && value * (*amplitudeBounds)[l] > options.densityThreshold)
-                {
-                    row.push_back(DensityNeighbor{s, value});
-                }
-            }
-
-            std::sort(
-                row.begin(), row.end(), [](const DensityNeighbor& a, const DensityNeighbor& b) {
-                    return a.value > b.value;
-                });
-        }
-    }
-
-    std::vector<double> cutoffSquared(nShells, -1.0);
-
-    if (options.aoThreshold > 0.0)
-    {
-        for (std::size_t s = 0; s < nShells; ++s)
-        {
-            if (!((*amplitudeBounds)[s] > options.aoThreshold))
-            {
-                continue;
-            }
-
-            const double radius = (*envelopes)[s].extentRadius +
-                                  std::sqrt(std::log((*amplitudeBounds)[s] / options.aoThreshold) /
-                                            (*envelopes)[s].minExponent);
-            cutoffSquared[s] = radius * radius;
-        }
-    }
-
-    SnkExchangeStats stats;
+    SnkCoreOutput output;
+    SnkExchangeStats& stats = output.stats;
     stats.gridPoints = grid.points.size();
     std::vector<std::array<double, 3>> keptPoints;
-    std::vector<std::size_t> keptIndices;
+    std::vector<double> keptWeights;
     keptPoints.reserve(grid.points.size());
-    keptIndices.reserve(grid.points.size());
+    keptWeights.reserve(grid.points.size());
 
     for (std::size_t p = 0; p < grid.points.size(); ++p)
     {
@@ -500,133 +2032,459 @@ qcx::Result<SnkExchangeStats> CountSnkPotentialBlocks(const qcx::molecule::Molec
         }
 
         keptPoints.push_back(grid.points[p]);
-        keptIndices.push_back(p);
+        keptWeights.push_back(weight);
     }
 
     stats.keptPoints = keptPoints.size();
+    const std::vector<SnkBatch> batches = BuildSnkBatches(keptPoints, options.pointBatch);
+    std::vector<double> globalRow(n, 0.0);
+    const bool fitSymmetric = options.overlapFit == SnkOverlapFit::kSymmetric;
+    const bool needFit = fitSymmetric && (needKernel || options.densityThreshold > 0.0);
+    Eigen::MatrixXd qs;
 
-    std::vector<double> values(n, 0.0);
-    std::vector<std::size_t> selected;
-    std::vector<std::size_t> activeShells;
-    std::vector<double> activeValues;
-    std::vector<double> fBound(nShells, 0.0);
-    std::vector<std::size_t> touched;
-    selected.reserve(nShells);
-    activeShells.reserve(nShells);
-    activeValues.reserve(nShells);
-    touched.reserve(nShells);
-
-    for (std::size_t k = 0; k < keptPoints.size(); ++k)
+    if (needFit)
     {
-        const std::array<double, 3>& point = keptPoints[k];
-        selected.clear();
+        Eigen::MatrixXd sNum =
+            Eigen::MatrixXd::Zero(static_cast<Eigen::Index>(n), static_cast<Eigen::Index>(n));
 
-        if (options.aoThreshold > 0.0)
+        for (const SnkBatch& batch : batches)
         {
-            for (std::size_t s = 0; s < nShells; ++s)
+            auto batchX = EvaluateSnkBatchX(*evaluator,
+                                            meta,
+                                            keptPoints,
+                                            keptWeights,
+                                            batch,
+                                            options.aoThreshold,
+                                            n,
+                                            globalRow);
+
+            if (!batchX.has_value())
             {
-                if (cutoffSquared[s] < 0.0)
+                return std::unexpected(batchX.error());
+            }
+
+            if (batchX->pointCount == 0)
+            {
+                continue;
+            }
+
+            const SnkRowMatrix& x = batchX->x;
+            const std::size_t pointCount = batchX->pointCount;
+            const std::size_t blockCount = batchX->blocks.size();
+
+            for (std::size_t bi = 0; bi < blockCount; ++bi)
+            {
+                const SnkShellRowBlock& blockI = batchX->blocks[bi];
+                const std::size_t offsetI = meta[blockI.shell].offset;
+
+                for (std::size_t bj = bi; bj < blockCount; ++bj)
+                {
+                    const SnkShellRowBlock& blockJ = batchX->blocks[bj];
+                    const std::size_t offsetJ = meta[blockJ.shell].offset;
+
+                    for (std::size_t a = 0; a < blockI.functions; ++a)
+                    {
+                        const double* rowA = x.data() + (blockI.rowStart + a) * pointCount;
+                        const std::size_t bStart = bi == bj ? a : 0;
+
+                        for (std::size_t b = bStart; b < blockJ.functions; ++b)
+                        {
+                            const double* rowB = x.data() + (blockJ.rowStart + b) * pointCount;
+                            double sum = 0.0;
+
+                            for (std::size_t g = 0; g < pointCount; ++g)
+                            {
+                                sum += batchX->weights[g] * rowA[g] * rowB[g];
+                            }
+
+                            sNum(static_cast<Eigen::Index>(offsetI + a),
+                                 static_cast<Eigen::Index>(offsetJ + b)) += sum;
+
+                            if (bi != bj || a != b)
+                            {
+                                sNum(static_cast<Eigen::Index>(offsetJ + b),
+                                     static_cast<Eigen::Index>(offsetI + a)) += sum;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        auto overlapTensor = BuildOverlapMatrix(molecule, basisSet);
+
+        if (!overlapTensor.has_value())
+        {
+            return std::unexpected(overlapTensor.error());
+        }
+
+        auto overlapDense = TensorToDense(*overlapTensor, n);
+
+        if (!overlapDense.has_value())
+        {
+            return std::unexpected(overlapDense.error());
+        }
+
+        double maxAbsDeviation = 0.0;
+        auto fit = SnkOverlapFitFromSNum(*overlapDense, sNum, &stats, &maxAbsDeviation);
+
+        if (!fit.has_value())
+        {
+            return std::unexpected(fit.error());
+        }
+
+        stats.fitMaxAbsDeviation = maxAbsDeviation;
+        qs = std::move(*fit);
+    }
+
+    std::vector<SnkDensityPanel> panels;
+    panels.reserve(densities.size());
+
+    for (const Eigen::MatrixXd& density : densities)
+    {
+        SnkDensityPanel panel;
+
+        if (needFit)
+        {
+            panel.pPrime = qs * density;
+        } else
+        {
+            panel.pPrime = density;
+        }
+
+        if (options.densityThreshold > 0.0)
+        {
+            panel.shellBound = BuildSnkShellDensityBound(panel.pPrime, meta, n);
+        }
+
+        panels.push_back(std::move(panel));
+    }
+
+    std::vector<SnkKernelPair> kernelPairs;
+    std::vector<SnkRowMatrix> tPanels;
+
+    if (needKernel)
+    {
+        kernelPairs = BuildSnkKernelPairs(*shells, meta, filtered);
+
+        for (const SnkKernelPair& pair : kernelPairs)
+        {
+            if (!pair.fastSupported)
+            {
+                return std::unexpected(qcx::Error{
+                    qcx::ErrorCode::kUnimplemented,
+                    "sn-K kernel: shell-pair angular momentum or contraction size exceeds "
+                    "the batched kernel support"});
+            }
+        }
+
+        tPanels.assign(
+            densities.size(),
+            SnkRowMatrix::Zero(static_cast<Eigen::Index>(n), static_cast<Eigen::Index>(n)));
+    }
+
+    const std::size_t batchCount = batches.size();
+    const std::size_t chunkCount = batchCount == 0 ? 0 : std::min<std::size_t>(64, batchCount);
+    std::mutex addMutex;
+    std::condition_variable addCv;
+    std::size_t nextAdd = 0;
+    std::mutex errorMutex;
+    std::optional<qcx::Error> firstError;
+    const bool needPairList = needKernel || options.kThreshold > 0.0;
+    const bool needF = needKernel || options.kThreshold > 0.0;
+    qcx::backend::Backend<qcx::backend::CpuTag> backend;
+
+    backend.ParallelForDynamic(chunkCount, [&](std::size_t chunkIndex) {
+        SnkExchangeStats localStats;
+        std::vector<unsigned int> pairStamp(filtered.pairs.size(), 0);
+        unsigned int stamp = 0;
+        std::vector<double> chunkRow(n, 0.0);
+        std::vector<double> xs(kSnkKernelPoints, 0.0);
+        std::vector<double> ys(kSnkKernelPoints, 0.0);
+        std::vector<double> zs(kSnkKernelPoints, 0.0);
+        std::vector<double> vBuffer(kSnkKernelMaxPairFunctions * kSnkKernelPoints, 0.0);
+        std::vector<SnkRowMatrix> localT;
+
+        if (needKernel)
+        {
+            localT.assign(
+                densities.size(),
+                SnkRowMatrix::Zero(static_cast<Eigen::Index>(n), static_cast<Eigen::Index>(n)));
+        }
+
+        const std::size_t begin = chunkIndex * batchCount / chunkCount;
+        const std::size_t end = (chunkIndex + 1) * batchCount / chunkCount;
+
+        for (std::size_t batchIndex = begin; batchIndex < end; ++batchIndex)
+        {
+            const SnkBatch& batch = batches[batchIndex];
+            auto batchX = EvaluateSnkBatchX(
+                *evaluator, meta, keptPoints, keptWeights, batch, options.aoThreshold, n, chunkRow);
+
+            if (!batchX.has_value())
+            {
+                std::lock_guard<std::mutex> guard(errorMutex);
+
+                if (!firstError.has_value())
+                {
+                    firstError = batchX.error();
+                }
+
+                break;
+            }
+
+            if (batchX->pointCount == 0)
+            {
+                continue;
+            }
+
+            const std::size_t np = batchX->pointCount;
+            ++localStats.pointBatches;
+            localStats.livePoints += np;
+            std::vector<SnkPanelBatchData> panelData(panels.size());
+
+            for (std::size_t p = 0; p < panels.size(); ++p)
+            {
+                BuildSnkPanelBatch(
+                    panels[p], *batchX, meta, options.densityThreshold, needF, panelData[p]);
+            }
+
+            SnkBatchPlan plan;
+            BuildSnkBatchPlan(filtered,
+                              panelData,
+                              options.densityThreshold,
+                              needPairList,
+                              pairStamp,
+                              stamp,
+                              plan);
+            ApplySnkKScreen(filtered, panelData, *batchX, batch, options.kThreshold, plan);
+            const std::size_t selectedCount =
+                plan.allPairs ? filtered.pairs.size() : plan.pairSlots.size();
+            localStats.potentialBlocks += np * selectedCount;
+            localStats.skippedPotentialBlocks += np * (filtered.pairs.size() - selectedCount);
+            localStats.densityContractions += np * plan.contractionsPerPoint;
+
+            if (!needKernel)
+            {
+                continue;
+            }
+
+            const std::size_t nShells = meta.size();
+
+            for (std::size_t p = 0; p < panels.size(); ++p)
+            {
+                SnkPanelBatchData& data = panelData[p];
+                std::vector<unsigned char> needed(nShells, 0);
+
+                for (const std::size_t slot : plan.pairSlots)
+                {
+                    const ShellPairIndex& pair = filtered.pairs[slot];
+                    const bool activeA = data.active[pair.i] != 0;
+                    const bool activeB = data.active[pair.j] != 0;
+
+                    if (pair.i == pair.j)
+                    {
+                        if (activeA)
+                        {
+                            needed[pair.i] = 1;
+                        }
+                    } else
+                    {
+                        if (activeB)
+                        {
+                            needed[pair.i] = 1;
+                        }
+
+                        if (activeA)
+                        {
+                            needed[pair.j] = 1;
+                        }
+                    }
+                }
+
+                std::size_t gRows = 0;
+                data.gAoGlobal.clear();
+
+                for (std::size_t s = 0; s < nShells; ++s)
+                {
+                    if (needed[s] == 0)
+                    {
+                        continue;
+                    }
+
+                    data.gRowStart[s] = static_cast<int>(gRows);
+                    gRows += meta[s].functions;
+
+                    for (std::size_t f = 0; f < meta[s].functions; ++f)
+                    {
+                        data.gAoGlobal.push_back(meta[s].offset + f);
+                    }
+                }
+
+                data.g = SnkRowMatrix::Zero(static_cast<Eigen::Index>(gRows),
+                                            static_cast<Eigen::Index>(np));
+            }
+
+            for (std::size_t g = 0; g < np; ++g)
+            {
+                const std::array<double, 3>& point = keptPoints[batchX->pointIndices[g]];
+                xs[g] = point[0];
+                ys[g] = point[1];
+                zs[g] = point[2];
+            }
+
+            bool kernelFailed = false;
+
+            for (const std::size_t slot : plan.pairSlots)
+            {
+                const SnkKernelPair& pair = kernelPairs[slot];
+
+                if (!SnkEvaluatePotential(pair,
+                                          xs.data(),
+                                          ys.data(),
+                                          zs.data(),
+                                          static_cast<int>(np),
+                                          vBuffer.data()))
+                {
+                    std::lock_guard<std::mutex> guard(errorMutex);
+
+                    if (!firstError.has_value())
+                    {
+                        firstError = qcx::Error{qcx::ErrorCode::kUnimplemented,
+                                                "sn-K kernel: angular momentum class unsupported"};
+                    }
+
+                    kernelFailed = true;
+                    break;
+                }
+
+                SnkContractKernelPair(pair, panelData, vBuffer.data(), static_cast<int>(np));
+            }
+
+            if (kernelFailed)
+            {
+                break;
+            }
+
+            for (std::size_t p = 0; p < panels.size(); ++p)
+            {
+                SnkPanelBatchData& data = panelData[p];
+
+                if (data.g.rows() == 0)
                 {
                     continue;
                 }
 
-                const double dx = point[0] - (*envelopes)[s].center[0];
-                const double dy = point[1] - (*envelopes)[s].center[1];
-                const double dz = point[2] - (*envelopes)[s].center[2];
+                const std::size_t gRows = static_cast<std::size_t>(data.g.rows());
 
-                if (dx * dx + dy * dy + dz * dz <= cutoffSquared[s])
+                for (std::size_t row = 0; row < gRows; ++row)
                 {
-                    selected.push_back(s);
+                    double* gRow = data.g.data() + row * np;
+
+                    for (std::size_t g = 0; g < np; ++g)
+                    {
+                        gRow[g] *= batchX->weights[g];
+                    }
+                }
+
+                SnkRowMatrix tSub = batchX->x * data.g.transpose();
+                const std::size_t mRows = batchX->aoGlobal.size();
+
+                for (std::size_t i = 0; i < mRows; ++i)
+                {
+                    const std::size_t rowGlobal = batchX->aoGlobal[i];
+
+                    for (std::size_t j = 0; j < gRows; ++j)
+                    {
+                        const std::size_t colGlobal = data.gAoGlobal[j];
+                        localT[p](static_cast<Eigen::Index>(rowGlobal),
+                                  static_cast<Eigen::Index>(colGlobal)) +=
+                            tSub(static_cast<Eigen::Index>(i), static_cast<Eigen::Index>(j));
+                    }
                 }
             }
-        } else
-        {
-            for (std::size_t s = 0; s < nShells; ++s)
-            {
-                selected.push_back(s);
-            }
         }
 
-        if (selected.empty())
         {
-            continue;
-        }
+            std::unique_lock<std::mutex> lock(addMutex);
+            addCv.wait(lock, [&] { return nextAdd == chunkIndex; });
 
-        evaluator->EvaluateSelected(point, selected, values);
-        activeShells.clear();
-        activeValues.clear();
-
-        for (const std::size_t s : selected)
-        {
-            double maximum = 0.0;
-
-            for (std::size_t f = 0; f < shellFunctions[s]; ++f)
+            if (needKernel)
             {
-                maximum = std::max(maximum, std::abs(values[shellOffset[s] + f]));
-            }
-
-            if (options.aoThreshold > 0.0 && maximum <= options.aoThreshold)
-            {
-                maximum = 0.0;
-            }
-
-            if (maximum > 0.0)
-            {
-                activeShells.push_back(s);
-                activeValues.push_back(maximum);
-            }
-        }
-
-        if (activeShells.empty())
-        {
-            continue;
-        }
-
-        ++stats.livePoints;
-        std::size_t contribution = 0;
-
-        if (options.densityThreshold > 0.0)
-        {
-            touched.clear();
-
-            for (std::size_t index = 0; index < activeShells.size(); ++index)
-            {
-                const std::size_t l = activeShells[index];
-                const double xValue = activeValues[index];
-
-                for (const DensityNeighbor& neighbor : densityNeighbors[l])
+                for (std::size_t p = 0; p < densities.size(); ++p)
                 {
-                    const double product = xValue * neighbor.value;
-
-                    if (product <= options.densityThreshold)
-                    {
-                        break;
-                    }
-
-                    if (fBound[neighbor.shell] == 0.0)
-                    {
-                        touched.push_back(neighbor.shell);
-                    }
-
-                    fBound[neighbor.shell] = std::max(fBound[neighbor.shell], product);
+                    tPanels[p] += localT[p];
                 }
             }
 
-            for (const std::size_t s : touched)
-            {
-                contribution += overlapDegree[s];
-                fBound[s] = 0.0;
-            }
-        } else
-        {
-            contribution = totalDegree;
+            stats.pointBatches += localStats.pointBatches;
+            stats.livePoints += localStats.livePoints;
+            stats.potentialBlocks += localStats.potentialBlocks;
+            stats.skippedPotentialBlocks += localStats.skippedPotentialBlocks;
+            stats.densityContractions += localStats.densityContractions;
+            ++nextAdd;
+            addCv.notify_all();
         }
+    });
 
-        stats.potentialBlocks += contribution;
-        stats.skippedPotentialBlocks += totalDegree - contribution;
+    if (firstError.has_value())
+    {
+        return std::unexpected(*firstError);
     }
 
-    return stats;
+    if (!needKernel)
+    {
+        return output;
+    }
+
+    output.matrices.reserve(densities.size());
+
+    for (std::size_t p = 0; p < densities.size(); ++p)
+    {
+        if (fitSymmetric)
+        {
+            output.matrices.push_back(qs.transpose() * Eigen::MatrixXd(tPanels[p]));
+        } else
+        {
+            output.matrices.emplace_back(tPanels[p]);
+        }
+    }
+
+    return output;
+}
+
+} // namespace
+
+qcx::Result<SnkExchangeStats> CountSnkPotentialBlocks(const qcx::molecule::Molecule& molecule,
+                                                      const qcx::basisset::BasisSet& basisSet,
+                                                      const CpuTensor2& density,
+                                                      const SnkGrid& grid,
+                                                      const SnkOptions& options) {
+    const auto shape = density.Shape();
+
+    if (shape[0] != shape[1])
+    {
+        return std::unexpected(
+            qcx::Error{qcx::ErrorCode::kInvalidArgument, "density must be square"});
+    }
+
+    auto dense = TensorToDense(density, shape[0]);
+
+    if (!dense.has_value())
+    {
+        return std::unexpected(dense.error());
+    }
+
+    std::array<Eigen::MatrixXd, 1> matrices{std::move(*dense)};
+    const std::span<const Eigen::MatrixXd> densities(matrices.data(), matrices.size());
+    auto core = RunSnkCore(molecule, basisSet, densities, grid, options, false);
+
+    if (!core.has_value())
+    {
+        return std::unexpected(core.error());
+    }
+
+    return core->stats;
 }
 
 qcx::Result<CpuTensor2> BuildSnkExchangeMatrix(const qcx::molecule::Molecule& molecule,
@@ -635,329 +2493,32 @@ qcx::Result<CpuTensor2> BuildSnkExchangeMatrix(const qcx::molecule::Molecule& mo
                                                const SnkGrid& grid,
                                                const SnkOptions& options,
                                                SnkExchangeStats* statsOut) {
-    if (grid.points.size() != grid.weights.size())
-    {
-        return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
-                                          "sn-K grid: points and weights must have equal size"});
-    }
+    const auto shape = density.Shape();
 
-    if (!grid.pointAtoms.empty() && grid.pointAtoms.size() != grid.points.size())
+    if (shape[0] != shape[1])
     {
         return std::unexpected(
-            qcx::Error{qcx::ErrorCode::kInvalidArgument,
-                       "sn-K grid: pointAtoms must be empty or one atom index per point"});
+            qcx::Error{qcx::ErrorCode::kInvalidArgument, "density must be square"});
     }
 
-    if (!(options.trimWeight >= 0.0) || !std::isfinite(options.trimWeight) ||
-        !(options.aoThreshold >= 0.0) || !std::isfinite(options.aoThreshold) ||
-        !(options.densityThreshold >= 0.0) || !std::isfinite(options.densityThreshold))
-    {
-        return std::unexpected(qcx::Error{
-            qcx::ErrorCode::kInvalidArgument,
-            "sn-K options: trimWeight and the screening thresholds must be finite and >= 0"});
-    }
-
-    auto pairList = BuildShellPairs(molecule, basisSet);
-
-    if (!pairList.has_value())
-    {
-        return std::unexpected(pairList.error());
-    }
-
-    auto shells = internal::FlattenShells(molecule, basisSet, *pairList);
-
-    if (!shells.has_value())
-    {
-        return std::unexpected(shells.error());
-    }
-
-    const std::size_t n = pairList->functionCount;
-    auto dense = TensorToDense(density, n);
+    auto dense = TensorToDense(density, shape[0]);
 
     if (!dense.has_value())
     {
         return std::unexpected(dense.error());
     }
 
-    auto evaluator = qcx::grid::AoEvaluator::Create(molecule, basisSet);
+    std::array<Eigen::MatrixXd, 1> matrices{std::move(*dense)};
+    const std::span<const Eigen::MatrixXd> densities(matrices.data(), matrices.size());
+    auto core = RunSnkCore(molecule, basisSet, densities, grid, options, true);
 
-    if (!evaluator.has_value())
+    if (!core.has_value())
     {
-        return std::unexpected(evaluator.error());
+        return std::unexpected(core.error());
     }
 
-    std::vector<std::array<double, 3>> points;
-    std::vector<double> weights;
-    points.reserve(grid.points.size());
-    weights.reserve(grid.weights.size());
-
-    for (std::size_t p = 0; p < grid.points.size(); ++p)
-    {
-        const double weight = grid.weights[p];
-
-        if (!std::isfinite(weight) || std::abs(weight) < options.trimWeight)
-        {
-            continue;
-        }
-
-        if (!std::isfinite(grid.points[p][0]) || !std::isfinite(grid.points[p][1]) ||
-            !std::isfinite(grid.points[p][2]))
-        {
-            return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
-                                              "sn-K grid: point coordinates must be finite"});
-        }
-
-        points.push_back(grid.points[p]);
-        weights.push_back(weight);
-    }
-
-    SnkExchangeStats stats;
-    stats.gridPoints = grid.points.size();
-    stats.keptPoints = points.size();
-
-    const std::size_t nShells = pairList->shells.size();
-    std::vector<std::size_t> shellOfFunction(n, 0);
-    std::vector<std::size_t> shellOffset(nShells, 0);
-    std::vector<std::size_t> shellFunctions(nShells, 0);
-
-    for (std::size_t s = 0; s < nShells; ++s)
-    {
-        shellOffset[s] = pairList->shells[s].functionOffset;
-        shellFunctions[s] = ShellFunctionCount(pairList->shells[s]);
-
-        for (std::size_t f = 0; f < shellFunctions[s]; ++f)
-        {
-            shellOfFunction[shellOffset[s] + f] = s;
-        }
-    }
-
-    Eigen::MatrixXd pShellMax = Eigen::MatrixXd::Zero(static_cast<Eigen::Index>(nShells),
-                                                      static_cast<Eigen::Index>(nShells));
-
-    for (std::size_t i = 0; i < n; ++i)
-    {
-        for (std::size_t j = 0; j < n; ++j)
-        {
-            const double value =
-                std::abs((*dense)(static_cast<Eigen::Index>(i), static_cast<Eigen::Index>(j)));
-            const std::size_t si = shellOfFunction[i];
-            const std::size_t sj = shellOfFunction[j];
-            pShellMax(static_cast<Eigen::Index>(si), static_cast<Eigen::Index>(sj)) = std::max(
-                pShellMax(static_cast<Eigen::Index>(si), static_cast<Eigen::Index>(sj)), value);
-        }
-    }
-
-    const Eigen::Index en = static_cast<Eigen::Index>(n);
-    Eigen::MatrixXd x(static_cast<Eigen::Index>(points.size()), en);
-    std::vector<double> row(n);
-
-    for (std::size_t p = 0; p < points.size(); ++p)
-    {
-        evaluator->Evaluate(points[p], row);
-
-        for (std::size_t m = 0; m < n; ++m)
-        {
-            x(static_cast<Eigen::Index>(p), static_cast<Eigen::Index>(m)) = row[m];
-        }
-    }
-
-    Eigen::MatrixXd y = x;
-
-    if (options.overlapFit == SnkOverlapFit::kSymmetric)
-    {
-        auto overlapTensor = BuildOverlapMatrix(molecule, basisSet);
-
-        if (!overlapTensor.has_value())
-        {
-            return std::unexpected(overlapTensor.error());
-        }
-
-        auto converted = TensorToDense(*overlapTensor, n);
-
-        if (!converted.has_value())
-        {
-            return std::unexpected(converted.error());
-        }
-
-        Eigen::VectorXd weightVector(static_cast<Eigen::Index>(points.size()));
-
-        for (std::size_t p = 0; p < points.size(); ++p)
-        {
-            weightVector(static_cast<Eigen::Index>(p)) = weights[p];
-        }
-
-        double maxAbsDeviation = 0.0;
-        auto fit = SymmetricOverlapFit(*converted, x, weightVector, &stats, &maxAbsDeviation);
-
-        if (!fit.has_value())
-        {
-            return std::unexpected(fit.error());
-        }
-
-        stats.fitMaxAbsDeviation = maxAbsDeviation;
-        y = x * *fit;
-    }
-
-    std::vector<double> yShellMax(points.size() * nShells, 0.0);
-
-    for (std::size_t p = 0; p < points.size(); ++p)
-    {
-        for (std::size_t s = 0; s < nShells; ++s)
-        {
-            double maximum = 0.0;
-
-            for (std::size_t f = 0; f < shellFunctions[s]; ++f)
-            {
-                maximum = std::max(maximum,
-                                   std::abs(y(static_cast<Eigen::Index>(p),
-                                              static_cast<Eigen::Index>(shellOffset[s] + f))));
-            }
-
-            if (options.aoThreshold > 0.0 && maximum <= options.aoThreshold)
-            {
-                maximum = 0.0;
-            }
-
-            yShellMax[p * nShells + s] = maximum;
-        }
-    }
-
-    std::vector<unsigned char> activeShell(points.size() * nShells, 1);
-
-    for (std::size_t p = 0; p < points.size(); ++p)
-    {
-        for (std::size_t s = 0; s < nShells; ++s)
-        {
-            if (options.densityThreshold > 0.0)
-            {
-                double bound = 0.0;
-
-                for (std::size_t l = 0; l < nShells; ++l)
-                {
-                    bound += static_cast<double>(shellFunctions[l]) * yShellMax[p * nShells + l] *
-                             pShellMax(static_cast<Eigen::Index>(l), static_cast<Eigen::Index>(s));
-                }
-
-                activeShell[p * nShells + s] = bound > options.densityThreshold ? 1 : 0;
-            }
-        }
-    }
-
-    const Eigen::MatrixXd f = y * *dense;
-    Eigen::MatrixXd k = Eigen::MatrixXd::Zero(en, en);
-    std::vector<internal::MdPairData> store(pairList->pairs.size());
-    internal::FillPairGeometry(store, *shells, *pairList);
-    std::vector<std::size_t> chunkPairs;
-    const std::size_t nPairs = pairList->pairs.size();
-
-    for (std::size_t start = 0; start < nPairs;)
-    {
-        const std::size_t end = NextPairChunk(molecule, basisSet, *pairList, start, chunkPairs);
-        internal::BuildChunkPairData(store, *shells, *pairList, chunkPairs);
-        std::size_t maxPairFuncs = 0;
-
-        for (const std::size_t pairIdx : chunkPairs)
-        {
-            maxPairFuncs = std::max(maxPairFuncs, store[pairIdx].nFuncs);
-        }
-
-        std::vector<double> block(maxPairFuncs);
-
-        std::vector<double> pointContribution(en, 0.0);
-
-        for (std::size_t p = 0; p < points.size(); ++p)
-        {
-            std::fill(pointContribution.begin(), pointContribution.end(), 0.0);
-
-            for (const std::size_t pairIdx : chunkPairs)
-            {
-                const ShellPairIndex& pairIndex = pairList->pairs[pairIdx];
-                const internal::MdPairData& pair = store[pairIdx];
-                const std::size_t oI = pairList->shells[pairIndex.i].functionOffset;
-                const std::size_t oJ = pairList->shells[pairIndex.j].functionOffset;
-                const bool diagonal = pairIndex.i == pairIndex.j;
-                const bool activeI = activeShell[p * nShells + pairIndex.i] != 0;
-                const bool activeJ = activeShell[p * nShells + pairIndex.j] != 0;
-                const bool needGI = activeJ;
-                const bool needGJ = activeI;
-
-                if (diagonal)
-                {
-                    if (!activeI)
-                    {
-                        ++stats.skippedPotentialBlocks;
-                        continue;
-                    }
-
-                    ++stats.potentialBlocks;
-                    internal::BuildNuclearPairPoint(
-                        pair, points[p][0], points[p][1], points[p][2], block.data());
-
-                    for (std::size_t fa = 0; fa < pair.nFuncsA; ++fa)
-                    {
-                        double sum = 0.0;
-
-                        for (std::size_t fb = 0; fb < pair.nFuncsB; ++fb)
-                        {
-                            sum += block[fa * pair.nFuncsB + fb] * f(p, oJ + fb);
-                        }
-
-                        pointContribution[oI + fa] -= sum;
-                    }
-
-                    continue;
-                }
-
-                if (!needGI && !needGJ)
-                {
-                    ++stats.skippedPotentialBlocks;
-                    continue;
-                }
-
-                ++stats.potentialBlocks;
-                internal::BuildNuclearPairPoint(
-                    pair, points[p][0], points[p][1], points[p][2], block.data());
-
-                if (needGI)
-                {
-                    for (std::size_t fa = 0; fa < pair.nFuncsA; ++fa)
-                    {
-                        double sum = 0.0;
-
-                        for (std::size_t fb = 0; fb < pair.nFuncsB; ++fb)
-                        {
-                            sum += block[fa * pair.nFuncsB + fb] * f(p, oJ + fb);
-                        }
-
-                        pointContribution[oI + fa] -= sum;
-                    }
-                }
-
-                if (needGJ)
-                {
-                    for (std::size_t fb = 0; fb < pair.nFuncsB; ++fb)
-                    {
-                        double sum = 0.0;
-
-                        for (std::size_t fa = 0; fa < pair.nFuncsA; ++fa)
-                        {
-                            sum += block[fa * pair.nFuncsB + fb] * f(p, oI + fa);
-                        }
-
-                        pointContribution[oJ + fb] -= sum;
-                    }
-                }
-            }
-
-            Eigen::Map<const Eigen::VectorXd> contributionMap(pointContribution.data(), en);
-            k.noalias() += weights[p] * (y.row(static_cast<Eigen::Index>(p)).transpose() *
-                                         contributionMap.transpose());
-        }
-
-        internal::ReleaseChunkPairData(store, chunkPairs);
-        start = end;
-    }
-
+    const Eigen::MatrixXd& k = core->matrices[0];
+    const std::size_t n = matrices[0].rows();
     auto matrix = CpuTensor2::Create({n, n});
 
     if (!matrix.has_value())
@@ -977,7 +2538,7 @@ qcx::Result<CpuTensor2> BuildSnkExchangeMatrix(const qcx::molecule::Molecule& mo
 
     if (statsOut != nullptr)
     {
-        *statsOut = stats;
+        *statsOut = core->stats;
     }
 
     return std::move(*matrix);
@@ -1591,48 +3152,31 @@ qcx::Result<CpuTensor2> BuildSnkExchangeKHatMatrix(const qcx::molecule::Molecule
                                                    const SnkGrid& grid,
                                                    const SnkOptions& options,
                                                    SnkExchangeStats* statsOut) {
-    const std::size_t n = density.Shape()[0];
+    const auto shape = density.Shape();
 
-    if (density.Shape()[1] != n)
+    if (shape[0] != shape[1])
     {
-        return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
-                                          "density must be n x n with n the AO count"});
+        return std::unexpected(
+            qcx::Error{qcx::ErrorCode::kInvalidArgument, "density must be square"});
     }
 
-    auto transposed = CpuTensor2::Create({n, n});
+    auto dense = TensorToDense(density, shape[0]);
 
-    if (!transposed.has_value())
+    if (!dense.has_value())
     {
-        return std::unexpected(transposed.error());
+        return std::unexpected(dense.error());
     }
 
-    for (std::size_t i = 0; i < n; ++i)
+    std::array<Eigen::MatrixXd, 2> matrices{*dense, dense->transpose()};
+    const std::span<const Eigen::MatrixXd> densities(matrices.data(), matrices.size());
+    auto core = RunSnkCore(molecule, basisSet, densities, grid, options, true);
+
+    if (!core.has_value())
     {
-        for (std::size_t j = 0; j < n; ++j)
-        {
-            (*transposed)(i, j) = density(j, i);
-        }
+        return std::unexpected(core.error());
     }
 
-    transposed->MarkHostDirty();
-
-    SnkExchangeStats directStats;
-    SnkExchangeStats transposedStats;
-    auto direct = BuildSnkExchangeMatrix(molecule, basisSet, density, grid, options, &directStats);
-
-    if (!direct.has_value())
-    {
-        return std::unexpected(direct.error());
-    }
-
-    auto flipped =
-        BuildSnkExchangeMatrix(molecule, basisSet, *transposed, grid, options, &transposedStats);
-
-    if (!flipped.has_value())
-    {
-        return std::unexpected(flipped.error());
-    }
-
+    const std::size_t n = static_cast<std::size_t>(shape[0]);
     auto result = CpuTensor2::Create({n, n});
 
     if (!result.has_value())
@@ -1640,11 +3184,16 @@ qcx::Result<CpuTensor2> BuildSnkExchangeKHatMatrix(const qcx::molecule::Molecule
         return std::unexpected(result.error());
     }
 
+    const Eigen::MatrixXd& direct = core->matrices[0];
+    const Eigen::MatrixXd& flipped = core->matrices[1];
+
     for (std::size_t i = 0; i < n; ++i)
     {
         for (std::size_t j = 0; j < n; ++j)
         {
-            (*result)(i, j) = 0.5 * ((*direct)(i, j) + (*flipped)(j, i));
+            (*result)(i, j) =
+                0.5 * (direct(static_cast<Eigen::Index>(i), static_cast<Eigen::Index>(j)) +
+                       flipped(static_cast<Eigen::Index>(j), static_cast<Eigen::Index>(i)));
         }
     }
 
@@ -1652,9 +3201,7 @@ qcx::Result<CpuTensor2> BuildSnkExchangeKHatMatrix(const qcx::molecule::Molecule
 
     if (statsOut != nullptr)
     {
-        *statsOut = directStats;
-        statsOut->potentialBlocks += transposedStats.potentialBlocks;
-        statsOut->skippedPotentialBlocks += transposedStats.skippedPotentialBlocks;
+        *statsOut = core->stats;
     }
 
     return std::move(*result);
