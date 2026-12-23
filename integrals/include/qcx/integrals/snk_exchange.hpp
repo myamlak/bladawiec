@@ -140,10 +140,23 @@ struct SnkOptions {
     /// (the default) disables the screen.
     double aoThreshold = 0.0;
     /// The density (F) screen: a shell s is active at a point when the
-    /// shell-max bound sum_l n_l |Y_gl|max |P|_ls,shell exceeds this
-    /// threshold (a conservative upper bound on max_s |F_gs|). Zero (the
-    /// default) disables the screen.
+    /// shell-max bound sum_l |X_gl|max B_ls (with B_ls the shell block bound
+    /// of Q_s P) exceeds this threshold. Zero (the default) disables the
+    /// screen. The screen is evaluated per point batch with batch maxima,
+    /// then confirmed against the computed F maxima.
     double densityThreshold = 0.0;
+    /// Points per spatial batch of the point loop. Affects only the
+    /// batching/screen granularity and cost records, never the definition of
+    /// the exchange matrix; a batch is one compact spatial group.
+    std::size_t pointBatch = 128;
+    /// Potential-block bound below which a canonical shell pair is not
+    /// evaluated at all. A rigorous Gaussian-envelope bound on
+    /// |A_ns(g)| decides the list, so same-centre pairs of different angular
+    /// momentum (zero overlap, non-zero potential) are retained.
+    double pairThreshold = 1e-10;
+    /// K-contribution screen: a pair block whose weighted contribution bound
+    /// is at most this threshold is skipped. Zero (the default) disables it.
+    double kThreshold = 0.0;
 };
 
 /// What one semi-numerical exchange build counted.
@@ -152,9 +165,10 @@ struct SnkOptions {
 struct SnkExchangeStats {
     std::size_t gridPoints = 0; ///< Points supplied by the caller.
     std::size_t keptPoints = 0; ///< Points used after the weight trim.
-    std::size_t potentialBlocks = 0; ///< Canonical shell-pair point blocks evaluated.
-    /// Canonical shell-pair point blocks the AO/density/overlap screens
-    /// skipped (zero when every screen is disabled).
+    /// Canonical (point, {n, s}) potential blocks evaluated, each once.
+    std::size_t potentialBlocks = 0;
+    /// livePoints * pairCount - potentialBlocks: the canonical blocks the
+    /// AO/density/K screens skipped among live points.
     std::size_t skippedPotentialBlocks = 0;
     /// The smallest eigenvalue of S^{-1/2} S_num S^{-1/2}: the fit metric that
     /// measures how far the grid is from reproducing the analytic overlap.
@@ -165,18 +179,24 @@ struct SnkExchangeStats {
     double fitMaxAbsDeviation = 0.0;
     /// Kept points with at least one shell above the AO screen threshold.
     std::size_t livePoints = 0;
+    /// Point batches handed to the screening/kernel pass.
+    std::size_t pointBatches = 0;
+    /// Ordered block-times-F contractions: one per active side of an
+    /// evaluated block (one for a diagonal pair), summed over panels.
+    std::size_t densityContractions = 0;
 };
 
 /// Counts the screened potential work of an sn-K build without evaluating
 /// the potential integrals.
 ///
 /// The count is the dry screening pass: it applies the same point trim, AO
-/// shell screen, density (F) screen and overlap-pair list as an evaluation,
-/// streaming points so it never materialises the grid-by-AO matrix. The
-/// returned stats carry gridPoints, keptPoints, livePoints, potentialBlocks
-/// (the ordered (point, shell pair n-s) blocks that would be evaluated, with
-/// F shell s active and n in the overlap-pair list of s) and
-/// skippedPotentialBlocks.
+/// shell screen, density (F) screen, K-contribution screen and potential-bound
+/// pair list as an evaluation, streaming compact point batches so it never
+/// materialises the grid-by-AO matrix or evaluates a potential integral. The
+/// returned stats carry the same six work counters as a build: gridPoints,
+/// keptPoints, livePoints, pointBatches, canonical potentialBlocks,
+/// skippedPotentialBlocks = livePoints * pairCount - potentialBlocks, and
+/// ordered densityContractions.
 /// \param molecule Molecule (Bohr).
 /// \param basisSet Basis set.
 /// \param density The n x n AO density.

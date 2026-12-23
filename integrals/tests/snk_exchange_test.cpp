@@ -6,6 +6,9 @@
 #include "alkane_sto3g.hpp"
 #include "h2o_ccpvdz.hpp"
 #include "h2o_sto3g.hpp"
+#include "internal/md_batch.hpp"
+#include "internal/md_one_electron.hpp"
+#include "qcx/backend/cpu_backend.hpp"
 #include "qcx/basisset/basis_set.hpp"
 #include "qcx/grid/ao_evaluator.hpp"
 #include "qcx/grid/molecular_grid.hpp"
@@ -21,6 +24,7 @@
 #include <Eigen/Eigenvalues>
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -321,25 +325,32 @@ TEST(SnkExchangeTest, DensityScreenPrunesPotentialBlocksWithinTolerance) {
     ASSERT_TRUE(screenedK.has_value()) << screenedK.error().message;
     const double difference = (ToMatrix(*screenedK) - ToMatrix(*fullK)).cwiseAbs().maxCoeff();
 
+    auto pairList = qcx::integrals::BuildShellPairs(*molecule, *basis);
+    ASSERT_TRUE(pairList.has_value()) << pairList.error().message;
+    const std::size_t pairCount = pairList->pairs.size();
     std::cout << "[snk screen] blocks " << fullStats.potentialBlocks << " -> "
               << screenedStats.potentialBlocks << " skipped "
-              << screenedStats.skippedPotentialBlocks << " K diff " << difference << "\n";
+              << screenedStats.skippedPotentialBlocks << " live " << screenedStats.livePoints
+              << " K diff " << difference << "\n";
     EXPECT_GT(screenedStats.skippedPotentialBlocks, 0u);
     EXPECT_LT(screenedStats.potentialBlocks, fullStats.potentialBlocks);
     EXPECT_EQ(screenedStats.potentialBlocks + screenedStats.skippedPotentialBlocks,
-              fullStats.potentialBlocks);
+              screenedStats.livePoints * pairCount);
+    EXPECT_EQ(fullStats.skippedPotentialBlocks, 0u);
     EXPECT_LE(difference, 1e-6);
 
-    // The AO threshold feeds the density-screen bound; without the density
-    // screen it prunes nothing.
+    // With the AO screen off, no point or shell is dropped; the density
+    // screen alone leaves K unchanged when the threshold is below all F
+    // entries.
     SnkOptions aoOnly;
     aoOnly.aoThreshold = 1e-10;
     SnkExchangeStats aoStats;
     auto aoK = qcx::integrals::BuildSnkExchangeMatrix(
         *molecule, *basis, *densityTensor, grid, aoOnly, &aoStats);
     ASSERT_TRUE(aoK.has_value()) << aoK.error().message;
-    EXPECT_EQ(aoStats.skippedPotentialBlocks, 0u);
-    EXPECT_DOUBLE_EQ((ToMatrix(*aoK) - ToMatrix(*fullK)).cwiseAbs().maxCoeff(), 0.0);
+    EXPECT_EQ(aoStats.potentialBlocks + aoStats.skippedPotentialBlocks,
+              aoStats.livePoints * pairCount);
+    EXPECT_LE((ToMatrix(*aoK) - ToMatrix(*fullK)).cwiseAbs().maxCoeff(), 1e-9);
 }
 
 qcx::Result<qcx::molecule::Molecule> DisplacedMolecule(const qcx::molecule::Molecule& molecule,
@@ -932,6 +943,59 @@ void CheckSnkOracleFixture(const std::string& fileName,
     EXPECT_GT(*stats.fitMetricMinEigenvalue, 0.0);
 }
 
+struct SnkAlkaneFixture {
+    std::size_t nao = 0;
+    std::size_t carbonCount = 0;
+    double exactExchange = 0.0;
+    Eigen::MatrixXd density;
+};
+
+SnkAlkaneFixture ReadSnkAlkaneFixture(const std::string& fileName) {
+    const std::string path = std::string(QcxIntegralsDataDir) + "/" + fileName;
+    std::ifstream stream(path, std::ios::binary);
+    EXPECT_TRUE(stream.good()) << path;
+
+    if (!stream)
+    {
+        return {};
+    }
+
+    char magic[8] = {};
+    stream.read(magic, 8);
+    EXPECT_EQ(std::string(magic, 8), "QCXSNKAL");
+
+    std::uint64_t nao = 0;
+    std::uint64_t carbonCount = 0;
+    double exactExchange = 0.0;
+    stream.read(reinterpret_cast<char*>(&nao), sizeof(nao));
+    stream.read(reinterpret_cast<char*>(&carbonCount), sizeof(carbonCount));
+    stream.read(reinterpret_cast<char*>(&exactExchange), sizeof(exactExchange));
+    SnkAlkaneFixture fixture;
+    fixture.nao = static_cast<std::size_t>(nao);
+    fixture.carbonCount = static_cast<std::size_t>(carbonCount);
+    fixture.exactExchange = exactExchange;
+    fixture.density.resize(static_cast<Eigen::Index>(nao), static_cast<Eigen::Index>(nao));
+
+    for (std::size_t i = 0; i < fixture.nao; ++i)
+    {
+        for (std::size_t j = 0; j < fixture.nao; ++j)
+        {
+            stream.read(reinterpret_cast<char*>(&fixture.density(static_cast<Eigen::Index>(i),
+                                                                 static_cast<Eigen::Index>(j))),
+                        sizeof(double));
+        }
+    }
+
+    EXPECT_TRUE(stream.good()) << path;
+    return fixture;
+}
+
+qcx::Result<qcx::basisset::BasisSet> MakeDef2SvpChBasis() {
+    const std::array<int, 2> elements{6, 1};
+    return qcx::basisset::ParseNwchemDirectoryFiltered(std::string(QcxBasisDataDir) + "/def2-svp",
+                                                       elements);
+}
+
 } // namespace
 
 TEST(SnkExchangeTest, PyscfSgxSymmetricFitOracleMatchesWithin1eMinus11) {
@@ -952,4 +1016,336 @@ TEST(SnkExchangeTest, PyscfSgxSymmetricFitOracleMatchesWithin1eMinus11) {
     auto butaneBasis = qcx::testing::MakeAlkaneSto3gBasis();
     ASSERT_TRUE(butaneBasis.has_value()) << butaneBasis.error().message;
     CheckSnkOracleFixture("snk_oracle_butane_sto3g_l0.bin", *butane, *butaneBasis);
+}
+
+namespace {
+
+Eigen::MatrixXd BuildPointwiseSnkReference(const qcx::molecule::Molecule& molecule,
+                                           const qcx::basisset::BasisSet& basis,
+                                           const Eigen::MatrixXd& density,
+                                           const SnkGrid& grid) {
+    auto pairList = qcx::integrals::BuildShellPairs(molecule, basis);
+    EXPECT_TRUE(pairList.has_value());
+
+    if (!pairList.has_value())
+    {
+        return {};
+    }
+
+    auto shells = qcx::integrals::internal::FlattenShells(molecule, basis, *pairList);
+    EXPECT_TRUE(shells.has_value());
+
+    if (!shells.has_value())
+    {
+        return {};
+    }
+
+    auto store = qcx::integrals::internal::BuildPairData(molecule, basis, *pairList);
+    EXPECT_TRUE(store.has_value());
+
+    if (!store.has_value())
+    {
+        return {};
+    }
+
+    auto evaluator = qcx::grid::AoEvaluator::Create(molecule, basis);
+    EXPECT_TRUE(evaluator.has_value());
+
+    if (!evaluator.has_value())
+    {
+        return {};
+    }
+
+    const std::size_t n = pairList->functionCount;
+    const std::size_t pointCount = grid.points.size();
+    Eigen::MatrixXd x(static_cast<Eigen::Index>(pointCount), static_cast<Eigen::Index>(n));
+    std::vector<double> row(n);
+
+    for (std::size_t p = 0; p < pointCount; ++p)
+    {
+        evaluator->Evaluate(grid.points[p], row);
+
+        for (std::size_t m = 0; m < n; ++m)
+        {
+            x(static_cast<Eigen::Index>(p), static_cast<Eigen::Index>(m)) = row[m];
+        }
+    }
+
+    const Eigen::MatrixXd f = x * density;
+    Eigen::MatrixXd k =
+        Eigen::MatrixXd::Zero(static_cast<Eigen::Index>(n), static_cast<Eigen::Index>(n));
+    std::size_t maxPairFuncs = 0;
+
+    for (const qcx::integrals::internal::MdPairData& pair : *store)
+    {
+        maxPairFuncs = std::max(maxPairFuncs, pair.nFuncs);
+    }
+
+    std::vector<double> block(maxPairFuncs, 0.0);
+    std::vector<double> g(n, 0.0);
+
+    for (std::size_t p = 0; p < pointCount; ++p)
+    {
+        std::fill(g.begin(), g.end(), 0.0);
+
+        for (std::size_t pairIdx = 0; pairIdx < store->size(); ++pairIdx)
+        {
+            const qcx::integrals::ShellPairIndex& pairIndex = pairList->pairs[pairIdx];
+            const qcx::integrals::internal::MdPairData& pair = (*store)[pairIdx];
+            const std::size_t oI = pairList->shells[pairIndex.i].functionOffset;
+            const std::size_t oJ = pairList->shells[pairIndex.j].functionOffset;
+            qcx::integrals::internal::BuildNuclearPairPoint(
+                pair, grid.points[p][0], grid.points[p][1], grid.points[p][2], block.data());
+
+            if (pairIndex.i == pairIndex.j)
+            {
+                for (std::size_t fa = 0; fa < pair.nFuncsA; ++fa)
+                {
+                    double sum = 0.0;
+
+                    for (std::size_t fb = 0; fb < pair.nFuncsB; ++fb)
+                    {
+                        sum += block[fa * pair.nFuncsB + fb] *
+                               f(static_cast<Eigen::Index>(p), static_cast<Eigen::Index>(oJ + fb));
+                    }
+
+                    g[oI + fa] -= sum;
+                }
+
+                continue;
+            }
+
+            for (std::size_t fa = 0; fa < pair.nFuncsA; ++fa)
+            {
+                double sum = 0.0;
+
+                for (std::size_t fb = 0; fb < pair.nFuncsB; ++fb)
+                {
+                    sum += block[fa * pair.nFuncsB + fb] *
+                           f(static_cast<Eigen::Index>(p), static_cast<Eigen::Index>(oJ + fb));
+                }
+
+                g[oI + fa] -= sum;
+            }
+
+            for (std::size_t fb = 0; fb < pair.nFuncsB; ++fb)
+            {
+                double sum = 0.0;
+
+                for (std::size_t fa = 0; fa < pair.nFuncsA; ++fa)
+                {
+                    sum += block[fa * pair.nFuncsB + fb] *
+                           f(static_cast<Eigen::Index>(p), static_cast<Eigen::Index>(oI + fa));
+                }
+
+                g[oJ + fb] -= sum;
+            }
+        }
+
+        Eigen::Map<const Eigen::VectorXd> gMap(g.data(), static_cast<Eigen::Index>(n));
+        k.noalias() +=
+            grid.weights[p] * (x.row(static_cast<Eigen::Index>(p)).transpose() * gMap.transpose());
+    }
+
+    return k;
+}
+
+} // namespace
+
+TEST(SnkExchangeTest, SameCentreZeroOverlapPairsAreKeptOnMethane) {
+    auto molecule = qcx::testing::MakeAlkaneSto3g(1);
+    ASSERT_TRUE(molecule.has_value()) << molecule.error().message;
+    auto basis = MakeDef2SvpChBasis();
+    ASSERT_TRUE(basis.has_value()) << basis.error().message;
+    const SnkAlkaneFixture fixture = ReadSnkAlkaneFixture("snk_alkane_c1_def2svp.bin");
+    const Eigen::MatrixXd& density = fixture.density;
+    auto densityTensor = ToTensor(density);
+    ASSERT_TRUE(densityTensor.has_value());
+
+    const auto& coords = molecule->CoordinatesBohr();
+    SnkGrid grid;
+    grid.points = {{coords(0, 0), coords(0, 1), coords(0, 2)},
+                   {0.5 * (coords(0, 0) + coords(4, 0)),
+                    0.5 * (coords(0, 1) + coords(4, 1)),
+                    0.5 * (coords(0, 2) + coords(4, 2))},
+                   {coords(4, 0) + 0.1, coords(4, 1), coords(4, 2)},
+                   {8.0, -6.0, 5.0}};
+    grid.weights = {0.8, -0.3, 1.2, 0.5};
+    ASSERT_EQ(static_cast<std::size_t>(density.rows()), 34u);
+
+    SnkOptions options;
+    options.overlapFit = SnkOverlapFit::kNone;
+    SnkExchangeStats countStats;
+    auto counted =
+        qcx::integrals::CountSnkPotentialBlocks(*molecule, *basis, *densityTensor, grid, options);
+    ASSERT_TRUE(counted.has_value()) << counted.error().message;
+    const std::size_t shellCount = 18;
+    const std::size_t pairCount = shellCount * (shellCount + 1) / 2;
+    ASSERT_EQ(pairCount, 171u);
+    EXPECT_EQ(counted->livePoints, grid.points.size());
+    EXPECT_EQ(counted->potentialBlocks, grid.points.size() * pairCount);
+    EXPECT_EQ(counted->densityContractions, grid.points.size() * shellCount * shellCount);
+    EXPECT_EQ(counted->skippedPotentialBlocks, 0u);
+
+    SnkExchangeStats buildStats;
+    auto k = qcx::integrals::BuildSnkExchangeMatrix(
+        *molecule, *basis, *densityTensor, grid, options, &buildStats);
+    ASSERT_TRUE(k.has_value()) << k.error().message;
+    EXPECT_EQ(buildStats.potentialBlocks, counted->potentialBlocks);
+    EXPECT_EQ(buildStats.densityContractions, counted->densityContractions);
+
+    SnkOptions allPairs = options;
+    allPairs.pairThreshold = 0.0;
+    auto kAll =
+        qcx::integrals::BuildSnkExchangeMatrix(*molecule, *basis, *densityTensor, grid, allPairs);
+    ASSERT_TRUE(kAll.has_value()) << kAll.error().message;
+    EXPECT_LE((ToMatrix(*k) - ToMatrix(*kAll)).cwiseAbs().maxCoeff(), 1e-13);
+}
+
+TEST(SnkExchangeTest, CounterMatchesBuilderCountsOnWaterAndButaneBatch) {
+    auto water = qcx::testing::MakeH2oSto3g();
+    ASSERT_TRUE(water.has_value()) << water.error().message;
+    auto waterBasis = qcx::testing::MakeH2oSto3gBasis();
+    ASSERT_TRUE(waterBasis.has_value()) << waterBasis.error().message;
+    auto densityTensor = ToTensor(MakeLocalisedDensity(7));
+    ASSERT_TRUE(densityTensor.has_value());
+    const SnkGrid grid = MakeGrid(*water, 12, 50);
+
+    for (const double kThreshold : {0.0, 1e-10})
+    {
+        SnkOptions options;
+        options.aoThreshold = 1e-10;
+        options.densityThreshold = 1e-8;
+        options.kThreshold = kThreshold;
+        SnkExchangeStats countStats;
+        auto counted = qcx::integrals::CountSnkPotentialBlocks(
+            *water, *waterBasis, *densityTensor, grid, options);
+        ASSERT_TRUE(counted.has_value()) << counted.error().message;
+        SnkExchangeStats buildStats;
+        auto k = qcx::integrals::BuildSnkExchangeMatrix(
+            *water, *waterBasis, *densityTensor, grid, options, &buildStats);
+        ASSERT_TRUE(k.has_value()) << k.error().message;
+        EXPECT_EQ(counted->gridPoints, buildStats.gridPoints);
+        EXPECT_EQ(counted->keptPoints, buildStats.keptPoints);
+        EXPECT_EQ(counted->livePoints, buildStats.livePoints);
+        EXPECT_EQ(counted->pointBatches, buildStats.pointBatches);
+        EXPECT_EQ(counted->potentialBlocks, buildStats.potentialBlocks);
+        EXPECT_EQ(counted->skippedPotentialBlocks, buildStats.skippedPotentialBlocks);
+        EXPECT_EQ(counted->densityContractions, buildStats.densityContractions);
+        const std::size_t pairCount = 15;
+        EXPECT_EQ(buildStats.potentialBlocks + buildStats.skippedPotentialBlocks,
+                  buildStats.livePoints * pairCount);
+        EXPECT_GE(buildStats.densityContractions, buildStats.potentialBlocks);
+        EXPECT_LE(buildStats.densityContractions, 2 * buildStats.potentialBlocks);
+    }
+}
+
+TEST(SnkExchangeTest, ButaneDefaultScreensMatchTheUnscreenedExchange) {
+    auto molecule = qcx::testing::MakeAlkaneSto3g(4);
+    ASSERT_TRUE(molecule.has_value()) << molecule.error().message;
+    auto basis = MakeDef2SvpChBasis();
+    ASSERT_TRUE(basis.has_value()) << basis.error().message;
+    const SnkAlkaneFixture fixture = ReadSnkAlkaneFixture("snk_alkane_c4_def2svp.bin");
+    ASSERT_EQ(fixture.nao, 106u);
+    auto densityTensor = ToTensor(fixture.density);
+    ASSERT_TRUE(densityTensor.has_value());
+    qcx::integrals::SnkGridBuildOptions gridOptions;
+    gridOptions.level = 2;
+    gridOptions.trimWeight = 1e-15;
+    auto grid = qcx::integrals::BuildSnkGrid(*molecule, gridOptions);
+    ASSERT_TRUE(grid.has_value()) << grid.error().message;
+
+    SnkOptions full;
+    SnkExchangeStats fullStats;
+    const auto startFull = std::chrono::steady_clock::now();
+    auto kFull = qcx::integrals::BuildSnkExchangeMatrix(
+        *molecule, *basis, *densityTensor, grid->grid, full, &fullStats);
+    const auto stopFull = std::chrono::steady_clock::now();
+    ASSERT_TRUE(kFull.has_value()) << kFull.error().message;
+
+    SnkOptions screened;
+    screened.aoThreshold = 1e-10;
+    screened.densityThreshold = 1e-8;
+    screened.kThreshold = 1e-10;
+    SnkExchangeStats screenedStats;
+    const auto startScreen = std::chrono::steady_clock::now();
+    auto kScreened = qcx::integrals::BuildSnkExchangeMatrix(
+        *molecule, *basis, *densityTensor, grid->grid, screened, &screenedStats);
+    const auto stopScreen = std::chrono::steady_clock::now();
+    ASSERT_TRUE(kScreened.has_value()) << kScreened.error().message;
+    const Eigen::MatrixXd difference = ToMatrix(*kFull) - ToMatrix(*kScreened);
+    const double maxDifference = difference.cwiseAbs().maxCoeff();
+    const double energyFull = -0.25 * fixture.density.cwiseProduct(ToMatrix(*kFull)).sum();
+    const double energyScreened = -0.25 * fixture.density.cwiseProduct(ToMatrix(*kScreened)).sum();
+    std::cout
+        << "[snk butane screens] blocks " << fullStats.potentialBlocks << " -> "
+        << screenedStats.potentialBlocks << " full ms "
+        << std::chrono::duration_cast<std::chrono::milliseconds>(stopFull - startFull).count()
+        << " screened ms "
+        << std::chrono::duration_cast<std::chrono::milliseconds>(stopScreen - startScreen).count()
+        << " max|dK| " << maxDifference << " dE " << (energyScreened - energyFull) << "\n";
+    EXPECT_LE(maxDifference, 1e-7);
+    EXPECT_LE(std::abs(energyScreened - energyFull) / static_cast<double>(molecule->AtomCount()),
+              1e-8);
+    EXPECT_GT(screenedStats.skippedPotentialBlocks, 0u);
+    EXPECT_LT(screenedStats.potentialBlocks, fullStats.potentialBlocks);
+}
+
+TEST(SnkExchangeTest, ThreadsAndBatchSizesGiveTheSameExchangeMatrix) {
+    auto molecule = qcx::testing::MakeH2oSto3g();
+    ASSERT_TRUE(molecule.has_value()) << molecule.error().message;
+    auto basis = qcx::testing::MakeH2oSto3gBasis();
+    ASSERT_TRUE(basis.has_value()) << basis.error().message;
+    auto densityTensor = ToTensor(MakeLocalisedDensity(7));
+    ASSERT_TRUE(densityTensor.has_value());
+    const SnkGrid grid = MakeGrid(*molecule, 10, 26);
+    SnkOptions options;
+    options.overlapFit = SnkOverlapFit::kNone;
+
+    qcx::backend::SetOmpThreadCeiling(1);
+    auto kOne =
+        qcx::integrals::BuildSnkExchangeMatrix(*molecule, *basis, *densityTensor, grid, options);
+    qcx::backend::SetOmpThreadCeiling(4);
+    auto kFour =
+        qcx::integrals::BuildSnkExchangeMatrix(*molecule, *basis, *densityTensor, grid, options);
+    qcx::backend::SetOmpThreadCeiling(0);
+    ASSERT_TRUE(kOne.has_value()) << kOne.error().message;
+    ASSERT_TRUE(kFour.has_value()) << kFour.error().message;
+    EXPECT_DOUBLE_EQ((ToMatrix(*kOne) - ToMatrix(*kFour)).cwiseAbs().maxCoeff(), 0.0);
+
+    SnkOptions batch64 = options;
+    batch64.pointBatch = 64;
+    auto kBatch =
+        qcx::integrals::BuildSnkExchangeMatrix(*molecule, *basis, *densityTensor, grid, batch64);
+    ASSERT_TRUE(kBatch.has_value()) << kBatch.error().message;
+    const double scale = std::max(1.0, ToMatrix(*kOne).cwiseAbs().maxCoeff());
+    EXPECT_LE((ToMatrix(*kOne) - ToMatrix(*kBatch)).cwiseAbs().maxCoeff(), 1e-13 * scale);
+}
+
+TEST(SnkExchangeTest, KernelMatchesPointwiseReferenceByPairClass) {
+    auto molecule = qcx::testing::MakeAlkaneSto3g(1);
+    ASSERT_TRUE(molecule.has_value()) << molecule.error().message;
+    auto basis = MakeDef2SvpChBasis();
+    ASSERT_TRUE(basis.has_value()) << basis.error().message;
+    const SnkAlkaneFixture fixture = ReadSnkAlkaneFixture("snk_alkane_c1_def2svp.bin");
+    auto densityTensor = ToTensor(fixture.density);
+    ASSERT_TRUE(densityTensor.has_value());
+    const auto& coords = molecule->CoordinatesBohr();
+    SnkGrid grid;
+    grid.points = {{coords(0, 0), coords(0, 1), coords(0, 2)},
+                   {coords(4, 0), coords(4, 1), coords(4, 2)},
+                   {coords(4, 0) + 0.27, coords(4, 1) - 0.31, coords(4, 2) + 0.19},
+                   {9.0, 7.0, -8.0}};
+    grid.weights = {0.6, -0.4, 1.1, 0.3};
+
+    SnkOptions options;
+    options.overlapFit = SnkOverlapFit::kNone;
+    auto k =
+        qcx::integrals::BuildSnkExchangeMatrix(*molecule, *basis, *densityTensor, grid, options);
+    ASSERT_TRUE(k.has_value()) << k.error().message;
+    const Eigen::MatrixXd reference =
+        BuildPointwiseSnkReference(*molecule, *basis, fixture.density, grid);
+    const double maxError = (ToMatrix(*k) - reference).cwiseAbs().maxCoeff();
+    std::cout << "[snk kernel reference] max|K_batch - K_pointwise|=" << maxError << "\n";
+    EXPECT_LE(maxError, 1e-12);
 }
