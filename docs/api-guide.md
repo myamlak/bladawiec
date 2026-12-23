@@ -134,6 +134,11 @@ The mappers are exhaustive by construction — each has no `default:` arm — so
 that adds an enumerator is stopped by the compiler rather than silently answering with
 the default preset's number.
 
+The accuracy presets were tested together with the grid and SCF settings on water,
+formaldehyde, hydrogen sulfide and the water dimer (PBE0/def2-SVP, each builder family),
+with the grid points (99 radial and 434 angular) and `trim_weight` (0) required to keep
+their base values for an energy change of 1e-6 Eh.
+
 ## 5. The precision bands
 
 For ordinary CPU runs the accuracy preset is the only choice to make; the band and cap below
