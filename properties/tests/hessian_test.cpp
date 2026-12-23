@@ -230,10 +230,11 @@ qcx::Result<DenseGeometry> DenseIntegrals(const Molecule& molecule,
         ToMatrix(*s), ToMatrix(*t) + ToMatrix(*v), std::make_unique<Tensor4>(std::move(*eri))};
 }
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): coordinate and displacement.
+// NOLINTBEGIN(bugprone-easily-swappable-parameters): coordinate and displacement.
 qcx::Result<Molecule> DisplaceMolecule(const Molecule& molecule,
                                        std::size_t coordinate,
                                        double delta) {
+    // NOLINTEND(bugprone-easily-swappable-parameters)
     auto coordinates = Tensor2::Create({molecule.AtomCount(), std::size_t{3}});
 
     if (!coordinates.has_value())
