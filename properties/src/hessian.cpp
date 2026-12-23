@@ -800,7 +800,7 @@ qcx::Result<TotalHessian> ComputeTotalHessianCore(
                     const Eigen::MatrixXd& overlapX = salcOverlap[x];
                     const Eigen::MatrixXd& fockOccX = salcFockOcc[x];
                     const Eigen::MatrixXd& responseX = salcResponse[x];
-                    const Eigen::MatrixXd overlapOccX = overlapOccBlock[sx];
+                    const Eigen::MatrixXd& overlapOccX = overlapOccBlock[sx];
                     const Eigen::MatrixXd overlapVoX =
                         overlapX.block(occupied, 0, virtuals, occupied);
                     const Eigen::MatrixXd responseOccX =
@@ -1139,7 +1139,7 @@ qcx::Result<TotalHessian> ComputeTotalHessianCore(
 
     for (std::size_t x = 0; x < displacements; ++x)
     {
-        const Eigen::MatrixXd overlapOccX = overlapOccAll[x];
+        const Eigen::MatrixXd& overlapOccX = overlapOccAll[x];
         const Eigen::MatrixXd overlapVoX =
             overlapDerivative[x].block(occupied, 0, virtuals, occupied);
         const Eigen::MatrixXd responseOccX =

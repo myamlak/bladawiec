@@ -59,10 +59,11 @@ Eigen::VectorXd NuclearRepulsionGradient(const Molecule& molecule) {
     return gradient;
 }
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): coordinate and displacement.
+// NOLINTBEGIN(bugprone-easily-swappable-parameters): coordinate and displacement.
 qcx::Result<Molecule> DisplacedMolecule(const Molecule& molecule,
                                         std::size_t coordinate,
                                         double delta) {
+    // NOLINTEND(bugprone-easily-swappable-parameters)
     const std::size_t atoms = molecule.AtomCount();
     auto coordinates =
         qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>::Create({atoms, std::size_t{3}});
