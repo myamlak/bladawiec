@@ -374,7 +374,9 @@ jobs:
       # first-party unit except the named baseline copies. Before the axis grew
       # a dispatch mode this was a manual tool; here it is a gate.
       - name: Check ISA flags
-        run: python3 tools/check_isa_flags.py --isa avx2 --compile-commands build/${{ matrix.preset }}/compile_commands.json
+        run: |
+          python3 tools/check_isa_flags.py --self-test
+          python3 tools/check_isa_flags.py --isa avx2 --compile-commands build/${{ matrix.preset }}/compile_commands.json
       # Every entry runs tests. Debug and Release are not the same selection,
       # and the difference is a property of the build rather than of this step:
       # the fast-mode gate is the compile definition CMakeLists defines for
