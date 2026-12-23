@@ -33,6 +33,7 @@
 #include "qcx/integrals/one_electron.hpp"
 #include "qcx/integrals/two_electron.hpp"
 #include "qcx/molecule/molecule.hpp"
+#include "qcx/response/paired_response.hpp"
 #include "qcx/response/response_kernel.hpp"
 #include "qcx/response/response_solver.hpp"
 #include "qcx/response/response_state.hpp"
@@ -412,6 +413,63 @@ qcx::Result<response::ResponseState> BuildResponseState(
     const response::ResponseSolveOptions& solverOptions = {},
     std::optional<TotalGradientKohnShamRoute> kohnSham = std::nullopt,
     response::ResponseOperatorBand band = response::ResponseOperatorBand::kAuto);
+
+/// The Kohn-Sham inputs a paired response reference is built with when the
+/// reference is a restricted Kohn-Sham one rather than Hartree-Fock.
+///
+/// The potential is the restricted potential `V = (V_alpha + V_beta) / 2` at
+/// the reference density, evaluated on the run's own grid, and the exchange
+/// fraction is the functional's `c_HF`. The struct carries the evaluated
+/// potential and fraction by value; no grid engine or kernel action is stored.
+/// Public aggregate: the fields are the API (aggregate-struct exemption, G3).
+/// \ingroup qcx-properties
+struct ResponseReferenceKohnSham {
+    /// The exact-exchange fraction `c_HF` the functional carries, in [0, 1].
+    double exchangeFraction = 1.0;
+    /// The restricted potential, `numBasisFunctions x numBasisFunctions`, in
+    /// the AO order the reference's matrices use.
+    Eigen::MatrixXd potential;
+};
+
+/// Builds the paired-response reference at a converged closed-shell state.
+///
+/// The reference carries the full Fock blocks in the MO basis, not orbital
+/// energies: the SCF results carry no Fock matrix, so the reference Fock is
+/// rebuilt from the density by the direct screened builder (`BuildReferenceFock`)
+/// - the Hartree-Fock matrix on the Hartree-Fock route (`kohnSham` absent), and
+/// on the Kohn-Sham route
+///     `F_KS = (H + J) + V_xc - c_HF ((H + J) - F_RHF)`
+/// from the supplied restricted potential and exchange fraction. The blocks are
+/// `F_oo = C_occ^T F C_occ` and `F_vv = C_vir^T F C_vir` for the reference's own
+/// coefficients, full matrices that need not be diagonal.
+///
+/// The stationarity residual is `max|2 F_ai|` in the rebuilt Fock's MO basis.
+/// A reference above `options.stationarityTolerance` is refused by name
+/// (`kResponseReferenceNotStationary`) before any block is returned: the forced
+/// response at a non-stationary point is not the derivative of the energy the
+/// Hessian differentiates. Only the exact two-electron route is served; a
+/// fitted route is refused (`kResponseReferenceRouteUnserved`).
+/// \param molecule The reference molecule, coordinates in Bohr.
+/// \param basisSet The basis set the reference was run in.
+/// \param reference The converged SCF state (scf::ExtractGradientReference).
+/// \param options The two-electron settings, the optional Kohn-Sham route
+/// settings, the one-body term list and the stationarity gate; `xc`,
+/// `dispersion` and `energyTolerance` are not read.
+/// \param kohnSham The restricted potential and exchange fraction on the
+/// Kohn-Sham route; absent, the reference is Hartree-Fock.
+/// \returns The reference, or an Error: the closed-shell validation refusal
+/// (kInvalidArgument shape errors prefixed "paired response reference:",
+/// kResponseReferenceOpenShell for an open-shell reference), the one-body term
+/// refusal, the direct builder's refusal, the stationarity refusal
+/// (kInvalidArgument, kResponseReferenceNotStationary), the unserved-route
+/// refusal (kResponseReferenceRouteUnserved), or the identity digest's error.
+/// \ingroup qcx-properties
+qcx::Result<response::ResponseReference> BuildResponseReference(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basisSet,
+    const qcx::scf::ScfGradientReference& reference,
+    const TotalGradientOptions& options = {},
+    std::optional<ResponseReferenceKohnSham> kohnSham = std::nullopt);
 
 /// Assembles the total analytic gradient at a converged closed-shell
 /// reference.

@@ -1,5 +1,6 @@
 #include "qcx/grid/xc_kernel_gradient.hpp"
 
+#include "internal/xc_kernel_common.hpp"
 #include "internal/xc_point_assembly.hpp"
 #include "qcx/grid/ao_evaluator.hpp"
 #include "qcx/grid/refusals.hpp"
@@ -19,8 +20,11 @@ namespace qcx::grid {
 
 namespace {
 
+using internal::ComponentNames;
 using internal::ContractSelectedSpinDensity;
 using internal::PointDensity;
+using internal::RequiredComponents;
+using internal::TierRefusal;
 
 // The evaluation's hessian order: xx, xy, xz, yy, yz, zz, mu-major.
 constexpr std::array<std::array<std::size_t, 2>, 6> kHessianComponent = {
@@ -56,68 +60,6 @@ std::string_view DerivativeStatusName(excgrid::DerivativeStatus status) noexcept
     }
 
     return "unrecognised status";
-}
-
-// The component names a refusal lists, in identifier order.
-std::string ComponentNames(const excgrid::ComponentMask& mask) {
-    std::string names;
-
-    for (std::uint8_t bit = 0; bit < 8; ++bit)
-    {
-        const auto id = static_cast<excgrid::Component>(bit);
-
-        if (!mask.Test(id))
-        {
-            continue;
-        }
-
-        if (!names.empty())
-        {
-            names += ", ";
-        }
-
-        names += std::string(excgrid::Describe(id).name);
-    }
-
-    return names;
-}
-
-// The refusal a functional without a usable tier earns, or an empty string.
-std::string TierRefusal(const excgrid::XcFunctional& functional) {
-    const excgrid::ComponentMask required = functional.RequiredMask();
-    const excgrid::ComponentMask spanned = functional.SecondDerivativeMask();
-
-    if (required.bits == 0)
-    {
-        return "the functional reads no components";
-    }
-
-    const excgrid::KernelStatus status =
-        excgrid::SecondDerivativeStatus(required, required, spanned);
-
-    if (status == excgrid::KernelStatus::kRefusedUnsupportedCapability)
-    {
-        return "the functional has no second-derivative tier";
-    }
-
-    if (status == excgrid::KernelStatus::kRefusedSecondDerivativeCoverage)
-    {
-        const excgrid::ComponentMask missing =
-            excgrid::UnspannedRequestComponents(required, required, spanned);
-
-        return "the second-derivative tier does not span " + ComponentNames(missing);
-    }
-
-    const excgrid::ComponentMask outside =
-        excgrid::ComponentMask{required.bits & ~excgrid::ComponentMask::Collinear().bits};
-
-    if (outside.bits != 0)
-    {
-        return "the functional reads a component outside the collinear supply: " +
-               ComponentNames(outside);
-    }
-
-    return {};
 }
 
 // One component's reference value, from the point's density field.
@@ -223,23 +165,6 @@ std::array<double, 9> ExpandHessian(std::span<const double> hessians, std::size_
     return expanded;
 }
 
-// The second-derivative tier answers for the components the functional reads.
-std::vector<excgrid::Component> ActiveComponents(const excgrid::ComponentMask& required) {
-    std::vector<excgrid::Component> active;
-
-    for (std::uint8_t bit = 0; bit < 8; ++bit)
-    {
-        const auto id = static_cast<excgrid::Component>(bit);
-
-        if (required.Test(id))
-        {
-            active.push_back(id);
-        }
-    }
-
-    return active;
-}
-
 } // namespace
 
 qcx::Result<XcKernelDerivativeBlock> EvaluateXcKernelDerivativeBlock(
@@ -312,7 +237,7 @@ qcx::Result<XcKernelDerivativeBlock> EvaluateXcKernelDerivativeBlock(
             qcx::Refuse(refusal::kXcTierRefused, "EvaluateXcKernelDerivativeBlock: " + refusal));
     }
 
-    const std::vector<excgrid::Component> active = ActiveComponents(functional.RequiredMask());
+    const std::vector<excgrid::Component> active = RequiredComponents(functional.RequiredMask());
     const std::size_t activeCount = active.size();
 
     const auto builtAtomOfAo = BuildAtomOfAo(envelopes, aoCount);
@@ -373,6 +298,7 @@ qcx::Result<XcKernelDerivativeBlock> EvaluateXcKernelDerivativeBlock(
     block.numVirtual = numVirtual;
     block.nuclearCoordinateCount = nuclearCoordinateCount;
     block.values.assign(nuclearCoordinateCount * numOccupied * numVirtual, 0.0);
+    block.occupiedOccupied.assign(nuclearCoordinateCount * numOccupied * numOccupied, 0.0);
 
     excgrid::DerivativeRequest request;
     request.parts = BothParts();
@@ -829,58 +755,84 @@ qcx::Result<XcKernelDerivativeBlock> EvaluateXcKernelDerivativeBlock(
                     const double weightDerivative =
                         derivatives.weightFirst[p * nuclearCoordinateCount + coordinate];
 
+                    // The restricted potential's matrix element between two
+                    // orbitals, differentiated at fixed density. Symmetric in
+                    // its two orbital slots, so one lambda serves the
+                    // occupied-virtual block and the occupied-occupied one.
+                    const auto element = [&](std::size_t first, std::size_t second) {
+                        const double valueFirst = moValue[first];
+                        const double valueSecond = moValue[second];
+                        const double deltaValueFirst =
+                            displacementMoValue[side * numOrbitals + first];
+                        const double deltaValueSecond =
+                            displacementMoValue[side * numOrbitals + second];
+
+                        double tauPair = 0.0;
+                        double deltaTauPair = 0.0;
+
+                        for (std::size_t axis = 0; axis < 3; ++axis)
+                        {
+                            tauPair += moGradient[3 * first + axis] * moGradient[3 * second + axis];
+                            deltaTauPair +=
+                                displacementMoGradient[(side * 3 + axis) * numOrbitals + first] *
+                                    moGradient[3 * second + axis] +
+                                moGradient[3 * first + axis] *
+                                    displacementMoGradient[(side * 3 + axis) * numOrbitals +
+                                                           second];
+                        }
+
+                        const double bracketA =
+                            vrhoA * valueFirst * valueSecond + gradientDotMoA[first] * valueSecond +
+                            valueFirst * gradientDotMoA[second] + 0.5 * vTauA * tauPair;
+                        const double bracketB =
+                            vrhoB * valueFirst * valueSecond + gradientDotMoB[first] * valueSecond +
+                            valueFirst * gradientDotMoB[second] + 0.5 * vTauB * tauPair;
+
+                        const double deltaBracketA =
+                            deltaVrhoA * valueFirst * valueSecond +
+                            vrhoA *
+                                (deltaValueFirst * valueSecond + valueFirst * deltaValueSecond) +
+                            (deltaGradientDotMoA[first] + gradientDotDeltaMoA[first]) *
+                                valueSecond +
+                            gradientDotMoA[first] * deltaValueSecond +
+                            deltaValueFirst * gradientDotMoA[second] +
+                            valueFirst *
+                                (deltaGradientDotMoA[second] + gradientDotDeltaMoA[second]) +
+                            0.5 * deltaVTauA * tauPair + 0.5 * vTauA * deltaTauPair;
+                        const double deltaBracketB =
+                            deltaVrhoB * valueFirst * valueSecond +
+                            vrhoB *
+                                (deltaValueFirst * valueSecond + valueFirst * deltaValueSecond) +
+                            (deltaGradientDotMoB[first] + gradientDotDeltaMoB[first]) *
+                                valueSecond +
+                            gradientDotMoB[first] * deltaValueSecond +
+                            deltaValueFirst * gradientDotMoB[second] +
+                            valueFirst *
+                                (deltaGradientDotMoB[second] + gradientDotDeltaMoB[second]) +
+                            0.5 * deltaVTauB * tauPair + 0.5 * vTauB * deltaTauPair;
+
+                        return 0.5 * (weightDerivative * bracketA + weight * deltaBracketA) +
+                               0.5 * (weightDerivative * bracketB + weight * deltaBracketB);
+                    };
+
                     for (std::size_t occupied = 0; occupied < numOccupied; ++occupied)
                     {
                         for (std::size_t virtualOrbital = 0; virtualOrbital < numVirtual;
                              ++virtualOrbital)
                         {
-                            const std::size_t i = occupied;
-                            const std::size_t a = numOccupied + virtualOrbital;
-
-                            const double valueI = moValue[i];
-                            const double valueA = moValue[a];
-                            const double deltaValueI = displacementMoValue[side * numOrbitals + i];
-                            const double deltaValueA = displacementMoValue[side * numOrbitals + a];
-
-                            double tauPair = 0.0;
-                            double deltaTauPair = 0.0;
-
-                            for (std::size_t axis = 0; axis < 3; ++axis)
-                            {
-                                tauPair += moGradient[3 * a + axis] * moGradient[3 * i + axis];
-                                deltaTauPair +=
-                                    displacementMoGradient[(side * 3 + axis) * numOrbitals + a] *
-                                        moGradient[3 * i + axis] +
-                                    moGradient[3 * a + axis] *
-                                        displacementMoGradient[(side * 3 + axis) * numOrbitals + i];
-                            }
-
-                            const double bracketA =
-                                vrhoA * valueA * valueI + gradientDotMoA[a] * valueI +
-                                valueA * gradientDotMoA[i] + 0.5 * vTauA * tauPair;
-                            const double bracketB =
-                                vrhoB * valueA * valueI + gradientDotMoB[a] * valueI +
-                                valueA * gradientDotMoB[i] + 0.5 * vTauB * tauPair;
-
-                            const double deltaBracketA =
-                                deltaVrhoA * valueA * valueI +
-                                vrhoA * (deltaValueA * valueI + valueA * deltaValueI) +
-                                (deltaGradientDotMoA[a] + gradientDotDeltaMoA[a]) * valueI +
-                                gradientDotMoA[a] * deltaValueI + deltaValueA * gradientDotMoA[i] +
-                                valueA * (deltaGradientDotMoA[i] + gradientDotDeltaMoA[i]) +
-                                0.5 * deltaVTauA * tauPair + 0.5 * vTauA * deltaTauPair;
-                            const double deltaBracketB =
-                                deltaVrhoB * valueA * valueI +
-                                vrhoB * (deltaValueA * valueI + valueA * deltaValueI) +
-                                (deltaGradientDotMoB[a] + gradientDotDeltaMoB[a]) * valueI +
-                                gradientDotMoB[a] * deltaValueI + deltaValueA * gradientDotMoB[i] +
-                                valueA * (deltaGradientDotMoB[i] + gradientDotDeltaMoB[i]) +
-                                0.5 * deltaVTauB * tauPair + 0.5 * vTauB * deltaTauPair;
-
                             block.values[coordinate * numOccupied * numVirtual +
                                          occupied * numVirtual + virtualOrbital] +=
-                                0.5 * (weightDerivative * bracketA + weight * deltaBracketA) +
-                                0.5 * (weightDerivative * bracketB + weight * deltaBracketB);
+                                element(occupied, numOccupied + virtualOrbital);
+                        }
+                    }
+
+                    for (std::size_t row = 0; row < numOccupied; ++row)
+                    {
+                        for (std::size_t column = 0; column < numOccupied; ++column)
+                        {
+                            block.occupiedOccupied[coordinate * numOccupied * numOccupied +
+                                                   row * numOccupied + column] +=
+                                element(row, column);
                         }
                     }
                 }

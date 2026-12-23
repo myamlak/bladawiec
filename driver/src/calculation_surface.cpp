@@ -81,8 +81,9 @@ qcx::Result<qcx::molecule::HarmonicPoint> CalculationSurface::Evaluate(
 
     if (Has(request, HarmonicRequest::kHessian))
     {
-        return std::unexpected(qcx::Refuse(refusal::kCalculationSurfaceHessian,
-                                           "calculation surface: no analytic Hessian yet"));
+        return std::unexpected(qcx::Refuse(
+            refusal::kCalculationSurfaceHessian,
+            "calculation surface: the analytic Hessian is not wired into this surface yet"));
     }
 
     std::vector<std::array<double, 3>> rows(_start.AtomCount());

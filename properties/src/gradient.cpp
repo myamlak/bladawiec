@@ -9,6 +9,7 @@
 
 #include "qcx/properties/gradient.hpp"
 
+#include "internal/reference_validation.hpp"
 #include "qcx/grid/geometry_translation.hpp"
 #include "qcx/grid/xc_gradient.hpp"
 #include "qcx/grid/xc_grid_engine.hpp"
@@ -504,75 +505,6 @@ qcx::Result<SpinKohnShamContext> BuildSpinKohnShamContext(const qcx::molecule::M
                                std::move(evaluation->potentialBeta),
                                qcx::grid::XcIntegrationThresholds::FromEnergyPath(
                                    xcOptions.grid, xcOptions.screeningTolerance)};
-}
-
-// The validation every consumer of a closed-shell reference runs before it
-// reads one: square arrays shaped by the stated basis-function count, an
-// occupied/virtual partition with at least one occupied orbital, and an
-// electron count the molecule and the reference agree on. A reference that
-// fails one of these belongs to another system, and its gradient would still
-// look like a gradient.
-qcx::Result<void> ValidateClosedShellReference(const qcx::molecule::Molecule& molecule,
-                                               const qcx::scf::ScfGradientReference& reference) {
-    const std::size_t numBasis = reference.numBasisFunctions;
-    const Eigen::Index basis = static_cast<Eigen::Index>(numBasis);
-
-    if (reference.coefficients.rows() != basis || reference.coefficients.cols() != basis)
-    {
-        return std::unexpected(
-            Invalid("total gradient: the reference MO coefficients must be numBasis x numBasis = " +
-                    std::to_string(numBasis) + " x " + std::to_string(numBasis) +
-                    "; the reference carries " + std::to_string(reference.coefficients.rows()) +
-                    " x " + std::to_string(reference.coefficients.cols())));
-    }
-
-    if (reference.density.rows() != basis || reference.density.cols() != basis)
-    {
-        return std::unexpected(
-            Invalid("total gradient: the reference density must be numBasis x numBasis = " +
-                    std::to_string(numBasis) + " x " + std::to_string(numBasis) +
-                    "; the reference carries " + std::to_string(reference.density.rows()) + " x " +
-                    std::to_string(reference.density.cols())));
-    }
-
-    if (reference.orbitalEnergies.size() != basis)
-    {
-        return std::unexpected(
-            Invalid("total gradient: the reference orbital energies must have numBasis = " +
-                    std::to_string(numBasis) + " entries; the reference carries " +
-                    std::to_string(reference.orbitalEnergies.size())));
-    }
-
-    if (reference.numOccupied == 0 || reference.numOccupied + reference.numVirtual != numBasis)
-    {
-        return std::unexpected(Invalid(
-            "total gradient: the occupied and virtual counts must partition the orbital count, "
-            "with at least one occupied orbital; the reference states " +
-            std::to_string(reference.numOccupied) + " occupied and " +
-            std::to_string(reference.numVirtual) + " virtual of " + std::to_string(numBasis)));
-    }
-
-    const std::size_t electrons = static_cast<std::size_t>(molecule.ElectronCount());
-
-    if (electrons % 2 != 0)
-    {
-        return std::unexpected(qcx::Refuse(
-            refusal::kGradientOpenShell,
-            "total gradient: the molecule has " + std::to_string(electrons) +
-                " electrons, so it is not a closed shell; the total gradient is closed-shell "
-                "only (an open-shell response is not implemented)"));
-    }
-
-    if (electrons != 2 * reference.numOccupied)
-    {
-        return std::unexpected(Invalid(
-            "total gradient: the molecule's " + std::to_string(electrons) + " electrons need " +
-            std::to_string(electrons / 2) +
-            " occupied spatial orbitals, but the reference states " +
-            std::to_string(reference.numOccupied) + "; the reference belongs to another system"));
-    }
-
-    return {};
 }
 
 // A rank-2 CPU tensor holding an Eigen matrix: the shape the direct builder
@@ -1151,7 +1083,15 @@ qcx::Result<response::ResponseState> BuildResponseState(
     const std::size_t numBasis = reference.numBasisFunctions;
     const Eigen::Index basis = static_cast<Eigen::Index>(numBasis);
 
-    auto validated = ValidateClosedShellReference(molecule, reference);
+    if (!internal::IsClosedShellMolecule(molecule))
+    {
+        return std::unexpected(
+            qcx::Refuse(refusal::kGradientOpenShell,
+                        "total gradient: the molecule is not a closed shell; the total gradient is "
+                        "closed-shell only (an open-shell response is not implemented)"));
+    }
+
+    auto validated = internal::ValidateClosedShellReference(molecule, reference, "total gradient");
 
     if (!validated.has_value())
     {
@@ -1469,7 +1409,15 @@ qcx::Result<TotalGradient> ComputeTotalGradient(const qcx::molecule::Molecule& m
                     std::to_string(options.energyTolerance) + " (energy)"));
     }
 
-    auto validated = ValidateClosedShellReference(molecule, reference);
+    if (!internal::IsClosedShellMolecule(molecule))
+    {
+        return std::unexpected(
+            qcx::Refuse(refusal::kGradientOpenShell,
+                        "total gradient: the molecule is not a closed shell; the total gradient is "
+                        "closed-shell only (an open-shell response is not implemented)"));
+    }
+
+    auto validated = internal::ValidateClosedShellReference(molecule, reference, "total gradient");
 
     if (!validated.has_value())
     {
@@ -1802,6 +1750,164 @@ qcx::Result<TotalGradient> ComputeTotalGradient(const qcx::molecule::Molecule& m
     result.energyResidual = energyResidual;
     result.gradient = std::move(total);
     return result;
+}
+
+qcx::Result<response::ResponseReference> BuildResponseReference(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basisSet,
+    const qcx::scf::ScfGradientReference& reference,
+    const TotalGradientOptions& options,
+    std::optional<ResponseReferenceKohnSham> kohnSham) {
+    if (!(options.stationarityTolerance > 0.0))
+    {
+        return std::unexpected(
+            Invalid("paired response reference: the stationarity tolerance must be positive; "
+                    "the request states " +
+                    std::to_string(options.stationarityTolerance)));
+    }
+
+    if (options.route != TwoElectronGradientRoute::kExact)
+    {
+        return std::unexpected(qcx::Refuse(
+            refusal::kResponseReferenceRouteUnserved,
+            "paired response reference: the exact two-electron route is the one the response "
+            "operator builds; a fitted route is not served"));
+    }
+
+    if (!internal::IsClosedShellMolecule(molecule))
+    {
+        return std::unexpected(
+            qcx::Refuse(refusal::kResponseReferenceOpenShell,
+                        "paired response reference: the molecule is not a closed shell; the paired "
+                        "response reference is closed-shell only (an open-shell response is not "
+                        "implemented)"));
+    }
+
+    auto validated =
+        internal::ValidateClosedShellReference(molecule, reference, "paired response reference");
+
+    if (!validated.has_value())
+    {
+        return std::unexpected(validated.error());
+    }
+
+    auto termsChecked = CheckOneBodyTerms(options.oneBodyTerms, reference.oneBodyTermDigest);
+
+    if (!termsChecked.has_value())
+    {
+        return std::unexpected(termsChecked.error());
+    }
+
+    const std::size_t numBasis = reference.numBasisFunctions;
+    const Eigen::Index basis = static_cast<Eigen::Index>(numBasis);
+    const Eigen::Index occupied = static_cast<Eigen::Index>(reference.numOccupied);
+    const Eigen::Index virtuals = static_cast<Eigen::Index>(reference.numVirtual);
+
+    std::optional<OneBodyGradientPart> oneBody;
+
+    if (options.oneBodyTerms != nullptr && !options.oneBodyTerms->Empty())
+    {
+        auto evaluated = EvaluateOneBodyTerms(molecule,
+                                              basisSet,
+                                              *options.oneBodyTerms,
+                                              0.5 * reference.density,
+                                              0.5 * reference.density);
+
+        if (!evaluated.has_value())
+        {
+            return std::unexpected(evaluated.error());
+        }
+
+        oneBody = std::move(*evaluated);
+    }
+
+    double exchangeFraction = 1.0;
+    const Eigen::MatrixXd* potential = nullptr;
+
+    if (kohnSham.has_value())
+    {
+        if (kohnSham->potential.rows() != basis || kohnSham->potential.cols() != basis)
+        {
+            return std::unexpected(
+                Invalid("paired response reference: the Kohn-Sham potential must be numBasis x "
+                        "numBasis = " +
+                        std::to_string(numBasis) + " x " + std::to_string(numBasis) +
+                        "; the route carries " + std::to_string(kohnSham->potential.rows()) +
+                        " x " + std::to_string(kohnSham->potential.cols())));
+        }
+
+        if (!(kohnSham->exchangeFraction >= 0.0 && kohnSham->exchangeFraction <= 1.0))
+        {
+            return std::unexpected(Invalid(
+                "paired response reference: the exact-exchange fraction must be in [0, 1]"));
+        }
+
+        exchangeFraction = kohnSham->exchangeFraction;
+        potential = &kohnSham->potential;
+    }
+
+    auto fock = BuildReferenceFock(molecule,
+                                   basisSet,
+                                   reference,
+                                   options.eri,
+                                   potential,
+                                   exchangeFraction,
+                                   oneBody.has_value() ? &oneBody->termMatrix : nullptr);
+
+    if (!fock.has_value())
+    {
+        return std::unexpected(fock.error());
+    }
+
+    const response::ResponseLayout layout{reference.numOccupied, reference.numVirtual};
+    const Eigen::MatrixXd moFock =
+        reference.coefficients.transpose() * (*fock) * reference.coefficients;
+    std::vector<double> orbitalGradient(layout.Dimension(), 0.0);
+    auto extracted = response::OrbitalGradient(RowMajor(moFock), layout, orbitalGradient);
+
+    if (!extracted.has_value())
+    {
+        return std::unexpected(extracted.error());
+    }
+
+    const double stationarityResidual = LargestMagnitude(orbitalGradient);
+
+    if (stationarityResidual > options.stationarityTolerance)
+    {
+        return std::unexpected(qcx::Refuse(
+            refusal::kResponseReferenceNotStationary,
+            "paired response reference: the reference is not stationary - max|2 F_ai| = " +
+                std::to_string(stationarityResidual) + " exceeds the tolerance " +
+                std::to_string(options.stationarityTolerance) +
+                " - the SCF setting records an achieved energy delta of " +
+                std::to_string(reference.achievedEnergyDelta) + " and an RMS density change of " +
+                std::to_string(reference.achievedRmsDensityChange) +
+                "; converge the reference tighter, or pass the tolerance the run needs"));
+    }
+
+    const std::vector<double> coordinates = CoordinatesRowMajor(molecule);
+    const std::vector<double> density = RowMajor(reference.density);
+    auto identity = response::MakeResponseReferenceIdentity(coordinates, density);
+
+    if (!identity.has_value())
+    {
+        return std::unexpected(identity.error());
+    }
+
+    response::SpinBlocks blocks;
+    blocks.occupied = reference.coefficients.leftCols(occupied);
+    blocks.virtuals = reference.coefficients.rightCols(virtuals);
+    blocks.fockOcc = blocks.occupied.transpose() * (*fock) * blocks.occupied;
+    blocks.fockVir = blocks.virtuals.transpose() * (*fock) * blocks.virtuals;
+
+    response::ResponseReference built;
+    built.alpha = std::move(blocks);
+    built.densityAlpha = 0.5 * reference.density;
+    built.densityBeta = 0.5 * reference.density;
+    built.exchange = response::ExactExchangeSplit{exchangeFraction, 0.0, 0.0};
+    built.stationarityResidual = stationarityResidual;
+    built.identity = *identity;
+    return built;
 }
 
 namespace {

@@ -20,6 +20,11 @@ add_library(qcx-properties ${QCX_MODULE_LIBRARY_TYPE}
   src/density_at_nuclei.cpp
   src/qtaim.cpp
   src/gradient.cpp
+  src/hessian.cpp
+  src/internal/fock_response.cpp
+  src/internal/hessian_symmetry.cpp
+  src/internal/hessian_terms.cpp
+  src/internal/reference_validation.cpp
   src/property_registry.cpp
 )
 target_include_directories(qcx-properties PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -66,9 +71,14 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
         tests/gradient_test.cpp
         tests/fitted_gradient_test.cpp
         tests/spin_gradient_test.cpp
+        tests/response_reference_test.cpp
         tests/embedding_gradient_test.cpp
         tests/wavefunction_view_test.cpp
-        tests/property_registry_test.cpp)
+        tests/property_registry_test.cpp
+        tests/hessian_test.cpp
+        tests/hessian_density_derivative_test.cpp
+        tests/nuclear_repulsion_hessian_test.cpp)
+    target_include_directories(qcx-properties-tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     target_link_libraries(qcx-properties-tests PRIVATE ${QCX_LINK_properties} ${QCX_LINK_integrals} ${QCX_LINK_scf} ${QCX_LINK_response} ${QCX_LINK_dispersion} ${QCX_LINK_grid} qcx-test-fixtures gtest gtest_main)
 
     qcx_apply_asan_runtime(qcx-properties-tests)
@@ -115,8 +125,14 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
     # extraction rows of the same suite stay in the routine run.
     # The seam stationarity regression converges a reference to 1e-12/1e-10
     # for two methods - minutes in Debug (measured 2026-12-03) - so it carries
-    # the large label with the FD row.
+    # the large label with the FD row. The two total-Hessian finite-difference
+    # rows (RHF water and PBE water) are minutes in Debug and slow in Release
+    # under load, so they carry the large label and stay out of the routine run.
     qcx_mark_large_cases(properties
         SpinGradientTest.EachOpenShellGradientIsItsEnergysDerivative
-        SpinGradientTest.ADiisSeamReferenceIsStationary)
+        SpinGradientTest.ADiisSeamReferenceIsStationary
+        TotalHessianTest.TheSymmetryAdaptedPathMatchesTheCartesianPathOnD2hEthene
+        TotalHessianTest.TheHessianIsTheFiniteDifferenceOfTheAnalyticGradientOnWater
+        TotalHessianTest.TheHessianIsTheFiniteDifferenceOfTheAnalyticGradientOnPbeWater
+        TotalHessianTest.TheSymmetryAdaptedHessianIsTheFiniteDifferenceOfTheGradientOnWater)
 endif()

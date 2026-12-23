@@ -20,7 +20,7 @@ New to qcx? The quick calculation below runs water in one command; the input gui
 | Fock builders | direct J/K, density-fitted RI-J/K, fast-multipole J (QFMM), incremental and lean direct builders, all sharing one accuracy ladder |
 | SCF | closed-shell (`rhf`, `rks`), unrestricted (`uhf`, `uks`) and restricted open-shell (`rohf`, `roks`) SCF, DIIS acceleration, superposition-of-atomic-densities (SAD) and generalized Wolfsberg–Helmholz (GWH) initial guesses, point-group symmetry detection and symmetry-adapted combinations |
 | DFT and dispersion | molecular integration grids, point-wise AO and exchange-correlation evaluation; D3 and D4 dispersion through the vendored `excgrid` library |
-| Gradients and properties | analytic nuclear gradient, populations, QTAIM, ETS-NOCV, ESP charges, moments, Molden export |
+| Gradients and properties | analytic nuclear gradient and closed-shell analytic Hessian, populations, QTAIM, ETS-NOCV, ESP charges, moments, Molden export |
 | Storage | on-disk tensor/integral store and SCF checkpoint/restart (HDF5, optional) |
 | Driver | `qcx run input.toml`: one TOML file in, JSON on stdout, a report and diagnostics |
 
@@ -219,8 +219,9 @@ vcpkg on Windows, system packages on Linux. `QCX_ENABLE_IO` (HDF5) is ON by defa
   processor. `QCX_ISA=baseline` (the `-baseline` presets) builds for any x86-64 machine;
   `QCX_ISA=dispatch` builds one binary carrying both tiers.
 - SCF supports all six method words: `rhf`, `uhf`, `rohf`, `rks`, `uks`, `roks`. Analytic nuclear
-  gradients are admitted on all six methods. Geometry optimisation and analytic Hessians are not
-  yet part of the driver.
+  gradients are admitted on all six methods; the closed-shell analytic Hessian (RHF and RKS
+  references) is available through `qcx-properties`. Geometry optimisation and analytic Hessians
+  are not yet part of the driver.
 - Some property tables cover a limited element range: the SAD and Hirshfeld atomic tables stop at
   Z = 19, as do the Nalewajski–Mrozek and NOCV Aufbau tables; the D3 dispersion table covers
   Z = 1..94 and the D4 table Z = 1..85; a Becke partition needs a tabulated Bragg-Slater radius

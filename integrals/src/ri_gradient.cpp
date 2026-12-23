@@ -1387,6 +1387,9 @@ qcx::Result<OneElectronFockDerivative> ComputeOneElectronFockDerivative(
     result.occupiedVirtual =
         Eigen::MatrixXd::Zero(static_cast<Eigen::Index>(coordinateCount * numVirtual),
                               static_cast<Eigen::Index>(numOccupied));
+    result.occupiedOccupied =
+        Eigen::MatrixXd::Zero(static_cast<Eigen::Index>(coordinateCount * numOccupied),
+                              static_cast<Eigen::Index>(numOccupied));
 
     if (n == 0 || pairList->pairs.empty() || nMo == 0)
     {
@@ -1523,6 +1526,17 @@ qcx::Result<OneElectronFockDerivative> ComputeOneElectronFockDerivative(
                     static_cast<Eigen::Index>(occupied)) =
                     hamiltonianBlock(static_cast<Eigen::Index>(numOccupied + virtualOrbital),
                                      static_cast<Eigen::Index>(occupied));
+            }
+        }
+
+        for (std::size_t row = 0; row < numOccupied; ++row)
+        {
+            for (std::size_t column = 0; column < numOccupied; ++column)
+            {
+                result.occupiedOccupied(static_cast<Eigen::Index>(coordinate * numOccupied + row),
+                                        static_cast<Eigen::Index>(column)) =
+                    hamiltonianBlock(static_cast<Eigen::Index>(row),
+                                     static_cast<Eigen::Index>(column));
             }
         }
     }
@@ -1671,6 +1685,12 @@ qcx::Result<TwoElectronFockDerivative> WalkTwoElectronDerivative(
                               static_cast<Eigen::Index>(numOccupied));
     result.exchangeOccupiedVirtual =
         Eigen::MatrixXd::Zero(static_cast<Eigen::Index>(coordinateCount * numVirtual),
+                              static_cast<Eigen::Index>(numOccupied));
+    result.coulombOccupiedOccupied =
+        Eigen::MatrixXd::Zero(static_cast<Eigen::Index>(coordinateCount * numOccupied),
+                              static_cast<Eigen::Index>(numOccupied));
+    result.exchangeOccupiedOccupied =
+        Eigen::MatrixXd::Zero(static_cast<Eigen::Index>(coordinateCount * numOccupied),
                               static_cast<Eigen::Index>(numOccupied));
     result.coulombSkeleton = Eigen::VectorXd::Zero(static_cast<Eigen::Index>(coordinateCount));
     result.exchangeSkeleton = Eigen::VectorXd::Zero(static_cast<Eigen::Index>(coordinateCount));
@@ -2165,6 +2185,19 @@ qcx::Result<TwoElectronFockDerivative> WalkTwoElectronDerivative(
                 const Eigen::Index moRow = static_cast<Eigen::Index>(numOccupied + virtualOrbital);
                 result.coulombOccupiedVirtual(row, column) = coulombBlock(moRow, column);
                 result.exchangeOccupiedVirtual(row, column) = exchangeBlock(moRow, column);
+            }
+        }
+
+        for (std::size_t rowOrbital = 0; rowOrbital < numOccupied; ++rowOrbital)
+        {
+            for (std::size_t column = 0; column < numOccupied; ++column)
+            {
+                const Eigen::Index row =
+                    static_cast<Eigen::Index>(coordinate * numOccupied + rowOrbital);
+                const Eigen::Index moColumn = static_cast<Eigen::Index>(column);
+                const Eigen::Index moRow = static_cast<Eigen::Index>(rowOrbital);
+                result.coulombOccupiedOccupied(row, moColumn) = coulombBlock(moRow, moColumn);
+                result.exchangeOccupiedOccupied(row, moColumn) = exchangeBlock(moRow, moColumn);
             }
         }
     }
