@@ -31,16 +31,24 @@ compiles the Boys vector support units once per tier: the same source path
 appears in the database at both tiers, and only the target says which is
 which.
 
+Every first-party C++ command, under every --isa value, is also refused when
+it carries an unsafe floating-point flag: -ffast-math, -Ofast,
+-funsafe-math-optimizations, -fassociative-math or /fp:fast. --self-test runs
+the refusal on a synthetic avx2 database.
+
 Usage:
   python tools/check_isa_flags.py --isa baseline \
       --compile-commands build/windows-msvc-baseline/compile_commands.json
+  python tools/check_isa_flags.py --self-test
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 from check_dag import ORDER
@@ -50,7 +58,15 @@ TIER_FLAG_MSVC = "/arch:avx2"
 PIN_FLAG_GNU = "-ffp-contract=off"
 # Spellings that would silently enable the AVX2 tier at "baseline".
 IMPLIED_TIER_FLAGS = ("-march=native", "-march=x86-64-v3", "-march=x86-64-v4", "-mavx512f")
-FORBIDDEN_BASELINE = TIER_FLAGS_GNU + IMPLIED_TIER_FLAGS + (TIER_FLAG_MSVC, "/fp:fast")
+FORBIDDEN_BASELINE = TIER_FLAGS_GNU + IMPLIED_TIER_FLAGS + (TIER_FLAG_MSVC,)
+# Refused for every first-party command under every --isa value.
+UNSAFE_FP_FLAGS = (
+    "-ffast-math",
+    "-Ofast",
+    "-funsafe-math-optimizations",
+    "-fassociative-math",
+    "/fp:fast",
+)
 
 FIRST_PARTY_PREFIXES = tuple(ORDER) + ("tests", "benchmarks", "external/boys")
 
@@ -120,6 +136,16 @@ def check_baseline(path: str, command: str, compiler: str) -> list[str]:
     return findings
 
 
+def check_unsafe_fp(path: str, command: str) -> list[str]:
+    """Refuse unsafe floating-point flags on any first-party command."""
+    tokens = tokens_of(command)
+    findings = []
+    for flag in UNSAFE_FP_FLAGS:
+        if any(flag.lower() in token.lower() for token in tokens):
+            findings.append(f"{path}: carries unsafe floating-point flag {flag}")
+    return findings
+
+
 def check_avx2(path: str, command: str, compiler: str) -> list[str]:
     tokens = tokens_of(command)
     findings = []
@@ -162,13 +188,57 @@ def is_tier_unit(entry: dict, path: str) -> bool:
     return tier_target_of(entry) is not None
 
 
+def self_test() -> int:
+    """A synthetic avx2 command carrying -ffast-math must be refused."""
+    source_root = Path(__file__).resolve().parent.parent
+    with tempfile.TemporaryDirectory() as directory:
+        database = Path(directory) / "compile_commands.json"
+        entry = {
+            "directory": str(source_root),
+            "file": "integrals/src/planted_fast_math.cpp",
+            "command": (
+                "c++ -std=c++23 -O3 -mavx2 -mfma -mf16c -ffp-contract=off -ffast-math "
+                "-c integrals/src/planted_fast_math.cpp -o planted_fast_math.o"
+            ),
+        }
+        database.write_text(json.dumps([entry]), encoding="utf-8")
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(Path(__file__).resolve()),
+                "--isa",
+                "avx2",
+                "--compile-commands",
+                str(database),
+                "--source-dir",
+                str(source_root),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    if result.returncode == 1 and "-ffast-math" in result.stdout:
+        print("self-test OK: an avx2 command carrying -ffast-math is refused")
+        return 0
+    print(f"self-test FAIL: rc={result.returncode} stdout={result.stdout.strip()} "
+          f"stderr={result.stderr.strip()}")
+    return 1
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--isa", required=True, choices=("avx2", "baseline", "dispatch"))
-    parser.add_argument("--compile-commands", required=True, type=Path)
+    parser.add_argument("--isa", required=False, choices=("avx2", "baseline", "dispatch"))
+    parser.add_argument("--compile-commands", required=False, type=Path)
     parser.add_argument("--source-dir", type=Path,
                         default=Path(__file__).resolve().parent.parent)
+    parser.add_argument("--self-test", action="store_true")
     arguments = parser.parse_args()
+
+    if arguments.self_test:
+        return self_test()
+
+    if arguments.isa is None or arguments.compile_commands is None:
+        parser.error("--isa and --compile-commands are required unless --self-test is given")
 
     if not arguments.compile_commands.is_file():
         print(f"no compile database at {arguments.compile_commands} - configure first")
@@ -186,6 +256,7 @@ def main() -> int:
             continue
         command = entry.get("command") or " ".join(entry.get("arguments", []))
         compiler = compiler_of(command)
+        findings.extend(check_unsafe_fp(path, command))
         if arguments.isa == "dispatch":
             # The tier units carry the full tier; every other first-party
             # command is a baseline client of the same image.
