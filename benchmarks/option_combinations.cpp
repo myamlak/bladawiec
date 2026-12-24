@@ -101,54 +101,51 @@ struct Setting {
 };
 
 std::vector<Setting> SettingsFor(int optionCount) {
-    // The covering lists: any three columns take all eight combinations.
-    // Six options use the twelve-row list of the study; the two extra
-    // qfmm options (theta and l_mult) use a sixteen-row covering list for
-    // eight columns found by the same search (any three of eight).
-    static const std::array<std::string_view, 12> kSix = {"000000",
-                                                          "001111",
-                                                          "110011",
-                                                          "111100",
-                                                          "101001",
-                                                          "011010",
-                                                          "100110",
-                                                          "010101",
-                                                          "011001",
-                                                          "101010",
-                                                          "010110",
-                                                          "100101"};
-    static const std::array<std::string_view, 16> kEight = {"00000000",
-                                                            "11001111",
-                                                            "10110011",
-                                                            "01111100",
-                                                            "11011000",
-                                                            "00100110",
-                                                            "00011101",
-                                                            "11100001",
-                                                            "01010011",
-                                                            "10101010",
-                                                            "10010110",
-                                                            "01101011",
-                                                            "10110101",
-                                                            "01000110",
-                                                            "10001101",
-                                                            "00111111"};
+    // The covering lists: any three columns take all eight combinations
+    // across the base row, the single-option runs and these rows together.
+    // Five options use the twelve-row list of the study; the two extra qfmm
+    // options (theta and l_mult) use a sixteen-row covering list for seven
+    // columns found by the same search (any three of seven). The all-zero
+    // row and the single-option rows are the main loop's base and single
+    // measurements, so only combinations of two or more options are listed
+    // here and no run is repeated.
+    static const std::array<std::string_view, 12> kFive = {"00000",
+                                                           "01111",
+                                                           "10011",
+                                                           "11100",
+                                                           "11001",
+                                                           "01010",
+                                                           "10110",
+                                                           "00101",
+                                                           "01001",
+                                                           "11010",
+                                                           "00110",
+                                                           "10101"};
+    static const std::array<std::string_view, 16> kSeven = {"0000000",
+                                                            "1001111",
+                                                            "1110011",
+                                                            "0111100",
+                                                            "1011000",
+                                                            "0100110",
+                                                            "0011101",
+                                                            "1100001",
+                                                            "0010011",
+                                                            "1101010",
+                                                            "1010110",
+                                                            "0101011",
+                                                            "1110101",
+                                                            "0000110",
+                                                            "1001101",
+                                                            "0111111"};
 
     std::vector<std::string> rows;
 
-    if (optionCount == 6)
+    if (optionCount == 5)
     {
-        rows.assign(kSix.begin(), kSix.end());
+        rows.assign(kFive.begin(), kFive.end());
     } else
     {
-        rows.assign(kEight.begin(), kEight.end());
-    }
-
-    for (int option = 0; option < optionCount; ++option)
-    {
-        std::string row(static_cast<std::size_t>(optionCount), '0');
-        row[static_cast<std::size_t>(option)] = '1';
-        rows.push_back(row);
+        rows.assign(kSeven.begin(), kSeven.end());
     }
 
     rows.emplace_back(static_cast<std::size_t>(optionCount), '1');
@@ -157,6 +154,11 @@ std::vector<Setting> SettingsFor(int optionCount) {
 
     for (const std::string& row : rows)
     {
+        if (std::count(row.begin(), row.end(), '1') < 2)
+        {
+            continue;
+        }
+
         Setting setting;
         setting.bits = row;
         setting.switched.reserve(row.size());
@@ -177,13 +179,12 @@ std::string MakeToml(const Molecule& molecule,
                      const Setting& setting,
                      bool qfmm) {
     const bool accuracyLoose = setting.switched[0];
-    const bool forceCertified = setting.switched[1];
-    const bool screeningLoose = setting.switched[2];
-    const bool coarseGrid = setting.switched[3];
-    const bool trimmed = setting.switched[4];
-    const bool looseScf = setting.switched[5];
-    const bool thetaSwitched = qfmm && setting.switched[6];
-    const bool lMultSwitched = qfmm && setting.switched[7];
+    const bool screeningLoose = setting.switched[1];
+    const bool coarseGrid = setting.switched[2];
+    const bool trimmed = setting.switched[3];
+    const bool looseScf = setting.switched[4];
+    const bool thetaSwitched = qfmm && setting.switched[5];
+    const bool lMultSwitched = qfmm && setting.switched[6];
 
     std::ostringstream toml;
     toml << std::setprecision(17);
@@ -198,13 +199,20 @@ std::string MakeToml(const Molecule& molecule,
     toml << "]\n\n[basis]\norbital = \"def2-svp\"\naux = \"def2-universal-jkfit\"\n";
     toml << "\n[method]\ntype = \"rks\"\nfunctional = \"pbe0\"\n";
     toml << "accuracy = \"" << (accuracyLoose ? "kLoose" : "kTight") << "\"\n";
-    toml << "force_certified_lane = " << (forceCertified ? "true" : "false") << "\n";
     toml << "screening_tolerance = " << (screeningLoose ? "1e-8" : "0.0") << "\n";
 
-    if (qfmm)
+    // The qfmm keys are written only when switched: an absent theta takes the
+    // preset's value and an absent l_mult takes the preset's order (a written
+    // theta of 0 is "not given" only for the preset path and a written l_mult of
+    // 0 is the explicit order zero, so neither can stand for "base").
+    if (thetaSwitched)
     {
-        toml << "theta = " << (thetaSwitched ? "0.45" : "0.0") << "\n";
-        toml << "l_mult = " << (lMultSwitched ? "5" : "0") << "\n";
+        toml << "theta = 0.45\n";
+    }
+
+    if (lMultSwitched)
+    {
+        toml << "l_mult = 5\n";
     }
 
     toml << "\n[builder]\nintegral_family = \"" << family << "\"\n";
@@ -218,8 +226,7 @@ std::string MakeToml(const Molecule& molecule,
 }
 
 std::string SwitchedNames(const Setting& setting, bool qfmm) {
-    static const std::array<std::string_view, 8> names = {"accuracy_kLoose",
-                                                          "force_certified_lane",
+    static const std::array<std::string_view, 7> names = {"accuracy_kLoose",
                                                           "screening_1e-8",
                                                           "grid_50_194",
                                                           "trim_1e-10",
@@ -227,7 +234,7 @@ std::string SwitchedNames(const Setting& setting, bool qfmm) {
                                                           "theta_0.45",
                                                           "l_mult_5"};
     std::string out;
-    const std::size_t count = qfmm ? 8 : 6;
+    const std::size_t count = qfmm ? 7 : 5;
 
     for (std::size_t i = 0; i < count; ++i)
     {
@@ -253,21 +260,66 @@ int main(int argc, char** argv) {
     std::string familyFilter;
     std::string moleculeFilter;
 
+    const auto usage = [] {
+        std::cerr << "usage: qcx-bench-option-combinations [--family NAME] [--molecule NAME]\n";
+    };
+
     for (int i = 1; i < argc; ++i)
     {
         const std::string_view arg(argv[i]);
+        const auto value = [&](std::string& out) {
+            if (arg.starts_with("--family=") || arg.starts_with("--molecule="))
+            {
+                out = std::string(arg.substr(arg.find('=') + 1));
+                return true;
+            }
 
-        if (arg.starts_with("--family="))
+            if ((arg == "--family" || arg == "--molecule") && i + 1 < argc)
+            {
+                out = argv[++i];
+                return true;
+            }
+
+            return false;
+        };
+
+        if (arg.starts_with("--family"))
         {
-            familyFilter = std::string(arg.substr(9));
-        } else if (arg.starts_with("--molecule="))
+            if (!value(familyFilter))
+            {
+                usage();
+                return 2;
+            }
+        } else if (arg.starts_with("--molecule"))
         {
-            moleculeFilter = std::string(arg.substr(11));
+            if (!value(moleculeFilter))
+            {
+                usage();
+                return 2;
+            }
         } else
         {
-            std::cerr << "usage: qcx-bench-option-combinations [--family=NAME] [--molecule=NAME]\n";
+            usage();
             return 2;
         }
+    }
+
+    if (!familyFilter.empty() &&
+        std::find(kFamilies.begin(), kFamilies.end(), familyFilter) == kFamilies.end())
+    {
+        std::cerr << "qcx-bench-option-combinations: unknown family: " << familyFilter << "\n";
+        usage();
+        return 2;
+    }
+
+    if (!moleculeFilter.empty() &&
+        std::none_of(Molecules().begin(), Molecules().end(), [&](const Molecule& molecule) {
+            return molecule.name == moleculeFilter;
+        }))
+    {
+        std::cerr << "qcx-bench-option-combinations: unknown molecule: " << moleculeFilter << "\n";
+        usage();
+        return 2;
     }
 
     bool anyMarked = false;
@@ -280,7 +332,7 @@ int main(int argc, char** argv) {
         }
 
         const bool qfmm = family == "qfmm";
-        const int optionCount = qfmm ? 8 : 6;
+        const int optionCount = qfmm ? 7 : 5;
         const std::vector<Setting> settings = SettingsFor(optionCount);
 
         for (const Molecule& molecule : Molecules())
@@ -376,8 +428,12 @@ int main(int argc, char** argv) {
                     singleSum += singleDelta[static_cast<std::size_t>(option)];
                 }
 
-                const bool marked = sumAvailable && std::abs(delta) > 2.0 * std::abs(singleSum) &&
-                                    std::abs(delta) > 1e-9;
+                const double residual = delta - singleSum;
+
+                // Non-additivity in either direction: a combined change that
+                // cancels, saturates or amplifies the single-option sum by more
+                // than the 1e-6 Eh threshold marks the combination.
+                const bool marked = sumAvailable && std::abs(residual) > 1e-6;
                 anyMarked = anyMarked || marked;
                 familyMoleculeMarked = familyMoleculeMarked || marked;
 
@@ -398,7 +454,8 @@ int main(int argc, char** argv) {
 
                 if (sumAvailable)
                 {
-                    std::cout << " sum_single=" << singleSum << " ratio="
+                    std::cout << " sum_single=" << singleSum << " residual=" << residual
+                              << " ratio="
                               << (std::abs(singleSum) > 0.0 ? std::abs(delta / singleSum) : 0.0);
                 } else
                 {
@@ -412,6 +469,13 @@ int main(int argc, char** argv) {
 
             for (int option = 0; option < optionCount; ++option)
             {
+                if (!singleOk[static_cast<std::size_t>(option)])
+                {
+                    std::cout << "  option " << option + 1
+                              << " single_abs_delta=unavailable keep_base_for_1e-6=unavailable\n";
+                    continue;
+                }
+
                 const bool keep = singleAbsDelta[static_cast<std::size_t>(option)] > 1e-6 ||
                                   optionMarked[static_cast<std::size_t>(option)];
                 std::cout << "  option " << option + 1

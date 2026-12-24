@@ -672,6 +672,9 @@ add_executable(qcx-bench-option-combinations option_combinations.cpp)
 target_compile_features(qcx-bench-option-combinations PRIVATE cxx_std_23)
 target_compile_definitions(qcx-bench-option-combinations PRIVATE NOMINMAX)
 target_link_libraries(qcx-bench-option-combinations PRIVATE qcx-driver qcx-backend)
+if (QCX_ENABLE_CUDA AND TARGET qcx-integrals-cuda-md)
+    target_link_libraries(qcx-bench-option-combinations PRIVATE qcx-integrals-cuda-md)
+endif()
 qcx_apply_blas_runtime(qcx-bench-option-combinations)
 
 # Shared mode: every benchmark links the composed qcx image instead of the
