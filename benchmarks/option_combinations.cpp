@@ -462,7 +462,8 @@ int main(int argc, char** argv) {
                     std::cout << " sum_single=unavailable";
                 }
 
-                std::cout << " marked=" << (marked ? "yes" : "no") << "\n";
+                std::cout << " marked=" << (sumAvailable ? (marked ? "yes" : "no") : "unavailable")
+                          << "\n";
             }
 
             std::string mustKeep;
