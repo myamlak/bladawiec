@@ -12,10 +12,13 @@ namespace qcx::grid {
 
 /// Translates an excgrid error code into a qcx Error carrying caller context.
 ///
-/// excgrid reports two codes and no message; qcx errors carry a code and a
-/// message, so every consumer of the standalone library funnels its failures
-/// through here. The mapping is total: kInvalidArgument maps to
-/// kInvalidArgument and kUnsupported to kUnimplemented.
+/// excgrid reports a code and no message; qcx errors carry a code, a stable
+/// refusal id where one exists and a message, so every consumer of the
+/// standalone library funnels its failures through here. The mapping is total:
+/// kInvalidArgument maps to kInvalidArgument, kUnsupported to kUnimplemented,
+/// kUnknownLevel and kAngularSizeUnavailable to kInternalError (qcx sets no
+/// levels), kMissingBraggSlaterRadius to the named Bragg-Slater refusal, and
+/// kUnknownFunctional to kInvalidArgument.
 /// \param code The code the excgrid call returned.
 /// \param context What was being done, prefixed to the message.
 /// \returns The translated error.

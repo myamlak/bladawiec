@@ -10,7 +10,7 @@
 
 QcxRefusal(OneBodyTermDensityDependent, "scf.one-body-term-density-dependent", kUnimplemented,
            kPhase8,
-           "a density-dependent one-body term in the SCF static assembly; the per-iteration call is owned by Phase 8")
+           "a density-dependent one-body term in the SCF static assembly is not implemented")
 QcxRefusal(OneBodyTermResponseUnstated, "scf.one-body-term-response-unstated", kInvalidArgument,
            kContract,
            "a one-body term that does not state its response operator cannot enter a response")

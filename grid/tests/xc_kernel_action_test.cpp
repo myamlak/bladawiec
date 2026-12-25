@@ -265,10 +265,13 @@ TEST(XcKernelActionTest, ThePinnedRegistryCarriesTheKnownSecondDerivativeTiers) 
     }
 
     // Every shipped name carries a tier that spans its own required components.
+    // Resolve with range-separated support so the whole registry is inspected;
+    // qcx's own engine resolves full-range names only.
     for (const std::string_view name : excgrid::FunctionalNames())
     {
-        const excgrid::XcFunctional* functional = excgrid::FindFunctional(name);
-        ASSERT_NE(functional, nullptr) << name;
+        const auto resolved = excgrid::ResolveFunctional(name, excgrid::ConsumerSupport{true});
+        ASSERT_TRUE(resolved.has_value()) << name;
+        const excgrid::XcFunctional* functional = *resolved;
 
         const excgrid::ComponentMask required = functional->RequiredMask();
         const excgrid::ComponentMask spanned = functional->SecondDerivativeMask();

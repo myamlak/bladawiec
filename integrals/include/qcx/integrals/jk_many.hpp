@@ -63,8 +63,13 @@ struct JkMatrices {
     std::optional<qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>> exchange;
 };
 
-/// What one many-density build counted. "One pass" reads off these:
-/// quartetsEvaluated == unionQuartets, and quartetPasses == 1.
+/// What one many-density build counted. With the null or pure Coulomb
+/// exchange kernel, "one pass" reads off these: quartetsEvaluated ==
+/// unionQuartets, and quartetPasses == 1. With a combined Coulomb-plus-erf
+/// exchange kernel and any J part, the call runs two walks (Coulomb for J,
+/// the combined kernel for K, each on its own Schwarz pair bounds): the
+/// scalar counters are the two walks' sums and partQuartets stays in request
+/// order (J before K within a request); K-only calls still run one walk.
 ///
 /// Under a distributed build (an execution context with more than one rank)
 /// the screening counters (densities, parts, candidateQuartets, partQuartets,
@@ -77,6 +82,13 @@ struct JkMatrices {
 /// \ingroup qcx-integrals
 struct JkManyStats {
     std::size_t densities = 0; ///< Requests in the call.
+    /// The exchange kernel fingerprint the call ran (TwoElectronKernel::
+    /// Fingerprint); zero when no exchange kernel was passed.
+    std::uint64_t exchangeKernelFingerprint = 0;
+    /// Canonical pairs in the Coulomb Schwarz bound table (kernel walk only).
+    std::size_t coulombPairBoundCount = 0;
+    /// Canonical pairs in the combined-kernel Q^K Schwarz bound table.
+    std::size_t exchangePairBoundCount = 0;
     std::size_t parts = 0; ///< Screened (request, J-or-K) parts: one screen each.
     std::size_t candidateQuartets = 0; ///< The Schwarz neighbor list's quartets (per screen).
     /// Per part, the quartets its own density-weighted screen kept, in part
@@ -87,6 +99,12 @@ struct JkManyStats {
     std::size_t quartetsEvaluated = 0; ///< Integral blocks evaluated (assembled).
     std::size_t batches = 0; ///< Class batches the single walk emitted.
     std::size_t blockVisits = 0; ///< Kernel contractions: one per (quartet, part that kept it).
+    /// The attenuated kernel walk's distinct canonical pairs in the union
+    /// (zero on the pure path).
+    std::size_t significantPairCount = 0;
+    /// The attenuated kernel walk's primitive-pair product summed over the
+    /// evaluated quartets (zero on the pure path).
+    std::size_t primitiveProductSum = 0;
     /// True when the builder's options engage the certified fp32 lane: this
     /// entry runs every quartet in fp64 (the lane's per-quartet routing is a
     /// per-density decision, and the union pass evaluates each quartet once).

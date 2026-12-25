@@ -58,18 +58,19 @@ jobs:
   # repeat coverage these two already have.
   #
   # ARM64 IS NOT IN THE SET, and that is the rule the set is built around: the
-  # long tests are the hardware-heaviest thing CI runs, arm64 runners are slower
-  # per core than the x86 ones, and the test harness is not reliable there under
-  # concurrency - so this category does not run on an arm64 runner at all. That
-  # is why there is no macOS line here: `macos-latest` is Apple Silicon, and a
-  # macOS line would have been exactly the arm64 line this job must not have.
+# long tests are the hardware-heaviest thing CI runs, arm64 runners are slower
+# per core than the x86 ones, and the test harness is not reliable there under
+# concurrency - so this category does not run on an arm64 runner at all. The
+# macOS per-push leg is x64 only (the Apple Silicon lanes were removed with
+# the unavailable macOS arm64 runners), so macOS adds no distinct platform to
+# this set.
   #
   # THE REMOVAL COSTS NO COVERAGE. The set is about which systems THIS job
-  # touches, not about which systems CI touches: macOS/arm64, macOS/x64,
-  # Linux/aarch64 and Windows/aarch64 are all still exercised by the routine
-  # per-push legs in ci.yml - the `macos` job's two lines, and the `linux-arm64`
-  # and `windows-arm64` jobs - which is where a platform's build and its routine
-  # tests belong. No system's only leg was here, so none was left uncovered.
+# touches, not about which systems CI touches: macOS/x64, Linux/aarch64 and
+# Windows/aarch64 are all still exercised by the routine per-push legs in
+# ci.yml - the macOS x64 line, and the `linux-arm64` and `windows-arm64` jobs
+# - which is where a platform's build and its routine tests belong. No
+# system's only leg was here, so none was left uncovered.
   #
   # THE COST. Measured locally on the Linux line's configuration: ~3.2 h of a
   # 3.59 h Release leg (GCC Release, one machine, 2026-09-18). A hosted runner

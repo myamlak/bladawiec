@@ -96,7 +96,7 @@ Two type conventions are used in place of raw arrays, and a caller passing geome
 should follow them: fixed-size 3-vectors (coordinates, centers) are
 `std::array<double, 3>`, and pointer-plus-count APIs take a `std::span`.
 
-## 4. The accuracy rungs
+## 4. The accuracy presets
 
 One word selects the accuracy. `qcx::integrals::AccuracyPreset` is the single
 user-facing knob, and every threshold the engines use is derived from it, so accuracy is
@@ -108,12 +108,12 @@ chosen once rather than per subsystem.
 | `kNormal` (default) | 1e-10 Eh | 1e-10 | 1e-10 | 1e-10 | 0.3 | 5 |
 | `kTight` | 1e-12 Eh | 1e-12 | 1e-12 | 0 (off) | 0.0 | 0 |
 
-What each rung gates:
+What each preset gates:
 
 - **Schwarz** drops a shell quartet whose bound product `Q_ij * Q_kl` falls below the
   threshold. It bounds what the integral engine evaluates at all.
 - **Density** additionally weights by the density-matrix element, so it drops quartets
-  that are large but carry no density. It is the rung the direct Fock builders use.
+  that are large but carry no density. It is the preset the direct Fock builders use.
 - **The certified fp32 gate** is the budget for letting a quartet take the certified
   single-precision path; the engine admits a quartet to that path only while its a-priori
   density-weighted bound stays at or below the gate.
@@ -134,10 +134,12 @@ The mappers are exhaustive by construction — each has no `default:` arm — so
 that adds an enumerator is stopped by the compiler rather than silently answering with
 the default preset's number.
 
-## 5. The precision ladder
+## 5. The precision bands
 
+For ordinary CPU runs the accuracy preset is the only choice to make; the band and cap below
+are advanced controls for reduced-precision or GPU work and can be left at their defaults.
 Orthogonal to the accuracy preset is *which* floating-point band an integral may be
-computed in. `qcx::integrals::PrecisionBand` is the ladder, loosest first:
+computed in. `qcx::integrals::PrecisionBand` names the bands, loosest first:
 
 | Band | Arithmetic | Accumulation |
 | --- | --- | --- |
@@ -146,11 +148,11 @@ computed in. `qcx::integrals::PrecisionBand` is the ladder, loosest first:
 | `kFp32EvalFp64Accumulate` | fp32 evaluation | fp64 |
 | `kFp64` | fp64 | fp64 — the reference arithmetic, and the one a cross-check uses |
 
-`qcx::integrals::PrecisionCap` is the caller's clamp on that ladder:
+`qcx::integrals::PrecisionCap` is the caller's clamp on that ordering:
 `kAuto` (the policy decides), `kFp32Certified` (the fp16 and mixed bands clamp up to the
 certified fp32 band), `kFp64` (everything runs in fp64).
 
-The rule that matters: **the cap constrains the ladder, it never replaces it.** Setting
+The rule that matters: **the cap constrains the band, it never replaces the accuracy preset.** Setting
 `kFp64` does not disable the accuracy policy — the thresholds, screening and convergence
 behaviour of the chosen preset all still apply; only the arithmetic band is pinned. The
 certified band's a-priori bound is
@@ -198,7 +200,7 @@ headers and are documented there as chosen boundaries rather than measured cross
 read the constant that applies to your run instead of assuming a validated threshold.
 `qcx::driver::ResolveBuilderSelection` resolves the run's builder and reports the
 reasoning; `qcx::driver::EstimateCandidates` estimates and ranks every candidate, which is
-the entry point to use if you want the estimate table rather than the ladder's answer.
+the entry point to use if you want the estimate table rather than the default answer.
 
 If your builder needs an auxiliary basis, `qcx::integrals::SelectAuxBasis` picks the
 bundled auxiliary set for an orbital basis name, and `qcx::integrals::FockBuilderKind`

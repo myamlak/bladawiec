@@ -88,7 +88,10 @@ public:
     /// engine would return for the same request.
     /// \param quartets The request quartets (any order; canonicalized here).
     /// \param options Accepted for API compatibility with
-    /// qcx::integrals::ComputeEriBatch and ignored.
+    /// qcx::integrals::ComputeEriBatch; the batch settings are ignored, and a
+    /// non-pure kernel is refused by name
+    /// ([storage.cached-eri-batch.non-coulomb-kernel]) - the store holds
+    /// pure-Coulomb blocks only, never an attenuated kernel's values.
     /// \returns The EriBatch, or an Error (kIOError on a corrupt store).
     qcx::Result<EriBatch> ComputeEriBatch(const std::vector<ShellQuartet>& quartets,
                                           const EriBatchOptions& options = {});
@@ -97,7 +100,8 @@ public:
     /// consumer's existing budget check applies unchanged on load.
     /// \param quartets The request quartets (any order; canonicalized here).
     /// \param options Accepted for API compatibility with
-    /// qcx::integrals::ComputeEriBatchCertified and ignored.
+    /// qcx::integrals::ComputeEriBatchCertified; a non-pure kernel is refused
+    /// as on the fp64 lane.
     /// \returns The CertifiedBatch, or an Error (kUnimplemented without a
     /// certified engine, kIOError on a corrupt store).
     qcx::Result<CertifiedBatch> ComputeEriBatchCertified(const std::vector<ShellQuartet>& quartets,

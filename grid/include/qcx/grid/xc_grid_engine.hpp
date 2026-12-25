@@ -141,11 +141,17 @@ struct XcEvaluation {
 /// integrals module's basis ordering). A mismatch is not detectable here and
 /// yields a silently wrong energy, so the caller owns the convention.
 ///
-/// The functional is a kernel-registry entry resolved by name
-/// (excgrid::FindFunctional), and a name may denote a single component: "pbe"
-/// is PBE exchange without correlation, "pbe_c" its correlation. UsesGradient()
-/// and ExchangeFraction() are exposed because a hybrid's exact-exchange
-/// fraction is the SCF's business, not the engine's. The seven collinear
+/// The functional is a kernel-registry entry resolved by name through
+/// excgrid::ResolveFunctional with the ConsumerSupport passed to Create (the
+/// default supports full-range exchange only), and a name may denote a single
+/// component: "pbe" is PBE exchange without correlation, "pbe_c" its
+/// correlation. A range-separated functional name is refused by Create with
+/// kUnimplemented and the named row grid.xc.range-separated-exchange unless
+/// the caller sets ConsumerSupport::rangeSeparatedExchange; the engine
+/// supplies only the semilocal part of such a functional, and the consumer
+/// owns the long-range exact-exchange operator. UsesGradient() and
+/// ExactExchangeParts() are exposed because a hybrid's exact exchange is the
+/// SCF's business, not the engine's. The seven collinear
 /// components above are the whole input set; a functional whose RequiredMask()
 /// names any other component is refused by Create, with the missing names in
 /// the message.
@@ -165,19 +171,32 @@ public:
     /// Creates the engine for one molecule, basis set, and functional.
     /// \param molecule The molecule that centers the grid.
     /// \param basis The basis set; must contain every element of the molecule.
-    /// \param functionalName A shipped functional name (excgrid::FunctionalNames()).
+    /// \param functionalName A functional name resolved by
+    /// excgrid::ResolveFunctional with \p support; unknown names are
+    /// kInvalidArgument, range-separated names are refused by their own name
+    /// unless the caller declares range-separated exact-exchange support, and
+    /// a functional whose RequiredMask() names a component the engine does
+    /// not supply is refused at Create.
     /// \param settings The grid build parameters.
+    /// \param support What the consuming run can build. The engine itself
+    /// supplies only the semilocal part of a range-separated functional; a
+    /// caller sets `rangeSeparatedExchange = true` only when it also builds
+    /// the long-range exact-exchange operator.
     /// \returns The engine, or an Error: kInvalidArgument for an unknown
     /// functional name, a molecule whose coordinates are unusable, or grid
-    /// parameters excgrid rejects; kUnimplemented for a basis function whose
-    /// angular momentum the AO tier does not support, or for a functional
-    /// whose RequiredMask() names a component the engine does not supply (the
+    /// parameters excgrid rejects; kUnimplemented for a range-separated name
+    /// without support (grid.xc.range-separated-exchange), a basis function
+    /// whose angular momentum the AO tier does not support, a heavier atom
+    /// whose Bragg-Slater radius is missing
+    /// (grid.becke-partition.bragg-slater-radius), or a functional whose
+    /// RequiredMask() names a component the engine does not supply (the
     /// message names them).
     /// \ingroup qcx-grid
     static qcx::Result<XcGridEngine> Create(const qcx::molecule::Molecule& molecule,
                                             const qcx::basisset::BasisSet& basis,
                                             std::string_view functionalName,
-                                            const XcGridSettings& settings = {});
+                                            const XcGridSettings& settings = {},
+                                            const excgrid::ConsumerSupport& support = {});
 
     /// Move construction.
     XcGridEngine(XcGridEngine&&) = default;

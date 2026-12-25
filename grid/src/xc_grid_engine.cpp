@@ -19,12 +19,20 @@ namespace qcx::grid {
 
 namespace {
 
-// The registry's names, comma-separated, for the unknown-name message.
+// The default-support full-range names qcx can build, comma-separated, for
+// the unknown-name message. The range-separated names are refused by their
+// own row unless the caller declares support for them and are not advertised
+// as usable with the default ConsumerSupport.
 std::string ShippedFunctionalNames() {
     std::string names;
 
     for (const std::string_view name : excgrid::FunctionalNames())
     {
+        if (excgrid::FindFunctional(name) == nullptr)
+        {
+            continue;
+        }
+
         if (!names.empty())
         {
             names += ", ";
@@ -280,16 +288,29 @@ XcGridEngine::XcGridEngine(excgrid::BlockGrid grid,
 qcx::Result<XcGridEngine> XcGridEngine::Create(const qcx::molecule::Molecule& molecule,
                                                const qcx::basisset::BasisSet& basis,
                                                std::string_view functionalName,
-                                               const XcGridSettings& settings) {
-    const excgrid::XcFunctional* functional = excgrid::FindFunctional(functionalName);
+                                               const XcGridSettings& settings,
+                                               const excgrid::ConsumerSupport& support) {
+    const auto resolved = excgrid::ResolveFunctional(functionalName, support);
 
-    if (functional == nullptr)
+    if (!resolved.has_value())
     {
+        if (resolved.error() == excgrid::ErrorCode::kUnsupported)
+        {
+            return std::unexpected(qcx::Refuse(
+                refusal::kXcRangeSeparatedExchange,
+                "XcGridEngine::Create: functional '" + std::string(functionalName) +
+                    "' needs range-separated exact exchange, which this grid build was not "
+                    "created with; the consuming run must declare range-separated exchange "
+                    "support and build the long-range exact-exchange operator itself"));
+        }
+
         return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
                                           "XcGridEngine::Create: unknown XC functional '" +
                                               std::string(functionalName) +
                                               "'; shipped names: " + ShippedFunctionalNames()});
     }
+
+    const excgrid::XcFunctional* functional = *resolved;
 
     // The refusal is keyed on the functional's declared inputs, not on its
     // name, so the next functional that reaches past the engine's components

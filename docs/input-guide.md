@@ -58,7 +58,7 @@ exit code 1, and no partial result and no report file are produced.
 
 Each `atoms` row is the IUPAC element symbol followed by three numbers, for example
 `["O", 0.0, 0.0, 0.0]`. Coordinates are converted to Bohr as the file is read; an absent `units`
-key means Angstrom, which is what every file written before the key existed means. An unknown word
+key means Angstrom. An unknown word
 is refused by name rather than read as Angstrom. The unit that was read is echoed back in the
 result as `molecule_units`, so a record says how its own geometry was interpreted.
 
@@ -94,7 +94,6 @@ reaches that builder it resolves an auxiliary basis itself.
 | `accuracy` | string | — | required; `kLoose`, `kNormal` or `kTight` |
 | `functional` | string | — | the density functional's name, for `rks`, `uks` and `roks` |
 | `screening_tolerance` | float | `1e-10` | finite and at least 0; `0.0` selects the dense path |
-| `fock_builder` | string | — | **deprecated** — write `[builder]` instead |
 | `theta` | float | — | finite; the multipole-expansion separation threshold |
 | `l_mult` | integer | — | `-1` for the accuracy preset's order, `0`–`8` for an explicit one |
 | `max_leaf_size` | integer | — | at least 1 |
@@ -109,8 +108,9 @@ reaches that builder it resolves an auxiliary basis itself.
 
 The five keys `theta`, `l_mult`, `max_leaf_size`, `crossover_basis_function_count` and
 `qfmm_near_field_certified_lane` are the
-composed fast-multipole builder's own tuning. They are consumed by `fock_builder = "qfmm"` alone,
-and a run on any other family that writes one is refused rather than run with the key dropped:
+composed fast-multipole builder's own tuning. They are consumed by the `qfmm` builder
+(`[builder] integral_family = "qfmm"`) alone, and a run on any other family that writes one is
+refused rather than run with the key dropped:
 `theta` is an accuracy control, and a run that discarded it would compute at a screening the file
 did not ask for. `qfmm_near_field_certified_lane = false` switches the near field, and the composed
 builder's exchange half, from the certified single-precision lane to double precision; the run
@@ -126,21 +126,26 @@ An `ri_tensor_mode` value of `"forced_disk"` is refused by name; the force is sp
 
 #### Kohn-Sham keys
 
-`rks`, `uks` and `roks` are the Kohn-Sham lanes and they are wired: a Kohn-Sham run folds an
+`rks`, `uks` and `roks` are the Kohn-Sham methods: a Kohn-Sham run folds an
 exchange-correlation potential into the Fock build. Such a run needs `functional`, and a run
 without one is refused with the list of names this build ships.
 
 Shipped functionals: `slater`, `vwn5`, `vwn3`, `pw92`, `svwn`, `spw92`, `becke88`, `pw91`, `pbe`,
 `revpbe`, `rpbe`, `mpw91`, `pbesol`, `lyp`, `pbe_c`, `pw91_c`, `p86`, `b3lyp`, `pbe0`, `b3pw91`,
-`mpw1pw91`, `bhandhlyp`, `b3p86`. The first seventeen are pure (non-hybrid) functionals; the last
-six are hybrids, and carry a fraction of exact exchange.
+`mpw1pw91`, `bhandhlyp`, `b3p86`, `cam_b3lyp`. The first seventeen are pure (non-hybrid)
+functionals; the next six are global hybrids with a full-range exact-exchange fraction;
+`cam_b3lyp` is range-separated (0.19 full-range plus 0.46 long-range `erf(0.33 r)/r` exchange).
+The range-separated operator is wired on the `direct` FastPath and `ri_j_link` builders only (the
+mixed `direct` plus `ri_j_link` exchange pair included); `lean`, `qfmm`, `ri_jk`, `gpu` and the
+size-ladder default request on a small molecule are refused by name, so name
+`fock_builder = "direct"` or `"ri_j_link"` for a range-separated functional.
 
 `functional`, `screening_tolerance` and the whole `[grid]` block belong to this family. Writing any
 of them on an `rhf`, `uhf` or `rohf` run is refused, never ignored: a `functional` on a Hartree-Fock
 run means the author expected a density functional run, and running Hartree-Fock under that label is
 the failure the refusal exists to prevent.
 
-#### The restricted open-shell lanes
+#### The restricted open-shell methods
 
 `rohf` and `roks` run one spatial orbital set in which the lowest `(electrons - (multiplicity - 1))
 / 2` orbitals are doubly occupied and the next `multiplicity - 1` singly occupied. The unpaired
@@ -159,14 +164,6 @@ admitted on all six SCF methods: the reference is read as one orbital set with a
 shell, and the orbital term is the restricted open-shell Lagrangian `sum_s D_s F_s D_s`, so no
 response is solved.
 
-#### The deprecated builder key
-
-`[method] fock_builder` is accepted and honoured, but it is deprecated: it names a whole builder in
-one word, where the `[builder]` axes below keep the three questions apart. Writing it together with
-any `[builder]` axis is refused — the two spellings express one request. Its words are `direct`
-(also spelled `in_memory`), `lean`, `ri_j_link`, `ri_jk`, `qfmm` and `gpu`. `direct` and
-`in_memory` name the same builder; `lean` names the direct family's lean member.
-
 ### `[builder]`
 
 | Key | Type | Default | Meaning |
@@ -177,8 +174,11 @@ any `[builder]` axis is refused — the two spellings express one request. Its w
 | `coulomb_half` | string | — | the family whose half adapter supplies the Coulomb half |
 | `exchange_half` | string | — | the family whose half adapter supplies the exchange half |
 
-The three axes are one request, and they are refused together with the deprecated
-`[method] fock_builder` key for that reason.
+The three axes are one request: write at most one word per axis, and the result's
+`builder_axes` block records the triple that ran. `[method] fock_builder` is also accepted
+as a single-word shorthand for these axes (`direct`, `in_memory`, `lean`, `ri_j_link`,
+`ri_jk`, `qfmm` or `gpu`); writing it together with any `[builder]` key is refused. Prefer
+the `[builder]` axes; see `docs/qcx-run-schema.md` §8.1.
 
 The two half keys refine the family axis per half, with the same four family
 words. An unwritten half takes the family axis's family, or the size ladder's
@@ -188,9 +188,9 @@ for the full-RI family's exchange half (a density-fitted K), while
 `exchange_half = "ri_j_link"` asks for the RI-J link family's exchange half,
 which is the exact nested direct kernel. A half whose provider cannot supply
 what the other half needs — a Kohn-Sham energy seam with no separate J, a
-per-spin lane with no adapter, no auxiliary basis for a fitted half, the disk
-rung, or the device backend — is refused by name. The owner's example, a direct
-Coulomb half against a density-fitted exchange half, is:
+per-spin method with no adapter, no auxiliary basis for a fitted half, the disk
+rung, or the device backend — is refused by name. For example, a direct
+Coulomb half against a density-fitted exchange half:
 
 ```toml
 [builder]
@@ -215,7 +215,7 @@ functions:
 | over 1000, up to 2000 | `ri_j_link` |
 | above 2000 | `qfmm` |
 
-The ladder is the same for all four methods, with one exception: a Kohn-Sham run whose functional
+The ladder is the same for all six methods, with one exception: a Kohn-Sham run whose functional
 is **non-hybrid** puts `ri_j_link` ahead of the lean member, because a non-hybrid functional needs
 the Coulomb part and no exchange, so the density-fitted route is the cheap one there. A hybrid
 functional keeps the shared order because it needs exchange as well. The upper cutoff is a chosen
@@ -262,10 +262,10 @@ than refused.
 | `restart_path` | string | `""` | the checkpoint file to seed from; required when `type = "restart"` |
 
 `core` and `gwh` are accepted by both a closed-shell and a per-spin run. `sad` builds per-element
-atomic fragments, which only the per-spin path does, so it is refused on the closed-shell lanes
-(`rhf` and `rks`); the atomic-multiplicity table this version carries stops at Z = 19. `restart`
-seeds the restricted solver, so it is refused on every per-spin lane (`uhf`, `uks`, `rohf` and
-`roks`). An absent `type` means `core`.
+atomic fragments, which only the per-spin path does, so it is refused on the closed-shell methods
+(`rhf` and `rks`); the atomic-multiplicity table stops at Z = 19. `restart` seeds the restricted
+solver, so it is refused on every per-spin method (`uhf`, `uks`, `rohf` and `roks`). An absent
+`type` means `core`.
 
 ### `[resources]`
 
@@ -285,7 +285,7 @@ hardware thread is available; `thread_cap = 1` restricts the run to one.
 
 With `full_group = true` the run labels its orbitals and states the point group it found. With
 `false` the stage does not run at all and the result carries no symmetry block. The `rohf` and
-`roks` lanes require `false`: the stage does not preserve the closed/open split those methods are
+`roks` methods require `false`: the stage does not preserve the closed/open split those methods are
 built from, so a `true` there is refused by name rather than run.
 
 ### `[grid]`
@@ -303,7 +303,9 @@ grid, and writing this block on one is refused.
 | `block_target` | integer | `1024` | points per spatial block; at least 1 |
 
 The Lebedev sizes this build carries are 6, 14, 26, 38, 50, 74, 86, 110, 146, 170, 194, 230, 266,
-302, 350 and 434. An unknown size is refused with that list.
+302, 350 and 434. An unknown size is refused with that list. The Becke partitioning needs a
+Bragg-Slater radius; the table covers Z = 1..46 and a heavier atom is refused by name
+(`grid.becke-partition.bragg-slater-radius`).
 
 ### `[dispersion]`
 
@@ -343,10 +345,11 @@ adds it to `total_energy_hartree`; the electronic energy, the convergence criter
 residuals are untouched. The result records the resolved set that was used — see the
 `dispersion` block in `docs/qcx-run-schema.md` §3.4.
 
-Two limits belong to the tables, not to the interface. Both forms cover elements up to radon
-(Z = 86; a higher element is refused by name). D4 evaluates its electronegativity-equilibration
-charges at the molecule's own total charge, so a charged molecule is evaluated at that charge
-rather than refused; `form = "d3"` is charge-independent.
+Two limits belong to the tables, not to the interface. D3 covers elements Z = 1..94 (a higher
+element is refused by name); D4 covers Z = 1..85 and refuses radon and heavier elements by
+name. D4 evaluates its electronegativity-equilibration charges at the
+molecule's own total charge, so a charged molecule is evaluated at that charge rather than
+refused; `form = "d3"` is charge-independent.
 
 ```toml
 [dispersion]
@@ -371,6 +374,7 @@ not requested is **absent** from the result rather than present as a block of ze
 | `qtaim` | bool | `false` | Bader bond critical points |
 | `molden` | string | `""` | path; the Molden file to write |
 | `xc_gradient` | bool | `false` | the exchange-correlation part of the nuclear gradient |
+| `total_gradient` | bool | `false` | the total analytic nuclear gradient at a converged reference |
 | `nocv_fragments` | array | — | atom-index arrays; the ETS-NOCV decomposition |
 
 Several of these cost more than the SCF they follow, because they run SCFs of their own:
@@ -396,7 +400,7 @@ restricted reference needs a transition-state Fock built from the ROHF effective
 channel pairing rule for a spectrum that is not `+-nu` paired, and neither exists.
 
 `xc_gradient` is a Kohn-Sham key and is **refused** on `rhf`, `uhf` and `rohf`, like the
-`functional` key and the `[grid]` block: there is no functional on those lanes to differentiate. It reports the derivative
+`functional` key and the `[grid]` block: there is no functional on those methods to differentiate. It reports the derivative
 of the exchange-correlation energy the run integrated, with respect to the nuclear positions, at the
 density the run converged to and on the grid it integrated over. The density is held fixed, so the
 density's own response to a displaced nucleus is **not** in it — neither are the one-electron,

@@ -51,15 +51,3 @@ jobs:
             Format-List Name,NumberOfCores,NumberOfLogicalProcessors,MaxClockSpeed
           "memory_bytes=" + (Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory
           (Get-CimInstance Win32_OperatingSystem).Caption
-
-  macos-arm64:
-    runs-on: macos-14
-    steps:
-      - name: Identify the arm64 macOS runner
-        run: |
-          echo "runner=macos-14"
-          uname -a
-          sysctl -n machdep.cpu.brand_string || true
-          sysctl -n hw.ncpu
-          sysctl -n hw.memsize
-          sw_vers

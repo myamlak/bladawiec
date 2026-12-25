@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.27)
-project(qcx VERSION 0.24.0 LANGUAGES CXX)
+project(qcx VERSION 0.25.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -727,10 +727,16 @@ if (NOT EXCGRID_ROOT)
     # reports a missing target instead of the fix.
     message(FATAL_ERROR
         "excgrid tree missing: neither excgrid/ nor external/excgrid/ has a "
-        "CMakeLists.txt, and qcx-grid links excgrid::excgrid. Restore "
+        "CMakeLists.txt, and qcx-grid links excgrid::grid and excgrid::xc. Restore "
         "the in-tree tree or run: git submodule update --init external/excgrid")
 endif()
-add_subdirectory(${EXCGRID_ROOT} external/excgrid)
+# excgrid >= 0.20 declares its own BUILD_SHARED_LIBS option and carries its
+# install rules. The vendored trees stay static in both link modes: the normal
+# variable set here wins over the subproject's option (CMP0077). EXCLUDE_FROM_ALL
+# keeps the umbrella-only targets (the xc-device stub) out of the qcx build and
+# stops excgrid's install rules from attaching to qcx, which has none.
+set(BUILD_SHARED_LIBS OFF)
+add_subdirectory(${EXCGRID_ROOT} external/excgrid EXCLUDE_FROM_ALL)
 
 # THE VENDORED TREES END HERE: every add_subdirectory() below this line is
 # first-party.

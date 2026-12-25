@@ -387,14 +387,12 @@ void PrintError(const char* tag, const qcx::Error& error) {
 }
 
 void PrintExcgridError(const char* tag, excgrid::ErrorCode error) {
-    const char* name = "unknown";
-
-    if (error == excgrid::ErrorCode::kInvalidArgument)
-    {
-        name = "kInvalidArgument";
-    } else if (error == excgrid::ErrorCode::kUnsupported)
-    { name = "kUnsupported"; }
-    std::printf("%s | status=error error_code=%s\n", tag, name);
+    const qcx::Error translated = qcx::grid::TranslateExcgridError(error, tag);
+    const std::string code(qcx::ToString(translated.code));
+    std::printf("%s | status=error error_code=%s error=%s\n",
+                tag,
+                code.c_str(),
+                translated.message.c_str());
 }
 
 std::optional<Fixture> MakeFixture(const qcx::molecule::Molecule& water,

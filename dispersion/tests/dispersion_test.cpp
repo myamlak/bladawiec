@@ -6,9 +6,10 @@
 // excgrid's D3_DATA_PROVENANCE.md) as well as against equality with the
 // library: the reference pins the physics, the equality pins the wiring. The
 // D4 arm carries excgrid's published-reference ratio for caffeine - the
-// model's two-body energy is 0.997913 of the published number with the
-// shipped neutral baseline - so a run that reached the kernel with different
-// parameters or a different geometry fails here.
+// model's full energy is 0.999193 of the published two-body number (the
+// two-body term alone reproduces it to 2e-8 since excgrid 0.23.0) - so a run
+// that reached the kernel with different parameters or a different geometry
+// fails here.
 
 #include "qcx/dispersion/dispersion.hpp"
 #include "qcx/dispersion/options.hpp"
@@ -153,12 +154,12 @@ TEST(DispersionTest, AD3PresetResolvesToTheLibraryValues) {
     ASSERT_TRUE(expected.has_value());
     const auto* values = std::get_if<qcx::dispersion::D3ParameterValues>(&resolved->parameters);
     ASSERT_NE(values, nullptr);
-    EXPECT_DOUBLE_EQ(values->s6, expected->s6);
-    EXPECT_DOUBLE_EQ(values->s8, expected->s8);
-    EXPECT_DOUBLE_EQ(values->rs6, expected->rs6);
-    EXPECT_DOUBLE_EQ(values->alpha6, expected->alpha6);
-    EXPECT_DOUBLE_EQ(values->rs8, expected->rs8);
-    EXPECT_DOUBLE_EQ(values->alpha8, expected->alpha8);
+    EXPECT_DOUBLE_EQ(values->s6, std::get<excgrid::D3ZeroDampingParameters>(*expected).s6);
+    EXPECT_DOUBLE_EQ(values->s8, std::get<excgrid::D3ZeroDampingParameters>(*expected).s8);
+    EXPECT_DOUBLE_EQ(values->rs6, std::get<excgrid::D3ZeroDampingParameters>(*expected).rs6);
+    EXPECT_DOUBLE_EQ(values->alpha6, std::get<excgrid::D3ZeroDampingParameters>(*expected).alpha6);
+    EXPECT_DOUBLE_EQ(values->rs8, std::get<excgrid::D3ZeroDampingParameters>(*expected).rs8);
+    EXPECT_DOUBLE_EQ(values->alpha8, std::get<excgrid::D3ZeroDampingParameters>(*expected).alpha8);
 }
 
 TEST(DispersionTest, TheMethodFamilyIsTheNoParameterDefault) {
@@ -173,8 +174,8 @@ TEST(DispersionTest, TheMethodFamilyIsTheNoParameterDefault) {
     ASSERT_TRUE(expected.has_value());
     const auto* values = std::get_if<qcx::dispersion::D3ParameterValues>(&resolved->parameters);
     ASSERT_NE(values, nullptr);
-    EXPECT_DOUBLE_EQ(values->s6, expected->s6);
-    EXPECT_DOUBLE_EQ(values->s8, expected->s8);
+    EXPECT_DOUBLE_EQ(values->s6, std::get<excgrid::D3ZeroDampingParameters>(*expected).s6);
+    EXPECT_DOUBLE_EQ(values->s8, std::get<excgrid::D3ZeroDampingParameters>(*expected).s8);
 }
 
 TEST(DispersionTest, AnUnknownMethodFamilyIsRefusedWithThePresetRemedy) {
@@ -274,7 +275,7 @@ TEST(DispersionTest, D3EnergyEqualsTheLibraryOnTheWaterFixture) {
     ASSERT_TRUE(geometry.has_value()) << geometry.error().message;
     const auto parameters = excgrid::D3Preset("b3lyp");
     ASSERT_TRUE(parameters.has_value());
-    auto direct = excgrid::GrimmeD3Energy(*geometry, *parameters);
+    auto direct = excgrid::GrimmeD3Energy(*geometry, excgrid::AsLegacyD3Parameters(*parameters));
     ASSERT_TRUE(direct.has_value());
 
     EXPECT_NEAR(*energy, *direct, 1e-12);
@@ -295,11 +296,13 @@ TEST(DispersionTest, D4CaffeineMatchesThePublishedReferenceRatio) {
     ASSERT_TRUE(energy.has_value()) << energy.error().message;
 
     // The full model: the two-body term plus the Axilrod-Teller-Muto
-    // three-body term, both at the preset's parameters. The two-body-only
-    // reading was 0.997625 (excgrid's d4_test); the ATM term moves the ratio
-    // to 0.996702, which is the measured value recorded here rather than a
-    // tuned tolerance (the same convention the two-body row used).
-    EXPECT_NEAR(*energy / kCaffeinePublishedEnergy, 0.996702, 1e-6);
+    // three-body term, both at the preset's parameters. Recorded old/new at
+    // the excgrid v0.14.0 -> v0.26.2 pin: 0.996702 -> 0.999193 (v0.26.2
+    // moves no D4 value). The move is excgrid 0.23.0's three corrections
+    // (charge-CN cap, reference-program Gaussian counts, three-body C6 at
+    // zero charge); 0.26.0 adds 1.5e-8 relative. The two-body-only ratio is
+    // now 1.0000000 (was 0.997625).
+    EXPECT_NEAR(*energy / kCaffeinePublishedEnergy, 0.999193, 1e-6);
 }
 
 TEST(DispersionTest, AChargedD4MoleculeIsEvaluatedAtItsOwnCharge) {
@@ -330,6 +333,24 @@ TEST(DispersionTest, D4RefusesAnElementAboveItsTable) {
     ASSERT_FALSE(energy.has_value());
     EXPECT_EQ(energy.error().code, qcx::ErrorCode::kUnimplemented);
     EXPECT_NE(energy.error().message.find("87"), std::string::npos);
+}
+
+TEST(DispersionTest, D4RefusesRadonAboveTheTranscribedData) {
+    // excgrid answers D4CoversElement(86) false: the reference-state data
+    // cover Z = 1..85, so the pre-check refuses radon by name.
+    constexpr FixtureAtom kRadon[] = {{"Rn", 86, 0.0, 0.0, 0.0}};
+    auto molecule = MakeMolecule(kRadon, 0, 2);
+    ASSERT_TRUE(molecule.has_value()) << molecule.error().message;
+
+    auto resolved = qcx::dispersion::ResolveDispersion(
+        PresetOptions(qcx::dispersion::DispersionForm::kD4, "b3lyp"), "hf");
+    ASSERT_TRUE(resolved.has_value()) << resolved.error().message;
+
+    auto energy = qcx::dispersion::EvaluateDispersion(*molecule, *resolved);
+    ASSERT_FALSE(energy.has_value());
+    EXPECT_EQ(energy.error().code, qcx::ErrorCode::kUnimplemented);
+    EXPECT_NE(energy.error().message.find("86"), std::string::npos);
+    EXPECT_EQ(energy.error().id, "dispersion.d4.element-not-covered");
 }
 
 TEST(DispersionTest, D3RefusesAnElementAboveItsTable) {

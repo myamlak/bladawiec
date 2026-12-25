@@ -89,6 +89,8 @@ struct KsGrid {
 /// \param functionalName A shipped functional name (excgrid::FunctionalNames()).
 /// \param settings The resolved `[grid]` settings the engine is created with.
 /// \param tolerance The screening tolerance the energy path passes.
+/// \param support What the consuming run can build; a range-separated
+/// functional resolves only when it carries rangeSeparatedExchange = true.
 /// \returns The grid, or an Error: whatever XcGridEngine::Create refuses, or the
 /// geometry translation's own refusal.
 /// \ingroup qcx-driver
@@ -96,8 +98,10 @@ inline qcx::Result<KsGrid> CreateKsGrid(const qcx::molecule::Molecule& molecule,
                                         const qcx::basisset::BasisSet& basis,
                                         std::string_view functionalName,
                                         const qcx::grid::XcGridSettings& settings,
-                                        double tolerance) {
-    auto engine = qcx::grid::XcGridEngine::Create(molecule, basis, functionalName, settings);
+                                        double tolerance,
+                                        const excgrid::ConsumerSupport& support = {}) {
+    auto engine =
+        qcx::grid::XcGridEngine::Create(molecule, basis, functionalName, settings, support);
 
     if (!engine.has_value())
     {
