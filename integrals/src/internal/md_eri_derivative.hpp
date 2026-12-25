@@ -35,6 +35,7 @@
 #include "md_batch.hpp"
 #include "md_boys.hpp"
 #include "md_defs.hpp"
+#include "md_eri_kernel.hpp"
 #include "md_hermite.hpp"
 #include "md_tables_gen.hpp"
 #include "qcx/error.hpp"
@@ -109,6 +110,8 @@ struct MdEriDerivativeScratch {
     std::vector<double> sliceA; ///< The kernel recurrence's slice buffers.
     std::vector<double> sliceB;
     std::vector<double> seeds; ///< The Boys seeds of one primitive quadruple.
+    std::vector<double> seedsErf; ///< The erf channel's Boys seeds of one primitive quadruple.
+    std::vector<double> kernelErf; ///< The erf channel's completed kernel table.
     std::array<PerAxisETable, 3> bra; ///< The bra pair's base E tables.
     std::array<PerAxisETable, 3> ket; ///< The ket pair's base E tables.
     std::array<PerAxisETable, 3> braWork; ///< The term's bra tables.
@@ -363,6 +366,183 @@ inline void BuildEriKernel(int lMax,
     }
 }
 
+/// Fills one attenuation channel's K-free [r]^(0) table from its already
+/// scaled Boys seeds with the given recurrence parameter. The slice recurrence
+/// and tier layout are the legacy Coulomb builder's; the seeds carry the
+/// channel's coefficient and, for the erf channel, its sqrt(kappa) factor.
+/// \param lMax The highest Hermite order the call reads, <= 2*kMaxShellL.
+/// \param alpha The channel's recurrence parameter (mu or mu*kappa).
+/// \param dP The vector P - Q (Bohr), per axis.
+/// \param seeds The channel's scaled Boys seeds, lMax + 1 entries.
+/// \param out The channel's kernel table, Hermite3DCount(lMax) entries.
+/// \param sliceA The recurrence's two slice ping-pong buffers.
+/// \param sliceB
+inline void FillEriKernelSlices(int lMax,
+                                double alpha,
+                                const std::array<double, 3>& dP,
+                                const std::vector<double>& seeds,
+                                std::vector<double>& out,
+                                std::vector<double>& sliceA,
+                                std::vector<double>& sliceB) {
+    const std::size_t cells = static_cast<std::size_t>(Hermite3DCount(lMax));
+    out.assign(cells, 0.0);
+    sliceA.assign(cells, 0.0);
+    sliceB.assign(cells, 0.0);
+    out[0] = seeds[0];
+    sliceA[0] = seeds[0];
+
+    const double c2 = -2.0 * alpha;
+    const std::array<double, 3> c1 = {
+        -2.0 * alpha * dP[0], -2.0 * alpha * dP[1], -2.0 * alpha * dP[2]};
+
+    for (int sliceT = 1; sliceT <= lMax; ++sliceT)
+    {
+        sliceA[0] = seeds[static_cast<std::size_t>(sliceT)];
+
+        for (int n = 1; n <= sliceT; ++n)
+        {
+            const int off = kH2Prefix[n];
+            const int off1 = kH2Prefix[n - 1];
+            const int off2 = n >= 2 ? kH2Prefix[n - 2] : 0;
+
+            for (int ty = 0; ty <= n; ++ty)
+            {
+                for (int tz = 0; tz <= n - ty; ++tz)
+                {
+                    const int tx = n - ty - tz;
+                    double value = 0.0;
+
+                    if (tx >= 1)
+                    {
+                        value = c1[0] *
+                                sliceA[static_cast<std::size_t>(off1 + SubIndex3(ty, tz, n - 1))];
+
+                        if (tx >= 2)
+                        {
+                            value +=
+                                c2 * static_cast<double>(tx - 1) *
+                                sliceB[static_cast<std::size_t>(off2 + SubIndex3(ty, tz, n - 2))];
+                        }
+                    } else if (ty >= 1)
+                    {
+                        value =
+                            c1[1] *
+                            sliceA[static_cast<std::size_t>(off1 + SubIndex3(ty - 1, tz, n - 1))];
+
+                        if (ty >= 2)
+                        {
+                            value += c2 * static_cast<double>(ty - 1) *
+                                     sliceB[static_cast<std::size_t>(off2 +
+                                                                     SubIndex3(ty - 2, tz, n - 2))];
+                        }
+                    } else
+                    {
+                        value =
+                            c1[2] *
+                            sliceA[static_cast<std::size_t>(off1 + SubIndex3(ty, tz - 1, n - 1))];
+
+                        if (tz >= 2)
+                        {
+                            value += c2 * static_cast<double>(tz - 1) *
+                                     sliceB[static_cast<std::size_t>(off2 +
+                                                                     SubIndex3(ty, tz - 2, n - 2))];
+                        }
+                    }
+
+                    sliceA[static_cast<std::size_t>(off + SubIndex3(ty, tz, n))] = value;
+                }
+            }
+        }
+
+        for (int index = kH2Prefix[sliceT]; index < Hermite3DCount(sliceT); ++index)
+        {
+            out[static_cast<std::size_t>(index)] = sliceA[static_cast<std::size_t>(index)];
+        }
+
+        sliceA.swap(sliceB);
+    }
+}
+
+/// Fills the K-free [r]^(0) table of a served Coulomb-plus-erf kernel. A
+/// kernel without an erf channel takes the legacy Coulomb builder with its
+/// coefficient as the seed factor, so the pure-Coulomb path is bit-identical.
+/// A mixed kernel builds the Coulomb and erf channels separately - recurrence
+/// parameters mu and mu*kappa, seeds A F_m(mu R^2) and
+/// B sqrt(kappa) F_m(mu*kappa*R^2) - and adds the completed tables in fixed
+/// order. The primitive prefactor stays outside the table, as in the legacy
+/// builder.
+/// \param lMax The highest Hermite order the call reads, <= 2*kMaxShellL.
+/// \param mu The pair-pair exponent p q / (p + q).
+/// \param dP The vector P - Q (Bohr), per axis.
+/// \param kernel The served kernel descriptor.
+/// \param out The combined kernel table, Hermite3DCount(lMax) entries.
+/// \param sliceA The recurrence's two slice ping-pong buffers.
+/// \param sliceB
+/// \param seeds The Coulomb channel's seed buffer, resized to lMax + 1.
+/// \param seedsErf The erf channel's seed buffer, resized to lMax + 1.
+/// \param kernelErf The erf channel's completed table, resized to lMax cells.
+inline void BuildEriKernel(int lMax,
+                           double mu,
+                           const std::array<double, 3>& dP,
+                           const MdEriKernel& kernel,
+                           std::vector<double>& out,
+                           std::vector<double>& sliceA,
+                           std::vector<double>& sliceB,
+                           std::vector<double>& seeds,
+                           std::vector<double>& seedsErf,
+                           std::vector<double>& kernelErf) {
+    assert(lMax >= 0 && lMax <= 2 * kMaxShellL);
+
+    if (!kernel.HasErf())
+    {
+        BuildEriKernel(lMax, mu, dP, kernel.fullCoulomb, out, sliceA, sliceB, seeds);
+        return;
+    }
+
+    const double r2 = dP[0] * dP[0] + dP[1] * dP[1] + dP[2] * dP[2];
+    const bool hasCoulomb = kernel.fullCoulomb != 0.0;
+
+    if (hasCoulomb)
+    {
+        seeds.assign(static_cast<std::size_t>(lMax) + 1, 0.0);
+        MdBoysBatch<double>(lMax, mu * r2, seeds.data());
+
+        for (int m = 0; m <= lMax; ++m)
+        {
+            seeds[static_cast<std::size_t>(m)] *= kernel.fullCoulomb;
+        }
+
+        FillEriKernelSlices(lMax, mu, dP, seeds, out, sliceA, sliceB);
+    } else
+    {
+        out.assign(static_cast<std::size_t>(Hermite3DCount(lMax)), 0.0);
+    }
+
+    const double kappa = StableKappa(mu, kernel.omega);
+    const double alphaOmega = mu * kappa;
+    seedsErf.assign(static_cast<std::size_t>(lMax) + 1, 0.0);
+    MdBoysBatch<double>(lMax, alphaOmega * r2, seedsErf.data());
+    const double erfScale = kernel.erfCoefficient * std::sqrt(kappa);
+
+    for (int m = 0; m <= lMax; ++m)
+    {
+        seedsErf[static_cast<std::size_t>(m)] *= erfScale;
+    }
+
+    if (hasCoulomb)
+    {
+        FillEriKernelSlices(lMax, alphaOmega, dP, seedsErf, kernelErf, sliceA, sliceB);
+
+        for (std::size_t index = 0; index < out.size(); ++index)
+        {
+            out[index] += kernelErf[index];
+        }
+    } else
+    {
+        FillEriKernelSlices(lMax, alphaOmega, dP, seedsErf, out, sliceA, sliceB);
+    }
+}
+
 /// Fills one side's per-axis E tables of one primitive pair at the extent the
 /// terms reach: the pair's own angular momenta raised by \p raises, which is
 /// where a differentiated coefficient's index steps land. The recurrence
@@ -403,12 +583,15 @@ inline void BuildEriPairTables(const std::array<int, 2>& pairAngular,
 /// \param order The derivative order, the extent the tables are raised by.
 /// \param lMax The kernel's Hermite extent.
 /// \param scratch The call's scratch.
+/// \param eriKernel The served kernel descriptor, or null for the legacy
+/// Coulomb path; a pure-Coulomb descriptor also takes the legacy path.
 /// \returns K.
 inline double BuildEriPrimitive(const MdEriDerivativeQuartet& quartet,
                                 const MdEriPrimitive& primitive,
                                 int order,
                                 int lMax,
-                                MdEriDerivativeScratch& scratch) {
+                                MdEriDerivativeScratch& scratch,
+                                const MdEriKernel* eriKernel = nullptr) {
     const MdShellContractions& contractionA = quartet.shells[0]->contractions;
     const MdShellContractions& contractionB = quartet.shells[1]->contractions;
     const MdShellContractions& contractionC = quartet.shells[2]->contractions;
@@ -460,8 +643,25 @@ inline double BuildEriPrimitive(const MdEriDerivativeQuartet& quartet,
         centerP[0] - centerQ[0], centerP[1] - centerQ[1], centerP[2] - centerQ[2]};
     const double kernel = 2.0 * std::pow(std::numbers::pi, 2.5) / (p * q * std::sqrt(p + q)) *
                           std::exp(-(a * b / p) * abSquared) * std::exp(-(c * d / q) * cdSquared);
-    BuildEriKernel(
-        lMax, mu, delta, 1.0, scratch.kernel, scratch.sliceA, scratch.sliceB, scratch.seeds);
+
+    if (eriKernel == nullptr || eriKernel->IsPureCoulomb())
+    {
+        BuildEriKernel(
+            lMax, mu, delta, 1.0, scratch.kernel, scratch.sliceA, scratch.sliceB, scratch.seeds);
+    } else
+    {
+        BuildEriKernel(lMax,
+                       mu,
+                       delta,
+                       *eriKernel,
+                       scratch.kernel,
+                       scratch.sliceA,
+                       scratch.sliceB,
+                       scratch.seeds,
+                       scratch.seedsErf,
+                       scratch.kernelErf);
+    }
+
     return kernel;
 }
 
@@ -768,10 +968,13 @@ inline void AccumulateEriTerm(const MdEriDerivativeQuartet& quartet,
 /// it).
 /// \param block Out: the packed block.
 /// \param scratch The call's scratch.
+/// \param eriKernel The served kernel descriptor, or null for the legacy
+/// Coulomb path.
 inline void BuildEriQuartetValue(const MdEriDerivativeQuartet& quartet,
                                  int order,
                                  std::span<double> block,
-                                 MdEriDerivativeScratch& scratch) {
+                                 MdEriDerivativeScratch& scratch,
+                                 const MdEriKernel* eriKernel = nullptr) {
     std::fill(block.begin(), block.end(), 0.0);
     const MdShellContractions& contractionA = quartet.shells[0]->contractions;
     const MdShellContractions& contractionB = quartet.shells[1]->contractions;
@@ -804,7 +1007,7 @@ inline void BuildEriQuartetValue(const MdEriDerivativeQuartet& quartet,
                     }
 
                     const double kernel =
-                        BuildEriPrimitive(quartet, primitive, order, lMax, scratch);
+                        BuildEriPrimitive(quartet, primitive, order, lMax, scratch, eriKernel);
                     CopyEriPairTables(scratch.bra, scratch.braWork);
                     CopyEriPairTables(scratch.ket, scratch.ketWork);
                     AccumulateEriTerm(quartet, primitive, scratch, 0, kernel, block);
@@ -825,13 +1028,16 @@ inline void BuildEriQuartetValue(const MdEriDerivativeQuartet& quartet,
 /// \param blocks Out: MdEriDerivativeBlockCount elements.
 /// \param scratch The call's scratch.
 /// \param atomCount The atom count of the caller's geometry.
+/// \param eriKernel The served kernel descriptor, or null for the legacy
+/// Coulomb path.
 /// \returns Nothing, or an Error naming the bound that failed.
 inline qcx::Result<void> BuildEriQuartetDerivative(const MdEriDerivativeQuartet& quartet,
                                                    int order,
                                                    std::span<const std::size_t> coordinates,
                                                    std::span<double> blocks,
                                                    MdEriDerivativeScratch& scratch,
-                                                   std::size_t atomCount) {
+                                                   std::size_t atomCount,
+                                                   const MdEriKernel* eriKernel = nullptr) {
     const auto checked =
         CheckEriDerivativeRequest(quartet, order, coordinates.size(), blocks.size(), atomCount);
 
@@ -874,7 +1080,7 @@ inline qcx::Result<void> BuildEriQuartetDerivative(const MdEriDerivativeQuartet&
                     }
 
                     const double kernel =
-                        BuildEriPrimitive(quartet, primitive, order, lMax, scratch);
+                        BuildEriPrimitive(quartet, primitive, order, lMax, scratch, eriKernel);
 
                     for (std::size_t tuple = 0; tuple < tupleCount; ++tuple)
                     {

@@ -76,6 +76,36 @@ qcx::Result<TwoElectronKernel> TwoElectronKernel::Create(std::vector<KernelTerm>
         }
     }
 
+    int coulombTerms = 0;
+    int erfTerms = 0;
+    double coulombCoefficient = 0.0;
+    double erfCoefficient = 0.0;
+    bool otherKind = false;
+
+    for (const KernelTerm& term : active)
+    {
+        if (term.kind == KernelKind::kCoulomb)
+        {
+            ++coulombTerms;
+            coulombCoefficient = term.coefficient;
+        } else if (term.kind == KernelKind::kErf)
+        {
+            ++erfTerms;
+            erfCoefficient = term.coefficient;
+        } else
+        {
+            otherKind = true;
+        }
+    }
+
+    if (!otherKind && coulombTerms <= 1 && erfTerms <= 1 &&
+        !std::isfinite(coulombCoefficient + erfCoefficient))
+    {
+        return std::unexpected(
+            qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                       "a two-electron kernel's endpoint coefficient sum is not finite"});
+    }
+
     return TwoElectronKernel(std::move(active));
 }
 
@@ -128,7 +158,8 @@ bool TwoElectronKernel::IsPositiveDefinite() const noexcept {
         return false;
     }
 
-    return coulombCoefficient >= 0.0 && coulombCoefficient + erfCoefficient >= 0.0;
+    return std::isfinite(coulombCoefficient + erfCoefficient) && coulombCoefficient >= 0.0 &&
+           coulombCoefficient + erfCoefficient >= 0.0;
 }
 
 std::uint64_t TwoElectronKernel::Fingerprint() const noexcept {
