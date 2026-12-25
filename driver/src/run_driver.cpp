@@ -3516,14 +3516,14 @@ qcx::Result<void> RefuseRangeSeparatedLightPath(
     return {};
 }
 
-// The range-separated exchange kernel of a resolved functional: its
-// ExactExchangeParts() terms as a TwoElectronKernel (A/r + B erf(omega r)/r),
-// admitted by the value engine's family and cone. A global hybrid or pure
-// functional has no combined kernel (nullopt); its exchange half stays the
-// unit-Coulomb half scaled by the seam.
-qcx::Result<std::optional<qcx::integrals::TwoElectronKernel>> MakeRangeSeparatedExchangeKernel(
+// The weighted exact-exchange kernel of a resolved hybrid functional: its
+// ExactExchangeParts() terms as a TwoElectronKernel. A range-separated
+// functional carries A/r + B erf(omega r)/r; a global hybrid carries the
+// weighted Coulomb operator fullRange/r; a pure functional has no kernel
+// (nullopt). The value engine's family and cone admit the result.
+qcx::Result<std::optional<qcx::integrals::TwoElectronKernel>> MakeExactExchangeKernel(
     const qcx::driver::internal::KsFunctional& functional) {
-    if (!functional.IsRangeSeparated())
+    if (!functional.HasExactExchange())
     {
         return std::optional<qcx::integrals::TwoElectronKernel>{};
     }
@@ -3536,18 +3536,35 @@ qcx::Result<std::optional<qcx::integrals::TwoElectronKernel>> MakeRangeSeparated
             qcx::integrals::KernelKind::kCoulomb, functional.exchange.fullRange, 0.0});
     }
 
-    terms.push_back(qcx::integrals::KernelTerm{qcx::integrals::KernelKind::kErf,
-                                               functional.exchange.longRange,
-                                               functional.exchange.omega});
+    if (functional.exchange.longRange != 0.0)
+    {
+        terms.push_back(qcx::integrals::KernelTerm{qcx::integrals::KernelKind::kErf,
+                                                   functional.exchange.longRange,
+                                                   functional.exchange.omega});
+    }
+
     auto created = qcx::integrals::TwoElectronKernel::Create(std::move(terms));
 
     if (!created.has_value())
     {
-        return std::unexpected(
-            qcx::WithContext(created.error(), "range-separated exact exchange: "));
+        return std::unexpected(qcx::WithContext(created.error(), "exact exchange: "));
     }
 
     return std::optional<qcx::integrals::TwoElectronKernel>(std::move(*created));
+}
+
+// The range-separated exchange kernel of a resolved functional: the
+// combined operator for the range-separated kernel walk. A global hybrid or
+// pure functional has no combined kernel (nullopt); a global hybrid's
+// exchange half stays the unit-Coulomb half scaled by the seam.
+qcx::Result<std::optional<qcx::integrals::TwoElectronKernel>> MakeRangeSeparatedExchangeKernel(
+    const qcx::driver::internal::KsFunctional& functional) {
+    if (!functional.IsRangeSeparated())
+    {
+        return std::optional<qcx::integrals::TwoElectronKernel>{};
+    }
+
+    return MakeExactExchangeKernel(functional);
 }
 
 // The XC grid settings for this run: the parser's resolved `[grid]`
@@ -3587,40 +3604,57 @@ qcx::io::RunXcGrid MakeRunXcGrid(const qcx::grid::XcGridSettings& settings) noex
                               settings.blockTarget};
 }
 
-// The range-separated exact-exchange record block of a Kohn-Sham run, from
-// the functional's resolved ExactExchangeParts() and the run's accumulated
-// kernel-walk counters; nullopt on every non-range-separated run.
+// The exact-exchange record block of a Kohn-Sham hybrid run, from the
+// functional's resolved ExactExchangeParts() and the run's accumulated
+// kernel-walk counters; nullopt on a pure functional, a Hartree-Fock run or
+// a run without a functional. A global hybrid has both fractions equal, omega
+// 0 and an erf coefficient of 0; its combined-kernel walk counters are zero.
 std::optional<qcx::io::RunExactExchange> MakeRunExactExchange(
     const qcx::io::RunInput& input,
     const qcx::driver::internal::RangeSeparatedExchangeCounters* counters) {
-    if (counters == nullptr || !input.method.functional.has_value())
+    if (!input.method.functional.has_value())
     {
         return std::nullopt;
     }
 
     auto functional = qcx::driver::internal::ResolveKsFunctional(*input.method.functional);
 
-    if (!functional.has_value() || !functional->IsRangeSeparated())
+    if (!functional.has_value() || !functional->HasExactExchange())
     {
         return std::nullopt;
     }
 
+    auto kernel = MakeExactExchangeKernel(*functional);
+    std::uint64_t fingerprint = 0;
+
+    if (kernel.has_value() && kernel->has_value())
+    {
+        fingerprint = (*kernel)->Fingerprint();
+    }
+
     qcx::io::RunExactExchange out;
-    out.fullRange = functional->exchange.fullRange;
-    out.longRange = functional->exchange.longRange;
+    out.shortRangeFraction = functional->exchange.fullRange;
+    out.longRangeFraction = functional->exchange.fullRange + functional->exchange.longRange;
     out.omega = functional->exchange.omega;
-    out.kernelFingerprint = counters->kernelFingerprint;
-    out.coulombPairBoundCount = counters->coulombPairBoundCount;
-    out.exchangePairBoundCount = counters->exchangePairBoundCount;
-    out.jScreenedQuartets = counters->jScreenedQuartets;
-    out.jBlockVisits = counters->jBlockVisits;
-    out.kCandidateQuartets = counters->kCandidateQuartets;
-    out.kUnionQuartets = counters->kUnionQuartets;
-    out.kQuartetsEvaluated = counters->kQuartetsEvaluated;
-    out.coulombBlocksEvaluated = counters->coulombBlocksEvaluated;
-    out.erfBlocksEvaluated = counters->erfBlocksEvaluated;
-    out.kBlockVisits = counters->kBlockVisits;
-    out.kernelWalks = counters->kernelWalks;
+    out.coulombCoefficient = functional->exchange.fullRange;
+    out.erfCoefficient = functional->exchange.longRange;
+    out.kernelFingerprint = fingerprint;
+
+    if (counters != nullptr)
+    {
+        out.coulombPairBoundCount = counters->coulombPairBoundCount;
+        out.exchangePairBoundCount = counters->exchangePairBoundCount;
+        out.jScreenedQuartets = counters->jScreenedQuartets;
+        out.jBlockVisits = counters->jBlockVisits;
+        out.kCandidateQuartets = counters->kCandidateQuartets;
+        out.kUnionQuartets = counters->kUnionQuartets;
+        out.kQuartetsEvaluated = counters->kQuartetsEvaluated;
+        out.coulombBlocksEvaluated = counters->coulombBlocksEvaluated;
+        out.erfBlocksEvaluated = counters->erfBlocksEvaluated;
+        out.kBlockVisits = counters->kBlockVisits;
+        out.kernelWalks = counters->kernelWalks;
+    }
+
     out.screeningPreset = std::string(qcx::io::ToString(input.method.accuracy));
     out.screeningThreshold = qcx::integrals::DensityThreshold(input.method.accuracy);
     return out;

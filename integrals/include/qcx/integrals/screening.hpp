@@ -69,10 +69,12 @@ qcx::Result<std::vector<double>> ComputeSchwarzBounds(const qcx::molecule::Molec
 /// single erf term inside the cone A >= 0, A + B >= 0; any other kernel
 /// refuses with [integrals.kernel-kind-unserved]). A pure Coulomb kernel gives
 /// the same bounds as the kernel-free overload. A combined kernel
-/// K = A/r + B erf(w r)/r is bounded through the pointwise majorant
-/// M/r with M = max(A, A + B), inflated by 64 ulp upward, so a cancellation
-/// between the channels can never under-bound the true diagonal; the
-/// kernel-free bounds are unchanged.
+/// K = A/r + B erf(w r)/r is bounded through the majorant M/r with
+/// M = max(A, A + B): the Fourier multiplier of K is at most M times that
+/// of 1/r, so (f|K|f) <= M (f|1/r|f) for every real density f (a pointwise
+/// kernel inequality is not sufficient when f changes sign). The diagonal
+/// bounds are inflated by 1 + 1e-10, a practical rounding cover rather than
+/// a derived ulp count; the kernel-free bounds are unchanged.
 /// \param molecule Molecule providing the atom coordinates (Bohr).
 /// \param basisSet Basis set; every shell must satisfy l <= kMaxEngineL
 /// (kUnimplemented otherwise).

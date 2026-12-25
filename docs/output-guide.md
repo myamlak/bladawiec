@@ -123,7 +123,7 @@ Some keys are **always present** and carry `null` when the run did not compute t
 the record stating that the quantity was not measured — never a fabricated zero.
 
 Other keys are **absent** entirely when the run had nothing to say about them: `functional`,
-`exact_exchange` (present only for a range-separated functional) and
+`exact_exchange` (present only for a Kohn-Sham hybrid functional, global or range-separated) and
 `xc_grid` on a Hartree-Fock run, `dispersion` when the input wrote no `[dispersion]` block, every
 analysis block under `[properties]` that was not asked for, the `symmetry` blocks when the labeling
 stage did not run, `orientation` when the molecule was calculated as given, and `term_counters`, `certified_bound` and `qfmm_model` outside the runs that
@@ -134,7 +134,7 @@ statement, not as a missing value.
 
 | Group | Keys |
 |---|---|
-| identity | `schema_version`, `build`, `molecule_units`, `method`, `functional`, `xc_grid`, `dispersion` |
+| identity | `schema_version`, `build`, `molecule_units`, `method`, `functional`, `xc_grid`, `exact_exchange`, `dispersion` |
 | builder | `builder_axes`, `resources_resolved` |
 | SCF | `converged`, `iterations`, `total_energy_hartree`, `electronic_energy_hartree`, `energy_delta_hartree`, `rms_density_delta`, `spin_squared`, `num_removed_overlap_directions` |
 | symmetry | `orientation`, `symmetry`, `symmetry_beta`, `symmetry_blocking` |

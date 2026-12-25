@@ -40,6 +40,7 @@
 #include <gtest/gtest.h>
 #include <limits>
 #include <memory>
+#include <numbers>
 #include <utility>
 #include <vector>
 
@@ -199,6 +200,8 @@ TEST(KsCompositionTest, ResolvesAShippedFunctionalAndRefusesAnUnknownOne) {
     ASSERT_TRUE(b3lyp.has_value()) << b3lyp.error().message;
     EXPECT_EQ(b3lyp->name, "b3lyp");
     EXPECT_DOUBLE_EQ(b3lyp->exchange.fullRange, 0.20);
+    EXPECT_DOUBLE_EQ(b3lyp->exchange.longRange, 0.0);
+    EXPECT_DOUBLE_EQ(b3lyp->exchange.omega, 0.0);
     EXPECT_TRUE(b3lyp->usesGradient);
 
     const auto pbe = ResolveKsFunctional("pbe");
@@ -218,6 +221,14 @@ TEST(KsCompositionTest, ResolvesAShippedFunctionalAndRefusesAnUnknownOne) {
     EXPECT_EQ(unknown.error().code, qcx::ErrorCode::kInvalidArgument);
     EXPECT_NE(unknown.error().message.find("b3lyp"), std::string::npos);
     EXPECT_NE(unknown.error().message.find("pbe"), std::string::npos);
+
+    // HSE06 (short-range exact exchange) is not a shipped functional yet and
+    // stays refused by name, even though the exchange-part domain now admits
+    // negative longRange inside the physical cone.
+    const auto hse06 = ResolveKsFunctional("hse06");
+    ASSERT_FALSE(hse06.has_value());
+    EXPECT_EQ(hse06.error().code, qcx::ErrorCode::kInvalidArgument);
+    EXPECT_NE(hse06.error().message.find("hse06"), std::string::npos);
 
     // A shipped range-separated name resolves with its full ExactExchangeParts
     // (fullRange 0.19, longRange 0.46, omega 0.33), never collapsed to the
@@ -380,21 +391,54 @@ TEST(KsCompositionTest, RangeSeparatedPartsAreValidatedAndUksUsesWeightOne) {
         [&](const Eigen::MatrixXd& rho) -> qcx::Result<Eigen::MatrixXd> { return core + rho; };
     const XcEvaluatorFn evaluator = MakeSyntheticEvaluator(SyntheticFunctional{0.5});
 
-    // longRange > 0 without omega > 0, a negative fraction, and a fraction
-    // above one are refused rather than silently weakened.
+    // longRange != 0 without omega > 0, a fraction outside the physical
+    // cone (SR = fullRange, LR = fullRange + longRange both in [0, 1]), and a
+    // missing exchange half are refused rather than silently weakened.
     const auto missingOmega = MakeRksSeam(
         identityHalf, identityHalf, core, excgrid::ExactExchange{0.2, 0.4, 0.0}, evaluator);
     ASSERT_FALSE(missingOmega.has_value());
     EXPECT_EQ(missingOmega.error().code, qcx::ErrorCode::kInvalidArgument);
-    const auto negative = MakeRksSeam(
-        identityHalf, identityHalf, core, excgrid::ExactExchange{0.2, -0.1, 0.3}, evaluator);
-    ASSERT_FALSE(negative.has_value());
+    const auto negativeLongRange = MakeRksSeam(
+        identityHalf, identityHalf, core, excgrid::ExactExchange{0.2, -0.3, 0.3}, evaluator);
+    ASSERT_FALSE(negativeLongRange.has_value());
+    EXPECT_EQ(negativeLongRange.error().code, qcx::ErrorCode::kInvalidArgument);
     const auto oversized = MakeRksSeam(
         identityHalf, identityHalf, core, excgrid::ExactExchange{1.2, 0.0, 0.0}, evaluator);
     ASSERT_FALSE(oversized.has_value());
+    const auto oversizedLongRange = MakeRksSeam(
+        identityHalf, identityHalf, core, excgrid::ExactExchange{0.8, 0.3, 0.3}, evaluator);
+    ASSERT_FALSE(oversizedLongRange.has_value());
+    EXPECT_EQ(oversizedLongRange.error().code, qcx::ErrorCode::kInvalidArgument);
     const auto missingHalf = MakeRksSeam(
         identityHalf, HalfFockFn{}, core, excgrid::ExactExchange{0.0, 0.46, 0.33}, evaluator);
     ASSERT_FALSE(missingHalf.has_value());
+
+    // Negative longRange inside the physical cone is accepted: HSE06-like
+    // short-range exact exchange {0.25, -0.25, omega} has SR = 0.25 and
+    // LR = 0, and its weighted half enters with seam weight 1 (not scaled
+    // again by fullRange). A global hybrid with an irrelevant finite omega
+    // uses weight fullRange.
+    const auto shortRangeScale =
+        qcx::driver::internal::detail::ExchangeHalfScale(excgrid::ExactExchange{0.25, -0.25, 0.11});
+    ASSERT_TRUE(shortRangeScale.has_value()) << shortRangeScale.error().message;
+    EXPECT_DOUBLE_EQ(*shortRangeScale, 1.0);
+    const auto globalScale =
+        qcx::driver::internal::detail::ExchangeHalfScale(excgrid::ExactExchange{0.25, 0.0, 0.11});
+    ASSERT_TRUE(globalScale.has_value()) << globalScale.error().message;
+    EXPECT_DOUBLE_EQ(*globalScale, 0.25);
+    const auto globalSeam = MakeRksSeam(
+        identityHalf, identityHalf, core, excgrid::ExactExchange{0.25, 0.0, 0.11}, evaluator);
+    ASSERT_TRUE(globalSeam.has_value()) << globalSeam.error().message;
+
+    // A non-finite omega is refused even when longRange is zero.
+    const auto nonFiniteOmega =
+        MakeRksSeam(identityHalf,
+                    identityHalf,
+                    core,
+                    excgrid::ExactExchange{0.25, 0.0, std::numeric_limits<double>::quiet_NaN()},
+                    evaluator);
+    ASSERT_FALSE(nonFiniteOmega.has_value());
+    EXPECT_EQ(nonFiniteOmega.error().code, qcx::ErrorCode::kInvalidArgument);
 
     // Unrestricted range-separated seam: the same weight-one contract per
     // spin on the RAW spin densities.
@@ -1612,7 +1656,8 @@ double RunRksForExchange(const Integrals& integrals,
 
 double RunGlobalHybridForExchange(const Integrals& integrals,
                                   const SyntheticFunctional& functional,
-                                  double fraction) {
+                                  double fraction,
+                                  Eigen::MatrixXd* densityOut = nullptr) {
     const auto seam = MakeRksSeam(MakeCoulombHalf(integrals.super, integrals.core),
                                   MakeExchangeHalf(integrals.super, integrals.core),
                                   integrals.core,
@@ -1629,6 +1674,12 @@ double RunGlobalHybridForExchange(const Integrals& integrals,
                                          seam->contribution);
     EXPECT_TRUE(run.has_value());
     EXPECT_TRUE(run->converged);
+
+    if (densityOut != nullptr)
+    {
+        *densityOut = run->density;
+    }
+
     return run->totalEnergy;
 }
 
@@ -1718,11 +1769,20 @@ TEST(KsCompositionTest, RksEndpointHybridsAgreeWithGlobalHybrids) {
     ASSERT_TRUE(smallKernel.has_value());
     const double smallRsh = RunRksForExchange(
         *integrals, functional, *smallKernel, excgrid::ExactExchange{kFullRange, kLongRange, 1e-8});
-    const double globalFullRange = RunGlobalHybridForExchange(*integrals, functional, kFullRange);
+    Eigen::MatrixXd globalDensity;
+    const double globalFullRange =
+        RunGlobalHybridForExchange(*integrals, functional, kFullRange, &globalDensity);
     // The residual is the O(omega) leading term of erf(omega r)/r at
-    // omega = 1e-8: 5.19e-9 Eh on this fixture, the physical small-omega
-    // limit rather than a composition error.
-    EXPECT_NEAR(smallRsh, globalFullRange, 1e-8);
+    // omega = 1e-8: -1/4 longRange (2 omega / sqrt(pi)) Tr(D S D S) =
+    // -5.19e-9 Eh on this fixture. Subtract that analytic term and ask for
+    // 1e-11 Eh; an implementation that dropped or mis-scaled the erf channel
+    // cannot satisfy it.
+    const double omega = 1e-8;
+    const Eigen::MatrixXd dsds =
+        globalDensity * integrals->overlap * globalDensity * integrals->overlap;
+    const double leadingTerm =
+        -0.25 * kLongRange * (2.0 * omega / std::sqrt(std::numbers::pi)) * dsds.trace();
+    EXPECT_NEAR((smallRsh - globalFullRange) - leadingTerm, 0.0, 1e-11);
 
     const auto largeKernel = qcx::integrals::TwoElectronKernel::Create(
         {qcx::integrals::KernelTerm{qcx::integrals::KernelKind::kCoulomb, kFullRange, 0.0},

@@ -134,7 +134,8 @@ Shipped functionals: `slater`, `vwn5`, `vwn3`, `pw92`, `svwn`, `spw92`, `becke88
 `revpbe`, `rpbe`, `mpw91`, `pbesol`, `lyp`, `pbe_c`, `pw91_c`, `p86`, `b3lyp`, `pbe0`, `b3pw91`,
 `mpw1pw91`, `bhandhlyp`, `b3p86`, `cam_b3lyp`. The first seventeen are pure (non-hybrid)
 functionals; the next six are global hybrids with a full-range exact-exchange fraction;
-`cam_b3lyp` is range-separated (0.19 full-range plus 0.46 long-range `erf(0.33 r)/r` exchange).
+`cam_b3lyp` is range-separated (0.19 short-range fraction, 0.65 long-range fraction, built as
+`0.19 K[1/r] + 0.46 K[erf(0.33 r)/r]`; the kernel coefficients are 0.19 and 0.46).
 The range-separated operator is wired on the `direct` FastPath and `ri_j_link` builders only (the
 mixed `direct` plus `ri_j_link` exchange pair included); `lean`, `qfmm`, `ri_jk`, `gpu` and the
 size-ladder default request on a small molecule are refused by name, so name

@@ -4,6 +4,7 @@
 // BuildJkMany contracts a Coulomb J with a combined-kernel K, each on its own
 // Schwarz bounds.
 
+#include "alkane_sto3g.hpp"
 #include "h2_sto3g.hpp"
 #include "h2o_sto3g.hpp"
 #include "qcx/basisset/basis_set.hpp"
@@ -21,8 +22,10 @@
 
 #include <Eigen/Core>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
+#include <filesystem>
 #include <gtest/gtest.h>
 #include <span>
 #include <utility>
@@ -347,6 +350,67 @@ TEST(RshJkTest, BuildJkManyContractsCombinedExchangeOnItsOwnBounds) {
     auto refusedCone = builder->BuildJkMany(std::span<const JkRequest>(&kOnly, 1), &*outsideCone);
     ASSERT_FALSE(refusedCone.has_value());
     EXPECT_EQ(refusedCone.error().id, qcx::integrals::refusal::kKernelKindUnserved.id);
+}
+
+TEST(RshJkTest, CamExchangeScreeningErrorIsBoundedByTheThreshold) {
+    // Butane/def2-SVP with the CAM-B3LYP kernel: the default density screen
+    // (kNormal, tau = 1e-10) is compared with the same walk at an effective
+    // 1e-16 threshold (the density is scaled by tau / 1e-16, which divides
+    // the screen threshold by the same factor; K is linear in the density,
+    // so the scaled result is divided back out). The dropped quartets are
+    // weighted integrals, so the K-element error must stay under 100 tau.
+    auto molecule = qcx::testing::MakeAlkaneSto3g(4);
+    ASSERT_TRUE(molecule.has_value()) << molecule.error().message;
+    const std::filesystem::path root(QcxBasisDataDir);
+    auto basis = qcx::basisset::ParseNwchemDirectoryFiltered((root / "def2-svp").string(),
+                                                             std::array<int, 2>{1, 6});
+    ASSERT_TRUE(basis.has_value()) << basis.error().message;
+    auto pairList = qcx::integrals::BuildShellPairs(*molecule, *basis);
+    ASSERT_TRUE(pairList.has_value()) << pairList.error().message;
+    const std::size_t n = pairList->functionCount;
+
+    FockBuildOptions options;
+    options.accuracy = qcx::integrals::AccuracyPreset::kNormal;
+    options.maxParallelChunks = 1;
+    options.useCertifiedMixedPrecision = false;
+    auto zero =
+        AsTensor(Eigen::MatrixXd::Zero(static_cast<Eigen::Index>(n), static_cast<Eigen::Index>(n)));
+    auto builder = DirectJkFockBuilder::Create(*molecule, *basis, zero, options);
+    ASSERT_TRUE(builder.has_value()) << builder.error().message;
+
+    Eigen::MatrixXd density = MakeMatrix(n, true, 311U);
+
+    for (Eigen::Index i = 0; i < density.rows(); ++i)
+    {
+        for (Eigen::Index j = 0; j < density.cols(); ++j)
+        {
+            density(i, j) *= std::exp(-0.05 * static_cast<double>(std::abs(i - j)));
+        }
+    }
+
+    const TwoElectronKernel cam = KernelOf(
+        {KernelTerm{KernelKind::kCoulomb, 0.19, 0.0}, KernelTerm{KernelKind::kErf, 0.46, 0.33}});
+    const double tau = qcx::integrals::DensityThreshold(options.accuracy);
+    const double scale = tau / 1e-16;
+
+    const CpuTensor2 densityTensor = AsTensor(density);
+    const CpuTensor2 scaledTensor = AsTensor(scale * density);
+    const JkRequest screenedRequest{&densityTensor, DensitySymmetry::kSymmetric, false, true};
+    const JkRequest tightRequest{&scaledTensor, DensitySymmetry::kSymmetric, false, true};
+
+    auto screened = builder->BuildJkMany(std::span<const JkRequest>(&screenedRequest, 1), &cam);
+    ASSERT_TRUE(screened.has_value()) << screened.error().message;
+    auto tight = builder->BuildJkMany(std::span<const JkRequest>(&tightRequest, 1), &cam);
+    ASSERT_TRUE(tight.has_value()) << tight.error().message;
+
+    ASSERT_TRUE(screened->matrices[0].exchange.has_value());
+    ASSERT_TRUE(tight->matrices[0].exchange.has_value());
+    const Eigen::MatrixXd screenedK = qcx::testing::ToMatrix(*screened->matrices[0].exchange);
+    const Eigen::MatrixXd tightK =
+        (1.0 / scale) * qcx::testing::ToMatrix(*tight->matrices[0].exchange);
+    const double maxError = (screenedK - tightK).cwiseAbs().maxCoeff();
+    EXPECT_LE(maxError, 100.0 * tau);
+    EXPECT_LT(screened->stats.quartetsEvaluated, tight->stats.quartetsEvaluated);
 }
 
 TEST(RshJkTest, RiJLinkRoutesAttenuatedExchangeThroughTheDirectKernel) {

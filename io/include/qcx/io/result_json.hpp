@@ -1864,18 +1864,26 @@ struct RunXcGrid {
     std::size_t blockTarget = 1024; ///< The spatial re-batching target.
 };
 
-/// The range-separated exact-exchange block of a Kohn-Sham run (schema 59):
-/// the functional's ExactExchangeParts() and the work the combined-kernel
-/// exchange walk did, from `RangeSeparatedExchangeCounters`. Present exactly
-/// when the resolved functional carries a long-range erf(omega r)/r term;
-/// absent on every global hybrid, pure functional and Hartree-Fock run.
+/// The exact-exchange block of a Kohn-Sham hybrid run (schema 59): the
+/// functional's exact-exchange fractions and kernel coefficients and, when
+/// the functional is range-separated, the work the combined-kernel exchange
+/// walk did from `RangeSeparatedExchangeCounters`. Present exactly when the
+/// resolved functional carries exact exchange; absent on pure functionals
+/// and Hartree-Fock runs. A global hybrid carries both fractions equal,
+/// omega = 0 and an erf coefficient of 0; its combined-kernel walk counters
+/// are zero.
 /// Public aggregate: the fields are the API (aggregate-struct exemption).
 /// \ingroup qcx-io
 struct RunExactExchange {
-    double fullRange = 0.0; ///< ExactExchangeParts().fullRange: 1/r exchange fraction.
-    double longRange = 0.0; ///< ExactExchangeParts().longRange: erf(omega r)/r fraction.
-    double omega = 0.0; ///< ExactExchangeParts().omega, bohr^-1.
-    std::uint64_t kernelFingerprint = 0; ///< TwoElectronKernel::Fingerprint of the combined kernel.
+    double shortRangeFraction =
+        0.0; ///< Exact-exchange fraction as r -> 0 (ExactExchangeParts().fullRange).
+    double longRangeFraction =
+        0.0; ///< Exact-exchange fraction as r -> infinity (fullRange + longRange).
+    double omega = 0.0; ///< Range-separation parameter in bohr^-1; 0 on a global hybrid.
+    double coulombCoefficient = 0.0; ///< Coefficient of 1/r in the weighted exchange kernel.
+    double erfCoefficient = 0.0; ///< Coefficient of erf(omega r)/r in the weighted exchange kernel.
+    std::uint64_t kernelFingerprint =
+        0; ///< TwoElectronKernel::Fingerprint of the weighted exchange kernel.
     std::size_t coulombPairBoundCount = 0; ///< Canonical pairs in the Coulomb Q table.
     std::size_t exchangePairBoundCount = 0; ///< Canonical pairs in the combined-kernel Q^K table.
     std::size_t jScreenedQuartets = 0; ///< J-half screened quartets summed over calls.
@@ -2454,9 +2462,10 @@ struct RunResult {
     /// present exactly when the run was calculated in a turned orientation.
     /// All other results are stated for the orientation of the input.
     ///
-    /// Schema 59 adds `exact_exchange` (the range-separated exact-exchange
-    /// block: ExactExchangeParts() and the kernel-walk counters), present
-    /// exactly when the run integrated a range-separated functional.
+    /// Schema 59 adds `exact_exchange` (the exact-exchange block: the
+    /// short-range and long-range fractions, the weighted kernel coefficients
+    /// and the kernel-walk counters), present exactly when the run integrated
+    /// a hybrid functional (global or range-separated).
     static constexpr int kSchemaVersion = 59;
 
     /// The turn into the symmetry axes; absent for a molecule calculated as given.
@@ -2705,10 +2714,10 @@ struct RunResult {
     /// could name.
     std::optional<RunXcGrid> xcGrid;
 
-    /// The range-separated exact-exchange block (schema 59, RunExactExchange),
-    /// serialized as "exact_exchange". Present exactly when the run integrated
-    /// a functional whose ExactExchangeParts() carry a long-range term; absent
-    /// on global hybrids, pure functionals and Hartree-Fock runs.
+    /// The exact-exchange block (schema 59, RunExactExchange), serialized as
+    /// "exact_exchange". Present exactly when the run integrated a hybrid
+    /// functional (global or range-separated); absent on pure functionals and
+    /// Hartree-Fock runs.
     std::optional<RunExactExchange> exactExchange;
 
     /// The RESOLVED builder selection in the orthogonal axis vocabulary

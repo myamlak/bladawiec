@@ -132,8 +132,12 @@ void ExpectCamRecord(const qcx::io::RunResult& result) {
     EXPECT_EQ(*result.functional, "cam_b3lyp");
     ASSERT_TRUE(result.exactExchange.has_value());
     const qcx::io::RunExactExchange& exchange = *result.exactExchange;
-    EXPECT_DOUBLE_EQ(exchange.fullRange, 0.19);
-    EXPECT_DOUBLE_EQ(exchange.longRange, 0.46);
+    EXPECT_DOUBLE_EQ(exchange.shortRangeFraction, 0.19);
+    EXPECT_DOUBLE_EQ(exchange.longRangeFraction, 0.65);
+    EXPECT_DOUBLE_EQ(exchange.coulombCoefficient, 0.19);
+    EXPECT_DOUBLE_EQ(exchange.erfCoefficient, 0.46);
+    EXPECT_DOUBLE_EQ(exchange.longRangeFraction,
+                     exchange.shortRangeFraction + exchange.erfCoefficient);
     EXPECT_DOUBLE_EQ(exchange.omega, 0.33);
     EXPECT_NE(exchange.kernelFingerprint, 0u);
     EXPECT_GT(exchange.exchangePairBoundCount, 0u);
@@ -155,12 +159,13 @@ fock_builder = "direct"
     const qcx::io::RunResult& result = outcome->result;
     ExpectCamRecord(result);
     EXPECT_TRUE(result.converged);
-    // PySCF 2.14.0 (libxc CAM-B3LYP) on the SAME excgrid grid points
-    // (75 radial / 302 angular, default trim): -75.279537225001. qcx:
-    // -75.279537255538, a residual of 3.05e-8 Eh - the same-grid
-    // excgrid-vs-libxc kernel baseline measured on a PBE water run, so the
-    // pin sits just above it rather than at the 1e-8 Eh total-energy target.
-    EXPECT_NEAR(result.totalEnergyHartree, -75.279537255538, 5e-8);
+    // PySCF 2.14.0 (libxc CAM-B3LYP) loading the qcx STO-3G basis files
+    // (never its built-in basis) on the SAME excgrid grid points: the
+    // energy is -75.279537255535999 Eh. qcx: -75.279537255538, residual
+    // about 2e-12 Eh. (PySCF's built-in STO-3G rounds O's largest exponent
+    // to 8 digits against the 10-digit qcx file, a 3.05e-8 Eh shift that
+    // explained the earlier apparent residual.)
+    EXPECT_NEAR(result.totalEnergyHartree, -75.279537255535999, 1e-8);
 }
 
 TEST(RshScfTest, CamB3LypFormaldehydeDirectMatchesPyscf) {
@@ -173,9 +178,10 @@ fock_builder = "direct"
     const qcx::io::RunResult& result = outcome->result;
     ExpectCamRecord(result);
     EXPECT_TRUE(result.converged);
-    // PySCF 2.14.0 on the same excgrid grid (79,050 points):
-    // -112.895807056833; qcx -112.895807081101, residual 2.43e-8 Eh.
-    EXPECT_NEAR(result.totalEnergyHartree, -112.895807081101, 5e-8);
+    // PySCF 2.14.0 with the qcx STO-3G basis files on the same excgrid
+    // grid (79,050 points): -112.895807081098326 Eh; qcx
+    // -112.895807081101, residual about 3e-12 Eh.
+    EXPECT_NEAR(result.totalEnergyHartree, -112.895807081098326, 1e-8);
 }
 
 TEST(RshScfTest, CamB3LypWaterRiJLinkRunsWithTheAttenuatedExchangeHalf) {
@@ -212,7 +218,7 @@ fock_builder = "direct"
     EXPECT_GT(result.exactExchange->kernelWalks, 0U);
     EXPECT_GT(result.exactExchange->erfBlocksEvaluated, 0U);
     EXPECT_TRUE(result.converged);
-    EXPECT_NEAR(result.totalEnergyHartree, -75.279537255538, 5e-8);
+    EXPECT_NEAR(result.totalEnergyHartree, -75.279537255535999, 1e-8);
 }
 
 TEST(RshScfTest, RangeSeparatedPropertyAndPrecisionRequestsRefuseByName) {
@@ -272,7 +278,7 @@ fock_builder = "ri_j_link"
     EXPECT_NE(ri.error().message.find("needs method.functional"), std::string::npos);
 }
 
-TEST(RshScfTest, SerializedRecordCarriesExactExchangeOnlyForRangeSeparated) {
+TEST(RshScfTest, SerializedRecordCarriesTheExactExchangeForHybrids) {
     const auto camPath = TempInputPath("water-cam-json");
     auto cam = RunFile(camPath, WaterToml(R"(type = "rks"
 functional = "cam_b3lyp"
@@ -282,9 +288,13 @@ fock_builder = "direct"
     ASSERT_TRUE(cam->result.exactExchange.has_value());
     const std::string camJson = qcx::io::SerializeRunResultJson(cam->result);
     EXPECT_NE(camJson.find("\"exact_exchange\""), std::string::npos);
-    EXPECT_NE(camJson.find("\"full_range\": 0.19"), std::string::npos);
-    EXPECT_NE(camJson.find("\"long_range\": 0.46"), std::string::npos);
-    EXPECT_NE(camJson.find("\"kernel_fingerprint\""), std::string::npos);
+    EXPECT_NE(camJson.find("\"short_range_fraction\": 0.19"), std::string::npos);
+    EXPECT_NE(camJson.find("\"long_range_fraction\": 0.65"), std::string::npos);
+    EXPECT_NE(camJson.find("\"coulomb_coefficient\": 0.19"), std::string::npos);
+    EXPECT_NE(camJson.find("\"erf_coefficient\": 0.46"), std::string::npos);
+    EXPECT_EQ(camJson.find("\"full_range\""), std::string::npos);
+    EXPECT_EQ(camJson.find("\"long_range\""), std::string::npos);
+    EXPECT_NE(camJson.find("\"fingerprint\""), std::string::npos);
 
     const auto b3lypPath = TempInputPath("water-b3lyp-json");
     auto b3lyp = RunFile(b3lypPath, WaterToml(R"(type = "rks"
@@ -292,9 +302,30 @@ functional = "b3lyp"
 fock_builder = "direct"
 )"));
     ASSERT_TRUE(b3lyp.has_value()) << b3lyp.error().message;
-    EXPECT_FALSE(b3lyp->result.exactExchange.has_value());
+    ASSERT_TRUE(b3lyp->result.exactExchange.has_value());
+    const qcx::io::RunExactExchange& global = *b3lyp->result.exactExchange;
+    EXPECT_DOUBLE_EQ(global.shortRangeFraction, 0.20);
+    EXPECT_DOUBLE_EQ(global.longRangeFraction, 0.20);
+    EXPECT_DOUBLE_EQ(global.omega, 0.0);
+    EXPECT_DOUBLE_EQ(global.coulombCoefficient, 0.20);
+    EXPECT_DOUBLE_EQ(global.erfCoefficient, 0.0);
+    EXPECT_NE(global.kernelFingerprint, 0u);
+    EXPECT_EQ(global.kernelWalks, 0u);
     const std::string b3lypJson = qcx::io::SerializeRunResultJson(b3lyp->result);
-    EXPECT_EQ(b3lypJson.find("\"exact_exchange\""), std::string::npos);
+    EXPECT_NE(b3lypJson.find("\"short_range_fraction\": 0.2"), std::string::npos);
+    EXPECT_NE(b3lypJson.find("\"long_range_fraction\": 0.2"), std::string::npos);
+    EXPECT_NE(b3lypJson.find("\"omega\": 0.0"), std::string::npos);
+    EXPECT_NE(b3lypJson.find("\"erf_coefficient\": 0.0"), std::string::npos);
+
+    const auto pbePath = TempInputPath("water-pbe-json");
+    auto pbe = RunFile(pbePath, WaterToml(R"(type = "rks"
+functional = "pbe"
+fock_builder = "direct"
+)"));
+    ASSERT_TRUE(pbe.has_value()) << pbe.error().message;
+    EXPECT_FALSE(pbe->result.exactExchange.has_value());
+    const std::string pbeJson = qcx::io::SerializeRunResultJson(pbe->result);
+    EXPECT_EQ(pbeJson.find("\"exact_exchange\""), std::string::npos);
 }
 
 TEST(RshScfTest, CamB3LypMixedHalfAndRoksRunsConverge) {
@@ -323,7 +354,7 @@ fock_builder = "direct"
     ASSERT_TRUE(roks->result.exactExchange.has_value());
     EXPECT_TRUE(roks->result.converged);
     EXPECT_GT(roks->result.exactExchange->kernelWalks, 0U);
-    EXPECT_NEAR(roks->result.totalEnergyHartree, -75.279537255538, 5e-8);
+    EXPECT_NEAR(roks->result.totalEnergyHartree, -75.279537255535999, 1e-8);
 }
 
 TEST(RshScfTest, RangeSeparatedRunsRefuseBuildersWithoutTheLongRangeK) {

@@ -175,10 +175,11 @@ qcx::Result<void> ComputeDiagonalSchwarzBounds(const ShellPairList& pairList,
             { erfCoefficient = term.coefficient; }
         }
 
-        // K(r) = A/r + B erf(w r)/r <= max(A, A + B)/r pointwise inside the
-        // admitted cone (A >= 0, A + B >= 0): the positive Coulomb majorant
-        // carries every channel's rounding, so a cancellation between the two
-        // channels can never leave the diagonal bound below the true value.
+        // The Fourier multiplier of K = A/r + B erf(w r)/r is at most
+        // M = max(A, A + B) times that of 1/r inside the admitted cone
+        // (A >= 0, A + B >= 0), so (f|K|f) <= M (f|1/r|f) for every real
+        // density f and the positive Coulomb majorant bounds the
+        // sign-changing charge distributions too.
         const double majorantCoefficient =
             std::max(coulombCoefficient, coulombCoefficient + erfCoefficient);
         auto created =
@@ -232,7 +233,7 @@ qcx::Result<void> ComputeDiagonalSchwarzBounds(const ShellPairList& pairList,
         return std::unexpected(run.error());
     }
 
-    const double boundInflation = combined ? kCombinedSchwarzBoundInflation : 1.0;
+    const double boundInflation = combined ? 1.0 + kSchwarzRelativeInflation : 1.0;
     std::size_t offset = 0;
 
     for (const ShellQuartet& quartet : computed)
@@ -254,8 +255,15 @@ qcx::Result<void> ComputeDiagonalSchwarzBounds(const ShellPairList& pairList,
             }
         }
 
+        if (!std::isfinite(maxDiagonal))
+        {
+            return std::unexpected(
+                qcx::Error{qcx::ErrorCode::kInternalError,
+                           "a Schwarz diagonal is not finite: the bound cannot be formed"});
+        }
+
         bounds[PairIndexOf(quartet.i, quartet.j, pairList)] =
-            std::sqrt(maxDiagonal) * boundInflation;
+            std::sqrt(std::max(maxDiagonal, 0.0)) * boundInflation;
         offset += nI * nJ * nI * nJ;
     }
 

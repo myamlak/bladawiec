@@ -8,6 +8,7 @@
 #include "qcx/basisset/basis_set.hpp"
 #include "qcx/integrals/eri_batch.hpp"
 #include "qcx/integrals/eri_block_layout.hpp"
+#include "qcx/integrals/limits.hpp"
 #include "qcx/integrals/refusals.hpp"
 #include "qcx/integrals/two_electron_kernel.hpp"
 #include "qcx/molecule/molecule.hpp"
@@ -204,6 +205,222 @@ TEST(AttenuatedEriTest, ErfPShellQuartetMatchesTheHighPrecisionReference) {
         const std::size_t index = qcx::integrals::EriBlockIndex(0, 0, fk, 0, 1, 1, 3, 1);
         EXPECT_NEAR(camBatch->values[index], camReference[fk], 1e-14) << "fk " << fk;
     }
+}
+
+TEST(AttenuatedEriTest, CombinedKernelIsLinearInItsChannels) {
+    auto molecule = qcx::testing::MakeH2oSto3g();
+    ASSERT_TRUE(molecule.has_value()) << molecule.error().message;
+    auto basis = qcx::testing::MakeH2oSto3gBasis();
+    ASSERT_TRUE(basis.has_value()) << basis.error().message;
+
+    auto coulomb = TwoElectronKernel::Coulomb();
+    auto erf = TwoElectronKernel::Create({KernelTerm{KernelKind::kErf, 1.0, 0.33}});
+    ASSERT_TRUE(erf.has_value());
+    auto combined = TwoElectronKernel::Create(
+        {KernelTerm{KernelKind::kCoulomb, 0.19, 0.0}, KernelTerm{KernelKind::kErf, 0.46, 0.33}});
+    ASSERT_TRUE(combined.has_value());
+    auto shortRange = TwoElectronKernel::Create(
+        {KernelTerm{KernelKind::kCoulomb, 0.3, 0.0}, KernelTerm{KernelKind::kErf, -0.3, 0.33}});
+    ASSERT_TRUE(shortRange.has_value());
+
+    const std::vector<ShellQuartet> quartets = {ShellQuartet{4, 4, 4, 4},
+                                                ShellQuartet{4, 3, 0, 0},
+                                                ShellQuartet{2, 2, 0, 0},
+                                                ShellQuartet{1, 4, 1, 4}};
+
+    const auto evaluateAll = [&](const TwoElectronKernel& kernel) {
+        EriBatchOptions options;
+        options.kernel = kernel;
+        return qcx::integrals::ComputeEriBatch(*molecule, *basis, quartets, options);
+    };
+
+    auto coulombBatch = evaluateAll(coulomb);
+    ASSERT_TRUE(coulombBatch.has_value()) << coulombBatch.error().message;
+    auto erfBatch = evaluateAll(*erf);
+    ASSERT_TRUE(erfBatch.has_value()) << erfBatch.error().message;
+    auto combinedBatch = evaluateAll(*combined);
+    ASSERT_TRUE(combinedBatch.has_value()) << combinedBatch.error().message;
+    auto shortBatch = evaluateAll(*shortRange);
+    ASSERT_TRUE(shortBatch.has_value()) << shortBatch.error().message;
+
+    ASSERT_EQ(coulombBatch->values.size(), erfBatch->values.size());
+    ASSERT_EQ(coulombBatch->values.size(), combinedBatch->values.size());
+    ASSERT_EQ(coulombBatch->values.size(), shortBatch->values.size());
+
+    for (std::size_t i = 0; i < coulombBatch->values.size(); ++i)
+    {
+        const double expected = 0.19 * coulombBatch->values[i] + 0.46 * erfBatch->values[i];
+        EXPECT_NEAR(combinedBatch->values[i], expected, 1e-14) << "element " << i;
+        const double expectedShort = 0.3 * (coulombBatch->values[i] - erfBatch->values[i]);
+        EXPECT_NEAR(shortBatch->values[i], expectedShort, 1e-14) << "element " << i;
+    }
+}
+
+TEST(AttenuatedEriTest, DAndFShellQuartetsMatchTheHighPrecisionReference) {
+    if (qcx::integrals::kMaxEngineL < 3)
+    {
+        GTEST_SKIP() << "this build's kMaxEngineL is below the f shells";
+    }
+
+    // A synthetic two-atom H2 basis with S, D and F shells on each H atom at
+    // R = 1.4 bohr. The d quartet (d0,d1|d0,d1) has L = 8 and the f quartet
+    // L = 12; both values come from the independent 60-digit mpmath scheme
+    // (tools/gen_md_reference.py functions with the erf channel's
+    // kappa/alphaOmega seed and recurrence). Non-zero spot picks exercise
+    // both channels of the combined CAM-B3LYP kernel.
+    auto molecule = qcx::testing::MakeH2Sto3g();
+    ASSERT_TRUE(molecule.has_value()) << molecule.error().message;
+    auto basis = qcx::basisset::ParseNwchemText(R"(BASIS "ao basis" SPHERICAL PRINT
+H    S
+      1.0000000000000000E+00       1.0000000000000000E+00
+H    D
+      8.0000000000000000E-01       1.0000000000000000E+00
+H    F
+      6.0000000000000000E-01       1.0000000000000000E+00
+END
+)");
+    ASSERT_TRUE(basis.has_value()) << basis.error().message;
+    auto pairList = qcx::integrals::BuildShellPairs(*molecule, *basis);
+    ASSERT_TRUE(pairList.has_value()) << pairList.error().message;
+
+    std::size_t d0 = pairList->shells.size();
+    std::size_t d1 = pairList->shells.size();
+    std::size_t f0 = pairList->shells.size();
+    std::size_t f1 = pairList->shells.size();
+
+    for (std::size_t s = 0; s < pairList->shells.size(); ++s)
+    {
+        const qcx::integrals::ShellInfo& shell = pairList->shells[s];
+
+        if (shell.angularMomentum == 2 && shell.atomIndex == 0)
+        {
+            d0 = s;
+        }
+
+        if (shell.angularMomentum == 2 && shell.atomIndex == 1)
+        {
+            d1 = s;
+        }
+
+        if (shell.angularMomentum == 3 && shell.atomIndex == 0)
+        {
+            f0 = s;
+        }
+
+        if (shell.angularMomentum == 3 && shell.atomIndex == 1)
+        {
+            f1 = s;
+        }
+    }
+
+    ASSERT_LT(d0, pairList->shells.size());
+    ASSERT_LT(d1, pairList->shells.size());
+    ASSERT_LT(f0, pairList->shells.size());
+    ASSERT_LT(f1, pairList->shells.size());
+    ASSERT_LT(d0, d1);
+    ASSERT_LT(f0, f1);
+
+    auto erf = TwoElectronKernel::Create({KernelTerm{KernelKind::kErf, 1.0, 0.33}});
+    ASSERT_TRUE(erf.has_value());
+    auto cam = TwoElectronKernel::Create(
+        {KernelTerm{KernelKind::kCoulomb, 0.19, 0.0}, KernelTerm{KernelKind::kErf, 0.46, 0.33}});
+    ASSERT_TRUE(cam.has_value());
+
+    struct Pick {
+        std::size_t fi;
+        std::size_t fj;
+        std::size_t fk;
+        std::size_t fl;
+        double erfValue;
+        double camValue;
+    };
+
+    const auto checkQuartet = [&](const ShellQuartet& quartet,
+                                  std::size_t n,
+                                  const std::vector<Pick>& picks,
+                                  double tolerance) {
+        const std::vector<ShellQuartet> quartets = {quartet};
+
+        for (const TwoElectronKernel* kernel : {&*erf, &*cam})
+        {
+            EriBatchOptions options;
+            options.kernel = *kernel;
+            auto batch = qcx::integrals::ComputeEriBatch(*molecule, *basis, quartets, options);
+            ASSERT_TRUE(batch.has_value()) << batch.error().message;
+            ASSERT_EQ(batch->computed.size(), 1U);
+            EXPECT_EQ(batch->computed[0].i, quartet.i);
+            EXPECT_EQ(batch->computed[0].j, quartet.j);
+            EXPECT_EQ(batch->computed[0].k, quartet.k);
+            EXPECT_EQ(batch->computed[0].l, quartet.l);
+            ASSERT_EQ(batch->values.size(), n * n * n * n);
+
+            for (const Pick& pick : picks)
+            {
+                const std::size_t index =
+                    qcx::integrals::EriBlockIndex(pick.fi, pick.fj, pick.fk, pick.fl, n, n, n, n);
+                const double expected = kernel == &*erf ? pick.erfValue : pick.camValue;
+                EXPECT_NEAR(batch->values[index], expected, tolerance)
+                    << "quartet " << quartet.i << quartet.j << quartet.k << quartet.l << " pick "
+                    << pick.fi << "," << pick.fj << "," << pick.fk << "," << pick.fl;
+            }
+        }
+    };
+
+    checkQuartet(ShellQuartet{d0, d1, d0, d1},
+                 5,
+                 {{0,
+                   0,
+                   0,
+                   0,
+                   0.024292655033380413557569661164865453,
+                   0.031378542628962899482805840707779565},
+                  {2,
+                   0,
+                   0,
+                   2,
+                   -0.00044942245220345662235355153595264082,
+                   -0.0031788761720198030460400185636482789},
+                  {4,
+                   4,
+                   4,
+                   4,
+                   0.00011943093822530321801205974781861034,
+                   0.0014540597811347579875401109722741059}},
+                 1e-14);
+
+    checkQuartet(ShellQuartet{f0, f1, f0, f1},
+                 7,
+                 {{0,
+                   0,
+                   0,
+                   0,
+                   0.0064481205626376514476256804999733628,
+                   0.0082534050639433849883744061421461111},
+                  {2,
+                   0,
+                   0,
+                   2,
+                   0.0097625962605857583883625537793289567,
+                   0.006719216958836142322159003709646762},
+                  {6,
+                   6,
+                   6,
+                   6,
+                   0.010538871353757404365648932886709741,
+                   0.013154615031467398429054867175162207},
+                  {1,
+                   2,
+                   3,
+                   4,
+                   -0.0053901588510532272135383249032211546,
+                   -0.0078299671502304461514310291932025668},
+                  {3,
+                   1,
+                   4,
+                   2,
+                   0.0010432878996123928017803280503898789,
+                   0.0013678352404258286723187669366556396}},
+                 1e-12);
 }
 
 TEST(AttenuatedEriTest, TheKernelConeIsExactAndTheBatchRefusesOutsideIt) {

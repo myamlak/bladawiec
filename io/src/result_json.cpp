@@ -213,10 +213,16 @@ std::string SerializeRunResultJson(const RunResult& result) {
     {
         const auto& exchange = *result.exactExchange;
         document["exact_exchange"] =
-            nlohmann::json{{"full_range", exchange.fullRange},
-                           {"long_range", exchange.longRange},
+            nlohmann::json{{"short_range_fraction", exchange.shortRangeFraction},
+                           {"long_range_fraction", exchange.longRangeFraction},
                            {"omega", exchange.omega},
-                           {"kernel_fingerprint", exchange.kernelFingerprint},
+                           {"kernel",
+                            nlohmann::json{{"form",
+                                            "coulomb_coefficient/r + "
+                                            "erf_coefficient*erf(omega*r)/r"},
+                                           {"coulomb_coefficient", exchange.coulombCoefficient},
+                                           {"erf_coefficient", exchange.erfCoefficient},
+                                           {"fingerprint", exchange.kernelFingerprint}}},
                            {"coulomb_pair_bound_count", exchange.coulombPairBoundCount},
                            {"exchange_pair_bound_count", exchange.exchangePairBoundCount},
                            {"j_screened_quartets", exchange.jScreenedQuartets},

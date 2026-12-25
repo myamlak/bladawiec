@@ -118,7 +118,7 @@ struct KsFunctional {
     /// True when any exact exchange leaves the DFT path.
     /// \returns True for a global or range-separated hybrid.
     [[nodiscard]] bool HasExactExchange() const noexcept {
-        return exchange.fullRange > 0.0 || exchange.longRange > 0.0;
+        return exchange.fullRange > 0.0 || exchange.longRange != 0.0;
     }
 };
 
@@ -207,8 +207,17 @@ inline qcx::Result<KsFunctional> ResolveKsFunctional(std::string_view name) {
     }
 
     const excgrid::XcFunctional* functional = *resolved;
-    return KsFunctional{
-        std::string(name), functional->ExactExchangeParts(), functional->UsesGradient()};
+    excgrid::ExactExchange exchange = functional->ExactExchangeParts();
+
+    // A global hybrid has no range-separation part: canonicalise omega to 0
+    // so its kernel fingerprint and record do not depend on an irrelevant
+    // value. A non-finite omega is left for ExchangeHalfScale to refuse.
+    if (exchange.longRange == 0.0 && std::isfinite(exchange.omega))
+    {
+        exchange.omega = 0.0;
+    }
+
+    return KsFunctional{std::string(name), exchange, functional->UsesGradient()};
 }
 
 /// The compiled XC evaluation of one spin-density pair: the energy and both
@@ -317,7 +326,7 @@ struct UksCache {
 /// \param exchange The functional's ExactExchangeParts().
 /// \returns True for a global or range-separated hybrid.
 inline bool HasExactExchange(const excgrid::ExactExchange& exchange) noexcept {
-    return exchange.fullRange > 0.0 || exchange.longRange > 0.0;
+    return exchange.fullRange > 0.0 || exchange.longRange != 0.0;
 }
 
 /// Validates the exact-exchange operator parts and returns the weight the
@@ -325,13 +334,22 @@ inline bool HasExactExchange(const excgrid::ExactExchange& exchange) noexcept {
 /// Coulomb exchange H - K_C scaled by fullRange; a range-separated half is
 /// already the weighted operator H - (fullRange K_C + longRange K_erf), so
 /// its seam weight is one (the weights are carried by the kernel, never
-/// applied twice).
+/// applied twice). The physical domain is stated by the two fractions
+/// SR = fullRange and LR = fullRange + longRange: both must lie in [0, 1].
+/// Negative longRange (short-range exact exchange such as HSE06) is inside
+/// that domain when LR >= 0; a non-zero longRange needs omega > 0, while
+/// omega is ignored (and normalised to 0 by ResolveKsFunctional) when
+/// longRange is zero.
 /// \param exchange The functional's ExactExchangeParts().
-/// \returns The seam weight, or an Error (kInvalidArgument) for parts
-/// outside [0, 1], a non-finite part, or longRange > 0 without omega > 0.
+/// \returns The seam weight, or an Error (kInvalidArgument) for a fraction
+/// outside [0, 1], a non-finite part, or a non-zero longRange without
+/// omega > 0.
 inline qcx::Result<double> ExchangeHalfScale(const excgrid::ExactExchange& exchange) {
-    if (!(exchange.fullRange >= 0.0 && exchange.fullRange <= 1.0) ||
-        !(exchange.longRange >= 0.0 && exchange.longRange <= 1.0))
+    const double shortRange = exchange.fullRange;
+    const double longRangeTotal = exchange.fullRange + exchange.longRange;
+
+    if (!(shortRange >= 0.0 && shortRange <= 1.0) ||
+        !(longRangeTotal >= 0.0 && longRangeTotal <= 1.0))
     {
         return std::unexpected(Err(qcx::ErrorCode::kInvalidArgument,
                                    "the exact-exchange fraction must lie in [0, 1]"));
@@ -343,13 +361,13 @@ inline qcx::Result<double> ExchangeHalfScale(const excgrid::ExactExchange& excha
             Err(qcx::ErrorCode::kInvalidArgument, "the exact-exchange omega must be finite"));
     }
 
-    if (exchange.longRange > 0.0 && !(exchange.omega > 0.0))
+    if (exchange.longRange != 0.0 && !(exchange.omega > 0.0))
     {
         return std::unexpected(Err(qcx::ErrorCode::kInvalidArgument,
                                    "a range-separated exact-exchange part needs omega > 0"));
     }
 
-    return exchange.longRange > 0.0 ? 1.0 : exchange.fullRange;
+    return exchange.longRange != 0.0 ? 1.0 : exchange.fullRange;
 }
 
 /// Exact matrix identity. The caches key on it, and exactness is the point:

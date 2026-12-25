@@ -1313,18 +1313,17 @@ first-iterate integrations, the second a single iterate.
 
 ### 3.13 `exact_exchange`
 
-Present exactly when a Kohn-Sham run integrated a functional whose exact exchange
-carries a long-range `erf(omega r)/r` term (`cam_b3lyp`); absent on global
-hybrids, pure functionals and Hartree-Fock runs. It states the functional's
-`ExactExchangeParts()` and what the combined-kernel exchange walk did, summed
-over the SCF's calls:
+Present on every Kohn-Sham hybrid functional run (global or range-separated);
+absent on pure functionals and Hartree-Fock runs. It states the exact-exchange
+fractions, the weighted kernel coefficients, and what the combined-kernel
+exchange walk did, summed over the SCF's calls:
 
 | Key | Type | Meaning |
 |---|---|---|
-| `full_range` | number | The `1/r` exact-exchange fraction (`0.19` for `cam_b3lyp`) |
-| `long_range` | number | The extra `erf(omega r)/r` fraction (`0.46` for `cam_b3lyp`) |
-| `omega` | number | The range-separation parameter in bohr^-1 (`0.33` for `cam_b3lyp`) |
-| `kernel_fingerprint` | int | `TwoElectronKernel::Fingerprint` of the combined kernel (ordered terms and exact coefficient/parameter bits) |
+| `short_range_fraction` | number | The exact-exchange fraction as the electron-electron distance goes to zero (`0.19` for `cam_b3lyp`) |
+| `long_range_fraction` | number | The exact-exchange fraction as the distance goes to infinity (`0.65` for `cam_b3lyp`) |
+| `omega` | number | The range-separation parameter in bohr^-1 (`0.33` for `cam_b3lyp`; `0` on a global hybrid) |
+| `kernel` | object | The weighted kernel the run constructed (see below) |
 | `coulomb_pair_bound_count` | int | Canonical pairs in the Coulomb Schwarz table held by the exchange builder (the K walk's Coulomb channel; a direct J half uses the same table, RI-J does not) |
 | `exchange_pair_bound_count` | int | Canonical pairs in the combined-kernel `Q^K` Schwarz table the K walk used |
 | `j_screened_quartets` | int | Screened quartets of a direct J half, summed over the SCF's Fock calls (0 on an RI-J Coulomb half, which contracts no screened quartets) |
@@ -1339,12 +1338,36 @@ over the SCF's calls:
 | `screening_preset` | string | The run's accuracy preset word (`kTight`, `kNormal` or `kLoose`) |
 | `screening_threshold` | number | The density screening threshold of that preset |
 
+The `kernel` object carries:
+
+| Key | Type | Meaning |
+|---|---|---|
+| `form` | string | The weighted kernel form: `coulomb_coefficient/r + erf_coefficient*erf(omega*r)/r` |
+| `coulomb_coefficient` | number | The coefficient of `1/r` in the weighted kernel (`0.19` for `cam_b3lyp`, `0.20` for `b3lyp`) |
+| `erf_coefficient` | number | The coefficient of `erf(omega*r)/r` in the weighted kernel (`0.46` for `cam_b3lyp`, `0` for a global hybrid) |
+| `fingerprint` | int | `TwoElectronKernel::Fingerprint` of the weighted kernel (ordered terms and exact coefficient/parameter bits) |
+
+`short_range_fraction` and `long_range_fraction` are the fractions of exact
+exchange as the distance between electrons goes to zero and to infinity. For
+CAM-B3LYP they are 0.19 and 0.65. The kernel coefficients are 0.19 and 0.46
+because the long-range fraction is their sum. Libxc's `cam_alpha` is the
+long-range fraction. On a global hybrid both fractions are equal to the
+functional's full-range exact-exchange fraction, `omega` is 0 and
+`erf_coefficient` is 0.
+
 The J and K halves are separate walks in this build: the J half is the pure
 Coulomb build (direct machinery or RI-J), and the K half is the direct builder's
 attenuated kernel walk with `Q^K` bounds. `coulomb_blocks_evaluated` and
 `erf_blocks_evaluated` count each evaluated block once per channel whose
 coefficient is non-zero, because the dual-channel recurrence evaluates both
-channels in the same block.
+channels in the same block. A global hybrid uses the unit-Coulomb exchange half
+and carries zero combined-kernel walk counters (`coulomb_pair_bound_count`
+through `kernel_walks`). The threshold screens the weighted kernel: a global
+hybrid screens the unit-Coulomb exchange at `tau` and multiplies by `full_range`
+afterwards, so its Fock error is `full_range * tau`, while a range-separated
+functional carries the weights inside the kernel and its error is `tau`. At the
+same setting CAM-B3LYP is therefore screened about five times more loosely than
+B3LYP; this is not a defect.
 
 ## 4. Units
 

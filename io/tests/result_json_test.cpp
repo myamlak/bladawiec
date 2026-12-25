@@ -263,40 +263,53 @@ TEST(ResultJsonTest, SchemaVersionIsFiftyOne) {
     // v57 -> v58: `orientation` is added, present only for a run in a turned
     // orientation.
     // v58 -> v59: `exact_exchange` is added, present exactly when the run
-    // integrated a range-separated functional (ExactExchangeParts and the
-    // kernel-walk screening counters).
+    // integrated a hybrid functional (global or range-separated).
     EXPECT_EQ(qcx::io::RunResult::kSchemaVersion, 59);
 }
 
-TEST(ResultJsonTest, TheExactExchangeBlockCarriesThePartsAndTheKernelCounters) {
+TEST(ResultJsonTest, TheExactExchangeBlockCarriesTheFractionsKernelAndCounters) {
     qcx::io::RunResult result;
-    result.exactExchange = qcx::io::RunExactExchange{0.19,
-                                                     0.46,
-                                                     0.33,
-                                                     0x1234567890abcdefULL,
-                                                     12,
-                                                     12,
-                                                     345,
-                                                     678,
-                                                     90,
-                                                     91,
-                                                     92,
-                                                     92,
-                                                     92,
-                                                     184,
-                                                     5,
-                                                     "kTight",
-                                                     1e-12};
+    qcx::io::RunExactExchange exchange;
+    exchange.shortRangeFraction = 0.19;
+    exchange.longRangeFraction = 0.65;
+    exchange.omega = 0.33;
+    exchange.coulombCoefficient = 0.19;
+    exchange.erfCoefficient = 0.46;
+    exchange.kernelFingerprint = 0x1234567890abcdefULL;
+    exchange.coulombPairBoundCount = 12;
+    exchange.exchangePairBoundCount = 12;
+    exchange.jScreenedQuartets = 345;
+    exchange.jBlockVisits = 678;
+    exchange.kCandidateQuartets = 90;
+    exchange.kUnionQuartets = 91;
+    exchange.kQuartetsEvaluated = 92;
+    exchange.coulombBlocksEvaluated = 92;
+    exchange.erfBlocksEvaluated = 92;
+    exchange.kBlockVisits = 184;
+    exchange.kernelWalks = 5;
+    exchange.screeningPreset = "kTight";
+    exchange.screeningThreshold = 1e-12;
+    result.exactExchange = exchange;
     const std::string json = qcx::io::SerializeRunResultJson(result);
     EXPECT_NE(json.find("\"exact_exchange\""), std::string::npos);
-    EXPECT_NE(json.find("\"full_range\": 0.19"), std::string::npos);
-    EXPECT_NE(json.find("\"long_range\": 0.46"), std::string::npos);
+    EXPECT_NE(json.find("\"short_range_fraction\": 0.19"), std::string::npos);
+    EXPECT_NE(json.find("\"long_range_fraction\": 0.65"), std::string::npos);
     EXPECT_NE(json.find("\"omega\": 0.33"), std::string::npos);
-    EXPECT_NE(json.find("\"kernel_fingerprint\""), std::string::npos);
+    EXPECT_EQ(json.find("\"full_range\""), std::string::npos);
+    EXPECT_EQ(json.find("\"long_range\""), std::string::npos);
+    EXPECT_NE(json.find("\"kernel\""), std::string::npos);
+    EXPECT_NE(json.find("\"form\": \"coulomb_coefficient/r + "
+                        "erf_coefficient*erf(omega*r)/r\""),
+              std::string::npos);
+    EXPECT_NE(json.find("\"coulomb_coefficient\": 0.19"), std::string::npos);
+    EXPECT_NE(json.find("\"erf_coefficient\": 0.46"), std::string::npos);
+    EXPECT_NE(json.find("\"fingerprint\""), std::string::npos);
     EXPECT_NE(json.find("\"exchange_pair_bound_count\": 12"), std::string::npos);
     EXPECT_NE(json.find("\"k_candidate_quartets\": 90"), std::string::npos);
     EXPECT_NE(json.find("\"erf_blocks_evaluated\": 92"), std::string::npos);
     EXPECT_NE(json.find("\"screening_preset\": \"kTight\""), std::string::npos);
+    EXPECT_DOUBLE_EQ(exchange.longRangeFraction,
+                     exchange.coulombCoefficient + exchange.erfCoefficient);
 }
 
 TEST(ResultJsonTest, TheBuildBlockStatesTheImagesIsaIdentity) {

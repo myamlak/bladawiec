@@ -206,6 +206,16 @@ The `-LE large` is not optional. `large` is the single exclusion mechanism for
 long-running tests, and leaving it off puts the multi-minute cases back in a routine run.
 Run the suite in Debug as well before opening a pull request.
 
+### External numerical references
+
+When PySCF is the oracle, feed it the basis from the vendored `data/basis` files
+(`gto.basis.parse_nwchem.load`), never a PySCF built-in basis name. The built-in sets can differ
+in the last digits: STO-3G O is rounded to 8 significant digits in PySCF and 10 in the vendored
+file, a 3e-8 Eh shift in an STO-3G total energy that is large enough to hide an implementation
+error behind a loosened pin. Print the largest exponent of each element in the oracle record so a
+basis mismatch is visible from the test comment alone, and re-run an existing pin against the
+qcx basis files before loosening it past 1e-8 Eh.
+
 ## 3. The `large` category
 
 A test that takes minutes rather than seconds carries the `large` label so that a routine
