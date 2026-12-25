@@ -2637,19 +2637,29 @@ qcx::Result<SnkExchangeGradient> ComputeSnkExchangeGradientImpl(
 
     if (!(options.trimWeight >= 0.0) || !std::isfinite(options.trimWeight) ||
         !(options.aoThreshold >= 0.0) || !std::isfinite(options.aoThreshold) ||
-        !(options.densityThreshold >= 0.0) || !std::isfinite(options.densityThreshold))
+        !(options.densityThreshold >= 0.0) || !std::isfinite(options.densityThreshold) ||
+        !(options.pairThreshold >= 0.0) || !std::isfinite(options.pairThreshold) ||
+        !(options.kThreshold >= 0.0) || !std::isfinite(options.kThreshold))
     {
         return std::unexpected(qcx::Error{
             qcx::ErrorCode::kInvalidArgument,
             "sn-K options: trimWeight and the screening thresholds must be finite and >= 0"});
     }
 
-    if (options.aoThreshold > 0.0 || options.densityThreshold > 0.0)
+    if (options.pointBatch == 0)
+    {
+        return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                                          "sn-K options: pointBatch must be positive"});
+    }
+
+    if (options.aoThreshold > 0.0 || options.densityThreshold > 0.0 ||
+        options.pairThreshold > 0.0 || options.kThreshold > 0.0)
     {
         return std::unexpected(qcx::Refuse(
             refusal::kSnkGradientScreenUnserved,
-            "the fixed-grid sn-K gradient does not compose with the AO or density screens yet; "
-            "set both screening thresholds to zero"));
+            "the sn-K gradient does not compose with active AO, density, pair-list or "
+            "K-contribution screens yet; set aoThreshold, densityThreshold, pairThreshold "
+            "and kThreshold to zero"));
     }
 
     auto pairList = BuildShellPairs(molecule, basisSet);
@@ -2672,6 +2682,20 @@ qcx::Result<SnkExchangeGradient> ComputeSnkExchangeGradientImpl(
     if (!dense.has_value())
     {
         return std::unexpected(dense.error());
+    }
+
+    if (n > 0)
+    {
+        const Eigen::MatrixXd asymmetry = *dense - dense->transpose();
+        const double scale = std::max(1.0, dense->cwiseAbs().maxCoeff());
+
+        if (!(asymmetry.cwiseAbs().maxCoeff() <= 1e-12 * scale))
+        {
+            return std::unexpected(qcx::Error{
+                qcx::ErrorCode::kInvalidArgument,
+                "sn-K gradient: the nuclear gradient requires a symmetric density; use K_hat "
+                "for asymmetric response densities"});
+        }
     }
 
     auto evaluator = qcx::grid::AoEvaluator::Create(molecule, basisSet);

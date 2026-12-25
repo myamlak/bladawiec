@@ -122,6 +122,17 @@ SnkGrid MakeGrid(const qcx::molecule::Molecule& molecule,
     return snkGrid;
 }
 
+SnkOptions ScreenOffOptions() {
+    SnkOptions options;
+    options.trimWeight = 0.0;
+    options.aoThreshold = 0.0;
+    options.densityThreshold = 0.0;
+    options.pointBatch = 128;
+    options.pairThreshold = 0.0;
+    options.kThreshold = 0.0;
+    return options;
+}
+
 double ExchangeEnergy(const Eigen::MatrixXd& density, const Eigen::MatrixXd& k) {
     return -0.25 * density.cwiseProduct(k).sum();
 }
@@ -387,13 +398,13 @@ TEST(SnkExchangeTest, FixedGridGradientMatchesFrozenGridFiniteDifference) {
     ASSERT_TRUE(densityTensor.has_value());
     const SnkGrid grid = MakeGrid(*molecule, 10, 26);
 
-    SnkOptions testOptions;
+    SnkOptions testOptions = ScreenOffOptions();
     auto gradient = qcx::integrals::ComputeSnkExchangeGradient(
         *molecule, *basis, *densityTensor, grid, testOptions);
     ASSERT_TRUE(gradient.has_value()) << gradient.error().message;
     ASSERT_EQ(gradient->gradient.size(), 9);
 
-    SnkOptions screenedOptions;
+    SnkOptions screenedOptions = ScreenOffOptions();
     screenedOptions.densityThreshold = 1e-8;
     auto screenedGradient = qcx::integrals::ComputeSnkExchangeGradient(
         *molecule, *basis, *densityTensor, grid, screenedOptions);
@@ -505,7 +516,7 @@ TEST(SnkExchangeTest, MovingGridGradientMatchesMovingGridFiniteDifference) {
     auto built = qcx::integrals::BuildSnkGrid(*molecule, gridOptions);
     ASSERT_TRUE(built.has_value()) << built.error().message;
 
-    SnkOptions testOptions;
+    SnkOptions testOptions = ScreenOffOptions();
     auto gradient = qcx::integrals::ComputeSnkExchangeGradient(
         *molecule, *basis, *densityTensor, built->grid, testOptions, built->motion);
     ASSERT_TRUE(gradient.has_value()) << gradient.error().message;
@@ -552,6 +563,85 @@ TEST(SnkExchangeTest, MovingGridGradientMatchesMovingGridFiniteDifference) {
               << " h = " << kStep << " Bohr worst |analytic moving-grid - FD| = " << worst
               << " Hartree/Bohr\n";
     EXPECT_LE(worst, 1e-6);
+}
+
+TEST(SnkExchangeTest, GradientRefusesActiveScreensAndMatchesScreenOffEnergyOptions) {
+    auto molecule = qcx::testing::MakeH2oSto3g();
+    ASSERT_TRUE(molecule.has_value()) << molecule.error().message;
+    auto basis = qcx::testing::MakeH2oSto3gBasis();
+    ASSERT_TRUE(basis.has_value()) << basis.error().message;
+    const Eigen::MatrixXd density = MakeLocalisedDensity(7);
+    auto densityTensor = ToTensor(density);
+    ASSERT_TRUE(densityTensor.has_value()) << densityTensor.error().message;
+    const SnkGrid grid = MakeGrid(*molecule, 10, 26);
+
+    // The energy default carries pairThreshold = 1e-10. The gradient must
+    // refuse it rather than silently differentiating an unfiltered build.
+    const SnkOptions defaults;
+    ASSERT_GT(defaults.pairThreshold, 0.0);
+    auto defaultEnergy =
+        qcx::integrals::BuildSnkExchangeMatrix(*molecule, *basis, *densityTensor, grid, defaults);
+    ASSERT_TRUE(defaultEnergy.has_value()) << defaultEnergy.error().message;
+    auto defaultGradient = qcx::integrals::ComputeSnkExchangeGradient(
+        *molecule, *basis, *densityTensor, grid, defaults);
+    ASSERT_FALSE(defaultGradient.has_value());
+    EXPECT_EQ(defaultGradient.error().code, qcx::ErrorCode::kUnimplemented);
+    EXPECT_EQ(defaultGradient.error().id, qcx::integrals::refusal::kSnkGradientScreenUnserved.id);
+
+    auto expectScreenRefused = [&](SnkOptions options) {
+        auto gradient = qcx::integrals::ComputeSnkExchangeGradient(
+            *molecule, *basis, *densityTensor, grid, options);
+        ASSERT_FALSE(gradient.has_value());
+        EXPECT_EQ(gradient.error().code, qcx::ErrorCode::kUnimplemented);
+        EXPECT_EQ(gradient.error().id, qcx::integrals::refusal::kSnkGradientScreenUnserved.id);
+    };
+
+    SnkOptions options = ScreenOffOptions();
+    options.aoThreshold = 1e-10;
+    expectScreenRefused(options);
+    options = ScreenOffOptions();
+    options.densityThreshold = 1e-8;
+    expectScreenRefused(options);
+    options = ScreenOffOptions();
+    options.pairThreshold = 1e-10;
+    expectScreenRefused(options);
+    options = ScreenOffOptions();
+    options.kThreshold = 1e-10;
+    expectScreenRefused(options);
+
+    SnkOptions invalid = ScreenOffOptions();
+    invalid.pairThreshold = -1.0;
+    auto invalidGradient = qcx::integrals::ComputeSnkExchangeGradient(
+        *molecule, *basis, *densityTensor, grid, invalid);
+    ASSERT_FALSE(invalidGradient.has_value());
+    EXPECT_EQ(invalidGradient.error().code, qcx::ErrorCode::kInvalidArgument);
+
+    SnkOptions invalidBatch = ScreenOffOptions();
+    invalidBatch.pointBatch = 0;
+    auto invalidBatchGradient = qcx::integrals::ComputeSnkExchangeGradient(
+        *molecule, *basis, *densityTensor, grid, invalidBatch);
+    ASSERT_FALSE(invalidBatchGradient.has_value());
+    EXPECT_EQ(invalidBatchGradient.error().code, qcx::ErrorCode::kInvalidArgument);
+
+    Eigen::MatrixXd asymmetricDensity = density;
+    asymmetricDensity(0, 1) += 1e-3;
+    auto asymmetricTensor = ToTensor(asymmetricDensity);
+    ASSERT_TRUE(asymmetricTensor.has_value()) << asymmetricTensor.error().message;
+    auto asymmetricGradient = qcx::integrals::ComputeSnkExchangeGradient(
+        *molecule, *basis, *asymmetricTensor, grid, ScreenOffOptions());
+    ASSERT_FALSE(asymmetricGradient.has_value());
+    EXPECT_EQ(asymmetricGradient.error().code, qcx::ErrorCode::kInvalidArgument);
+
+    const SnkOptions screenOff = ScreenOffOptions();
+    auto gradient = qcx::integrals::ComputeSnkExchangeGradient(
+        *molecule, *basis, *densityTensor, grid, screenOff);
+    ASSERT_TRUE(gradient.has_value()) << gradient.error().message;
+    auto energyMatrix =
+        qcx::integrals::BuildSnkExchangeMatrix(*molecule, *basis, *densityTensor, grid, screenOff);
+    ASSERT_TRUE(energyMatrix.has_value()) << energyMatrix.error().message;
+    EXPECT_NEAR(gradient->exchangeEnergy, ExchangeEnergy(density, ToMatrix(*energyMatrix)), 1e-12);
+    EXPECT_EQ(gradient->stats.gridPoints, grid.points.size());
+    EXPECT_EQ(gradient->stats.keptPoints, grid.points.size());
 }
 
 } // namespace
