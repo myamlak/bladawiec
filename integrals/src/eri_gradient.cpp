@@ -168,26 +168,59 @@ qcx::Result<EriGradient> ComputeEriGradient(const qcx::molecule::Molecule& molec
         }
     }
 
+    std::optional<internal::MdEriKernel> kernelDescriptor;
+
+    if (options.kernel.has_value() && !options.kernel->IsPureCoulomb())
+    {
+        auto admitted = internal::MakeMdEriKernel(*options.kernel);
+
+        if (!admitted.has_value())
+        {
+            return std::unexpected(admitted.error());
+        }
+
+        kernelDescriptor = *admitted;
+    }
+
     // The screen's pair bounds and density maxima, and the threshold they are
     // read against. The threshold is the energy path's own: the preset's
     // Schwarz threshold with the neighbor-list slack's margin, so the screen
-    // can only keep quartets an energy walk at the same preset keeps.
+    // can only keep quartets an energy walk at the same preset keeps. A
+    // non-pure kernel uses the pair-density norm screen and its per-order
+    // thresholds; the legacy Coulomb path is untouched.
     std::vector<TwoElectronPairBound> bounds;
+    std::vector<PairDensityNormBounds> pairNormBounds;
+    DerivativeScreenThresholds kernelThresholds;
     std::vector<double> pairDensity;
     double threshold = 0.0;
 
     if (options.useDensityScreening)
     {
-        auto computedBounds = ComputeTwoElectronPairBounds(molecule, basisSet);
-
-        if (!computedBounds.has_value())
+        if (kernelDescriptor.has_value())
         {
-            return std::unexpected(computedBounds.error());
-        }
+            auto computedNorms = ComputePairDensityNormBounds(molecule, basisSet);
 
-        bounds = std::move(*computedBounds);
-        pairDensity = internal::BuildShellPairMaxDensity(densityMatrix, *pairList);
-        threshold = SchwarzThreshold(options.accuracy) / (1.0 + internal::kNeighborListSlack);
+            if (!computedNorms.has_value())
+            {
+                return std::unexpected(computedNorms.error());
+            }
+
+            pairNormBounds = std::move(*computedNorms);
+            kernelThresholds = DerivativeScreenThresholdsForPreset(options.accuracy);
+            pairDensity = internal::BuildShellPairMaxDensity(densityMatrix, *pairList);
+        } else
+        {
+            auto computedBounds = ComputeTwoElectronPairBounds(molecule, basisSet);
+
+            if (!computedBounds.has_value())
+            {
+                return std::unexpected(computedBounds.error());
+            }
+
+            bounds = std::move(*computedBounds);
+            pairDensity = internal::BuildShellPairMaxDensity(densityMatrix, *pairList);
+            threshold = SchwarzThreshold(options.accuracy) / (1.0 + internal::kNeighborListSlack);
+        }
     }
 
     MdEriDerivativeScratch scratch;
@@ -222,15 +255,32 @@ qcx::Result<EriGradient> ComputeEriGradient(const qcx::molecule::Molecule& molec
 
             if (options.useDensityScreening)
             {
-                const QuartetDerivativeBound bound =
-                    QuartetDerivativeProduct(bounds[braIndex], bounds[ketIndex]);
                 const double scaled =
                     permutationWeight * pairDensity[braIndex] * pairDensity[ketIndex];
 
-                if (scaled * std::max(bound.value, bound.derivative) < threshold)
+                if (kernelDescriptor.has_value())
                 {
-                    ++result.counts.screenedQuartets;
-                    continue;
+                    const KernelQuartetDerivativeBounds bound =
+                        KernelQuartetDerivativeProduct(pairNormBounds[braIndex],
+                                                       pairNormBounds[ketIndex],
+                                                       kernelDescriptor->Majorant());
+
+                    if (!(scaled * bound.value > kernelThresholds.valueHartree ||
+                          scaled * bound.first > kernelThresholds.gradientHartreePerBohr))
+                    {
+                        ++result.counts.screenedQuartets;
+                        continue;
+                    }
+                } else
+                {
+                    const QuartetDerivativeBound bound =
+                        QuartetDerivativeProduct(bounds[braIndex], bounds[ketIndex]);
+
+                    if (scaled * std::max(bound.value, bound.derivative) < threshold)
+                    {
+                        ++result.counts.screenedQuartets;
+                        continue;
+                    }
                 }
             }
 
@@ -249,7 +299,13 @@ qcx::Result<EriGradient> ComputeEriGradient(const qcx::molecule::Molecule& molec
             // quartet whose Hermite order the tier cannot reach, and the value
             // build that follows it is safe once the request has passed.
             auto differentiated = internal::BuildEriQuartetDerivative(
-                quartet, 1, coordinates, derivatives, scratch, nAtoms);
+                quartet,
+                1,
+                coordinates,
+                derivatives,
+                scratch,
+                nAtoms,
+                kernelDescriptor.has_value() ? &*kernelDescriptor : nullptr);
 
             if (!differentiated.has_value())
             {
@@ -257,7 +313,12 @@ qcx::Result<EriGradient> ComputeEriGradient(const qcx::molecule::Molecule& molec
             }
 
             value.assign(elements, 0.0);
-            internal::BuildEriQuartetValue(quartet, 1, value, scratch);
+            internal::BuildEriQuartetValue(quartet,
+                                           1,
+                                           value,
+                                           scratch,
+                                           kernelDescriptor.has_value() ? &*kernelDescriptor
+                                                                        : nullptr);
 
             weights.assign(elements, 0.0);
 

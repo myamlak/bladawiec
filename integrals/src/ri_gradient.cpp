@@ -1623,6 +1623,32 @@ qcx::Result<TwoElectronFockDerivative> WalkTwoElectronDerivative(
         return std::unexpected(shellsChecked.error());
     }
 
+    std::optional<internal::MdEriKernel> exchangeKernelDescriptor;
+
+    if (options.exchangeKernel.has_value() && !options.exchangeKernel->IsPureCoulomb())
+    {
+        auto admitted = internal::MakeMdEriKernel(*options.exchangeKernel);
+
+        if (!admitted.has_value())
+        {
+            return std::unexpected(admitted.error());
+        }
+
+        exchangeKernelDescriptor = *admitted;
+    }
+
+    const bool separateExchangeKernel = exchangeKernelDescriptor.has_value();
+
+    if (separateExchangeKernel &&
+        (!options.warmStart.pairValues.empty() || !options.warmStart.pairDerivatives.empty()))
+    {
+        return std::unexpected(qcx::Refuse(
+            refusal::kRangeSeparatedDerivativeWarmStartUnserved,
+            "integrals: a range-separated derivative warm start is not served by the new "
+            "pair-density norm bounds; recompute the bounds at this geometry or pass an empty "
+            "warm start"));
+    }
+
     const std::size_t n = pairList->functionCount;
 
     if (density.Shape()[0] != n || density.Shape()[1] != n)
@@ -1714,6 +1740,8 @@ qcx::Result<TwoElectronFockDerivative> WalkTwoElectronDerivative(
     }
 
     std::vector<TwoElectronPairBound> bounds;
+    std::vector<PairDensityNormBounds> pairNormBounds;
+    DerivativeScreenThresholds kernelThresholds;
     std::vector<double> pairDensity;
     std::vector<double> pairCMax(pairList->pairs.size(), 0.0);
     // The exchange screen's density: the walk's density on a closed shell.
@@ -1754,6 +1782,19 @@ qcx::Result<TwoElectronFockDerivative> WalkTwoElectronDerivative(
             }
 
             bounds = std::move(*computed);
+        }
+
+        if (separateExchangeKernel)
+        {
+            auto computedNorms = ComputePairDensityNormBounds(molecule, basisSet);
+
+            if (!computedNorms.has_value())
+            {
+                return std::unexpected(computedNorms.error());
+            }
+
+            pairNormBounds = std::move(*computedNorms);
+            kernelThresholds = DerivativeScreenThresholdsForPreset(options.accuracy);
         }
 
         if (!pairResolved)
@@ -1870,6 +1911,8 @@ qcx::Result<TwoElectronFockDerivative> WalkTwoElectronDerivative(
     std::vector<std::size_t> coordinates;
     std::vector<double> value;
     std::vector<double> derivatives;
+    std::vector<double> exchangeValue;
+    std::vector<double> exchangeDerivatives;
     std::vector<double> weights;
     const std::size_t pairCount = pairList->pairs.size();
 
@@ -1922,7 +1965,20 @@ qcx::Result<TwoElectronFockDerivative> WalkTwoElectronDerivative(
                                   braPair.j, ketPair.j, *pairList)]});
                 const double exchangeScale =
                     8.0 * pairCMax[braIndex] * pairCMax[ketIndex] * crossDensity;
-                keepExchange = exchangeScale * largest >= threshold;
+
+                if (separateExchangeKernel)
+                {
+                    const KernelQuartetDerivativeBounds kernelBound =
+                        KernelQuartetDerivativeProduct(pairNormBounds[braIndex],
+                                                       pairNormBounds[ketIndex],
+                                                       exchangeKernelDescriptor->Majorant());
+                    keepExchange =
+                        exchangeScale * kernelBound.value > kernelThresholds.valueHartree ||
+                        exchangeScale * kernelBound.first > kernelThresholds.gradientHartreePerBohr;
+                } else
+                {
+                    keepExchange = exchangeScale * largest >= threshold;
+                }
             }
 
             // The skeleton-only walk builds no Fock block, so a quartet only
@@ -1946,17 +2002,63 @@ qcx::Result<TwoElectronFockDerivative> WalkTwoElectronDerivative(
             quartet.atoms = {braI.atomIndex, braJ.atomIndex, ketK.atomIndex, ketL.atomIndex};
             internal::QuartetCoordinates(quartet.atoms, coordinates);
             const std::size_t elements = internal::EriQuartetBlockElements(quartet);
-            derivatives.assign(coordinates.size() * elements, 0.0);
-            auto differentiated = internal::BuildEriQuartetDerivative(
-                quartet, 1, coordinates, derivatives, scratch, nAtoms);
 
-            if (!differentiated.has_value())
+            if (!separateExchangeKernel)
             {
-                return std::unexpected(differentiated.error());
+                derivatives.assign(coordinates.size() * elements, 0.0);
+                auto differentiated = internal::BuildEriQuartetDerivative(
+                    quartet, 1, coordinates, derivatives, scratch, nAtoms);
+
+                if (!differentiated.has_value())
+                {
+                    return std::unexpected(differentiated.error());
+                }
+
+                value.assign(elements, 0.0);
+                internal::BuildEriQuartetValue(quartet, 1, value, scratch);
+            } else
+            {
+                if (keepCoulomb || keepCoulombBlock)
+                {
+                    derivatives.assign(coordinates.size() * elements, 0.0);
+                    auto differentiated = internal::BuildEriQuartetDerivative(
+                        quartet, 1, coordinates, derivatives, scratch, nAtoms);
+
+                    if (!differentiated.has_value())
+                    {
+                        return std::unexpected(differentiated.error());
+                    }
+
+                    value.assign(elements, 0.0);
+                    internal::BuildEriQuartetValue(quartet, 1, value, scratch);
+                }
+
+                if (keepExchange)
+                {
+                    exchangeDerivatives.assign(coordinates.size() * elements, 0.0);
+                    auto differentiated =
+                        internal::BuildEriQuartetDerivative(quartet,
+                                                            1,
+                                                            coordinates,
+                                                            exchangeDerivatives,
+                                                            scratch,
+                                                            nAtoms,
+                                                            &*exchangeKernelDescriptor);
+
+                    if (!differentiated.has_value())
+                    {
+                        return std::unexpected(differentiated.error());
+                    }
+
+                    exchangeValue.assign(elements, 0.0);
+                    internal::BuildEriQuartetValue(
+                        quartet, 1, exchangeValue, scratch, &*exchangeKernelDescriptor);
+                }
             }
 
-            value.assign(elements, 0.0);
-            internal::BuildEriQuartetValue(quartet, 1, value, scratch);
+            const std::vector<double>& kernelValue = separateExchangeKernel ? exchangeValue : value;
+            const std::vector<double>& kernelDerivatives =
+                separateExchangeKernel ? exchangeDerivatives : derivatives;
             const std::array<std::size_t, 4> shape = {nI, nJ, nK, nL};
             const std::array<std::size_t, 4> offsets = {
                 braI.functionOffset, braJ.functionOffset, ketK.functionOffset, ketL.functionOffset};
@@ -2111,24 +2213,24 @@ qcx::Result<TwoElectronFockDerivative> WalkTwoElectronDerivative(
                     return sum;
                 };
 
-                result.exchangeEnergy += pairExchange(value);
+                result.exchangeEnergy += pairExchange(kernelValue);
 
                 for (std::size_t coordinate = 0; coordinate < coordinates.size(); ++coordinate)
                 {
-                    const std::span<const double> block(derivatives.data() + coordinate * elements,
-                                                        elements);
+                    const std::span<const double> block(
+                        kernelDerivatives.data() + coordinate * elements, elements);
                     result.exchangeSkeleton(static_cast<Eigen::Index>(coordinates[coordinate])) +=
                         pairExchange(block);
                 }
             } else if (keepExchange)
             {
                 result.exchangeEnergy += ExchangeEnergyBlock(
-                    value, shape, densityMatrix, densityMatrix, offsets, kMultiplicity);
+                    kernelValue, shape, densityMatrix, densityMatrix, offsets, kMultiplicity);
 
                 for (std::size_t coordinate = 0; coordinate < coordinates.size(); ++coordinate)
                 {
-                    const std::span<const double> block(derivatives.data() + coordinate * elements,
-                                                        elements);
+                    const std::span<const double> block(
+                        kernelDerivatives.data() + coordinate * elements, elements);
                     result.exchangeSkeleton(static_cast<Eigen::Index>(coordinates[coordinate])) +=
                         AccumulateExchangeDerivative(
                             block,
@@ -2232,6 +2334,21 @@ qcx::Result<TwoElectronHessian> WalkTwoElectronPairHessian(
         return std::unexpected(shellsChecked.error());
     }
 
+    std::optional<internal::MdEriKernel> exchangeKernelDescriptor;
+
+    if (options.exchangeKernel.has_value() && !options.exchangeKernel->IsPureCoulomb())
+    {
+        auto admitted = internal::MakeMdEriKernel(*options.exchangeKernel);
+
+        if (!admitted.has_value())
+        {
+            return std::unexpected(admitted.error());
+        }
+
+        exchangeKernelDescriptor = *admitted;
+    }
+
+    const bool separateExchangeKernel = exchangeKernelDescriptor.has_value();
     const std::size_t n = pairList->functionCount;
 
     for (std::size_t index = 0; index < targets.size(); ++index)
@@ -2278,6 +2395,8 @@ qcx::Result<TwoElectronHessian> WalkTwoElectronPairHessian(
     }
 
     std::vector<TwoElectronPairBound> bounds;
+    std::vector<PairDensityNormBounds> pairNormBounds;
+    DerivativeScreenThresholds kernelThresholds;
     std::vector<double> pairDensity;
     std::vector<double> pairCMax(pairList->pairs.size(), 0.0);
     std::vector<double> exchangePairDensity;
@@ -2294,6 +2413,20 @@ qcx::Result<TwoElectronHessian> WalkTwoElectronPairHessian(
         }
 
         bounds = std::move(*computed);
+
+        if (separateExchangeKernel)
+        {
+            auto computedNorms =
+                ComputePairDensityNormBoundsWithSecondDerivative(molecule, basisSet);
+
+            if (!computedNorms.has_value())
+            {
+                return std::unexpected(computedNorms.error());
+            }
+
+            pairNormBounds = std::move(*computedNorms);
+            kernelThresholds = DerivativeScreenThresholdsForPreset(options.accuracy);
+        }
 
         // The screen's density columns: the same per-pair maxima over the
         // pair list the skeleton gradient's screen reads.
@@ -2379,6 +2512,8 @@ qcx::Result<TwoElectronHessian> WalkTwoElectronPairHessian(
     std::vector<std::size_t> tupleCoordinates;
     std::vector<double> value;
     std::vector<double> derivatives;
+    std::vector<double> exchangeValue;
+    std::vector<double> exchangeDerivatives;
     std::vector<double> weights;
     const std::size_t pairCount = pairList->pairs.size();
 
@@ -2426,7 +2561,23 @@ qcx::Result<TwoElectronHessian> WalkTwoElectronPairHessian(
                                   braPair.j, ketPair.j, *pairList)]});
                 const double exchangeScale =
                     8.0 * pairCMax[braIndex] * pairCMax[ketIndex] * crossDensity;
-                keepExchange = exchangeScale * largest >= threshold;
+
+                if (separateExchangeKernel)
+                {
+                    const KernelQuartetDerivativeBounds kernelBound =
+                        KernelQuartetDerivativeProduct(pairNormBounds[braIndex],
+                                                       pairNormBounds[ketIndex],
+                                                       exchangeKernelDescriptor->Majorant());
+                    keepExchange =
+                        exchangeScale * kernelBound.value > kernelThresholds.valueHartree ||
+                        exchangeScale * kernelBound.first >
+                            kernelThresholds.gradientHartreePerBohr ||
+                        exchangeScale * kernelBound.second >
+                            kernelThresholds.hessianHartreePerBohr2;
+                } else
+                {
+                    keepExchange = exchangeScale * largest >= threshold;
+                }
             }
 
             if (!keepCoulomb && !keepExchange)
@@ -2552,7 +2703,16 @@ qcx::Result<TwoElectronHessian> WalkTwoElectronPairHessian(
 
                 if (keepExchange)
                 {
-                    result.exchangeEnergy += pairExchange(value);
+                    if (separateExchangeKernel)
+                    {
+                        exchangeValue.assign(elements, 0.0);
+                        internal::BuildEriQuartetValue(
+                            quartet, 0, exchangeValue, scratch, &*exchangeKernelDescriptor);
+                        result.exchangeEnergy += pairExchange(exchangeValue);
+                    } else
+                    {
+                        result.exchangeEnergy += pairExchange(value);
+                    }
                 }
 
                 ++result.counts.zeroQuartets;
@@ -2572,17 +2732,63 @@ qcx::Result<TwoElectronHessian> WalkTwoElectronPairHessian(
             }
 
             const std::size_t tupleCount = tupleCoordinates.size() / 2;
-            derivatives.assign(tupleCount * elements, 0.0);
-            auto differentiated = internal::BuildEriQuartetDerivative(
-                quartet, 2, tupleCoordinates, derivatives, scratch, nAtoms);
 
-            if (!differentiated.has_value())
+            if (!separateExchangeKernel)
             {
-                return std::unexpected(differentiated.error());
+                derivatives.assign(tupleCount * elements, 0.0);
+                auto differentiated = internal::BuildEriQuartetDerivative(
+                    quartet, 2, tupleCoordinates, derivatives, scratch, nAtoms);
+
+                if (!differentiated.has_value())
+                {
+                    return std::unexpected(differentiated.error());
+                }
+
+                value.assign(elements, 0.0);
+                internal::BuildEriQuartetValue(quartet, 2, value, scratch);
+            } else
+            {
+                if (keepCoulomb)
+                {
+                    derivatives.assign(tupleCount * elements, 0.0);
+                    auto differentiated = internal::BuildEriQuartetDerivative(
+                        quartet, 2, tupleCoordinates, derivatives, scratch, nAtoms);
+
+                    if (!differentiated.has_value())
+                    {
+                        return std::unexpected(differentiated.error());
+                    }
+
+                    value.assign(elements, 0.0);
+                    internal::BuildEriQuartetValue(quartet, 2, value, scratch);
+                }
+
+                if (keepExchange)
+                {
+                    exchangeDerivatives.assign(tupleCount * elements, 0.0);
+                    auto differentiated =
+                        internal::BuildEriQuartetDerivative(quartet,
+                                                            2,
+                                                            tupleCoordinates,
+                                                            exchangeDerivatives,
+                                                            scratch,
+                                                            nAtoms,
+                                                            &*exchangeKernelDescriptor);
+
+                    if (!differentiated.has_value())
+                    {
+                        return std::unexpected(differentiated.error());
+                    }
+
+                    exchangeValue.assign(elements, 0.0);
+                    internal::BuildEriQuartetValue(
+                        quartet, 2, exchangeValue, scratch, &*exchangeKernelDescriptor);
+                }
             }
 
-            value.assign(elements, 0.0);
-            internal::BuildEriQuartetValue(quartet, 2, value, scratch);
+            const std::vector<double>& kernelValue = separateExchangeKernel ? exchangeValue : value;
+            const std::vector<double>& kernelDerivatives =
+                separateExchangeKernel ? exchangeDerivatives : derivatives;
 
             if (keepCoulomb)
             {
@@ -2602,11 +2808,11 @@ qcx::Result<TwoElectronHessian> WalkTwoElectronPairHessian(
 
             if (keepExchange)
             {
-                result.exchangeEnergy += pairExchange(value);
+                result.exchangeEnergy += pairExchange(kernelValue);
 
                 for (std::size_t tuple = 0; tuple < tupleCount; ++tuple)
                 {
-                    const std::span<const double> block(derivatives.data() + tuple * elements,
+                    const std::span<const double> block(kernelDerivatives.data() + tuple * elements,
                                                         elements);
                     result.exchangeHessian(
                         static_cast<Eigen::Index>(tupleCoordinates[2 * tuple]),

@@ -6,10 +6,12 @@
 #include "qcx/integrals/accuracy.hpp"
 #include "qcx/integrals/eri_dense.hpp"
 #include "qcx/integrals/screening.hpp"
+#include "qcx/integrals/two_electron_kernel.hpp"
 #include "qcx/memory/tensor.hpp"
 #include "qcx/molecule/molecule.hpp"
 
 #include <Eigen/Core>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -111,6 +113,13 @@ struct EriGradientOptions {
     /// way, so the finite difference of the reported energy differentiates
     /// exactly what the gradient assembled.
     bool useDensityScreening = true;
+    /// The interaction kernel the single Coulomb-pattern contraction
+    /// evaluates. Absent or a pure-Coulomb kernel takes the legacy Coulomb
+    /// path bit-for-bit; the served Coulomb-plus-erf family runs the
+    /// kernel-aware derivative blocks and the rigorous pair-density norm
+    /// screen. This entry remains the generic chemist-pattern energy, not the
+    /// range-separated exact-exchange entry.
+    std::optional<TwoElectronKernel> kernel;
 };
 
 /// Assembles the nuclear-coordinate gradient of the density-contracted
@@ -166,8 +175,16 @@ struct TwoElectronFockDerivativeOptions {
     /// A screening structure carried from another geometry: when its vectors
     /// are non-empty the walk lifts it (LiftFockDerivativeWarmStart) instead
     /// of recomputing the bounds, and reads its threshold when that threshold
-    /// is positive. Empty computes the bounds at this geometry.
+    /// is positive. Empty computes the bounds at this geometry. A non-empty
+    /// warm start is refused when a non-pure exchange kernel is supplied.
     FockDerivativeWarmStart warmStart;
+    /// The exchange interaction kernel. J stays pure Coulomb; the exchange
+    /// blocks, exchange skeleton and exchange energy evaluate this kernel.
+    /// Absent or a pure-Coulomb kernel takes the legacy unit-Coulomb path
+    /// bit-for-bit. The coefficients A and B already carry the functional's
+    /// exchange split; no further exchange fraction is applied. The structural
+    /// exchange weights stay outside the kernel.
+    std::optional<TwoElectronKernel> exchangeKernel;
 };
 
 /// What one derivative Fock-block walk counted.
@@ -477,6 +494,12 @@ struct TwoElectronHessianOptions {
     /// same density-weighted threshold the skeleton gradient's screen reads,
     /// so a quartet the skeleton gradient keeps at second order is kept here.
     bool useDensityScreening = true;
+    /// The exchange interaction kernel; J stays pure Coulomb and the exchange
+    /// Hessian and exchange energy evaluate this kernel. Absent or a
+    /// pure-Coulomb kernel takes the legacy unit-Coulomb path bit-for-bit.
+    /// The kernel coefficients carry the functional's exchange split; the
+    /// structural exchange weights stay outside the kernel.
+    std::optional<TwoElectronKernel> exchangeKernel;
 };
 
 /// Assembles the two-electron second derivatives of a density-pair list.

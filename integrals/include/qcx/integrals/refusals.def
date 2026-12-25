@@ -53,6 +53,9 @@ QcxRefusal(MdClassUninstantiated, "integrals.md.class-uninstantiated", kUnimplem
            "no instantiated class kernel for this build's QcxIntegralsLMax")
 QcxRefusal(HermiteOrderCap, "integrals.derivative.hermite-order-cap", kUnimplemented, kPhase2,
            "a derivative quartet reaches a Hermite order past the kernel table the generated tier covers")
+QcxRefusal(RangeSeparatedDerivativeWarmStartUnserved,
+           "integrals.range-separated.derivative-warm-start-unserved", kUnimplemented, kPhase2,
+           "a range-separated derivative warm start cannot be lifted with the new pair-density norm bounds; recompute the bounds at this geometry")
 QcxRefusal(NonSShell, "integrals.two-electron.non-s-shell", kUnimplemented, kPhase2,
            "the s-only dense ERI tensor path implements s shells only")
 QcxRefusal(PointChargeKernelErfc, "integrals.point-charge-kernel-erfc", kUnimplemented, kPhase8,
