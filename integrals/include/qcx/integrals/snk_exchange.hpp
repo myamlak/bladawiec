@@ -127,6 +127,10 @@ qcx::Result<SnkGridBuild> BuildSnkGrid(const qcx::molecule::Molecule& molecule,
                                        const SnkGridBuildOptions& options = {});
 
 /// Options for the semi-numerical exchange builder.
+/// The current nuclear gradient does not consume the energy build's screen
+/// active set: it requires aoThreshold, densityThreshold, pairThreshold and
+/// kThreshold all zero, and refuses any positive threshold. Screen-on calls
+/// need explicit options only after the shared active-set refinement lands.
 /// Public aggregate: the fields are the API (aggregate-struct exemption).
 /// \ingroup qcx-integrals
 struct SnkOptions {
@@ -283,14 +287,21 @@ struct SnkExchangeGradient {
 /// energy at fixed density.
 /// \param molecule Molecule providing the basis centres (Bohr).
 /// \param basisSet Basis set; every shell must satisfy l <= 6.
-/// \param density The n x n AO density in the exchange kernel's convention.
+/// \param density The n x n symmetric AO density in the exchange kernel's
+/// convention; an asymmetric density is refused because the nuclear gradient
+/// uses the symmetric-density response formula (K_hat remains the response
+/// operator for asymmetric densities).
 /// \param grid The fixed quadrature point set (points, weights).
-/// \param options The overlap fit and point trim. AO and density screening
-/// must be zero (the screened gradient is not composed yet); a positive
-/// screening threshold is refused with kInvalidArgument.
+/// \param options The overlap fit and point trim. AO, density, pair-list and
+/// K-contribution screening thresholds (aoThreshold, densityThreshold,
+/// pairThreshold, kThreshold) must all be zero: the gradient does not consume
+/// the energy build's screen active set yet, so a positive threshold is
+/// refused with the named sn-K gradient screening refusal. Pass the same
+/// screen-off options object to the energy build and the gradient.
 /// \returns The fixed-grid gradient, its energy and the counted work, or an
-/// Error (kInvalidArgument for a shape mismatch, a non-positive-definite
-/// S_num, or a screening request).
+/// Error (kInvalidArgument for a shape mismatch, an asymmetric density,
+/// invalid options, or non-positive-definite S_num; the named sn-K gradient
+/// screening refusal for an active screen).
 /// \ingroup qcx-integrals
 qcx::Result<SnkExchangeGradient> ComputeSnkExchangeGradient(
     const qcx::molecule::Molecule& molecule,
@@ -305,15 +316,19 @@ qcx::Result<SnkExchangeGradient> ComputeSnkExchangeGradient(
 /// from \p motion, including their collocation-fit response).
 /// \param molecule Molecule providing the basis centres (Bohr).
 /// \param basisSet Basis set; every shell must satisfy l <= 6.
-/// \param density The n x n AO density in the exchange kernel's convention.
+/// \param density The n x n symmetric AO density in the exchange kernel's
+/// convention; asymmetric densities are refused as for the fixed-grid
+/// overload.
 /// \param grid The fixed quadrature point set the grid was built from.
-/// \param options The overlap fit and point trim; AO and density screening
-/// must be zero (refused by name otherwise).
+/// \param options The overlap fit and point trim. AO, density, pair-list and
+/// K-contribution screening thresholds must all be zero; any positive
+/// threshold is refused with the named sn-K gradient screening refusal.
 /// \param motion The grid's point and weight derivatives for the same point
 /// order, shape and geometry as \p grid.
 /// \returns The moving-grid gradient, its energy and the counted work, or an
-/// Error (kInvalidArgument for a shape mismatch or invalid motion, the named
-/// sn-K gradient screening refusal, or a non-positive-definite S_num).
+/// Error (kInvalidArgument for a shape mismatch, asymmetric density, invalid
+/// options or invalid motion; the named sn-K gradient screening refusal; or a
+/// non-positive-definite S_num).
 /// \ingroup qcx-integrals
 qcx::Result<SnkExchangeGradient> ComputeSnkExchangeGradient(
     const qcx::molecule::Molecule& molecule,
