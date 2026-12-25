@@ -10,6 +10,7 @@
 #include "qcx/molecule/molecule.hpp"
 
 #include <Eigen/Core>
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -30,6 +31,7 @@ using qcx::integrals::TwoElectronKernel;
 constexpr double kFiniteDifferenceStep = 1e-5;
 constexpr double kGradientTolerance = 1e-7;
 constexpr double kHessianTolerance = 1e-6;
+constexpr double kScreenTolerance = 1e-6;
 
 struct Fixture {
     qcx::molecule::Molecule molecule;
@@ -117,6 +119,33 @@ TwoElectronKernel ShortRangeKernel() {
     auto kernel = TwoElectronKernel::Create(
         {KernelTerm{KernelKind::kCoulomb, 1.0, 0.0}, KernelTerm{KernelKind::kErf, -1.0, 0.33}});
     return std::move(*kernel);
+}
+
+TwoElectronKernel ScaledCoulombKernel() {
+    auto kernel = TwoElectronKernel::Create({KernelTerm{KernelKind::kCoulomb, 2.0, 0.0}});
+    return std::move(*kernel);
+}
+
+qcx::Result<Fixture> MakeStretchedFixture() {
+    auto base = MakeFixture();
+
+    if (!base.has_value())
+    {
+        return std::unexpected(base.error());
+    }
+
+    auto moved = Displaced(base->molecule, 3, 12.0);
+
+    if (!moved.has_value())
+    {
+        return std::unexpected(moved.error());
+    }
+
+    return Fixture{std::move(*moved),
+                   std::move(base->basis),
+                   std::move(base->density),
+                   std::move(base->coefficients),
+                   std::move(base->matrix)};
 }
 
 double SkeletonExchangeEnergy(const Fixture& fixture,
@@ -336,6 +365,310 @@ TEST(AttenuatedDerivativeApiTest, PairExchangeHessianMatchesSkeletonFiniteDiffer
         fixture->molecule, fixture->basis, pairs, fixture->coefficients, 2, screened);
     ASSERT_TRUE(screenedHessian.has_value()) << screenedHessian.error().message;
     EXPECT_NEAR(screenedHessian->exchangeEnergy, hessian->exchangeEnergy, 1e-9);
+}
+
+double MatrixDifference(const Eigen::MatrixXd& left, const Eigen::MatrixXd& right) {
+    if (left.rows() != right.rows() || left.cols() != right.cols())
+    {
+        return std::numeric_limits<double>::infinity();
+    }
+
+    double difference = 0.0;
+
+    for (Eigen::Index row = 0; row < left.rows(); ++row)
+    {
+        for (Eigen::Index column = 0; column < left.cols(); ++column)
+        {
+            difference = std::max(difference, std::abs(left(row, column) - right(row, column)));
+        }
+    }
+
+    return difference;
+}
+
+double VectorDifference(const Eigen::VectorXd& left, const Eigen::VectorXd& right) {
+    if (left.size() != right.size())
+    {
+        return std::numeric_limits<double>::infinity();
+    }
+
+    double difference = 0.0;
+
+    for (Eigen::Index index = 0; index < left.size(); ++index)
+    {
+        difference = std::max(difference, std::abs(left(index) - right(index)));
+    }
+
+    return difference;
+}
+
+bool SameBits(const Eigen::MatrixXd& left, const Eigen::MatrixXd& right) {
+    if (left.rows() != right.rows() || left.cols() != right.cols())
+    {
+        return false;
+    }
+
+    for (Eigen::Index row = 0; row < left.rows(); ++row)
+    {
+        for (Eigen::Index column = 0; column < left.cols(); ++column)
+        {
+            if (left(row, column) != right(row, column))
+            {
+                return false;
+            }
+        }
+    }
+
+    return true;
+}
+
+bool SameBits(const Eigen::VectorXd& left, const Eigen::VectorXd& right) {
+    if (left.size() != right.size())
+    {
+        return false;
+    }
+
+    for (Eigen::Index index = 0; index < left.size(); ++index)
+    {
+        if (left(index) != right(index))
+        {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+TEST(AttenuatedDerivativeApiTest, ScreenedAndUnscreenedAgreeForNonPureKernels) {
+    auto fixture = MakeStretchedFixture();
+    ASSERT_TRUE(fixture.has_value()) << fixture.error().message;
+    const qcx::integrals::TwoElectronDensityPair pair{&fixture->matrix, nullptr, 1.0, 0.5};
+    const std::array<qcx::integrals::TwoElectronDensityPair, 1> pairs = {pair};
+    const std::array<TwoElectronKernel, 3> kernels = {
+        CamKernel(), ShortRangeKernel(), ScaledCoulombKernel()};
+
+    for (const TwoElectronKernel& kernel : kernels)
+    {
+        EriGradientOptions gradientOptions;
+        gradientOptions.accuracy = qcx::integrals::AccuracyPreset::kLoose;
+        gradientOptions.useDensityScreening = false;
+        gradientOptions.kernel = kernel;
+        auto gradientFull = qcx::integrals::ComputeEriGradient(
+            fixture->molecule, fixture->basis, fixture->density, gradientOptions);
+        ASSERT_TRUE(gradientFull.has_value()) << gradientFull.error().message;
+        gradientOptions.useDensityScreening = true;
+        auto gradientScreened = qcx::integrals::ComputeEriGradient(
+            fixture->molecule, fixture->basis, fixture->density, gradientOptions);
+        ASSERT_TRUE(gradientScreened.has_value()) << gradientScreened.error().message;
+        EXPECT_LE(VectorDifference(gradientFull->gradient, gradientScreened->gradient),
+                  kScreenTolerance);
+        EXPECT_NEAR(gradientFull->energy, gradientScreened->energy, kScreenTolerance);
+        EXPECT_GT(gradientScreened->counts.screenedQuartets, 0U);
+
+        qcx::integrals::TwoElectronFockDerivativeOptions fockOptions;
+        fockOptions.accuracy = qcx::integrals::AccuracyPreset::kLoose;
+        fockOptions.useDensityScreening = false;
+        fockOptions.exchangeKernel = kernel;
+        auto fockFull = qcx::integrals::ComputeTwoElectronFockDerivative(fixture->molecule,
+                                                                         fixture->basis,
+                                                                         fixture->density,
+                                                                         fixture->coefficients,
+                                                                         1,
+                                                                         1,
+                                                                         fockOptions);
+        ASSERT_TRUE(fockFull.has_value()) << fockFull.error().message;
+        fockOptions.useDensityScreening = true;
+        auto fockScreened = qcx::integrals::ComputeTwoElectronFockDerivative(fixture->molecule,
+                                                                             fixture->basis,
+                                                                             fixture->density,
+                                                                             fixture->coefficients,
+                                                                             1,
+                                                                             1,
+                                                                             fockOptions);
+        ASSERT_TRUE(fockScreened.has_value()) << fockScreened.error().message;
+        EXPECT_LE(MatrixDifference(fockFull->coulombOccupiedVirtual,
+                                   fockScreened->coulombOccupiedVirtual),
+                  kScreenTolerance);
+        EXPECT_LE(MatrixDifference(fockFull->exchangeOccupiedVirtual,
+                                   fockScreened->exchangeOccupiedVirtual),
+                  kScreenTolerance);
+        EXPECT_LE(VectorDifference(fockFull->coulombSkeleton, fockScreened->coulombSkeleton),
+                  kScreenTolerance);
+        EXPECT_LE(VectorDifference(fockFull->exchangeSkeleton, fockScreened->exchangeSkeleton),
+                  kScreenTolerance);
+        EXPECT_NEAR(fockFull->coulombEnergy, fockScreened->coulombEnergy, kScreenTolerance);
+        EXPECT_NEAR(fockFull->exchangeEnergy, fockScreened->exchangeEnergy, kScreenTolerance);
+        EXPECT_GT(fockScreened->counts.screenedQuartets, 0U);
+
+        qcx::integrals::TwoElectronFockDerivativeOptions skeletonOptions = fockOptions;
+        skeletonOptions.useDensityScreening = false;
+        auto skeletonFull =
+            qcx::integrals::ComputeTwoElectronSkeletonGradient(fixture->molecule,
+                                                               fixture->basis,
+                                                               fixture->density,
+                                                               fixture->coefficients,
+                                                               2,
+                                                               skeletonOptions);
+        ASSERT_TRUE(skeletonFull.has_value()) << skeletonFull.error().message;
+        skeletonOptions.useDensityScreening = true;
+        auto skeletonScreened =
+            qcx::integrals::ComputeTwoElectronSkeletonGradient(fixture->molecule,
+                                                               fixture->basis,
+                                                               fixture->density,
+                                                               fixture->coefficients,
+                                                               2,
+                                                               skeletonOptions);
+        ASSERT_TRUE(skeletonScreened.has_value()) << skeletonScreened.error().message;
+        EXPECT_LE(
+            VectorDifference(skeletonFull->coulombSkeleton, skeletonScreened->coulombSkeleton),
+            kScreenTolerance);
+        EXPECT_LE(
+            VectorDifference(skeletonFull->exchangeSkeleton, skeletonScreened->exchangeSkeleton),
+            kScreenTolerance);
+        EXPECT_NEAR(skeletonFull->coulombEnergy, skeletonScreened->coulombEnergy, kScreenTolerance);
+        EXPECT_NEAR(
+            skeletonFull->exchangeEnergy, skeletonScreened->exchangeEnergy, kScreenTolerance);
+
+        qcx::integrals::TwoElectronHessianOptions hessianOptions;
+        hessianOptions.accuracy = qcx::integrals::AccuracyPreset::kLoose;
+        hessianOptions.useDensityScreening = false;
+        hessianOptions.exchangeKernel = kernel;
+        auto hessianFull = qcx::integrals::ComputeTwoElectronPairHessian(
+            fixture->molecule, fixture->basis, pairs, fixture->coefficients, 2, hessianOptions);
+        ASSERT_TRUE(hessianFull.has_value()) << hessianFull.error().message;
+        hessianOptions.useDensityScreening = true;
+        auto hessianScreened = qcx::integrals::ComputeTwoElectronPairHessian(
+            fixture->molecule, fixture->basis, pairs, fixture->coefficients, 2, hessianOptions);
+        ASSERT_TRUE(hessianScreened.has_value()) << hessianScreened.error().message;
+        EXPECT_LE(MatrixDifference(hessianFull->coulombHessian, hessianScreened->coulombHessian),
+                  kScreenTolerance);
+        EXPECT_LE(MatrixDifference(hessianFull->exchangeHessian, hessianScreened->exchangeHessian),
+                  kScreenTolerance);
+        EXPECT_NEAR(hessianFull->coulombEnergy, hessianScreened->coulombEnergy, kScreenTolerance);
+        EXPECT_NEAR(hessianFull->exchangeEnergy, hessianScreened->exchangeEnergy, kScreenTolerance);
+        EXPECT_GT(hessianScreened->counts.screenedQuartets, 0U);
+    }
+}
+
+TEST(AttenuatedDerivativeApiTest, PureCoulombBitIdentityCoversFockBlocksAndPairHessian) {
+    auto fixture = MakeFixture();
+    ASSERT_TRUE(fixture.has_value()) << fixture.error().message;
+    const qcx::integrals::TwoElectronDensityPair pair{&fixture->matrix, nullptr, 1.0, 0.5};
+    const std::array<qcx::integrals::TwoElectronDensityPair, 1> pairs = {pair};
+
+    for (const bool screening : {false, true})
+    {
+        qcx::integrals::TwoElectronFockDerivativeOptions fockOptions;
+        fockOptions.useDensityScreening = screening;
+        auto fockLegacy = qcx::integrals::ComputeTwoElectronFockDerivative(fixture->molecule,
+                                                                           fixture->basis,
+                                                                           fixture->density,
+                                                                           fixture->coefficients,
+                                                                           1,
+                                                                           1,
+                                                                           fockOptions);
+        ASSERT_TRUE(fockLegacy.has_value()) << fockLegacy.error().message;
+        fockOptions.exchangeKernel = TwoElectronKernel::Coulomb();
+        auto fockKernel = qcx::integrals::ComputeTwoElectronFockDerivative(fixture->molecule,
+                                                                           fixture->basis,
+                                                                           fixture->density,
+                                                                           fixture->coefficients,
+                                                                           1,
+                                                                           1,
+                                                                           fockOptions);
+        ASSERT_TRUE(fockKernel.has_value()) << fockKernel.error().message;
+        EXPECT_TRUE(
+            SameBits(fockLegacy->coulombOccupiedVirtual, fockKernel->coulombOccupiedVirtual));
+        EXPECT_TRUE(
+            SameBits(fockLegacy->exchangeOccupiedVirtual, fockKernel->exchangeOccupiedVirtual));
+        EXPECT_TRUE(SameBits(fockLegacy->coulombSkeleton, fockKernel->coulombSkeleton));
+        EXPECT_TRUE(SameBits(fockLegacy->exchangeSkeleton, fockKernel->exchangeSkeleton));
+        EXPECT_EQ(fockLegacy->coulombEnergy, fockKernel->coulombEnergy);
+        EXPECT_EQ(fockLegacy->exchangeEnergy, fockKernel->exchangeEnergy);
+
+        qcx::integrals::TwoElectronHessianOptions hessianOptions;
+        hessianOptions.useDensityScreening = screening;
+        auto hessianLegacy = qcx::integrals::ComputeTwoElectronPairHessian(
+            fixture->molecule, fixture->basis, pairs, fixture->coefficients, 2, hessianOptions);
+        ASSERT_TRUE(hessianLegacy.has_value()) << hessianLegacy.error().message;
+        hessianOptions.exchangeKernel = TwoElectronKernel::Coulomb();
+        auto hessianKernel = qcx::integrals::ComputeTwoElectronPairHessian(
+            fixture->molecule, fixture->basis, pairs, fixture->coefficients, 2, hessianOptions);
+        ASSERT_TRUE(hessianKernel.has_value()) << hessianKernel.error().message;
+        EXPECT_TRUE(SameBits(hessianLegacy->coulombHessian, hessianKernel->coulombHessian));
+        EXPECT_TRUE(SameBits(hessianLegacy->exchangeHessian, hessianKernel->exchangeHessian));
+        EXPECT_EQ(hessianLegacy->coulombEnergy, hessianKernel->coulombEnergy);
+        EXPECT_EQ(hessianLegacy->exchangeEnergy, hessianKernel->exchangeEnergy);
+    }
+}
+
+TEST(AttenuatedDerivativeApiTest, ScaledCoulombExchangeKernelFollowsTheKernelPath) {
+    auto fixture = MakeFixture();
+    ASSERT_TRUE(fixture.has_value()) << fixture.error().message;
+    const qcx::integrals::TwoElectronDensityPair pair{&fixture->matrix, nullptr, 1.0, 0.5};
+    const std::array<qcx::integrals::TwoElectronDensityPair, 1> pairs = {pair};
+    const TwoElectronKernel scaled = ScaledCoulombKernel();
+
+    EriGradientOptions gradientLegacy;
+    gradientLegacy.useDensityScreening = false;
+    auto legacyGradient = qcx::integrals::ComputeEriGradient(
+        fixture->molecule, fixture->basis, fixture->density, gradientLegacy);
+    ASSERT_TRUE(legacyGradient.has_value()) << legacyGradient.error().message;
+    EriGradientOptions gradientScaled = gradientLegacy;
+    gradientScaled.kernel = scaled;
+    auto scaledGradient = qcx::integrals::ComputeEriGradient(
+        fixture->molecule, fixture->basis, fixture->density, gradientScaled);
+    ASSERT_TRUE(scaledGradient.has_value()) << scaledGradient.error().message;
+    EXPECT_NEAR(scaledGradient->energy, 2.0 * legacyGradient->energy, 1e-12);
+    EXPECT_LE(VectorDifference(scaledGradient->gradient, 2.0 * legacyGradient->gradient), 1e-12);
+
+    qcx::integrals::TwoElectronFockDerivativeOptions fockLegacy;
+    fockLegacy.useDensityScreening = false;
+    auto legacyFock = qcx::integrals::ComputeTwoElectronFockDerivative(fixture->molecule,
+                                                                       fixture->basis,
+                                                                       fixture->density,
+                                                                       fixture->coefficients,
+                                                                       1,
+                                                                       1,
+                                                                       fockLegacy);
+    ASSERT_TRUE(legacyFock.has_value()) << legacyFock.error().message;
+    qcx::integrals::TwoElectronFockDerivativeOptions fockScaled = fockLegacy;
+    fockScaled.exchangeKernel = scaled;
+    auto scaledFock = qcx::integrals::ComputeTwoElectronFockDerivative(fixture->molecule,
+                                                                       fixture->basis,
+                                                                       fixture->density,
+                                                                       fixture->coefficients,
+                                                                       1,
+                                                                       1,
+                                                                       fockScaled);
+    ASSERT_TRUE(scaledFock.has_value()) << scaledFock.error().message;
+    EXPECT_LE(
+        MatrixDifference(scaledFock->coulombOccupiedVirtual, legacyFock->coulombOccupiedVirtual),
+        1e-12);
+    EXPECT_LE(MatrixDifference(scaledFock->exchangeOccupiedVirtual,
+                               2.0 * legacyFock->exchangeOccupiedVirtual),
+              1e-12);
+    EXPECT_LE(VectorDifference(scaledFock->coulombSkeleton, legacyFock->coulombSkeleton), 1e-12);
+    EXPECT_LE(VectorDifference(scaledFock->exchangeSkeleton, 2.0 * legacyFock->exchangeSkeleton),
+              1e-12);
+    EXPECT_NEAR(scaledFock->exchangeEnergy, 2.0 * legacyFock->exchangeEnergy, 1e-12);
+
+    qcx::integrals::TwoElectronHessianOptions hessianLegacy;
+    hessianLegacy.useDensityScreening = false;
+    auto legacyHessian = qcx::integrals::ComputeTwoElectronPairHessian(
+        fixture->molecule, fixture->basis, pairs, fixture->coefficients, 2, hessianLegacy);
+    ASSERT_TRUE(legacyHessian.has_value()) << legacyHessian.error().message;
+    qcx::integrals::TwoElectronHessianOptions hessianScaled = hessianLegacy;
+    hessianScaled.exchangeKernel = scaled;
+    auto scaledHessian = qcx::integrals::ComputeTwoElectronPairHessian(
+        fixture->molecule, fixture->basis, pairs, fixture->coefficients, 2, hessianScaled);
+    ASSERT_TRUE(scaledHessian.has_value()) << scaledHessian.error().message;
+    EXPECT_LE(MatrixDifference(scaledHessian->coulombHessian, legacyHessian->coulombHessian),
+              1e-12);
+    EXPECT_LE(
+        MatrixDifference(scaledHessian->exchangeHessian, 2.0 * legacyHessian->exchangeHessian),
+        1e-12);
+    EXPECT_NEAR(scaledHessian->exchangeEnergy, 2.0 * legacyHessian->exchangeEnergy, 1e-12);
 }
 
 } // namespace
