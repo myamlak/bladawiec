@@ -12,6 +12,7 @@
 #include "internal/md_defs.hpp"
 #include "internal/md_derivative.hpp"
 #include "internal/md_one_electron.hpp"
+#include "internal/snk_kernel_probe.hpp"
 #include "qcx/backend/cpu_backend.hpp"
 #include "qcx/grid/ao_evaluator.hpp"
 #include "qcx/grid/shell_screening.hpp"
@@ -315,19 +316,25 @@ std::vector<std::array<int, 3>> SnkProtoHermiteOrder(int total) {
     return order;
 }
 
+int SnkProtoHermiteIndex(int tx, int ty, int tz) {
+    const int n = tx + ty + tz;
+    const int prefix = SnkProtoHermiteCount(n - 1);
+    const int a = n - tx;
+    return prefix + a * (a + 1) / 2 + tz;
+}
+
 struct SnkShellData {
     int angularMomentum = 0;
     bool isSpherical = true;
     std::size_t rows = 0;
     std::size_t functions = 0;
     std::size_t offset = 0;
+    std::size_t atomIndex = 0;
     std::array<double, 3> center{};
     double minExponent = 0.0;
     double extentRadius = 0.0;
     double harmonicBound = 1.0;
     double amplitudeBound = 0.0;
-    double envelopeZ = 0.0;
-    double envelopeAmp = 0.0;
     double cutoffSq = -1.0;
 };
 
@@ -405,6 +412,7 @@ qcx::Result<std::vector<SnkShellData>> BuildSnkShellData(
         entry.rows = contractions.rows;
         entry.functions = contractions.rows * nAng;
         entry.offset = shellInfo[s].functionOffset;
+        entry.atomIndex = shellInfo[s].atomIndex;
         entry.center = {shells[s].cx, shells[s].cy, shells[s].cz};
         entry.minExponent = minExponent;
         entry.extentRadius = l == 0 ? 0.0 : std::sqrt(static_cast<double>(l) / (2.0 * minExponent));
@@ -427,61 +435,10 @@ qcx::Result<std::vector<SnkShellData>> BuildSnkShellData(
         }
 
         entry.amplitudeBound = entry.harmonicBound * maxRow * radialMax;
-        entry.envelopeZ = SnkEnvelopeExponent(l, minExponent);
-        entry.envelopeAmp = entry.harmonicBound * maxRow * SnkEnvelopeFactor(l, minExponent);
         data.push_back(entry);
     }
 
     return data;
-}
-
-double SnkPairPotentialBoundCenter(const SnkShellData& metaA,
-                                   const internal::MdShellContractions& shellA,
-                                   const SnkShellData& metaB,
-                                   const internal::MdShellContractions& shellB) {
-    const double dx = metaA.center[0] - metaB.center[0];
-    const double dy = metaA.center[1] - metaB.center[1];
-    const double dz = metaA.center[2] - metaB.center[2];
-    const double r2 = dx * dx + dy * dy + dz * dz;
-    double sum = 0.0;
-
-    for (const std::vector<double>& rowA : shellA.normalized)
-    {
-        for (std::size_t pA = 0; pA < shellA.exponents.size(); ++pA)
-        {
-            const double zA = SnkEnvelopeExponent(metaA.angularMomentum, shellA.exponents[pA]);
-            const double ampA =
-                std::abs(rowA[pA]) * SnkEnvelopeFactor(metaA.angularMomentum, shellA.exponents[pA]);
-
-            if (ampA == 0.0)
-            {
-                continue;
-            }
-
-            for (const std::vector<double>& rowB : shellB.normalized)
-            {
-                for (std::size_t pB = 0; pB < shellB.exponents.size(); ++pB)
-                {
-                    const double zB =
-                        SnkEnvelopeExponent(metaB.angularMomentum, shellB.exponents[pB]);
-                    const double ampB =
-                        std::abs(rowB[pB]) *
-                        SnkEnvelopeFactor(metaB.angularMomentum, shellB.exponents[pB]);
-
-                    if (ampB == 0.0)
-                    {
-                        continue;
-                    }
-
-                    const double p = zA + zB;
-                    const double mu = zA * zB / p;
-                    sum += ampA * ampB * std::exp(-mu * r2) * (2.0 * std::numbers::pi / p);
-                }
-            }
-        }
-    }
-
-    return metaA.harmonicBound * metaB.harmonicBound * sum;
 }
 
 struct SnkPairNeighbor {
@@ -1309,8 +1266,15 @@ const SnkBoysTable& SnkGetBoysTable() {
 
 struct SnkKernelPrim {
     double p = 0.0;
+    double exponentA = 0.0;
+    double exponentB = 0.0;
     std::array<double, 3> center{};
+    std::array<double, 3> shiftA{};
+    std::array<double, 3> shiftB{};
     std::vector<double> transform;
+    /// Bra-centre and ket-centre derivative transforms (axes x, y, z each),
+    /// each in the one-tier-extended Hermite order; empty unless requested.
+    std::array<std::vector<double>, 6> derivativeTransform;
 };
 
 struct SnkKernelPair {
@@ -1321,16 +1285,81 @@ struct SnkKernelPair {
     int lb = 0;
     int lTotal = 0;
     int nHerm = 0;
+    int nHermExt = 0;
     std::size_t nAngA = 0;
     std::size_t nAngB = 0;
     std::size_t nFuncsA = 0;
     std::size_t nFuncsB = 0;
     std::vector<SnkKernelPrim> prims;
+    /// For each transform Hermite slot h, the indices of h + e_x, h + e_y
+    /// and h + e_z in the one-tier-extended Hermite order.
+    std::vector<std::array<int, 3>> hermiteShift;
 };
+
+void AccumulateSnkTransform(const internal::MdShellContractions& shellA,
+                            const internal::MdShellContractions& shellB,
+                            std::size_t primA,
+                            std::size_t primB,
+                            const SnkKernelPair& pair,
+                            double prefactor,
+                            const std::vector<double>& folded,
+                            const std::vector<std::array<int, 3>>& order,
+                            int foldedHermiteCount,
+                            std::vector<double>& transform) {
+    const int nAngA = static_cast<int>(pair.nAngA);
+    const int nAngB = static_cast<int>(pair.nAngB);
+    const std::size_t nHermTarget = order.size();
+
+    for (std::size_t rowA = 0; rowA < shellA.rows; ++rowA)
+    {
+        const double coeffA = shellA.normalized[rowA][primA];
+
+        if (coeffA == 0.0)
+        {
+            continue;
+        }
+
+        for (std::size_t rowB = 0; rowB < shellB.rows; ++rowB)
+        {
+            const double coeffB = shellB.normalized[rowB][primB];
+
+            if (coeffB == 0.0)
+            {
+                continue;
+            }
+
+            const double weight = prefactor * coeffA * coeffB;
+
+            for (int fa = 0; fa < nAngA; ++fa)
+            {
+                const std::size_t fA = rowA * pair.nAngA + static_cast<std::size_t>(fa);
+
+                for (int fb = 0; fb < nAngB; ++fb)
+                {
+                    const std::size_t fB = rowB * pair.nAngB + static_cast<std::size_t>(fb);
+                    const std::size_t functionPair = fA * pair.nFuncsB + fB;
+                    const double* source =
+                        folded.data() +
+                        (static_cast<std::size_t>(fa) * pair.nAngB + static_cast<std::size_t>(fb)) *
+                            static_cast<std::size_t>(foldedHermiteCount);
+                    double* target = transform.data() + functionPair * nHermTarget;
+
+                    for (std::size_t h = 0; h < nHermTarget; ++h)
+                    {
+                        const std::array<int, 3>& t = order[h];
+                        const int qcxIndex = internal::Hermite3DIndex(t[0], t[1], t[2]);
+                        target[h] += weight * source[static_cast<std::size_t>(qcxIndex)];
+                    }
+                }
+            }
+        }
+    }
+}
 
 std::vector<SnkKernelPair> BuildSnkKernelPairs(const std::vector<internal::MdShellInput>& shells,
                                                const std::vector<SnkShellData>& meta,
-                                               const SnkFilteredPairList& filtered) {
+                                               const SnkFilteredPairList& filtered,
+                                               bool needDerivatives) {
     std::vector<SnkKernelPair> kernelPairs;
     kernelPairs.reserve(filtered.pairs.size());
 
@@ -1363,16 +1392,28 @@ std::vector<SnkKernelPair> BuildSnkKernelPairs(const std::vector<internal::MdShe
 
         pair.fastSupported = true;
         const auto order = SnkProtoHermiteOrder(lTotal);
+        const auto orderExt = SnkProtoHermiteOrder(lTotal + 1);
         pair.nHerm = static_cast<int>(order.size());
+        pair.nHermExt = static_cast<int>(orderExt.size());
         const int nHerm = pair.nHerm;
-        const int nAngA = static_cast<int>(pair.nAngA);
-        const int nAngB = static_cast<int>(pair.nAngB);
+        const int nHermExt = pair.nHermExt;
+        pair.hermiteShift.resize(order.size());
+
+        for (std::size_t h = 0; h < order.size(); ++h)
+        {
+            const std::array<int, 3>& t = order[h];
+            pair.hermiteShift[h] = {SnkProtoHermiteIndex(t[0] + 1, t[1], t[2]),
+                                    SnkProtoHermiteIndex(t[0], t[1] + 1, t[2]),
+                                    SnkProtoHermiteIndex(t[0], t[1], t[2] + 1)};
+        }
+
         const std::array<double, 3> centerA = meta[pairIndex.i].center;
         const std::array<double, 3> centerB = meta[pairIndex.j].center;
         const double dx = centerA[0] - centerB[0];
         const double dy = centerA[1] - centerB[1];
         const double dz = centerA[2] - centerB[2];
         const double r2 = dx * dx + dy * dy + dz * dz;
+        const int foldedExtHermiteCount = internal::Hermite3DCount(lTotal + 1);
         std::vector<double> folded;
 
         for (std::size_t primA = 0; primA < shellA.exponents.size(); ++primA)
@@ -1398,57 +1439,127 @@ std::vector<SnkKernelPair> BuildSnkKernelPairs(const std::vector<internal::MdShe
                 const double prefactor = (2.0 * std::numbers::pi / p) * std::exp(-(a * b / p) * r2);
                 SnkKernelPrim prim;
                 prim.p = p;
+                prim.exponentA = a;
+                prim.exponentB = b;
                 prim.center = productCenter;
+                prim.shiftA = shiftA;
+                prim.shiftB = shiftB;
                 prim.transform.assign(pair.nFuncsA * pair.nFuncsB * static_cast<std::size_t>(nHerm),
                                       0.0);
+                AccumulateSnkTransform(shellA,
+                                       shellB,
+                                       primA,
+                                       primB,
+                                       pair,
+                                       prefactor,
+                                       folded,
+                                       order,
+                                       internal::Hermite3DCount(lTotal),
+                                       prim.transform);
 
-                for (std::size_t rowA = 0; rowA < shellA.rows; ++rowA)
+                if (needDerivatives)
                 {
-                    const double coeffA = shellA.normalized[rowA][primA];
+                    std::array<internal::PerAxisETable, 3> derivativeTables;
+                    std::vector<double> operatorScratch;
+                    std::vector<double> foldedDerivative;
+                    const int tMax = lTotal + 1;
 
-                    if (coeffA == 0.0)
+                    for (int axis = 0; axis < 3; ++axis)
                     {
-                        continue;
+                        const int extentA = la + 1;
+                        const int extentB = lb;
+
+                        for (int d = 0; d < 3; ++d)
+                        {
+                            derivativeTables[static_cast<std::size_t>(d)].Reset(extentA, extentB);
+                            internal::FillPerAxisTable(
+                                extentA,
+                                extentB,
+                                shiftA,
+                                shiftB,
+                                p,
+                                d,
+                                derivativeTables[static_cast<std::size_t>(d)]);
+                        }
+
+                        internal::ApplyDerivativeOperator(
+                            derivativeTables[static_cast<std::size_t>(axis)],
+                            true,
+                            a,
+                            la,
+                            lb,
+                            extentB,
+                            tMax,
+                            operatorScratch);
+                        internal::FoldPairETable(la,
+                                                 lb,
+                                                 1,
+                                                 derivativeTables,
+                                                 shellA.isSpherical,
+                                                 shellB.isSpherical,
+                                                 foldedDerivative);
+                        prim.derivativeTransform[static_cast<std::size_t>(axis)].assign(
+                            pair.nFuncsA * pair.nFuncsB * static_cast<std::size_t>(nHermExt), 0.0);
+                        AccumulateSnkTransform(
+                            shellA,
+                            shellB,
+                            primA,
+                            primB,
+                            pair,
+                            prefactor,
+                            foldedDerivative,
+                            orderExt,
+                            foldedExtHermiteCount,
+                            prim.derivativeTransform[static_cast<std::size_t>(axis)]);
                     }
 
-                    for (std::size_t rowB = 0; rowB < shellB.rows; ++rowB)
+                    for (int axis = 0; axis < 3; ++axis)
                     {
-                        const double coeffB = shellB.normalized[rowB][primB];
+                        const int extentA = la;
+                        const int extentB = lb + 1;
 
-                        if (coeffB == 0.0)
+                        for (int d = 0; d < 3; ++d)
                         {
-                            continue;
+                            derivativeTables[static_cast<std::size_t>(d)].Reset(extentA, extentB);
+                            internal::FillPerAxisTable(
+                                extentA,
+                                extentB,
+                                shiftA,
+                                shiftB,
+                                p,
+                                d,
+                                derivativeTables[static_cast<std::size_t>(d)]);
                         }
 
-                        const double weight = prefactor * coeffA * coeffB;
-
-                        for (int fa = 0; fa < nAngA; ++fa)
-                        {
-                            const std::size_t fA = rowA * pair.nAngA + static_cast<std::size_t>(fa);
-
-                            for (int fb = 0; fb < nAngB; ++fb)
-                            {
-                                const std::size_t fB =
-                                    rowB * pair.nAngB + static_cast<std::size_t>(fb);
-                                const std::size_t functionPair = fA * pair.nFuncsB + fB;
-                                const double* source =
-                                    folded.data() + (static_cast<std::size_t>(fa) * pair.nAngB +
-                                                     static_cast<std::size_t>(fb)) *
-                                                        static_cast<std::size_t>(nHerm);
-                                double* target = prim.transform.data() +
-                                                 functionPair * static_cast<std::size_t>(nHerm);
-
-                                for (int h = 0; h < nHerm; ++h)
-                                {
-                                    const int tx = order[static_cast<std::size_t>(h)][0];
-                                    const int ty = order[static_cast<std::size_t>(h)][1];
-                                    const int tz = order[static_cast<std::size_t>(h)][2];
-                                    const int qcxIndex = internal::Hermite3DIndex(tx, ty, tz);
-                                    target[h] +=
-                                        weight * source[static_cast<std::size_t>(qcxIndex)];
-                                }
-                            }
-                        }
+                        internal::ApplyDerivativeOperator(
+                            derivativeTables[static_cast<std::size_t>(axis)],
+                            false,
+                            b,
+                            la,
+                            lb,
+                            extentB,
+                            tMax,
+                            operatorScratch);
+                        internal::FoldPairETable(la,
+                                                 lb,
+                                                 1,
+                                                 derivativeTables,
+                                                 shellA.isSpherical,
+                                                 shellB.isSpherical,
+                                                 foldedDerivative);
+                        prim.derivativeTransform[static_cast<std::size_t>(3 + axis)].assign(
+                            pair.nFuncsA * pair.nFuncsB * static_cast<std::size_t>(nHermExt), 0.0);
+                        AccumulateSnkTransform(
+                            shellA,
+                            shellB,
+                            primA,
+                            primB,
+                            pair,
+                            prefactor,
+                            foldedDerivative,
+                            orderExt,
+                            foldedExtHermiteCount,
+                            prim.derivativeTransform[static_cast<std::size_t>(3 + axis)]);
                     }
                 }
 
@@ -1460,13 +1571,6 @@ std::vector<SnkKernelPair> BuildSnkKernelPairs(const std::vector<internal::MdShe
     }
 
     return kernelPairs;
-}
-
-int SnkProtoHermiteIndex(int tx, int ty, int tz) {
-    const int n = tx + ty + tz;
-    const int prefix = SnkProtoHermiteCount(n - 1);
-    const int a = n - tx;
-    return prefix + a * (a + 1) / 2 + tz;
 }
 
 template <int L>
@@ -1749,6 +1853,184 @@ bool SnkEvaluatePotential(const SnkKernelPair& pair,
     }
 }
 
+// Evaluates the positive pair-potential block V(fa, fb; g) and its
+// derivatives with respect to the bra centre A, the ket centre B and the
+// point source g. The value and point derivative reuse the plain transform;
+// the bra and ket derivatives contract their prebuilt one-tier-extended
+// derivative transforms against the same extended Hermite table R, where
+// dR_h/du_a = R_{h + e_a} with u = P - g gives dV/dg_a = -sum T_h R_{h+e_a}.
+// dA/dB/dG are laid out axis-major as 3 * functionCount * np.
+template <int L>
+void SnkEvaluatePotentialDerivativesFixed(const SnkKernelPair& pair,
+                                          const double* xs,
+                                          const double* ys,
+                                          const double* zs,
+                                          int np,
+                                          double* V,
+                                          double* dA,
+                                          double* dB,
+                                          double* dG) {
+    constexpr int kNHerm = SnkProtoHermiteCount(L);
+    constexpr int kNHermExt = SnkProtoHermiteCount(L + 1);
+    alignas(64) static thread_local double R[kNHermExt][kSnkKernelPoints];
+    const std::size_t functionCount = pair.nFuncsA * pair.nFuncsB;
+    const std::size_t stride = static_cast<std::size_t>(np);
+    std::fill(V, V + functionCount * stride, 0.0);
+    std::fill(dA, dA + 3 * functionCount * stride, 0.0);
+    std::fill(dB, dB + 3 * functionCount * stride, 0.0);
+    std::fill(dG, dG + 3 * functionCount * stride, 0.0);
+
+    for (const SnkKernelPrim& prim : pair.prims)
+    {
+        SnkHermiteBatch<L + 1>(prim, xs, ys, zs, np, R);
+
+        for (std::size_t f = 0; f < functionCount; ++f)
+        {
+            const double* e = prim.transform.data() + f * static_cast<std::size_t>(kNHerm);
+            double* vRow = V + f * stride;
+
+            for (int h = 0; h < kNHerm; ++h)
+            {
+                const double c = e[h];
+
+                if (c == 0.0)
+                {
+                    continue;
+                }
+
+                const double* rh = R[h];
+
+                for (int g = 0; g < np; ++g)
+                {
+                    vRow[g] += c * rh[g];
+                }
+            }
+
+            for (int axis = 0; axis < 3; ++axis)
+            {
+                double* dGRow = dG + (static_cast<std::size_t>(axis) * functionCount + f) * stride;
+
+                for (int h = 0; h < kNHerm; ++h)
+                {
+                    const double c = e[h];
+
+                    if (c == 0.0)
+                    {
+                        continue;
+                    }
+
+                    const double* rh = R[pair.hermiteShift[static_cast<std::size_t>(h)][axis]];
+
+                    for (int g = 0; g < np; ++g)
+                    {
+                        dGRow[g] -= c * rh[g];
+                    }
+                }
+            }
+
+            for (int axis = 0; axis < 3; ++axis)
+            {
+                const std::vector<double>& braTransform =
+                    prim.derivativeTransform[static_cast<std::size_t>(axis)];
+                double* dARow = dA + (static_cast<std::size_t>(axis) * functionCount + f) * stride;
+
+                if (!braTransform.empty())
+                {
+                    const double* de =
+                        braTransform.data() + f * static_cast<std::size_t>(kNHermExt);
+
+                    for (int h = 0; h < kNHermExt; ++h)
+                    {
+                        const double c = de[h];
+
+                        if (c == 0.0)
+                        {
+                            continue;
+                        }
+
+                        const double* rh = R[h];
+
+                        for (int g = 0; g < np; ++g)
+                        {
+                            dARow[g] += c * rh[g];
+                        }
+                    }
+                }
+
+                const std::vector<double>& ketTransform =
+                    prim.derivativeTransform[static_cast<std::size_t>(3 + axis)];
+                double* dBRow = dB + (static_cast<std::size_t>(axis) * functionCount + f) * stride;
+
+                if (!ketTransform.empty())
+                {
+                    const double* de =
+                        ketTransform.data() + f * static_cast<std::size_t>(kNHermExt);
+
+                    for (int h = 0; h < kNHermExt; ++h)
+                    {
+                        const double c = de[h];
+
+                        if (c == 0.0)
+                        {
+                            continue;
+                        }
+
+                        const double* rh = R[h];
+
+                        for (int g = 0; g < np; ++g)
+                        {
+                            dBRow[g] += c * rh[g];
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+bool SnkEvaluatePotentialDerivatives(const SnkKernelPair& pair,
+                                     const double* xs,
+                                     const double* ys,
+                                     const double* zs,
+                                     int np,
+                                     double* V,
+                                     double* dA,
+                                     double* dB,
+                                     double* dG) {
+    switch (pair.lTotal)
+    {
+    case 0:
+        SnkEvaluatePotentialDerivativesFixed<0>(pair, xs, ys, zs, np, V, dA, dB, dG);
+        return true;
+    case 1:
+        SnkEvaluatePotentialDerivativesFixed<1>(pair, xs, ys, zs, np, V, dA, dB, dG);
+        return true;
+    case 2:
+        SnkEvaluatePotentialDerivativesFixed<2>(pair, xs, ys, zs, np, V, dA, dB, dG);
+        return true;
+    case 3:
+        SnkEvaluatePotentialDerivativesFixed<3>(pair, xs, ys, zs, np, V, dA, dB, dG);
+        return true;
+    case 4:
+        SnkEvaluatePotentialDerivativesFixed<4>(pair, xs, ys, zs, np, V, dA, dB, dG);
+        return true;
+    case 5:
+        SnkEvaluatePotentialDerivativesFixed<5>(pair, xs, ys, zs, np, V, dA, dB, dG);
+        return true;
+    case 6:
+        SnkEvaluatePotentialDerivativesFixed<6>(pair, xs, ys, zs, np, V, dA, dB, dG);
+        return true;
+    case 7:
+        SnkEvaluatePotentialDerivativesFixed<7>(pair, xs, ys, zs, np, V, dA, dB, dG);
+        return true;
+    case 8:
+        SnkEvaluatePotentialDerivativesFixed<8>(pair, xs, ys, zs, np, V, dA, dB, dG);
+        return true;
+    default:
+        return false;
+    }
+}
+
 void SnkContractKernelPair(const SnkKernelPair& pair,
                            std::vector<SnkPanelBatchData>& panels,
                            const double* V,
@@ -1843,6 +2125,117 @@ void SnkContractKernelPair(const SnkKernelPair& pair,
                         gRow[g] += v[g] * fRow[g];
                     }
                 }
+            }
+        }
+    }
+}
+
+// Contracts the positive potential derivative blocks into batch-local direct
+// gradient accumulators: atomGradients stores the direct potential derivative
+// contribution to the atom coordinates (per density panel), pointGradients
+// the point-source contribution indexed by kept point and Cartesian axis, and
+// weightAdjoints the direct weight derivative -1/4 sum F V F per kept point.
+// The sign mirrors the dense pointwise-builders path: BuildNuclearPair carries
+// -V, so its derivative contracts with the opposite sign to dV here.
+void SnkContractKernelPairDerivatives(const SnkKernelPair& pair,
+                                      std::size_t braAtom,
+                                      std::size_t ketAtom,
+                                      const SnkBatchX& batchX,
+                                      std::vector<SnkPanelBatchData>& panels,
+                                      const double* V,
+                                      const double* dA,
+                                      const double* dB,
+                                      const double* dG,
+                                      std::vector<Eigen::VectorXd>& atomGradients,
+                                      std::vector<std::vector<double>>& pointGradients,
+                                      std::vector<std::vector<double>>& weightAdjoints) {
+    const std::size_t nA = pair.nFuncsA;
+    const std::size_t nB = pair.nFuncsB;
+    const std::size_t functionCount = nA * nB;
+    const std::size_t np = batchX.pointCount;
+    const std::size_t stride = np;
+
+    for (std::size_t panelIndex = 0; panelIndex < panels.size(); ++panelIndex)
+    {
+        SnkPanelBatchData& panel = panels[panelIndex];
+        const int rowA = panel.fRowStart[pair.shellA];
+        const int rowB = panel.fRowStart[pair.shellB];
+
+        if (rowA < 0 || rowB < 0)
+        {
+            continue;
+        }
+
+        const bool activeA = panel.active[pair.shellA] != 0;
+        const bool activeB = panel.active[pair.shellB] != 0;
+        double multiplicity = 0.0;
+
+        if (pair.shellA == pair.shellB)
+        {
+            if (activeA)
+            {
+                multiplicity = 1.0;
+            }
+        } else
+        {
+            if (activeA)
+            {
+                multiplicity += 1.0;
+            }
+
+            if (activeB)
+            {
+                multiplicity += 1.0;
+            }
+        }
+
+        if (multiplicity == 0.0)
+        {
+            continue;
+        }
+
+        const double* fA = panel.f.data() + static_cast<std::size_t>(rowA) * np;
+        const double* fB = panel.f.data() + static_cast<std::size_t>(rowB) * np;
+        Eigen::VectorXd& atomGradient = atomGradients[panelIndex];
+        std::vector<double>& pointGradient = pointGradients[panelIndex];
+        std::vector<double>& weightAdjoint = weightAdjoints[panelIndex];
+
+        for (std::size_t g = 0; g < np; ++g)
+        {
+            double cV = 0.0;
+            std::array<double, 3> cDA{};
+            std::array<double, 3> cDB{};
+            std::array<double, 3> cDG{};
+
+            for (std::size_t fa = 0; fa < nA; ++fa)
+            {
+                const double faValue = fA[fa * stride + g];
+
+                for (std::size_t fb = 0; fb < nB; ++fb)
+                {
+                    const double product = faValue * fB[fb * stride + g];
+                    const std::size_t f = fa * nB + fb;
+                    cV += product * V[f * stride + g];
+
+                    for (std::size_t axis = 0; axis < 3; ++axis)
+                    {
+                        const std::size_t base = (axis * functionCount + f) * stride + g;
+                        cDA[axis] += product * dA[base];
+                        cDB[axis] += product * dB[base];
+                        cDG[axis] += product * dG[base];
+                    }
+                }
+            }
+
+            const std::size_t keptPoint = batchX.pointIndices[g];
+            weightAdjoint[keptPoint] += -0.25 * multiplicity * cV;
+            const double scaled = -0.25 * multiplicity * batchX.weights[g];
+
+            for (std::size_t axis = 0; axis < 3; ++axis)
+            {
+                pointGradient[keptPoint * 3 + axis] += scaled * cDG[axis];
+                atomGradient(static_cast<Eigen::Index>(3 * braAtom + axis)) += scaled * cDA[axis];
+                atomGradient(static_cast<Eigen::Index>(3 * ketAtom + axis)) += scaled * cDB[axis];
             }
         }
     }
@@ -1976,8 +2369,22 @@ void ApplySnkKScreen(const SnkFilteredPairList& filtered,
     }
 }
 
+struct SnkCoreGradientOutput {
+    /// One entry per density panel, 3N direct potential basis-centre gradient
+    /// accumulators (already signed as gradient contributions).
+    std::vector<Eigen::VectorXd> atomPotentialGradient;
+    /// One entry per density panel, keptPoints * 3 direct point-source
+    /// gradient accumulators (already signed as gradient contributions).
+    std::vector<std::vector<double>> pointPotentialGradient;
+    /// One entry per density panel, keptPoints direct weight adjoints
+    /// -1/4 sum F V F (the potential part, before the fit/analytic response).
+    std::vector<std::vector<double>> weightAdjoint;
+};
+
 struct SnkCoreOutput {
     std::vector<Eigen::MatrixXd> matrices;
+    /// Raw pre-fit T = X^T W G per density panel when the kernel ran.
+    std::vector<SnkRowMatrix> rawT;
     SnkExchangeStats stats;
 };
 
@@ -1986,7 +2393,8 @@ qcx::Result<SnkCoreOutput> RunSnkCore(const qcx::molecule::Molecule& molecule,
                                       std::span<const Eigen::MatrixXd> densities,
                                       const SnkGrid& grid,
                                       const SnkOptions& options,
-                                      bool needKernel) {
+                                      bool needKernel,
+                                      SnkCoreGradientOutput* gradientOut = nullptr) {
     if (grid.points.size() != grid.weights.size())
     {
         return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
@@ -2010,6 +2418,13 @@ qcx::Result<SnkCoreOutput> RunSnkCore(const qcx::molecule::Molecule& molecule,
         return std::unexpected(
             qcx::Error{qcx::ErrorCode::kInvalidArgument,
                        "sn-K options: thresholds must be finite and >= 0, and pointBatch > 0"});
+    }
+
+    if (gradientOut != nullptr && !needKernel)
+    {
+        return std::unexpected(
+            qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                       "sn-K core: gradient adjoints require the potential kernel"});
     }
 
     auto fullPairList = BuildShellPairs(molecule, basisSet);
@@ -2105,6 +2520,18 @@ qcx::Result<SnkCoreOutput> RunSnkCore(const qcx::molecule::Molecule& molecule,
     }
 
     stats.keptPoints = keptPoints.size();
+
+    if (gradientOut != nullptr)
+    {
+        const std::size_t coordinateCount = 3 * molecule.AtomCount();
+        gradientOut->atomPotentialGradient.assign(
+            densities.size(), Eigen::VectorXd::Zero(static_cast<Eigen::Index>(coordinateCount)));
+        gradientOut->pointPotentialGradient.assign(densities.size(),
+                                                   std::vector<double>(keptPoints.size() * 3, 0.0));
+        gradientOut->weightAdjoint.assign(densities.size(),
+                                          std::vector<double>(keptPoints.size(), 0.0));
+    }
+
     const std::vector<SnkBatch> batches = BuildSnkBatches(keptPoints, options.pointBatch);
     std::vector<double> globalRow(n, 0.0);
     const bool fitSymmetric = options.overlapFit == SnkOverlapFit::kSymmetric;
@@ -2234,7 +2661,7 @@ qcx::Result<SnkCoreOutput> RunSnkCore(const qcx::molecule::Molecule& molecule,
 
     if (needKernel)
     {
-        kernelPairs = BuildSnkKernelPairs(*shells, meta, filtered);
+        kernelPairs = BuildSnkKernelPairs(*shells, meta, filtered, gradientOut != nullptr);
 
         for (const SnkKernelPair& pair : kernelPairs)
         {
@@ -2272,13 +2699,24 @@ qcx::Result<SnkCoreOutput> RunSnkCore(const qcx::molecule::Molecule& molecule,
         std::vector<double> ys(kSnkKernelPoints, 0.0);
         std::vector<double> zs(kSnkKernelPoints, 0.0);
         std::vector<double> vBuffer(kSnkKernelMaxPairFunctions * kSnkKernelPoints, 0.0);
+        std::vector<double> dABuffer(3 * kSnkKernelMaxPairFunctions * kSnkKernelPoints, 0.0);
+        std::vector<double> dBBuffer(3 * kSnkKernelMaxPairFunctions * kSnkKernelPoints, 0.0);
+        std::vector<double> dGBuffer(3 * kSnkKernelMaxPairFunctions * kSnkKernelPoints, 0.0);
         std::vector<SnkRowMatrix> localT;
+        std::vector<Eigen::VectorXd> localAtomGradient;
 
         if (needKernel)
         {
             localT.assign(
                 densities.size(),
                 SnkRowMatrix::Zero(static_cast<Eigen::Index>(n), static_cast<Eigen::Index>(n)));
+        }
+
+        if (gradientOut != nullptr)
+        {
+            localAtomGradient.assign(
+                densities.size(),
+                Eigen::VectorXd::Zero(static_cast<Eigen::Index>(3 * molecule.AtomCount())));
         }
 
         const std::size_t begin = chunkIndex * batchCount / chunkCount;
@@ -2407,13 +2845,30 @@ qcx::Result<SnkCoreOutput> RunSnkCore(const qcx::molecule::Molecule& molecule,
             for (const std::size_t slot : plan.pairSlots)
             {
                 const SnkKernelPair& pair = kernelPairs[slot];
+                bool evaluated = false;
 
-                if (!SnkEvaluatePotential(pair,
-                                          xs.data(),
-                                          ys.data(),
-                                          zs.data(),
-                                          static_cast<int>(np),
-                                          vBuffer.data()))
+                if (gradientOut != nullptr)
+                {
+                    evaluated = SnkEvaluatePotentialDerivatives(pair,
+                                                                xs.data(),
+                                                                ys.data(),
+                                                                zs.data(),
+                                                                static_cast<int>(np),
+                                                                vBuffer.data(),
+                                                                dABuffer.data(),
+                                                                dBBuffer.data(),
+                                                                dGBuffer.data());
+                } else
+                {
+                    evaluated = SnkEvaluatePotential(pair,
+                                                     xs.data(),
+                                                     ys.data(),
+                                                     zs.data(),
+                                                     static_cast<int>(np),
+                                                     vBuffer.data());
+                }
+
+                if (!evaluated)
                 {
                     std::lock_guard<std::mutex> guard(errorMutex);
 
@@ -2428,6 +2883,22 @@ qcx::Result<SnkCoreOutput> RunSnkCore(const qcx::molecule::Molecule& molecule,
                 }
 
                 SnkContractKernelPair(pair, panelData, vBuffer.data(), static_cast<int>(np));
+
+                if (gradientOut != nullptr)
+                {
+                    SnkContractKernelPairDerivatives(pair,
+                                                     meta[pair.shellA].atomIndex,
+                                                     meta[pair.shellB].atomIndex,
+                                                     *batchX,
+                                                     panelData,
+                                                     vBuffer.data(),
+                                                     dABuffer.data(),
+                                                     dBBuffer.data(),
+                                                     dGBuffer.data(),
+                                                     localAtomGradient,
+                                                     gradientOut->pointPotentialGradient,
+                                                     gradientOut->weightAdjoint);
+                }
             }
 
             if (kernelFailed)
@@ -2486,6 +2957,14 @@ qcx::Result<SnkCoreOutput> RunSnkCore(const qcx::molecule::Molecule& molecule,
                 }
             }
 
+            if (gradientOut != nullptr)
+            {
+                for (std::size_t p = 0; p < densities.size(); ++p)
+                {
+                    gradientOut->atomPotentialGradient[p] += localAtomGradient[p];
+                }
+            }
+
             stats.pointBatches += localStats.pointBatches;
             stats.livePoints += localStats.livePoints;
             stats.potentialBlocks += localStats.potentialBlocks;
@@ -2519,6 +2998,7 @@ qcx::Result<SnkCoreOutput> RunSnkCore(const qcx::molecule::Molecule& molecule,
         }
     }
 
+    output.rawT = std::move(tPanels);
     return output;
 }
 
@@ -3307,5 +3787,149 @@ qcx::Result<SnkExchangeGradient> ComputeSnkExchangeGradient(const qcx::molecule:
                                                             const SnkGridMotion& motion) {
     return ComputeSnkExchangeGradientImpl(molecule, basisSet, density, grid, options, &motion);
 }
+
+namespace internal {
+
+qcx::Result<SnkKernelDerivativeProbe> ProbeSnkKernelDerivatives(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basisSet,
+    std::size_t shellI,
+    std::size_t shellJ,
+    const std::vector<std::array<double, 3>>& points) {
+    if (points.size() > static_cast<std::size_t>(kSnkKernelPoints))
+    {
+        return std::unexpected(
+            qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                       "sn-K kernel derivative probe supports at most 128 points"});
+    }
+
+    if (shellI > shellJ)
+    {
+        return std::unexpected(qcx::Error{
+            qcx::ErrorCode::kInvalidArgument,
+            "sn-K kernel derivative probe expects a canonical shell pair (shellI <= shellJ)"});
+    }
+
+    auto pairList = BuildShellPairs(molecule, basisSet);
+
+    if (!pairList.has_value())
+    {
+        return std::unexpected(pairList.error());
+    }
+
+    auto shells = internal::FlattenShells(molecule, basisSet, *pairList);
+
+    if (!shells.has_value())
+    {
+        return std::unexpected(shells.error());
+    }
+
+    auto metaResult = BuildSnkShellData(*shells, pairList->shells);
+
+    if (!metaResult.has_value())
+    {
+        return std::unexpected(metaResult.error());
+    }
+
+    const std::vector<SnkShellData>& meta = *metaResult;
+    SnkFilteredPairList filtered = BuildSnkFilteredPairList(*shells, meta, *pairList, -1.0);
+    std::size_t slot = filtered.pairs.size();
+
+    for (std::size_t index = 0; index < filtered.pairs.size(); ++index)
+    {
+        if (filtered.pairs[index].i == shellI && filtered.pairs[index].j == shellJ)
+        {
+            slot = index;
+            break;
+        }
+    }
+
+    if (slot == filtered.pairs.size())
+    {
+        return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                                          "sn-K kernel derivative probe: shell pair not found"});
+    }
+
+    const std::vector<SnkKernelPair> kernelPairs =
+        BuildSnkKernelPairs(*shells, meta, filtered, true);
+
+    if (slot >= kernelPairs.size() || !kernelPairs[slot].fastSupported)
+    {
+        return std::unexpected(qcx::Error{
+            qcx::ErrorCode::kUnimplemented,
+            "sn-K kernel derivative probe: pair class is not supported by the batch kernel"});
+    }
+
+    const SnkKernelPair& pair = kernelPairs[slot];
+    const std::size_t np = points.size();
+    const std::size_t functionCount = pair.nFuncsA * pair.nFuncsB;
+    std::vector<double> xs(np, 0.0);
+    std::vector<double> ys(np, 0.0);
+    std::vector<double> zs(np, 0.0);
+
+    for (std::size_t g = 0; g < np; ++g)
+    {
+        xs[g] = points[g][0];
+        ys[g] = points[g][1];
+        zs[g] = points[g][2];
+    }
+
+    SnkKernelDerivativeProbe probe;
+    probe.nFuncsA = pair.nFuncsA;
+    probe.nFuncsB = pair.nFuncsB;
+    probe.pointCount = np;
+    probe.value.assign(functionCount * np, 0.0);
+    probe.braDerivative.assign(3 * functionCount * np, 0.0);
+    probe.ketDerivative.assign(3 * functionCount * np, 0.0);
+    probe.pointDerivative.assign(3 * functionCount * np, 0.0);
+
+    if (!SnkEvaluatePotentialDerivatives(pair,
+                                         xs.data(),
+                                         ys.data(),
+                                         zs.data(),
+                                         static_cast<int>(np),
+                                         probe.value.data(),
+                                         probe.braDerivative.data(),
+                                         probe.ketDerivative.data(),
+                                         probe.pointDerivative.data()))
+    {
+        return std::unexpected(
+            qcx::Error{qcx::ErrorCode::kUnimplemented,
+                       "sn-K kernel derivative probe: angular momentum class unsupported"});
+    }
+
+    return probe;
+}
+
+qcx::Result<SnkCoreGradientProbe> ProbeSnkCoreGradientAdjoints(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basisSet,
+    const SnkGrid& grid,
+    const SnkOptions& options,
+    const Eigen::MatrixXd& density) {
+    std::array<Eigen::MatrixXd, 1> densities{density};
+    SnkCoreGradientOutput gradientOutput;
+    auto core = RunSnkCore(molecule,
+                           basisSet,
+                           std::span<const Eigen::MatrixXd>(densities.data(), densities.size()),
+                           grid,
+                           options,
+                           true,
+                           &gradientOutput);
+
+    if (!core.has_value())
+    {
+        return std::unexpected(core.error());
+    }
+
+    SnkCoreGradientProbe probe;
+    probe.rawT = Eigen::MatrixXd(core->rawT[0]);
+    probe.atomPotentialGradient = std::move(gradientOutput.atomPotentialGradient[0]);
+    probe.pointPotentialGradient = std::move(gradientOutput.pointPotentialGradient[0]);
+    probe.weightAdjoint = std::move(gradientOutput.weightAdjoint[0]);
+    return probe;
+}
+
+} // namespace internal
 
 } // namespace qcx::integrals

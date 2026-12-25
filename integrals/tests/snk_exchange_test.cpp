@@ -7,7 +7,9 @@
 #include "h2o_ccpvdz.hpp"
 #include "h2o_sto3g.hpp"
 #include "internal/md_batch.hpp"
+#include "internal/md_derivative.hpp"
 #include "internal/md_one_electron.hpp"
+#include "internal/snk_kernel_probe.hpp"
 #include "qcx/backend/cpu_backend.hpp"
 #include "qcx/basisset/basis_set.hpp"
 #include "qcx/grid/ao_evaluator.hpp"
@@ -33,6 +35,7 @@
 #include <iostream>
 #include <limits>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -1491,4 +1494,411 @@ TEST(SnkExchangeTest, KernelMatchesPointwiseReferenceByPairClass) {
     const double maxError = (ToMatrix(*k) - reference).cwiseAbs().maxCoeff();
     std::cout << "[snk kernel reference] max|K_batch - K_pointwise|=" << maxError << "\n";
     EXPECT_LE(maxError, 1e-12);
+}
+
+TEST(SnkExchangeTest, KernelDerivativesMatchPointwiseDerivativeBlocks) {
+    auto molecule = qcx::testing::MakeH2oCcpvdz();
+    ASSERT_TRUE(molecule.has_value()) << molecule.error().message;
+    auto basis = qcx::testing::MakeH2oCcpvdzBasis();
+    ASSERT_TRUE(basis.has_value()) << basis.error().message;
+    auto pairList = qcx::integrals::BuildShellPairs(*molecule, *basis);
+    ASSERT_TRUE(pairList.has_value()) << pairList.error().message;
+    auto store = qcx::integrals::internal::BuildPairData(*molecule, *basis, *pairList);
+    ASSERT_TRUE(store.has_value()) << store.error().message;
+
+    const std::array<std::array<double, 3>, 3> points = {
+        {{0.25, -0.35, 0.45}, {-1.1, 0.7, -0.2}, {4.2, -3.1, 2.4}}};
+    const std::size_t np = points.size();
+    const std::size_t nAtoms = molecule->AtomCount();
+    std::vector<double> charges(nAtoms + 1, 0.0);
+    charges[nAtoms] = 1.0;
+    std::vector<Eigen::Vector3d> centers(nAtoms + 1, Eigen::Vector3d::Zero());
+
+    for (std::size_t atom = 0; atom < nAtoms; ++atom)
+    {
+        centers[atom] = Eigen::Vector3d(molecule->CoordinatesBohr()(atom, 0),
+                                        molecule->CoordinatesBohr()(atom, 1),
+                                        molecule->CoordinatesBohr()(atom, 2));
+    }
+
+    std::set<std::pair<int, int>> classes;
+    qcx::integrals::internal::MdDerivativeScratch scratch;
+    double maxValueError = 0.0;
+    double maxValueReference = 0.0;
+    double maxBraError = 0.0;
+    double maxBraReference = 0.0;
+    double maxKetError = 0.0;
+    double maxKetReference = 0.0;
+    double maxPointError = 0.0;
+    double maxPointReference = 0.0;
+    double maxPointFdError = 0.0;
+    double maxPointFdReference = 0.0;
+    auto update = [](double& error, double& reference, double value, double expected) {
+        error = std::max(error, std::abs(value - expected));
+        reference = std::max(reference, std::abs(expected));
+    };
+
+    for (std::size_t pairIdx = 0; pairIdx < pairList->pairs.size(); ++pairIdx)
+    {
+        const qcx::integrals::ShellPairIndex& pairIndex = pairList->pairs[pairIdx];
+        const int la = pairList->shells[pairIndex.i].angularMomentum;
+        const int lb = pairList->shells[pairIndex.j].angularMomentum;
+        const std::pair<int, int> key = la <= lb ? std::pair{la, lb} : std::pair{lb, la};
+
+        if (!classes.insert(key).second)
+        {
+            continue;
+        }
+
+        std::vector<std::array<double, 3>> probePoints(points.begin(), points.end());
+        auto probe = qcx::integrals::internal::ProbeSnkKernelDerivatives(
+            *molecule, *basis, pairIndex.i, pairIndex.j, probePoints);
+        ASSERT_TRUE(probe.has_value())
+            << "pair class (" << la << "," << lb << "): " << probe.error().message;
+
+        const qcx::integrals::internal::MdPairData& pair = (*store)[pairIdx];
+        ASSERT_EQ(probe->nFuncsA, pair.nFuncsA);
+        ASSERT_EQ(probe->nFuncsB, pair.nFuncsB);
+        const std::size_t functionCount = pair.nFuncsA * pair.nFuncsB;
+        const std::size_t braAtom = pairList->shells[pairIndex.i].atomIndex;
+        const std::size_t ketAtom = pairList->shells[pairIndex.j].atomIndex;
+        std::vector<double> block(pair.nFuncs, 0.0);
+        std::vector<double> blockPlus(pair.nFuncs, 0.0);
+        std::vector<double> blockMinus(pair.nFuncs, 0.0);
+
+        for (std::size_t g = 0; g < np; ++g)
+        {
+            qcx::integrals::internal::BuildNuclearPairPoint(
+                pair, points[g][0], points[g][1], points[g][2], block.data());
+
+            for (std::size_t f = 0; f < functionCount; ++f)
+            {
+                update(maxValueError, maxValueReference, probe->value[f * np + g], -block[f]);
+            }
+
+            std::vector<std::size_t> coordinates;
+
+            for (std::size_t axis = 0; axis < 3; ++axis)
+            {
+                coordinates.push_back(3 * braAtom + axis);
+            }
+
+            if (ketAtom != braAtom)
+            {
+                for (std::size_t axis = 0; axis < 3; ++axis)
+                {
+                    coordinates.push_back(3 * ketAtom + axis);
+                }
+            }
+
+            for (std::size_t axis = 0; axis < 3; ++axis)
+            {
+                coordinates.push_back(3 * nAtoms + axis);
+            }
+
+            centers[nAtoms] = Eigen::Vector3d(points[g][0], points[g][1], points[g][2]);
+            std::vector<double> derivativeBlocks(coordinates.size() * pair.nFuncs, 0.0);
+            auto derivative = qcx::integrals::internal::BuildNuclearPairDerivative(pair,
+                                                                                   braAtom,
+                                                                                   ketAtom,
+                                                                                   charges,
+                                                                                   centers,
+                                                                                   1,
+                                                                                   coordinates,
+                                                                                   derivativeBlocks,
+                                                                                   scratch);
+            ASSERT_TRUE(derivative.has_value()) << derivative.error().message;
+
+            for (std::size_t t = 0; t < coordinates.size(); ++t)
+            {
+                const std::size_t atom = coordinates[t] / 3;
+                const std::size_t axis = coordinates[t] % 3;
+                const double* derivativeBlock = derivativeBlocks.data() + t * pair.nFuncs;
+
+                for (std::size_t f = 0; f < functionCount; ++f)
+                {
+                    const double expected = -derivativeBlock[f];
+                    const std::size_t row = (axis * functionCount + f) * np + g;
+
+                    if (atom == nAtoms)
+                    {
+                        update(maxPointError,
+                               maxPointReference,
+                               probe->pointDerivative[row],
+                               expected);
+                    } else if (atom == braAtom && atom == ketAtom)
+                    {
+                        update(maxBraError,
+                               maxBraReference,
+                               probe->braDerivative[row] + probe->ketDerivative[row],
+                               expected);
+                    } else if (atom == braAtom)
+                    {
+                        update(maxBraError, maxBraReference, probe->braDerivative[row], expected);
+                    } else if (atom == ketAtom)
+                    { update(maxKetError, maxKetReference, probe->ketDerivative[row], expected); }
+                }
+            }
+
+            constexpr double kPointStep = 1e-5;
+
+            for (std::size_t axis = 0; axis < 3; ++axis)
+            {
+                std::array<double, 3> plus = points[g];
+                std::array<double, 3> minus = points[g];
+                plus[axis] += kPointStep;
+                minus[axis] -= kPointStep;
+                qcx::integrals::internal::BuildNuclearPairPoint(
+                    pair, plus[0], plus[1], plus[2], blockPlus.data());
+                qcx::integrals::internal::BuildNuclearPairPoint(
+                    pair, minus[0], minus[1], minus[2], blockMinus.data());
+
+                for (std::size_t f = 0; f < functionCount; ++f)
+                {
+                    const double fd = (-blockPlus[f] + blockMinus[f]) / (2.0 * kPointStep);
+                    const std::size_t row = (axis * functionCount + f) * np + g;
+                    update(maxPointFdError, maxPointFdReference, probe->pointDerivative[row], fd);
+                }
+            }
+        }
+    }
+
+    std::cout << "[snk kernel derivatives] classes " << classes.size() << " value error "
+              << maxValueError << "/" << maxValueReference << " bra " << maxBraError << "/"
+              << maxBraReference << " ket " << maxKetError << "/" << maxKetReference << " point "
+              << maxPointError << "/" << maxPointReference << " point FD " << maxPointFdError << "/"
+              << maxPointFdReference << "\n";
+    EXPECT_LE(maxValueError, 1e-11 * std::max(1.0, maxValueReference));
+    EXPECT_LE(maxBraError, 1e-10 * std::max(1.0, maxBraReference));
+    EXPECT_LE(maxKetError, 1e-10 * std::max(1.0, maxKetReference));
+    EXPECT_LE(maxPointError, 1e-10 * std::max(1.0, maxPointReference));
+    EXPECT_LE(maxPointFdError, 1e-7 * std::max(1.0, maxPointFdReference));
+}
+
+TEST(SnkExchangeTest, CoreGradientAdjointsMatchPointwiseDerivatives) {
+    auto molecule = qcx::testing::MakeH2oSto3g();
+    ASSERT_TRUE(molecule.has_value()) << molecule.error().message;
+    auto basis = qcx::testing::MakeH2oSto3gBasis();
+    ASSERT_TRUE(basis.has_value()) << basis.error().message;
+    const Eigen::MatrixXd density = MakeLocalisedDensity(7);
+    SnkGrid grid;
+    grid.points = {{0.1, -0.2, 0.3}, {1.2, 0.8, -0.4}, {-0.9, 0.6, 0.2}, {2.3, -1.1, 0.8}};
+    grid.weights = {0.7, -0.4, 1.2, 0.5};
+    SnkOptions options = ScreenOffOptions();
+    options.overlapFit = qcx::integrals::SnkOverlapFit::kNone;
+
+    auto probe = qcx::integrals::internal::ProbeSnkCoreGradientAdjoints(
+        *molecule, *basis, grid, options, density);
+    ASSERT_TRUE(probe.has_value()) << probe.error().message;
+    auto densityTensor = ToTensor(density);
+    ASSERT_TRUE(densityTensor.has_value()) << densityTensor.error().message;
+    auto k =
+        qcx::integrals::BuildSnkExchangeMatrix(*molecule, *basis, *densityTensor, grid, options);
+    ASSERT_TRUE(k.has_value()) << k.error().message;
+    EXPECT_LE((probe->rawT - ToMatrix(*k)).cwiseAbs().maxCoeff(), 1e-12);
+
+    auto pairList = qcx::integrals::BuildShellPairs(*molecule, *basis);
+    ASSERT_TRUE(pairList.has_value()) << pairList.error().message;
+    auto store = qcx::integrals::internal::BuildPairData(*molecule, *basis, *pairList);
+    ASSERT_TRUE(store.has_value()) << store.error().message;
+    auto evaluator = qcx::grid::AoEvaluator::Create(*molecule, *basis);
+    ASSERT_TRUE(evaluator.has_value()) << evaluator.error().message;
+
+    const std::size_t n = pairList->functionCount;
+    const std::size_t np = grid.points.size();
+    const std::size_t nAtoms = molecule->AtomCount();
+    Eigen::MatrixXd x(static_cast<Eigen::Index>(np), static_cast<Eigen::Index>(n));
+    std::vector<double> row(n, 0.0);
+
+    for (std::size_t p = 0; p < np; ++p)
+    {
+        evaluator->Evaluate(grid.points[p], row);
+
+        for (std::size_t m = 0; m < n; ++m)
+        {
+            x(static_cast<Eigen::Index>(p), static_cast<Eigen::Index>(m)) = row[m];
+        }
+    }
+
+    const Eigen::MatrixXd f = x * density;
+    std::vector<double> charges(nAtoms + 1, 0.0);
+    charges[nAtoms] = 1.0;
+    std::vector<Eigen::Vector3d> centers(nAtoms + 1, Eigen::Vector3d::Zero());
+
+    for (std::size_t atom = 0; atom < nAtoms; ++atom)
+    {
+        centers[atom] = Eigen::Vector3d(molecule->CoordinatesBohr()(atom, 0),
+                                        molecule->CoordinatesBohr()(atom, 1),
+                                        molecule->CoordinatesBohr()(atom, 2));
+    }
+
+    std::size_t maxPairFuncs = 0;
+
+    for (const qcx::integrals::internal::MdPairData& pair : *store)
+    {
+        maxPairFuncs = std::max(maxPairFuncs, pair.nFuncs);
+    }
+
+    std::vector<double> block(maxPairFuncs, 0.0);
+    std::vector<double> g(n, 0.0);
+    Eigen::VectorXd atomReference = Eigen::VectorXd::Zero(static_cast<Eigen::Index>(3 * nAtoms));
+    std::vector<double> pointReference(np * 3, 0.0);
+    std::vector<double> weightReference(np, 0.0);
+    qcx::integrals::internal::MdDerivativeScratch scratch;
+
+    for (std::size_t p = 0; p < np; ++p)
+    {
+        std::fill(g.begin(), g.end(), 0.0);
+        centers[nAtoms] = Eigen::Vector3d(grid.points[p][0], grid.points[p][1], grid.points[p][2]);
+
+        for (std::size_t pairIdx = 0; pairIdx < pairList->pairs.size(); ++pairIdx)
+        {
+            const qcx::integrals::ShellPairIndex& pairIndex = pairList->pairs[pairIdx];
+            const qcx::integrals::internal::MdPairData& pair = (*store)[pairIdx];
+            const std::size_t oI = pairList->shells[pairIndex.i].functionOffset;
+            const std::size_t oJ = pairList->shells[pairIndex.j].functionOffset;
+            const bool diagonal = pairIndex.i == pairIndex.j;
+            qcx::integrals::internal::BuildNuclearPairPoint(
+                pair, grid.points[p][0], grid.points[p][1], grid.points[p][2], block.data());
+
+            if (diagonal)
+            {
+                for (std::size_t fa = 0; fa < pair.nFuncsA; ++fa)
+                {
+                    double sum = 0.0;
+
+                    for (std::size_t fb = 0; fb < pair.nFuncsB; ++fb)
+                    {
+                        sum += block[fa * pair.nFuncsB + fb] *
+                               f(static_cast<Eigen::Index>(p), static_cast<Eigen::Index>(oJ + fb));
+                    }
+
+                    g[oI + fa] -= sum;
+                }
+            } else
+            {
+                for (std::size_t fa = 0; fa < pair.nFuncsA; ++fa)
+                {
+                    double sum = 0.0;
+
+                    for (std::size_t fb = 0; fb < pair.nFuncsB; ++fb)
+                    {
+                        sum += block[fa * pair.nFuncsB + fb] *
+                               f(static_cast<Eigen::Index>(p), static_cast<Eigen::Index>(oJ + fb));
+                    }
+
+                    g[oI + fa] -= sum;
+                }
+
+                for (std::size_t fb = 0; fb < pair.nFuncsB; ++fb)
+                {
+                    double sum = 0.0;
+
+                    for (std::size_t fa = 0; fa < pair.nFuncsA; ++fa)
+                    {
+                        sum += block[fa * pair.nFuncsB + fb] *
+                               f(static_cast<Eigen::Index>(p), static_cast<Eigen::Index>(oI + fa));
+                    }
+
+                    g[oJ + fb] -= sum;
+                }
+            }
+
+            const std::size_t braAtom = pairList->shells[pairIndex.i].atomIndex;
+            const std::size_t ketAtom = pairList->shells[pairIndex.j].atomIndex;
+            std::vector<std::size_t> coordinates;
+
+            for (std::size_t axis = 0; axis < 3; ++axis)
+            {
+                coordinates.push_back(3 * braAtom + axis);
+            }
+
+            if (ketAtom != braAtom)
+            {
+                for (std::size_t axis = 0; axis < 3; ++axis)
+                {
+                    coordinates.push_back(3 * ketAtom + axis);
+                }
+            }
+
+            for (std::size_t axis = 0; axis < 3; ++axis)
+            {
+                coordinates.push_back(3 * nAtoms + axis);
+            }
+
+            std::vector<double> derivativeBlocks(coordinates.size() * pair.nFuncs, 0.0);
+            auto derivative = qcx::integrals::internal::BuildNuclearPairDerivative(pair,
+                                                                                   braAtom,
+                                                                                   ketAtom,
+                                                                                   charges,
+                                                                                   centers,
+                                                                                   1,
+                                                                                   coordinates,
+                                                                                   derivativeBlocks,
+                                                                                   scratch);
+            ASSERT_TRUE(derivative.has_value()) << derivative.error().message;
+
+            for (std::size_t t = 0; t < coordinates.size(); ++t)
+            {
+                const std::size_t atom = coordinates[t] / 3;
+                const std::size_t axis = coordinates[t] % 3;
+                const double* derivativeBlock = derivativeBlocks.data() + t * pair.nFuncs;
+                double contraction = 0.0;
+
+                for (std::size_t fa = 0; fa < pair.nFuncsA; ++fa)
+                {
+                    for (std::size_t fb = 0; fb < pair.nFuncsB; ++fb)
+                    {
+                        contraction +=
+                            f(static_cast<Eigen::Index>(p), static_cast<Eigen::Index>(oI + fa)) *
+                            f(static_cast<Eigen::Index>(p), static_cast<Eigen::Index>(oJ + fb)) *
+                            derivativeBlock[fa * pair.nFuncsB + fb];
+                    }
+                }
+
+                if (!diagonal)
+                {
+                    contraction *= 2.0;
+                }
+
+                if (atom < nAtoms)
+                {
+                    atomReference(static_cast<Eigen::Index>(3 * atom + axis)) +=
+                        0.25 * grid.weights[p] * contraction;
+                } else if (atom == nAtoms)
+                { pointReference[p * 3 + axis] += 0.25 * grid.weights[p] * contraction; }
+            }
+        }
+
+        double dot = 0.0;
+
+        for (std::size_t m = 0; m < n; ++m)
+        {
+            dot += f(static_cast<Eigen::Index>(p), static_cast<Eigen::Index>(m)) * g[m];
+        }
+
+        weightReference[p] = -0.25 * dot;
+    }
+
+    const double atomError = (probe->atomPotentialGradient - atomReference).cwiseAbs().maxCoeff();
+    double pointError = 0.0;
+    double weightError = 0.0;
+
+    for (std::size_t p = 0; p < np; ++p)
+    {
+        for (std::size_t axis = 0; axis < 3; ++axis)
+        {
+            pointError = std::max(pointError,
+                                  std::abs(probe->pointPotentialGradient[p * 3 + axis] -
+                                           pointReference[p * 3 + axis]));
+        }
+
+        weightError = std::max(weightError, std::abs(probe->weightAdjoint[p] - weightReference[p]));
+    }
+
+    std::cout << "[snk core adjoints] atom error " << atomError << " point error " << pointError
+              << " weight error " << weightError << "\n";
+    EXPECT_LE(atomError, 1e-11);
+    EXPECT_LE(pointError, 1e-11);
+    EXPECT_LE(weightError, 1e-11);
 }
