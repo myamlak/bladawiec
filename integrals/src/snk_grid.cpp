@@ -3,6 +3,7 @@
 // Level 1 is the coarse unpruned diagnostic level; level 2 is the default
 // pruned SG-1-style level; level 3 is the fine pruned level. Each row group
 // (Z <= 2, 3..10, > 10) gets its own definition and shell-wise schedule.
+#include "internal/snk_context.hpp"
 #include "qcx/grid/geometry_translation.hpp"
 #include "qcx/integrals/snk_exchange.hpp"
 
@@ -130,12 +131,6 @@ excgrid::GridLevelId InternalLevelId(std::uint16_t logicalLevel, std::size_t row
     return static_cast<excgrid::GridLevelId>(100 * logicalLevel + row + 1);
 }
 
-excgrid::DerivativePart BothParts() noexcept {
-    return static_cast<excgrid::DerivativePart>(
-        static_cast<std::uint8_t>(excgrid::DerivativePart::kCoordinates) |
-        static_cast<std::uint8_t>(excgrid::DerivativePart::kWeights));
-}
-
 } // namespace
 
 qcx::Result<SnkGridBuild> BuildSnkGrid(const qcx::molecule::Molecule& molecule,
@@ -192,36 +187,20 @@ qcx::Result<SnkGridBuild> BuildSnkGrid(const qcx::molecule::Molecule& molecule,
     out.grid.pointAtoms.reserve(totalPoints);
 
     std::unique_ptr<excgrid::GridDerivativeProvider> provider;
-    excgrid::DerivativeRequest request;
-    request.parts = BothParts();
-    request.order = excgrid::DerivativeOrder::kFirst;
-    request.nuclearCoordinateCount = nuclearCoordinateCount;
 
-    std::vector<double> positionFirst;
-    std::vector<double> weightFirst;
-
-    if (options.includeMotion)
+    if (options.includeMotion && totalPoints > 0)
     {
-        out.motion.nuclearCoordinateCount = nuclearCoordinateCount;
-        out.motion.pointDerivative.assign(totalPoints * 3 * nuclearCoordinateCount, 0.0);
-        out.motion.weightDerivative.assign(totalPoints * nuclearCoordinateCount, 0.0);
+        auto created = excgrid::CreateGridDerivativeProvider(
+            *geometry, params, levelSet, excgrid::DerivativeOrder::kFirst);
 
-        if (totalPoints > 0)
+        if (!created)
         {
-            auto created = excgrid::CreateGridDerivativeProvider(
-                *geometry, params, levelSet, excgrid::DerivativeOrder::kFirst);
-
-            if (!created)
-            {
-                return std::unexpected(qcx::grid::TranslateExcgridError(
-                    created.error(), "BuildSnkGrid: grid derivative provider"));
-            }
-
-            provider = std::move(*created);
+            return std::unexpected(qcx::grid::TranslateExcgridError(
+                created.error(), "BuildSnkGrid: grid derivative provider"));
         }
-    }
 
-    std::size_t pointOffset = 0;
+        provider = std::move(*created);
+    }
 
     for (const excgrid::Block& block : built->Blocks())
     {
@@ -240,55 +219,6 @@ qcx::Result<SnkGridBuild> BuildSnkGrid(const qcx::molecule::Molecule& molecule,
             out.grid.weights.push_back(block.weights[point]);
             out.grid.pointAtoms.push_back(block.atomIndex[point]);
         }
-
-        if (provider)
-        {
-            const excgrid::BlockDerivativeSizes sizes = excgrid::SizeOf(request, block.pointCount);
-
-            if (sizes.positionFirst != block.pointCount * 3 * nuclearCoordinateCount ||
-                sizes.weightFirst != block.pointCount * nuclearCoordinateCount)
-            {
-                return std::unexpected(qcx::Error{
-                    qcx::ErrorCode::kInternalError,
-                    "BuildSnkGrid: the grid derivative provider returned an unexpected buffer "
-                    "size"});
-            }
-
-            positionFirst.resize(sizes.positionFirst);
-            weightFirst.resize(sizes.weightFirst);
-
-            excgrid::BlockDerivatives derivatives;
-            derivatives.positionFirst =
-                std::span<double>(positionFirst.data(), sizes.positionFirst);
-            derivatives.weightFirst = std::span<double>(weightFirst.data(), sizes.weightFirst);
-            derivatives.atomIndex = block.atomIndex;
-
-            const excgrid::DerivativeStatus status =
-                provider->Evaluate(block, request, derivatives);
-
-            if (status != excgrid::DerivativeStatus::kOk)
-            {
-                return std::unexpected(qcx::Error{
-                    qcx::ErrorCode::kInvalidArgument,
-                    "BuildSnkGrid: the grid derivative provider refused a block (status " +
-                        std::to_string(static_cast<int>(status)) + ")"});
-            }
-
-            const std::size_t positionBase = pointOffset * 3 * nuclearCoordinateCount;
-            const std::size_t weightBase = pointOffset * nuclearCoordinateCount;
-
-            for (std::size_t index = 0; index < sizes.positionFirst; ++index)
-            {
-                out.motion.pointDerivative[positionBase + index] = positionFirst[index];
-            }
-
-            for (std::size_t index = 0; index < sizes.weightFirst; ++index)
-            {
-                out.motion.weightDerivative[weightBase + index] = weightFirst[index];
-            }
-        }
-
-        pointOffset += block.pointCount;
     }
 
     for (const excgrid::AtomGridRecord& atom : built->BuildRecord().atoms)
@@ -298,6 +228,12 @@ qcx::Result<SnkGridBuild> BuildSnkGrid(const qcx::molecule::Molecule& molecule,
                                               atom.radialPoints,
                                               atom.angularPoints,
                                               atom.retainedPoints});
+    }
+
+    if (options.includeMotion)
+    {
+        out.context = std::make_shared<SnkGridContext>(
+            std::move(*built), std::move(provider), nuclearCoordinateCount, totalPoints);
     }
 
     return out;

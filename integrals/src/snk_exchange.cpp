@@ -12,6 +12,7 @@
 #include "internal/md_defs.hpp"
 #include "internal/md_derivative.hpp"
 #include "internal/md_one_electron.hpp"
+#include "internal/snk_context.hpp"
 #include "internal/snk_kernel_probe.hpp"
 #include "qcx/backend/cpu_backend.hpp"
 #include "qcx/grid/ao_evaluator.hpp"
@@ -3195,13 +3196,20 @@ qcx::Result<CpuTensor2> BuildSnkExchangeMatrix(const qcx::molecule::Molecule& mo
 
 namespace {
 
+excgrid::DerivativePart SnkGradientDerivativeParts() noexcept {
+    return static_cast<excgrid::DerivativePart>(
+        static_cast<std::uint8_t>(excgrid::DerivativePart::kCoordinates) |
+        static_cast<std::uint8_t>(excgrid::DerivativePart::kWeights));
+}
+
 qcx::Result<SnkExchangeGradient> ComputeSnkExchangeGradientImpl(
     const qcx::molecule::Molecule& molecule,
     const qcx::basisset::BasisSet& basisSet,
     const CpuTensor2& density,
     const SnkGrid& grid,
     const SnkOptions& options,
-    const SnkGridMotion* motion) {
+    const SnkGridMotion* motion,
+    const SnkGridContext* context) {
     if (grid.points.size() != grid.weights.size())
     {
         return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
@@ -3283,6 +3291,76 @@ qcx::Result<SnkExchangeGradient> ComputeSnkExchangeGradientImpl(
             qcx::Error{qcx::ErrorCode::kInvalidArgument,
                        "sn-K grid motion: expected shape {grid points, 3, 3N} for positions and "
                        "{grid points, 3N} for weights at the grid's point order"});
+    }
+
+    if (context != nullptr)
+    {
+        if (motion != nullptr)
+        {
+            return std::unexpected(
+                qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                           "sn-K grid motion: pass either a motion array or a grid context"});
+        }
+
+        if (context->NuclearCoordinateCount() != nuclearCoordinates ||
+            context->PointCount() != grid.points.size())
+        {
+            return std::unexpected(qcx::Error{
+                qcx::ErrorCode::kInvalidArgument,
+                "sn-K grid context: its point count or nuclear-coordinate count does not match "
+                "the supplied grid"});
+        }
+
+        if (!grid.points.empty() && context->Provider() == nullptr)
+        {
+            return std::unexpected(
+                qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                           "sn-K grid context: the retained grid has no derivative provider"});
+        }
+
+        std::size_t finiteOffset = 0;
+
+        for (const excgrid::Block& block : context->Blocks())
+        {
+            if (block.points.size() != block.pointCount ||
+                block.weights.size() != block.pointCount ||
+                block.atomIndex.size() != block.pointCount)
+            {
+                return std::unexpected(qcx::Error{
+                    qcx::ErrorCode::kInternalError,
+                    "sn-K grid context: a block's points, weights and owning atoms do not match "
+                    "its point count"});
+            }
+
+            if (finiteOffset + block.pointCount > grid.points.size())
+            {
+                return std::unexpected(
+                    qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                               "sn-K grid context: its blocks do not match the supplied grid"});
+            }
+
+            for (std::size_t point = 0; point < block.pointCount; ++point)
+            {
+                const std::size_t gridPoint = finiteOffset + point;
+
+                if (block.points[point] != grid.points[gridPoint] ||
+                    block.weights[point] != grid.weights[gridPoint])
+                {
+                    return std::unexpected(
+                        qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                                   "sn-K grid context: its blocks do not match the supplied grid"});
+                }
+            }
+
+            finiteOffset += block.pointCount;
+        }
+
+        if (finiteOffset != grid.points.size())
+        {
+            return std::unexpected(
+                qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                           "sn-K grid context: its blocks do not match the supplied grid"});
+        }
     }
 
     std::array<Eigen::MatrixXd, 1> densityMatrices{*dense};
@@ -3483,7 +3561,102 @@ qcx::Result<SnkExchangeGradient> ComputeSnkExchangeGradientImpl(
         }
     }
 
-    if (motion != nullptr)
+    if (context != nullptr)
+    {
+        std::vector<std::size_t> keptIndex(grid.points.size(), keptCount);
+
+        for (std::size_t kept = 0; kept < keptCount; ++kept)
+        {
+            keptIndex[core->keptSourceIndices[kept]] = kept;
+        }
+
+        excgrid::DerivativeRequest request;
+        request.parts = SnkGradientDerivativeParts();
+        request.order = excgrid::DerivativeOrder::kFirst;
+        request.nuclearCoordinateCount = nuclearCoordinates;
+        std::vector<double> positionFirst;
+        std::vector<double> weightFirst;
+        std::size_t offset = 0;
+
+        for (const excgrid::Block& block : context->Blocks())
+        {
+            if (block.pointCount == 0)
+            {
+                continue;
+            }
+
+            const excgrid::BlockDerivativeSizes sizes = excgrid::SizeOf(request, block.pointCount);
+
+            if (sizes.positionFirst != block.pointCount * 3 * nuclearCoordinates ||
+                sizes.weightFirst != block.pointCount * nuclearCoordinates)
+            {
+                return std::unexpected(qcx::Error{
+                    qcx::ErrorCode::kInternalError,
+                    "sn-K grid context: the grid derivative provider returned an unexpected buffer "
+                    "size"});
+            }
+
+            positionFirst.resize(sizes.positionFirst);
+            weightFirst.resize(sizes.weightFirst);
+
+            excgrid::BlockDerivatives derivatives;
+            derivatives.positionFirst =
+                std::span<double>(positionFirst.data(), sizes.positionFirst);
+            derivatives.weightFirst = std::span<double>(weightFirst.data(), sizes.weightFirst);
+            derivatives.atomIndex = block.atomIndex;
+
+            const excgrid::DerivativeStatus status =
+                context->Provider()->Evaluate(block, request, derivatives);
+
+            if (status != excgrid::DerivativeStatus::kOk)
+            {
+                return std::unexpected(qcx::Error{
+                    qcx::ErrorCode::kInvalidArgument,
+                    "sn-K grid context: the grid derivative provider refused a block (status " +
+                        std::to_string(static_cast<int>(status)) + ")"});
+            }
+
+            for (std::size_t point = 0; point < block.pointCount; ++point)
+            {
+                const std::size_t source = offset + point;
+                const std::size_t kept = keptIndex[source];
+
+                if (kept == keptCount)
+                {
+                    continue;
+                }
+
+                std::array<double, 3> pointGradient{};
+
+                for (std::size_t c = 0; c < 3; ++c)
+                {
+                    pointGradient[c] = coreGradient.pointPotentialGradient[0][kept * 3 + c] +
+                                       coreGradient.aoPointGradient[0][kept * 3 + c] +
+                                       pointFitGradient[kept * 3 + c];
+                }
+
+                const double weightGradient =
+                    coreGradient.weightAdjoint[0][kept] + weightFitGradient[kept];
+
+                for (std::size_t coordinate = 0; coordinate < nuclearCoordinates; ++coordinate)
+                {
+                    double contribution =
+                        weightGradient * weightFirst[point * nuclearCoordinates + coordinate];
+
+                    for (std::size_t c = 0; c < 3; ++c)
+                    {
+                        contribution +=
+                            pointGradient[c] *
+                            positionFirst[(point * 3 + c) * nuclearCoordinates + coordinate];
+                    }
+
+                    gradient(static_cast<Eigen::Index>(coordinate)) += contribution;
+                }
+            }
+
+            offset += block.pointCount;
+        }
+    } else if (motion != nullptr)
     {
         for (std::size_t coordinate = 0; coordinate < nuclearCoordinates; ++coordinate)
         {
@@ -3584,7 +3757,8 @@ qcx::Result<SnkExchangeGradient> ComputeSnkExchangeGradient(const qcx::molecule:
                                                             const CpuTensor2& density,
                                                             const SnkGrid& grid,
                                                             const SnkOptions& options) {
-    return ComputeSnkExchangeGradientImpl(molecule, basisSet, density, grid, options, nullptr);
+    return ComputeSnkExchangeGradientImpl(
+        molecule, basisSet, density, grid, options, nullptr, nullptr);
 }
 
 qcx::Result<SnkExchangeGradient> ComputeSnkExchangeGradient(const qcx::molecule::Molecule& molecule,
@@ -3593,7 +3767,18 @@ qcx::Result<SnkExchangeGradient> ComputeSnkExchangeGradient(const qcx::molecule:
                                                             const SnkGrid& grid,
                                                             const SnkOptions& options,
                                                             const SnkGridMotion& motion) {
-    return ComputeSnkExchangeGradientImpl(molecule, basisSet, density, grid, options, &motion);
+    return ComputeSnkExchangeGradientImpl(
+        molecule, basisSet, density, grid, options, &motion, nullptr);
+}
+
+qcx::Result<SnkExchangeGradient> ComputeSnkExchangeGradient(const qcx::molecule::Molecule& molecule,
+                                                            const qcx::basisset::BasisSet& basisSet,
+                                                            const CpuTensor2& density,
+                                                            const SnkGrid& grid,
+                                                            const SnkOptions& options,
+                                                            const SnkGridContext& context) {
+    return ComputeSnkExchangeGradientImpl(
+        molecule, basisSet, density, grid, options, nullptr, &context);
 }
 
 namespace internal {
