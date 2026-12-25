@@ -277,7 +277,7 @@ inline void BuildEriKernel(int lMax,
     assert(lMax >= 0 && lMax <= 2 * kMaxShellL);
     const std::size_t cells = static_cast<std::size_t>(Hermite3DCount(lMax));
     seeds.assign(static_cast<std::size_t>(lMax) + 1, 0.0);
-    MdBoysBatch<double>(lMax, mu * (dP[0] * dP[0] + dP[1] * dP[1] + dP[2] * dP[2]), seeds.data());
+    BoysOrders(lMax, mu * (dP[0] * dP[0] + dP[1] * dP[1] + dP[2] * dP[2]), seeds.data());
 
     for (int m = 0; m <= lMax; ++m)
     {

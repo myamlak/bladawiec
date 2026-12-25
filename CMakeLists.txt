@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.27)
-project(qcx VERSION 0.26.1 LANGUAGES CXX)
+project(qcx VERSION 0.27.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -90,13 +90,10 @@ if (QCX_BUILD_SHARED)
         # on every public name, and the module tests and benchmark probes reach
         # internals through public headers, so every qcx:: symbol stays
         # exported. What the link-time rule hides is what must not cross the
-        # image boundary: the boys kernels' instantiations, which carry the
-        # library's instruction-set tier and would interpose on (or be
-        # interposed by) a consumer's own instantiation at another tier, and
-        # the vendored header libraries' instantiations. The boys tier guard's
-        # registry stays exported, because one registry is how a consumer at
-        # another tier is refused at start-up. tools/check_export_surface.py
-        # checks the image (the seams target runs it).
+        # image boundary: the instantiations of the vendored header libraries
+        # and of the Boys library, which a consumer compiles from the same
+        # headers itself. tools/check_export_surface.py checks the image (the
+        # seams target runs it).
         set(CMAKE_CXX_VISIBILITY_PRESET default)
         set(CMAKE_VISIBILITY_INLINES_HIDDEN OFF)
     endif()
@@ -139,15 +136,13 @@ endif()
 option(QCX_ENABLE_CUDA "Build the CUDA backend (requires the CUDA toolkit)" OFF)
 
 # The shared image does not contain the CUDA device objects (they are compiled
-# into module libraries that the composed qcx target does not take in), and
-# the consumer-side Boys table archive is a host COFF image that cannot serve
-# a device reference. Refuse the combination by name rather than let a later,
-# unrelated object-link failure explain it.
+# into module libraries that the composed qcx target does not take in).
+# Refuse the combination by name rather than let a later, unrelated
+# object-link failure explain it.
 if (QCX_BUILD_SHARED AND QCX_ENABLE_CUDA)
     message(FATAL_ERROR
         "QCX_SHARED_CUDA_UNSUPPORTED (Phase 8): the composed qcx shared image "
-        "does not contain the CUDA device objects, and the consumer-side Boys "
-        "table archive is host-only. Use QCX_BUILD_SHARED=OFF, or complete the "
+        "does not contain the CUDA device objects. Use QCX_BUILD_SHARED=OFF, or complete the "
         "Phase 8 CUDA/shared-image composition before enabling both options.")
 endif()
 
@@ -183,8 +178,7 @@ endif()
 option(QCX_ENABLE_IO "Enable HDF5 I/O via HighFive" ON)
 option(QCX_BUILD_BENCHMARKS "Build benchmarks (local-only; CI never enables it)" OFF)
 
-# The architecture probe, the same shape the vendored boys tree uses for the
-# same question. This tree's vector tiers are x86-64 only: the AVX2 micro-GEMMs,
+# The architecture probe. This tree's vector tiers are x86-64 only: the AVX2 micro-GEMMs,
 # the CPUID feature probe, and the AVX2 measurement lane of the host
 # compute-profile probe. The probe is asked ONCE here, and the modules that own
 # those translation units use the answer to decide which per-file target
@@ -705,8 +699,8 @@ endif()
 # excgrid/ is the dev home until the
 # user-go cut; external/excgrid is the pinned gitlink afterwards; the explicit
 # binary dir keeps artifacts in place across that flip. excgrid is not a
-# module-DAG entry (tools/check_dag.py reads the module CMakeLists only) - the
-# boys precedent. qcx-grid's XC engine links it, so the subproject is added
+# module-DAG entry (tools/check_dag.py reads the module CMakeLists only).
+# qcx-grid's XC engine links it, so the subproject is added
 # here, above the module list.
 #
 # Tests are forced OFF: excgrid's suite fetches googletest from the network and
@@ -737,6 +731,32 @@ endif()
 # stops excgrid's install rules from attaching to qcx, which has none.
 set(BUILD_SHARED_LIBS OFF)
 add_subdirectory(${EXCGRID_ROOT} external/excgrid EXCLUDE_FROM_ALL)
+
+# boys: the Boys function. Headers only (boys::boys); a dispatch build also
+# needs boys::compiled, which carries every instruction set and chooses at run
+# time. Its tests, examples and option probe are built from its own checkout.
+#
+# QCX_BOYS_DEFAULTS names the file of default options that the library's option
+# probe wrote for this program. Empty takes the library's own defaults. The
+# options change the speed, never the guaranteed accuracy.
+set(QCX_BOYS_DEFAULTS "" CACHE FILEPATH
+    "The file of default Boys options that the option probe wrote; empty: the library's own")
+if (NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/external/boys/CMakeLists.txt")
+    message(FATAL_ERROR
+        "boys tree missing: external/boys/ has no CMakeLists.txt. "
+        "Run: git submodule update --init external/boys")
+endif()
+if (QCX_ISA STREQUAL "dispatch")
+    set(BOYS_BUILD_COMPILED ON CACHE BOOL "" FORCE)
+else()
+    set(BOYS_BUILD_COMPILED OFF CACHE BOOL "" FORCE)
+endif()
+set(BOYS_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(BOYS_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(BOYS_BUILD_PROBE OFF CACHE BOOL "" FORCE)
+set(BOYS_BUILD_CUDA OFF CACHE BOOL "" FORCE)
+set(BOYS_OWN_DEFAULTS "${QCX_BOYS_DEFAULTS}" CACHE FILEPATH "" FORCE)
+add_subdirectory(external/boys EXCLUDE_FROM_ALL)
 
 # THE VENDORED TREES END HERE: every add_subdirectory() below this line is
 # first-party.
@@ -778,20 +798,14 @@ endif()
 # at. `avx2` is the default and the shipped configuration: the AVX2 + FMA tier.
 # `baseline` is the x86-64 baseline, for a machine
 # that has no AVX2 and for checking that the portable paths still build.
-# `dispatch` carries BOTH tiers in one image and selects one at run time (the
-# Boys library's dispatcher caches the selection on its first call): every
+# `dispatch` carries BOTH tiers in one image and selects one at run time: every
 # first-party unit is compiled at the baseline and the vector bodies live in
 # the AVX2 tier directories, compiled at AVX2 (integrals/isa_avx2/).
 #
-# avx2 and baseline are ONE program-wide answer: the Boys kernel is
-# header-defined, so every unit that includes the library's headers compiles
-# its own copy of the arithmetic, and the library refuses at start-up a
-# program whose units were compiled at different tiers (boys/isa_tiers.hpp). A
-# tier stated per file is therefore not available - the measured proof is
-# fock_contract_simd.cpp, a Fock-contraction unit that reaches the library's
-# headers through this tree's own eri_batch.hpp and used to announce the vector
-# tier by itself. A dispatch build keeps that rule for its client units (all
-# baseline) and separates the carried tiers by their token namespaces instead.
+# In a dispatch build the Boys function comes from boys::compiled, which chooses
+# its instructions at run time by itself. In the other two it is compiled into
+# the kernels at their own tier. A unit at another tier is safe there: the
+# library's functions carry their instruction set in their names.
 #
 # The tier is stated on the directory, once, after the vendored trees and
 # before every first-party subdirectory, so every module, class object, test,
@@ -809,24 +823,21 @@ endif()
 #
 # The contraction pin is not separable from the tier. On GCC and Clang -mfma
 # is also a licence to fuse a bare `a * b + c` into one rounding, which the
-# x86-64 baseline does not give them; the library's published bits are the
-# two-rounding arithmetic at either tier, and a dispatch build's baseline
-# clients meet the AVX2 tier's bodies under the same promise. So the pin goes
+# x86-64 baseline does not give them; both tiers promise the two-rounding
+# arithmetic, so that they return the same bits. So the pin goes
 # program-wide, and the SIMD units' bit-identity with their scalar twins
 # (simd_micro_gemm_test.cpp's memcmp) depends on it. MSVC never contracts under
 # its default /fp:precise, which this tree never overrides with /fp:fast, so
 # the baseline adds nothing there.
 #
-# The CUDA host pass needs the same tier: nvcc hands -Xcompiler flags to the
-# host compiler, and a CUDA unit left at the scalar tier is the same mixed
-# program the tier guard refuses. A dispatch build refuses CUDA below, rather
-# than carry a device lane at a tier of its own. (QCX_ISA itself is declared
+# The CUDA host pass takes the same tier: nvcc hands -Xcompiler flags to the
+# host compiler. A dispatch build refuses CUDA below, rather than carry a
+# device lane at a tier of its own. (QCX_ISA itself is declared
 # near the top, before the vendored tree, for the reason stated there.)
 
 # The dispatch axis is the host's, not the device's: the CUDA lane is compiled
 # by nvcc, which does not take the host's flag set, so in a dispatch image it
-# would be a client at a tier of its own - the mixed program the tier guard
-# exists to refuse. A refusal with the reason, never a silent fallback.
+# would be a client at a tier of its own. A refusal with the reason, never a silent fallback.
 if (QCX_ISA STREQUAL "dispatch" AND QCX_ENABLE_CUDA)
     message(FATAL_ERROR
         "QCX_ISA=dispatch and QCX_ENABLE_CUDA=ON cannot be combined: the dispatch "
@@ -1061,7 +1072,7 @@ if (QCX_BUILD_SHARED)
     # a version script; Apple's ld64 does not, and is not a CI shared leg.
     if (NOT MSVC AND NOT APPLE)
         # The configure probe: a linker that ignored or rejected the script
-        # would ship the default surface (every boys kernel exported) without
+        # would ship the default surface (every vendored instantiation exported) without
         # a word, so a linker that cannot take it refuses the configuration.
         include(CheckLinkerFlag)
         check_linker_flag(CXX
@@ -1084,14 +1095,6 @@ if (QCX_BUILD_SHARED)
     foreach(_objectLibrary IN LISTS _qcxUnscannedObjectLibraries)
         target_sources(qcx PRIVATE "$<TARGET_OBJECTS:${_objectLibrary}>")
     endforeach()
-
-    # The DLL's own object set defines its Boys tables. The consumer-side
-    # archive exists only for executables whose inline Boys bodies refer to
-    # those data symbols without dllimport; INTERFACE keeps it off qcx.dll's
-    # own link line, and it is absent from the export scan by construction.
-    if (TARGET qcx-boys-table-definitions)
-        target_link_libraries(qcx INTERFACE qcx-boys-table-definitions)
-    endif()
 
     # Consumers compile the public headers with the imported state
     # declarations: a header-inline variable is one copy per image under
@@ -1203,8 +1206,7 @@ if (QCX_BUILD_SHARED)
         # (three minutes against one) for 1,183 more internal names. The
         # scanned nested libraries are the ones whose entries a consumer links
         # from the import library - the Fock contraction's two bodies and the
-        # AVX2 backend lane - and the Boys carried tiers, whose tokenized
-        # names the filter below drops.
+        # AVX2 backend lane.
         set(_qcxObjectList "")
         set(_qcxExportObjectDeps "")
         foreach(_module IN LISTS _qcxComposedModules)

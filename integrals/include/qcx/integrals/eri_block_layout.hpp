@@ -11,10 +11,7 @@
 ///
 /// The helpers live in their own header so a consumer that only indexes a
 /// block does not pull the batch entry points with it: the Fock-contraction
-/// kernel needs this layout and nothing from the Boys-backed batch surface,
-/// and it is compiled as the one first-party unit without the AVX2 tier,
-/// where including a Boys header would be refused by the library's tier
-/// registry at start-up.
+/// kernel needs this layout and nothing from the batch surface.
 
 #include <cstddef>
 

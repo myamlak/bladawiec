@@ -22,14 +22,10 @@ promises are the flags the compiler was handed.
       it is refused as the wrong build.
 
 First-party means the module directories in tools/check_dag.py's ORDER, plus
-tests/, benchmarks/ and external/boys/ (the Boys sources compiled into
-qcx-integrals). third_party/ and external/excgrid/ are vendored and are added
+tests/ and benchmarks/. third_party/ and external/ are vendored and are added
 before the tier is stated, so they are out of scope. The tier units are
 identified by the target that compiles them (the object path in the compile
-command) as well as by their source directory, because a dispatch build
-compiles the Boys vector support units once per tier: the same source path
-appears in the database at both tiers, and only the target says which is
-which.
+command) as well as by their source directory.
 
 Every first-party C++ command, under every --isa value, is also refused when
 it carries an unsafe floating-point flag: -ffast-math, -Ofast,
@@ -68,7 +64,7 @@ UNSAFE_FP_FLAGS = (
     "/fp:fast",
 )
 
-FIRST_PARTY_PREFIXES = tuple(ORDER) + ("tests", "benchmarks", "external/boys")
+FIRST_PARTY_PREFIXES = tuple(ORDER) + ("tests", "benchmarks")
 
 # The units an avx2 build compiles at the baseline tier on purpose: the Fock
 # contraction's fallback body (integrals/CMakeLists.txt states each one's
@@ -85,12 +81,9 @@ BASELINE_UNITS = ("integrals/isa_baseline/fock_contract_scalar.cpp",)
 # left in the wrong directory.
 TIER_DIRECTORIES = ("integrals/isa_avx2",)
 
-# The object libraries that ARE the tier in a dispatch build. The Boys vector
-# support units (boys_simd.cpp, boys_orders_simd.cpp, ...) live in the
-# submodule and are compiled once per tier, so their source path cannot say
-# which tier a command belongs to; the target that compiles it can, and CMake
-# writes the target into the object path of every compile command.
-TIER_OBJECT_TARGETS = ("qcx-isa-avx2", "qcx-isa-avx2-backend", "qcx-boys-tier-avx2")
+# The object libraries that ARE the tier in a dispatch build. CMake writes the
+# target into the object path of every compile command.
+TIER_OBJECT_TARGETS = ("qcx-isa-avx2", "qcx-isa-avx2-backend")
 
 
 def compiler_of(command: str) -> str:
@@ -165,9 +158,7 @@ def tier_target_of(entry: dict) -> str | None:
     """Return the tier object library that compiles the entry, if any.
 
     CMake writes the target into the object path of every compile command
-    (../CMakeFiles/<target>.dir/<source>.o), so the target identifies the
-    tier of a command whose source path cannot (the Boys support units are
-    compiled once per tier from the same submodule file). Both the `output`
+    (../CMakeFiles/<target>.dir/<source>.o). Both the `output`
     field and the command line are searched: the first is what CMake writes,
     the second is the same text and covers a generator that drops `output`.
     """

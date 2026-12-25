@@ -11,9 +11,9 @@
 #include "h2o_sto3g.hpp"
 #include "hf_sto3g.hpp"
 #include "internal/footprint.hpp"
+#include "internal/md_boys.hpp"
 #include "internal/md_one_electron.hpp"
 #include "qcx/basisset/basis_set.hpp"
-#include "qcx/integrals/boys.hpp"
 #include "qcx/integrals/lean_fock_build.hpp"
 #include "qcx/integrals/one_electron.hpp"
 #include "qcx/integrals/screening.hpp"
@@ -488,7 +488,7 @@ double GaussianPotentialAt(const std::array<double, 3>& centerA,
     }
 
     return PrimitiveNorm(exponentA) * PrimitiveNorm(exponentB) * (2.0 * kPi / alpha) *
-           std::exp(-abOverAlpha * shift2) * qcx::integrals::BoysSingle(0, alpha * point2);
+           std::exp(-abOverAlpha * shift2) * qcx::integrals::internal::BoysZero(alpha * point2);
 }
 
 // The contracted matrix element <phi|1/|r - p||phi'> for the (renormalized)

@@ -15,8 +15,8 @@
 // canary would then attribute to the machine. Both arms run the lane the run
 // states, so a reading difference is the representation and not the team.
 //
-// EVERY MEASURED APPLICATION IS WRAPPED IN THE FIXED-WORK INTEGER SPIN from
-// benchmarks/boys_option_cost_windows.cpp: one dependent xorshift step per
+// EVERY MEASURED APPLICATION IS WRAPPED IN THE FIXED-WORK INTEGER SPIN:
+// one dependent xorshift step per
 // round, no memory beyond the accumulator, no floating point, so the reading's
 // cost cannot move with the work being measured. The tool reports the raw spin
 // times instead of a verdict - a single process cannot know the session's quiet

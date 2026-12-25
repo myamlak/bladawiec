@@ -65,7 +65,7 @@
     {
       "name": "windows-msvc-dispatch",
       "displayName": "Windows MSVC, one image carrying both ISA tiers (local-only)",
-      "description": "windows-msvc with QCX_ISA=dispatch: every first-party translation unit compiles at the x86-64 baseline while the image carries the AVX2 bodies in integrals/isa_avx2/, and the Boys library's dispatcher selects the machine's tier once at start-up. The shipped configuration stays QCX_ISA=avx2 until the dispatch measurement clears the runtime-effectiveness rule in both link modes; this preset exists for that measurement and for the MSVC dispatch CI leg, never as a shipped configuration. QCX_ENABLE_CUDA cannot be combined with it (the configure refuses with the reason). Check the flags the tree emits with tools/check_isa_flags.py --isa dispatch.",
+      "description": "windows-msvc with QCX_ISA=dispatch: every first-party translation unit compiles at the x86-64 baseline while the image carries the AVX2 bodies in integrals/isa_avx2/, and the tier of the machine is selected at run time. The shipped configuration stays QCX_ISA=avx2 until the dispatch measurement clears the runtime-effectiveness rule in both link modes; this preset exists for that measurement and for the MSVC dispatch CI leg, never as a shipped configuration. QCX_ENABLE_CUDA cannot be combined with it (the configure refuses with the reason). Check the flags the tree emits with tools/check_isa_flags.py --isa dispatch.",
       "inherits": "windows-msvc",
       "binaryDir": "${sourceDir}/build/windows-msvc-dispatch",
       "cacheVariables": {
@@ -128,7 +128,7 @@
     {
       "name": "wsl-gcc-dispatch",
       "displayName": "Linux GCC Release, one image carrying both ISA tiers (CI)",
-      "description": "wsl-gcc-release with QCX_ISA=dispatch: every first-party translation unit compiles at the x86-64 baseline while the image carries the AVX2 bodies in integrals/isa_avx2/, and the Boys library's dispatcher selects the machine's tier once at start-up. This is the shipped shape of the dispatch axis under test, so it keeps the Release build type and the shipped integral ceiling (154 classes) that every CI leg builds; the CI leg named linux-gcc-dispatch configures this preset. The shipped default stays QCX_ISA=avx2 until the dispatch measurement clears the runtime-effectiveness rule in both link modes.",
+      "description": "wsl-gcc-release with QCX_ISA=dispatch: every first-party translation unit compiles at the x86-64 baseline while the image carries the AVX2 bodies in integrals/isa_avx2/, and the tier of the machine is selected at run time. This is the shipped shape of the dispatch axis under test, so it keeps the Release build type and the shipped integral ceiling (154 classes) that every CI leg builds; the CI leg named linux-gcc-dispatch configures this preset. The shipped default stays QCX_ISA=avx2 until the dispatch measurement clears the runtime-effectiveness rule in both link modes.",
       "inherits": "wsl-gcc-release",
       "binaryDir": "${sourceDir}/build/wsl-gcc-dispatch",
       "cacheVariables": {

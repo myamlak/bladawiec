@@ -12,9 +12,7 @@ copy for the whole image, chosen by link order, and the merged copy may be the A
 processor without AVX2 the symptom is an illegal instruction inside the standard library, far
 from any tier entry.
 
-The boys tier-symbol check (boys/tools/check_tier_symbols.py) asserts the complementary
-property: no first-party function name is defined by BOTH tier object sets. This tool asserts
-the inverse, and the stronger rule a tier object needs: every EXTERNAL function it defines must
+A tier object needs a strong rule: every EXTERNAL function it defines must
 carry its tier's token in its mangled name, or be one of the reviewed tier entries below. A
 function with internal linkage (nm 't', MSVC Static) is never merged and is not a candidate.
 
@@ -24,13 +22,12 @@ WHAT IS NOT ASSERTED, deliberately:
     linker's choice between the copies changes nothing that executes. They are reported.
   * the tier entries themselves. qcx names its entries by a tier suffix (AccumulateBlockAvx2
     beside AccumulateBlockScalar) rather than by an inline namespace, so the entry's mangled
-    name does not carry the token; the reviewed list below is the exact set, and the companion
-    check (boys/tools/check_tier_symbols.py) proves the baseline never defines them.
+    name does not carry the token; the reviewed list below is the exact set.
   * the tier-tagged template body. AccumulateBlockKernel<AccumulateBlockAvx2Tag> is a weak
     symbol whose argument makes the name tier-specific; it is a first-party template, not a
     shared library body. Named here, one reason per entry.
 
-READERS. Two symbol-table readers, the same pair the boys check uses:
+READERS. Two symbol-table readers:
 
     python tools/check_tier_objects.py --mode nm --tool nm --build-dir build/wsl-gcc-dispatch
     python tools/check_tier_objects.py --mode msvc-dump --tool link.exe --build-dir build/windows-msvc-dispatch
@@ -53,15 +50,13 @@ import subprocess
 import sys
 from pathlib import Path
 
-# The token every tier-varying first-party definition carries in its mangled name: the boys
-# library's inline namespace (boys::isa_avx2::...) and, when a qcx body is moved into a token
-# namespace, the same spelling. A demangler is never used: a token is part of the mangled name,
+# The token every tier-varying first-party definition carries in its mangled name
+# when its body stands in a token namespace. A demangler is never used: a token is part of the mangled name,
 # and a demangler that drops or reorders namespaces would hide the difference this reads.
 TIER_TOKENS = {"avx2": "isa_avx2"}
 
 # The reviewed tier entries: functions the dispatcher calls after the CPUID check. They are
-# named by tier rather than tokened, and boys/tools/check_tier_symbols.py proves the baseline
-# does not define them. One reason per entry.
+# named by tier rather than tokened. One reason per entry.
 ALLOWED_ENTRIES = {
     "avx2": {
         # integrals/isa_avx2/fock_contract_avx2.cpp
@@ -86,8 +81,7 @@ ALLOWED_TEMPLATES = {
 
 # Compiler, CRT and standard-library helper symbols emitted on demand into every Debug object.
 # They are not first-party bodies and no tier chooses between two of them: the compiler emits one
-# scalar helper per image. A first-party body they might stand in for - the boys F16/Bf16 and
-# TierProbe constructors - is NOT here: those are tokenized in boys (v5.3.6), not allowlisted.
+# scalar helper per image.
 # One reason per entry.
 ALLOWED_HELPERS = {
     "avx2": {
@@ -104,7 +98,7 @@ ALLOWED_HELPERS = {
 }
 
 # The target directories CMake creates for the tier object libraries.
-TIER_TARGETS = ("qcx-isa-avx2", "qcx-isa-avx2-backend", "qcx-boys-tier-avx2")
+TIER_TARGETS = ("qcx-isa-avx2", "qcx-isa-avx2-backend")
 
 # nm: an uppercase type is an external definition; T/W/V are functions (V is a weak object on
 # some platforms, but nm prints weak functions as W and ifuncs as i - both are read).
@@ -190,7 +184,7 @@ def classify(tier: str, symbol: str):
 
 def self_test(tier: str) -> int:
     cases = {
-        "tokened": "boys::isa_avx2::kernel<double>",
+        "tokened": "qcx::isa_avx2::kernel<double>",
         "entry": "_ZN3qcx10integrals8internal18AccumulateBlockAvx2EPKd",
         "template": "_ZN3qcx10integrals8internal21AccumulateBlockKernelINS1_23AccumulateBlockAvx2TagEEE",
         "helper": "?__empty_global_delete@@YAXPEAX@Z",
@@ -213,11 +207,6 @@ def main() -> int:
                         help="keep one multi-config build type's objects (Debug, Release)")
     parser.add_argument("--objects", nargs="*", type=Path, default=[])
     parser.add_argument("--report", action="store_true")
-    parser.add_argument(
-        "--allow-data-only",
-        action="store_true",
-        help="accept an object that defines no external function symbols (data-only archive members)",
-    )
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
 
@@ -245,15 +234,7 @@ def main() -> int:
             print(f"FAIL: {error}")
             return 1
         if not functions:
-            # A data-only object (the consumer-side Boys table anchors) cannot
-            # violate the tier-token rule: it defines no function bodies. The
-            # default audit still refuses an empty object because a tier unit
-            # that defines nothing is a wrong-file signal; the explicit
-            # --allow-data-only flag is for archives whose objects are data.
-            if args.allow_data_only:
-                if args.report:
-                    print(f"{obj.name}: data-only (no external function symbols)")
-                continue
+            # A tier unit that defines nothing is a wrong-file signal.
             print(f"FAIL: {obj} holds no external function symbols")
             return 1
         for symbol in functions:

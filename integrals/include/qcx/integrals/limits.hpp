@@ -1,5 +1,9 @@
 #pragma once
 
+/// \defgroup qcx-integrals Integrals module
+///
+/// One- and two-electron molecular integrals over Gaussian-type orbitals.
+
 /// \file
 /// Engine angular-momentum limits.
 ///

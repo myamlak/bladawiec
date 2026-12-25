@@ -597,7 +597,7 @@ TEST(GpuModeSelectionTest, LightPathCommitsAndReleasesTheStaticsPerCall) {
 
     ASSERT_TRUE(fast.has_value());
     const qcx::integrals::GpuDeviceFootprint fastFootprint = fast->DeviceFootprint();
-    const std::size_t staticsBytes = fastFootprint.tablesBytes + fastFootprint.boysBytes;
+    const std::size_t staticsBytes = fastFootprint.tablesBytes;
     ASSERT_GT(staticsBytes, kMappingGranuleBytes);
 
     // The peak of one call, polled (the per-call buffers are freed at the
@@ -719,7 +719,7 @@ TEST(GpuModeSelectionTest, PerCallTrafficIsDensityFockAndScreenedListsOnly) {
 
     ASSERT_TRUE(fast.has_value());
     const qcx::integrals::GpuDeviceFootprint footprint = fast->DeviceFootprint();
-    const std::size_t staticsBytes = footprint.tablesBytes + footprint.boysBytes;
+    const std::size_t staticsBytes = footprint.tablesBytes;
 
     double certifiedSum = 0.0;
     auto fastFock = fast->BuildFock(*density, &certifiedSum);

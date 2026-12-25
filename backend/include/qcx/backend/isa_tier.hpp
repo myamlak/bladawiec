@@ -17,8 +17,8 @@ namespace qcx::backend {
 std::span<const std::string_view> CarriedIsaTiers() noexcept;
 
 /// The tier this image selects on this host: "avx2" or "baseline". A dispatch
-/// image asks the CPU through the same predicate the contraction and the Boys
-/// tier read (AVX2 + OSXSAVE); a compile-time image is its own tier by
+/// image asks the CPU through the same predicate the contraction reads
+/// (AVX2 + OSXSAVE); a compile-time image is its own tier by
 /// construction.
 /// \returns The selected tier.
 std::string_view SelectedIsaTier() noexcept;

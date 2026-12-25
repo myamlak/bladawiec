@@ -29,7 +29,7 @@
 // code. Measured on the reference machine (2026-09-12): 01H:ECX.12 = 1,
 // 07H:EBX.12 = 0, XCR0 = 0x1f, and an FMA instruction executes and returns
 // the FMA rounding. The second detector (fock_contract_simd.cpp) asked for
-// OSXSAVE + AVX2 and no FMA bit at all, the boys_simd.cpp shape.
+// OSXSAVE + AVX2 and no FMA bit at all.
 //
 // The predicates are named for the requirement, not for the module: a
 // consumer whose AVX2 code contains no FMA gates on CpuHasAvx2(), one whose
@@ -38,12 +38,6 @@
 // /arch:AVX2 body is an auto-vectorized one whose mul+add the GNU toolchain
 // may fuse (the divergence fock_build_test.cpp's dispatch A/B band records),
 // while MSVC at its default /fp:precise does not contract.
-//
-// The boys submodule's own gate (external/boys/src/boys_simd.cpp
-// DetectAvx2()) is still its own: OSXSAVE + AVX2, no FMA bit, though its
-// kernels call _mm256_fmadd_pd. That file belongs to the submodule, so the
-// divergence is recorded here rather than fixed here - and the two agree on
-// every machine that reports FMA, which is every machine that reports AVX2.
 //
 // The XCR0 half is the reason this is a header and not a macro: it is the
 // only part of the check that a bare feature bit cannot answer, and it is
@@ -80,8 +74,7 @@
 // compiled with: 1 at the shipped AVX2 + FMA tier (QCX_ISA=avx2), 0 at the
 // x86-64 baseline (QCX_ISA=baseline) and on every other architecture. The
 // build system states the tier once on the directory; this is the question a
-// body asks, derived the same way the Boys library derives it
-// (BOYS_ISA_AVX2_FMA, boys/isa_tiers.hpp). MSVC spells /arch:AVX2 as
+// body asks, derived from the compiler's macros. MSVC spells /arch:AVX2 as
 // __AVX2__ alone (measured), so there that macro is the answer.
 #if (defined(__AVX2__) && defined(__FMA__)) || (defined(_MSC_VER) && defined(__AVX2__))
 #define QcxIsaAvx2Fma 1

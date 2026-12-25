@@ -242,13 +242,10 @@ inline void BuildNuclearPair(const MdPairData& pair,
             const double sourceCharge =
                 smeared ? charges[c] * std::sqrt(alpha / prim.p) : charges[c];
             const double x = alpha * (dcx * dcx + dcy * dcy + dcz * dcz);
-            double tmp[1 + kMaxBoysOrder];
+            double tmp[1 + boys::kMaxOrder];
             // Seeds the nuclear-attraction block's ladder for this primitive
-            // pair at this nucleus. The library's published bound for the
-            // double batch ladder is the larger of 1e-13 * F_n(x) and
-            // 1e-13 * F_0(x) per value - an absolute bound scaled by F_0(x),
-            // since F_n <= F_0.
-            BoysAllOrders(l1, x, tmp);
+            // pair at this nucleus.
+            BoysOrders(l1, x, tmp);
 
             for (int m = 0; m <= l1; ++m)
             {

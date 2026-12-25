@@ -17,148 +17,17 @@ set(QCX_INTEGRALS_F32 ON CACHE BOOL
     "Instantiate the certified fp32 pipeline alongside fp64 (doubles the class matrix - the certified-lane gate measures both)")
 set(QCX_REFERENCE_REGENERATION_CHECK OFF CACHE BOOL
     "Register the table/CSV byte-identity regeneration ctests (local-only, never in CI - the 2026-08-18 user decision; mpmath, minutes per run)")
-# The fp16/bf16 Boys lane (the certified fp32 lane's boundary extension): fp16 I/O
-# around the certified fp32 engine, a build-time seam in the QCX_ENABLE_CUDA /
-# QCX_ASAN shape, default ON. F16/Bf16 alias std::float16_t / std::bfloat16_t
-# where the toolchain ships them (GCC 13+, Clang 17+); the MSVC STL declares
-# no extended types (its <stdfloat> is empty), so f16.hpp supplies the
-# self-contained wrappers there - the lane is available on every toolchain.
-set(QCX_INTEGRALS_FP16 ON CACHE BOOL
-    "Build the certified fp16/bf16 Boys lane (F16/Bf16 I/O over the fp32 engine)")
-
-# The multiply-add route the Boys kernel is compiled at: the one axis of the
-# submodule's option space this tree pins rather than inherits, and the only one
-# it can pin, because no call site can name it. The selection travels as a
-# public compile definition and the kernels are header-defined, so an inherited
-# change reaches every translation unit that instantiates one; the other axes
-# are read at a call and are left to the library's own defaults (see the
-# wrapper's header for that division and why it is drawn there).
-#
-# OFF is the fused route, one rounding, which is the route the bounds this
-# surface publishes are certified for. The wrapper (include/qcx/integrals/
-# boys.hpp) states this request again as QcxBoysMulAddSeparate and refuses to
-# compile a translation unit whose definitions do not agree with it; the record
-# (BoysBuildRecord) reads back the route the library reports the values were
-# computed at, which is a different question from the one a flag answers.
-set(QCX_INTEGRALS_BOYS_MULADD_SEPARATE OFF CACHE BOOL
-    "Compile the Boys kernel at the separate multiply-add route (two roundings) instead of the fused one (one rounding)")
-
-# The Boys-function kernel is consumed from the boys submodule
-# (external/boys; upstream-first -
-# the public repo is the slice's source of truth, the monorepo bumps the
-# gitlink per release, never edits the submodule). The kernel compiles from
-# the submodule's sources into qcx-integrals; the qcx/integrals/boys.hpp and
-# f16.hpp headers are forwarding shims. The generated kernel files
-# (include/boys/boys_coefficients.hpp, tests/data/boys_reference.csv) live in
-# the submodule and are pinned by boys-reference-regeneration below - the
-# monorepo never regenerates or edits them.
-set(_qcxBoysExt "${CMAKE_SOURCE_DIR}/external/boys")
-
-# The route's definitions, on an interface target rather than on qcx-integrals,
-# because qcx-integrals is not the only target whose translation units include
-# <qcx/integrals/boys.hpp>: the per-class MD object libraries do too, through
-# their PCH, and link no further than qcx-core. An interface target gives the
-# pin one home, and the guard in the header turns a target that includes the
-# header without linking this into a build failure rather than a translation
-# unit compiled at another route.
-#
-# BoysFp16 rides here for the same reason, and it is the library's own seam
-# rather than this tree's: the library refuses at start-up a program whose
-# translation units disagree about it (boys/isa_tiers.hpp). Defined on
-# qcx-integrals alone, every class TU reached the headers through its PCH with
-# the seam closed while the module announced it open - a refusal in the default
-# configuration. On this target, every TU that includes the library's headers
-# announces the same value.
-#
-# The submodule revision this build was configured against rides along, so the
-# record a maintainer reads names the revision its numbers came from. It is
-# captured here, at configure time: a gitlink move that nothing reconfigures is
-# not seen by this, which is why the record prints the library's own
-# compiled-in version beside it - that one moves with the source.
-set(_qcxBoysPin "unknown")
-if (EXISTS "${_qcxBoysExt}/.git")
-    execute_process(
-        COMMAND git -C "${_qcxBoysExt}" rev-parse "HEAD^{commit}"
-        OUTPUT_VARIABLE _qcxBoysPin
-        OUTPUT_STRIP_TRAILING_WHITESPACE
-        ERROR_QUIET
-        RESULT_VARIABLE _qcxBoysPinResult)
-    if (NOT _qcxBoysPinResult EQUAL 0)
-        set(_qcxBoysPin "unknown")
-    endif()
-endif()
-
-add_library(qcx-boys-route INTERFACE)
-target_compile_definitions(qcx-boys-route INTERFACE
-    QcxBoysMulAddSeparate=$<BOOL:${QCX_INTEGRALS_BOYS_MULADD_SEPARATE}>
-    QcxBoysPin="${_qcxBoysPin}"
-    BoysFp16=$<BOOL:${QCX_INTEGRALS_FP16}>)
-# The submodule's own route name, spelled the way the submodule's CMake option
-# spells it. It is set only when the route is separate, because the library
-# reads it with #if defined().
-if (QCX_INTEGRALS_BOYS_MULADD_SEPARATE)
-    target_compile_definitions(qcx-boys-route INTERFACE BOYS_MULADD_SEPARATE=1)
-    message(STATUS "qcx-integrals: Boys multiply-add route = separate (two roundings, asked for by QCX_INTEGRALS_BOYS_MULADD_SEPARATE); submodule ${_qcxBoysPin}")
-else()
-    message(STATUS "qcx-integrals: Boys multiply-add route = fused (one rounding); submodule ${_qcxBoysPin}")
-endif()
-
-# The library's runtime dispatch mode is a program-wide fact of the same kind
-# as the route and the seam: in a dispatch build the default entries are
-# declarations and the library defines them once, so every translation unit
-# that includes the library's headers has to announce the mode or the guard
-# refuses the program at start-up. It rides on this interface target for the
-# same reason the route does - the per-class MD object libraries reach the
-# headers through their PCH and link no further than qcx-core. Absent in the
-# other two configurations, where the library's default is 0.
+# The Boys function comes from external/boys: headers only, compiled into the
+# kernels at this build's instruction set. In a dispatch build the kernels are
+# compiled for the x86-64 baseline, so the calls go to boys::compiled, which
+# carries every instruction set and chooses at run time (src/internal/md_boys.hpp).
+# The root CMakeLists adds the library.
+set(_qcxBoysLibrary boys::boys)
 if (QCX_ISA STREQUAL "dispatch")
-    target_compile_definitions(qcx-boys-route INTERFACE BOYS_ISA_DISPATCH=1)
-    message(STATUS "qcx-integrals: Boys runtime dispatch = on (the image carries the baseline and AVX2 tiers)")
-
-    # The carried tiers, stated rather than detected. boys derives its tier
-    # namespace (and the announced tier) from the compiler's AVX2 feature
-    # macros, and a compiler built for an AVX2 baseline predefines them with
-    # no flags at all: on such a host the baseline tier unit names its entries
-    # isa_avx2 and the dispatcher's isa_baseline references do not link. The
-    # stated value wins over detection (boys/isa_tiers.hpp reads an override
-    # first), so every unit announces the tier the build put it in. One
-    # interface per tier, because a target cannot receive both.
-    add_library(qcx-boys-tier-baseline INTERFACE)
-    target_compile_definitions(qcx-boys-tier-baseline INTERFACE BOYS_ISA_AVX2_FMA=0)
-endif()
-
-# The Boys translation units, by mode. A non-dispatch build compiles the whole
-# library into this module at the program's tier - the C surface, the packed
-# axis and the vector lanes. The option probe (boys_probe.cpp) is not compiled
-# into qcx: it is a benchmark instrument, no qcx code calls boys::RunOptionProbe,
-# and its standard-library bodies at the AVX2 tier are exactly what the
-# tier-object check refuses. A dispatch build compiles the tier-INDEPENDENT
-# units here at the baseline (the dispatcher's library body, the C surface, and
-# the dispatcher itself) and moves the vector support units out of this list:
-# boys_simd.cpp and boys_orders_simd.cpp are compiled once per tier (the baseline
-# copy into this module, the AVX2 copy into isa_avx2/). A consumer can only link
-# what this list compiles; leaving a unit out of a mode does not remove an
-# option, it removes the ability to reach it, and it arrives at the linker as an
-# undefined symbol rather than as an error here.
-set(_qcxBoysModeSources
-  ${_qcxBoysExt}/src/boys.cpp
-  ${_qcxBoysExt}/src/boys_defaults.cpp)
-if (QCX_ISA STREQUAL "dispatch")
-  list(APPEND _qcxBoysModeSources
-    ${_qcxBoysExt}/src/boys_dispatch.cpp
-    ${_qcxBoysExt}/src/boys_tier_guard.cpp
-    ${_qcxBoysExt}/src/boys_tier_baseline.cpp
-    ${_qcxBoysExt}/src/boys_simd.cpp
-    ${_qcxBoysExt}/src/boys_orders_simd.cpp)
-else()
-  list(APPEND _qcxBoysModeSources
-    ${_qcxBoysExt}/src/boys_orders_simd.cpp
-    ${_qcxBoysExt}/src/boys_simd.cpp)
+    set(_qcxBoysLibrary boys::compiled)
 endif()
 
 add_library(qcx-integrals ${QCX_MODULE_LIBRARY_TYPE}
-  ${_qcxBoysModeSources}
-  src/boys_build_record.cpp
   src/one_electron.cpp
   src/one_electron_gradient.cpp
   src/point_charges.cpp
@@ -191,12 +60,7 @@ add_library(qcx-integrals ${QCX_MODULE_LIBRARY_TYPE}
   src/qfmm_hf_build.cpp
 )
 target_include_directories(qcx-integrals PUBLIC
-    ${CMAKE_CURRENT_SOURCE_DIR}/include
-    ${_qcxBoysExt}/include)
-# The boys option probe (src/boys_probe.cpp) is deliberately not compiled into this tree:
-# nothing in qcx calls boys::RunOptionProbe, and it is a benchmark instrument, not a kernel.
-# Compiling it into the tier object libraries put its standard-library bodies into the AVX2
-# image, where the tier-object check catches them.
+    ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_include_directories(qcx-integrals PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_compile_features(qcx-integrals PUBLIC cxx_std_23)
@@ -204,189 +68,28 @@ target_compile_features(qcx-integrals PUBLIC cxx_std_23)
 # consumers need those include paths too; Eigen stays implementation-only
 # (internal/shells_flat.hpp). The linalg batched seam and the CPU
 # backend are implementation-only consumers (DAG-legal: both precede
-# integrals). ${_qcxBoysExt}/include (PUBLIC) lets the forwarding shims'
-# <boys/...> includes resolve in every consumer TU.
+# integrals). The Boys library is PUBLIC because tests and benchmarks compile
+# the internal kernel headers.
 target_link_libraries(qcx-integrals
-  PUBLIC qcx-core qcx-molecule qcx-basisset qcx-memory qcx-boys-route
+  PUBLIC qcx-core qcx-molecule qcx-basisset qcx-memory ${_qcxBoysLibrary}
   PRIVATE eigen qcx-linalg qcx-backend)
-# In a dispatch build every client and the baseline units announce the
-# baseline tier by statement, not by the compiler's feature macros (see the
-# tier interfaces above); PUBLIC carries it to every consumer of this module.
-if (QCX_ISA STREQUAL "dispatch")
-    target_link_libraries(qcx-integrals PUBLIC qcx-boys-tier-baseline)
-endif()
 # The engine caps consumed by the public limits.hpp and the internal
 # dispatch table (QcxIntegralsF32=0 is defined too so #if guards are
-# uniform). QcxIntegralsFp16 stays defined for the retained monorepo files
-# gated on the old name; the library's own seam (BoysFp16) is stated once on
-# qcx-boys-route above, the target every translation unit that includes the
-# library's headers links, because the library refuses a program whose
-# translation units disagree about it.
+# uniform).
 target_compile_definitions(qcx-integrals PUBLIC
     QcxIntegralsLMax=${QCX_INTEGRALS_LMAX}
-    QcxIntegralsF32=$<BOOL:${QCX_INTEGRALS_F32}>
-    QcxIntegralsFp16=$<BOOL:${QCX_INTEGRALS_FP16}>)
-
-# The dispatch build's three roles, stated where each belongs. The mode itself
-# (BOYS_ISA_DISPATCH=1) rides on qcx-boys-route, so every unit in the module
-# tree is a client of the dispatch image; a role definition is PRIVATE to the
-# units that own it, because the guard refuses a program whose units disagree
-# about it.
-if (QCX_ISA STREQUAL "dispatch")
-    # The dispatcher's own unit. It states BOYS_ISA_DISPATCH_DEFINE before its
-    # first include, so it defines the public default entries once; this
-    # module's PCH is the Boys front door compiled WITHOUT that definition,
-    # and include-once means the source's own include would never be reached,
-    # so it skips the PCH.
-    set_source_files_properties(${_qcxBoysExt}/src/boys_dispatch.cpp
-        PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
-    # The baseline tier unit and its two vector support units: the first
-    # carried tier. No tier flag is stated - this directory IS the baseline in
-    # a dispatch build - and the PCH is skipped for the same reason: a
-    # precompiled front door registers as a client, and these units register
-    # as a carried tier. BOYS_SIMD_X86=1 is the answer the library's own CMake
-    # states for these units; the source would detect it on x86-64, and
-    # stating it keeps the flag set and the source's guard from drifting.
-    set_source_files_properties(
-        ${_qcxBoysExt}/src/boys_tier_baseline.cpp
-        ${_qcxBoysExt}/src/boys_simd.cpp
-        ${_qcxBoysExt}/src/boys_orders_simd.cpp
-        PROPERTIES COMPILE_DEFINITIONS "BOYS_ISA_TIER_UNIT=1;BOYS_SIMD_X86=1"
-                   SKIP_PRECOMPILE_HEADERS ON)
-    # The guard's out-of-line refusals: a baseline client of the image, no
-    # tier role. BOYS_SIMD_X86=1 is the library's own answer for its units.
-    set_source_files_properties(${_qcxBoysExt}/src/boys_tier_guard.cpp
-        PROPERTIES COMPILE_DEFINITIONS "BOYS_SIMD_X86=1")
-endif()
-
-# MSVC's import library cannot satisfy the direct data references that
-# non-dispatch inline Boys entries emit in consumer PCHs (a data import needs a
-# dllimport declaration, which the library's table declarations do not carry).
-# Keep a consumer-side static archive of the generated table definitions: one
-# object per coefficient group, so the linker extracts only the groups a
-# consumer actually references. The objects belong to consumers, not to
-# qcx.dll - they are deliberately NOT added to qcx-integrals nor to
-# QCX_SHARED_NESTED_OBJECT_LIBRARIES, and the export scan never sees them.
-if (QCX_BUILD_SHARED AND MSVC AND QCX_ARCH_X86_64 AND QCX_ISA STREQUAL "avx2")
-    set(_qcxBoysTableGroups
-        "0|coarse-cheb"
-        "1|coarse-mono"
-        "2|coarse-rat"
-        "3|far"
-        "4|narrow-cheb"
-        "5|narrow-mono"
-        "6|narrow-rat"
-        "7|uniform-cheb"
-        "8|uniform-cheb-transposed"
-        "9|uniform-mono"
-        "10|uniform-mono-transposed"
-        "11|uniform-rat"
-        "12|f32-coarse-cheb"
-        "13|f32-coarse-mono"
-        "14|f32-coarse-rat"
-        "15|f32-narrow-cheb"
-        "16|f32-narrow-mono"
-        "17|f32-narrow-rat"
-        "18|f32-uniform-cheb"
-        "19|f32-uniform-mono"
-        "20|f32-uniform-rat")
-
-    set(_qcxBoysTableObjects "")
-    foreach(_group IN LISTS _qcxBoysTableGroups)
-        string(REPLACE "|" ";" _parts "${_group}")
-        list(GET _parts 0 _groupId)
-        list(GET _parts 1 _groupName)
-
-        set(_target "qcx-boys-table-${_groupName}")
-        add_library(${_target} OBJECT src/boys_table_anchor.cpp)
-        target_include_directories(${_target} PRIVATE ${_qcxBoysExt}/include)
-        target_compile_features(${_target} PRIVATE cxx_std_23)
-        target_compile_definitions(${_target} PRIVATE
-            QCX_BOYS_TABLE_GROUP=${_groupId})
-        # The anchor includes isa_tiers.hpp: carry the exact Boys build seam
-        # (route, fp16, pin) so the emitted definitions match the DLL's.
-        target_link_libraries(${_target} PRIVATE qcx-boys-route)
-
-        list(APPEND _qcxBoysTableObjects "$<TARGET_OBJECTS:${_target}>")
-    endforeach()
-
-    # One member per OBJECT target above; MSVC extracts a member only when one
-    # of its table definitions satisfies a consumer's unresolved data symbol.
-    add_library(qcx-boys-table-definitions STATIC ${_qcxBoysTableObjects})
-    set_target_properties(qcx-boys-table-definitions PROPERTIES
-        LINKER_LANGUAGE CXX)
-    message(STATUS
-        "qcx-integrals: consumer-side Boys table archive enabled for shared avx2/MSVC")
-endif()
-
-# The Boys-share probe's instrument, local-only and never in CI: it wraps the
-# engine's Boys seed call in the stamp counter and adds an elision switch, and
-# is compiled into this module and the one benchmark that reads it and nothing
-# else. QCX_BOYS_SHARE_INSTRUMENT is OFF in every configured build; a run that
-# wants the direct share sets it for one configure and rebuilds.
-set(QCX_BOYS_SHARE_INSTRUMENT OFF CACHE BOOL
-    "Compile the Boys-share probe's direct instrument into qcx-integrals (local-only)")
-if (QCX_BOYS_SHARE_INSTRUMENT)
-    # On qcx-boys-route and not on qcx-integrals, because the call being
-    # instrumented runs in the per-class MD object libraries, which link no
-    # further than qcx-core and take their definitions from qcx-boys-route
-    # alone. A define on qcx-integrals reaches the module and the benchmark and
-    # not one of the 154 class TUs the kernel is actually compiled into.
-    target_compile_definitions(qcx-boys-route INTERFACE QCX_BOYS_SHARE_INSTRUMENT=1)
-    message(STATUS "qcx-integrals: the Boys-share direct instrument is compiled in")
-endif()
-
-# The Boys-swap A/B probe's instrument, local-only and never in CI: it keeps
-# the engine's own device Boys ladder in the tree beside the library's lane,
-# adds the arm that selects between them and the cycle stamps around each, and
-# is compiled into the CUDA MD lane and the one benchmark that drives it and
-# nothing else. QCX_BOYS_SWAP_INSTRUMENT is OFF in every configured build; a
-# run that wants the two sides measured in one process sets it for one
-# configure and rebuilds. The define goes on qcx-integrals-cuda-md because
-# every per-class instantiation TU includes eri_cuda.cu and the kernels are
-# compiled there, and on the benchmark that reads the counters back.
-set(QCX_BOYS_SWAP_INSTRUMENT OFF CACHE BOOL
-    "Compile the Boys-swap A/B probe's arm switch and stamps into the CUDA MD lane (local-only)")
-if (QCX_BOYS_SWAP_INSTRUMENT)
-    message(STATUS "qcx-integrals: the Boys-swap A/B instrument is compiled in")
-endif()
+    QcxIntegralsF32=$<BOOL:${QCX_INTEGRALS_F32}>)
 
 if (QCX_INTEGRALS_CHUNKED_VRR)
     target_compile_definitions(qcx-integrals PUBLIC QcxIntegralsChunkedVrr=1)
 endif()
 
-# The SIMD translation units. The instruction-set tier they compile at is the
-# PROGRAM's, stated once in the root CMakeLists (AVX2 + FMA for every
-# first-party translation unit): the library's headers refuse at start-up a
-# program whose units disagree about the tier, and three of these units reach
-# them - the two boys SIMD sources by including the library directly, and
-# fock_contract_simd.cpp through this module's own eri_batch.hpp. The entry
-# points stay runtime-gated on BoysAvx2Available()/FockAvx2Available(); the
-# PCH skip remains because these units are compiled from the submodule's
-# sources and their own SIMD-heavy headers. A dispatch build adds the two role
-# definitions above and compiles the remaining vector bodies in isa_avx2/.
+# The entry points of this unit stay runtime-gated; the PCH skip remains because
+# of its own SIMD-heavy headers. On a target that is not x86-64 it routes them
+# to the portable kernels.
 if (QCX_ARCH_X86_64)
-    set_source_files_properties(${_qcxBoysExt}/src/boys_simd.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
     set_source_files_properties(src/internal/md_bra_simd.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
-else()
-    # Non-x86-64: no AVX2/FMA/F16C tier exists, and neither TU defines it.
-    # md_bra_simd.cpp routes its entry points to the portable kernels. boys'
-    # SIMD TU is told its answer explicitly, because its own guard is written
-    # for a consumer that compiles that source into a target of its own and
-    # refuses to guess where the compiler is not x86-64.
-    set_source_files_properties(${_qcxBoysExt}/src/boys_simd.cpp PROPERTIES COMPILE_DEFINITIONS "BOYS_SIMD_X86=0")
-    set_source_files_properties(${_qcxBoysExt}/src/boys_orders_simd.cpp PROPERTIES COMPILE_DEFINITIONS "BOYS_SIMD_X86=0")
-    message(STATUS "qcx-integrals: non-x86-64 target - the AVX2 micro-GEMM tier is excluded")
 endif()
-
-# The split (boys 5.0.0) makes a group header precede the front door in the unit that names it,
-# and this target's PCH parses the front door first: these submodule units open a group of their
-# own and are therefore compiled without it. boys_orders_simd.cpp is skipped on every
-# architecture, not only where its SIMD tier exists: its own header opens six groups, and the
-# PCH's front door settles their markers first, so AppleClang reports the group specializations
-# as after instantiation.
-set_source_files_properties(${_qcxBoysExt}/src/boys.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
-set_source_files_properties(${_qcxBoysExt}/src/boys_orders_simd.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
 
 # The Fock-contraction kernel's two tier copies live in directories of their
 # own. The kernel body is ONE template (internal/fock_contract_kernel.hpp) and
@@ -449,17 +152,11 @@ if (QCX_ARCH_X86_64 AND NOT QCX_ISA STREQUAL "baseline")
     # the later definition of the object library is not a problem; the
     # objects are qcx-backend's archive members, never this module's.
     target_sources(qcx-backend PRIVATE $<TARGET_OBJECTS:qcx-isa-avx2-backend>)
-    # The Boys library's AVX2 carried tier exists only in a dispatch build:
-    # see the source list above for why the other modes compile the support
-    # units into this module.
-    if (QCX_ISA STREQUAL "dispatch")
-        target_sources(qcx-integrals PRIVATE $<TARGET_OBJECTS:qcx-boys-tier-avx2>)
-    endif()
 endif()
 
 # PCH (mandatory on every target).
 target_precompile_headers(qcx-integrals PRIVATE
-    <qcx/integrals/boys.hpp>)
+    <internal/md_boys.hpp>)
 
 # The per-class instantiation matrix: the 2e triangle (LBra <= LKet <=
 # 2*QCX_INTEGRALS_LMAX) UNION the RI rectangle (LKet <= QCX_INTEGRALS_LMAX,
@@ -488,8 +185,7 @@ function(qcx_add_md_class_shard shard)
     endif()
     target_include_directories(${_target} PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/include
-        ${CMAKE_CURRENT_SOURCE_DIR}/src
-        ${_qcxBoysExt}/include)
+        ${CMAKE_CURRENT_SOURCE_DIR}/src)
     target_compile_features(${_target} PRIVATE cxx_std_23)
     target_compile_definitions(${_target} PRIVATE
         QcxIntegralsLMax=${QCX_INTEGRALS_LMAX}
@@ -500,13 +196,8 @@ function(qcx_add_md_class_shard shard)
     endif()
     # Usage requirements of the linked targets reach the object TU's compile
     # (include dirs, definitions); nothing links from the object lib itself.
-    # qcx-boys-route is the multiply-add pin these TUs' PCH needs: they include
-    # <qcx/integrals/boys.hpp> and would otherwise be refused by its guard.
     target_link_libraries(${_target} PRIVATE
-        qcx-core qcx-molecule qcx-basisset qcx-memory qcx-linalg eigen qcx-boys-route)
-    if (QCX_ISA STREQUAL "dispatch")
-        target_link_libraries(${_target} PRIVATE qcx-boys-tier-baseline)
-    endif()
+        qcx-core qcx-molecule qcx-basisset qcx-memory qcx-linalg eigen ${_qcxBoysLibrary})
     target_precompile_headers(${_target} PRIVATE
         <internal/md_vrr.hpp>)
     # The toolchain turns /MP on with no ceiling; one project now holds every class TU, so an
@@ -559,11 +250,6 @@ endif()
 if (QCX_BUILD_TESTS AND TARGET gtest)
     add_executable(qcx-integrals-tests
         tests/batch_partition_test.cpp
-        tests/boys_test.cpp
-        tests/boys_accuracy_test.cpp
-        tests/boys_boundary_test.cpp
-        tests/boys_build_record_test.cpp
-        tests/f16_test.cpp
         tests/aux_basis_test.cpp
         tests/one_electron_test.cpp
         tests/one_electron_gradient_test.cpp
@@ -573,6 +259,7 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
         tests/eri_gradient_test.cpp
         tests/md_tables_test.cpp
         tests/md_scatter_table_test.cpp
+        tests/md_boys_test.cpp
         tests/md_derivative_test.cpp
         tests/two_electron_derivative_test.cpp
         tests/shell_pairs_test.cpp
@@ -630,17 +317,10 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
     # qcx/linalg/batched_ops.hpp through internal/fock_screen.hpp (the same
     # seam the CUDA-md target carries).
     # The unfolded reference path (tests/unfolded_reference.hpp) consumes
-    # the internal headers - test-only access. The retained boys tests'
-    # direct includes of the submodule's shipped kernel headers
-    # (boys/boys_coefficients.hpp / boys/boys_impl.hpp /
-    # boys/boys_effective_degrees.hpp) resolve through the PUBLIC
-    # ${_qcxBoysExt}/include qcx-integrals publishes, and QcxBoysDataDir
-    # points at the submodule's committed reference grid (the retired
-    # monorepo copy was byte-identical - the CSV lives in the submodule now).
+    # the internal headers - test-only access.
     target_include_directories(qcx-integrals-tests PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src)
     target_compile_definitions(qcx-integrals-tests PRIVATE
-        QcxBoysDataDir="${_qcxBoysExt}/tests/data"
         QcxIntegralsDataDir="${CMAKE_CURRENT_SOURCE_DIR}/tests/data"
         QcxBasisDataDir="${CMAKE_SOURCE_DIR}/data/basis")
 
@@ -650,11 +330,7 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
 
     target_precompile_headers(qcx-integrals-tests PRIVATE
         <gtest/gtest.h>
-        <qcx/integrals/boys.hpp>)
-    # The split's rule: these two tests open a group header before the front door, and the PCH
-    # parses the front door first.
-    set_source_files_properties(tests/boys_test.cpp tests/boys_accuracy_test.cpp
-        PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+        <internal/md_boys.hpp>)
 
     include(GoogleTest)
     qcx_blas_is_mkl(_qcxMkl)
@@ -772,19 +448,6 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
                  COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/gen_md_tables.py --check)
         add_test(NAME md-reference-regeneration
                  COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/gen_md_reference.py --check)
-        # The Boys kernel's own generator (the same precedent): the committed
-        # coefficients header + reference CSV must match a fresh generation.
-        # The fp16 lane reuses the same tables (fp32 engine), so this check
-        # covers the half lanes as well. Both files live in the boys
-        # submodule now (generated-files policy: the monorepo pins the
-        # submodule's committed files and never regenerates into its own
-        # tree), so the check drives the submodule's generator with explicit
-        # paths.
-        add_test(NAME boys-reference-regeneration
-                 COMMAND ${Python3_EXECUTABLE}
-                     ${_qcxBoysExt}/tools/gen_boys_coefficients.py --check
-                     --header ${_qcxBoysExt}/include/boys/boys_coefficients.hpp
-                     --reference ${_qcxBoysExt}/tests/data/boys_reference.csv)
         # The H2/STO-3G s-only grid has its own generator (the older
         # gen_integrals_reference.py) - without its own check it silently
         # went stale against the unit-norm contraction renormalization
@@ -800,60 +463,13 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
         add_test(NAME qfmm-tables-regeneration
                  COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/gen_qfmm_translation_tables.py --check)
         set_tests_properties(md-tables-regeneration md-reference-regeneration
-            boys-reference-regeneration h2-reference-regeneration
+            h2-reference-regeneration
             qfmm-tables-regeneration PROPERTIES
             SKIP_RETURN_CODE 77)
     endif()
 endif()
 
 if (QCX_ENABLE_CUDA)
-    # The CUDA lane is the submodule's own (boys_cuda.cpp + boys_cuda.cu,
-    # boys::BoysStatus semantics - the retired qcx::Result /
-    # DeviceBuffer host layer is gone). It is self-contained: no qcx-core /
-    # qcx-backend / qcx-memory links, raw device pointers + void* streams.
-    # STATIC in both link modes - the backend block's reason, repeated here
-    # because this lane has its own targets: its nvcc/device link is not part
-    # of the CPU contract QCX_BUILD_SHARED configures.
-    # boys_cuda_tables.cpp is the host unit that defines the coefficient
-    # tables boys_cuda.cu uploads: the CUDA TU cannot open the table headers,
-    # and without a unit that does the executable link has no definitions for
-    # the tables' inline variables.
-    add_library(qcx-integrals-cuda STATIC
-        ${_qcxBoysExt}/src/boys_cuda.cpp
-        ${_qcxBoysExt}/src/boys_cuda.cu
-        src/boys_cuda_tables.cpp)
-    target_include_directories(qcx-integrals-cuda PUBLIC
-        ${_qcxBoysExt}/include)
-    # The CUDA-safe PCH (<cuda_runtime.h>) is also compiled by the host
-    # compiler for the target's C++ source; nvcc finds the toolkit headers on
-    # its own, g++ does not.
-    target_include_directories(qcx-integrals-cuda PRIVATE ${CUDAToolkit_INCLUDE_DIRS})
-    target_link_libraries(qcx-integrals-cuda
-        PUBLIC qcx-integrals)
-    # CUDA-safe list only: qcx C++23 headers would poison the nvcc TUs.
-    target_precompile_headers(qcx-integrals-cuda PRIVATE
-        <cuda_runtime.h>)
-
-    if (QCX_BUILD_TESTS AND TARGET gtest)
-        # tests/boys_cuda_test.cpp is the submodule's canonical test, copied
-        # across and then clang-formatted to this repository's own style file -
-        # the two configs break one declaration differently, so the copy is
-        # verbatim apart from formatting. It is the single source of truth for
-        # what the boys namespace and BoysStatus must do, and a pin bump does
-        # not update it: re-copy it from the new revision.
-        add_executable(qcx-integrals-cuda-tests tests/boys_cuda_test.cpp)
-        target_link_libraries(qcx-integrals-cuda-tests PRIVATE qcx-integrals-cuda gtest gtest_main)
-
-        qcx_apply_asan_runtime(qcx-integrals-cuda-tests)
-
-        target_precompile_headers(qcx-integrals-cuda-tests PRIVATE
-            <gtest/gtest.h>
-            <qcx/integrals/boys.hpp>)
-
-        include(GoogleTest)
-        gtest_discover_tests(qcx-integrals-cuda-tests DISCOVERY_TIMEOUT ${QCX_TEST_DISCOVERY_TIMEOUT_SECONDS} PROPERTIES TIMEOUT ${QCX_TEST_TIMEOUT_SECONDS})
-    endif()
-
     # ----------------------------------------------------------------------
     # The CUDA MD lane: eri_cuda.cpp (host
     # orchestration) + eri_cuda.cu (the registry TU) + one OBJECT library
@@ -974,17 +590,11 @@ if (QCX_ENABLE_CUDA)
             ${CMAKE_CURRENT_SOURCE_DIR}/include
             ${CMAKE_CURRENT_SOURCE_DIR}/src
             ${CMAKE_CURRENT_BINARY_DIR}
-            # The Boys library's device handle and device-callable entries
-            # (boys_device_tables.hpp in the registry TU's Part 1,
-            # boys_cuda_device.hpp in its Part 2): every instantiation TU
-            # includes eri_cuda.cu, and these object libraries link nothing
-            # that would carry the path in.
-            ${_qcxBoysExt}/include
             ${CUDAToolkit_INCLUDE_DIRS})
         target_compile_definitions(qcx-md-cuda-class-${_qcxLb}-${_qcxLk} PRIVATE
             QcxIntegralsF32=$<BOOL:${QCX_INTEGRALS_F32}>
-            QcxIntegralsCudaLMax=${_qcxCudaLmax}
-            $<$<BOOL:${QCX_BOYS_SWAP_INSTRUMENT}>:QCX_BOYS_SWAP_INSTRUMENT=1>)
+            QcxIntegralsCudaLMax=${_qcxCudaLmax})
+        target_link_libraries(qcx-md-cuda-class-${_qcxLb}-${_qcxLk} PRIVATE boys::boys)
         target_compile_features(qcx-md-cuda-class-${_qcxLb}-${_qcxLk} PRIVATE cxx_std_20)
         # CUDA-safe PCH only.
         target_precompile_headers(qcx-md-cuda-class-${_qcxLb}-${_qcxLk} PRIVATE
@@ -1033,7 +643,7 @@ if (QCX_ENABLE_CUDA)
     target_compile_definitions(qcx-integrals PUBLIC QcxHasCuda=1)
 
     add_library(qcx-integrals-cuda-md STATIC src/eri_cuda.cpp src/eri_cuda.cu
-        src/eri_cuda_fock.cu)
+        src/eri_cuda_boys.cu src/eri_cuda_fock.cu)
     target_sources(qcx-integrals-cuda-md PRIVATE ${_qcxCudaMdObjects})
     target_include_directories(qcx-integrals-cuda-md PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
     target_include_directories(qcx-integrals-cuda-md PRIVATE
@@ -1044,21 +654,14 @@ if (QCX_ENABLE_CUDA)
     target_compile_features(qcx-integrals-cuda-md PUBLIC cxx_std_23)
     target_link_libraries(qcx-integrals-cuda-md
         PUBLIC qcx-integrals qcx-core qcx-molecule qcx-basisset qcx-memory
-        PRIVATE qcx-linalg qcx-backend-cuda CUDA::cublas qcx-integrals-cuda)
-    # qcx-integrals-cuda (the submodule's own CUDA lane) is PRIVATE and
-    # required at link time: the engine's Create calls BoysCuda::DeviceTables
-    # to fill the device handle its kernels read, and that symbol and the
-    # device image behind it live in that library. The device-callable entries
-    # themselves are header-defined (boys_cuda_device.hpp) and add no link
-    # dependency of their own.
+        PRIVATE qcx-linalg qcx-backend-cuda CUDA::cublas)
     # qcx-linalg is PRIVATE but required at compile time: the eri_cuda.cpp
     # TU reaches md_transform.hpp's qcx/linalg/batched_ops.hpp through the
     # md_vrr_3c.hpp / md_engine.hpp chain (the class-object libraries
     # carry the same PRIVATE linalg link - the same implementation seam).
     target_compile_definitions(qcx-integrals-cuda-md PUBLIC
         QcxIntegralsF32=$<BOOL:${QCX_INTEGRALS_F32}>
-        QcxIntegralsCudaLMax=${_qcxCudaLmax}
-        $<$<BOOL:${QCX_BOYS_SWAP_INSTRUMENT}>:QCX_BOYS_SWAP_INSTRUMENT=1>)
+        QcxIntegralsCudaLMax=${_qcxCudaLmax})
     # CUDA-safe PCH only.
     target_precompile_headers(qcx-integrals-cuda-md PRIVATE
         <cuda_runtime.h>)

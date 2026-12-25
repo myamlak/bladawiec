@@ -13,6 +13,6 @@ namespace qcx::integrals {
 /// fp32-lane changes. The storage module refuses to serve chunks written
 /// under a different stamp (the reload==recompute bit-identity contract).
 /// \ingroup qcx-integrals
-inline constexpr std::uint32_t kIntegralEngineVersion = 1;
+inline constexpr std::uint32_t kIntegralEngineVersion = 2;
 
 } // namespace qcx::integrals

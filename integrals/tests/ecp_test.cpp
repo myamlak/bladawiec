@@ -79,7 +79,7 @@
 // 30-digit precision and rounded to double; they are the independent anchor
 // for the series and asymptotic tests.
 
-#include "qcx/integrals/boys.hpp"
+#include "internal/md_boys.hpp"
 
 #include <Eigen/Dense>
 #include <algorithm>
@@ -164,7 +164,7 @@ Quadrature GaussLegendre(int n) {
 /// \param t The argument, non-negative.
 /// \returns F_0(t).
 double BoysZero(double t) {
-    return qcx::integrals::BoysSingle(0, t);
+    return qcx::integrals::internal::BoysZero(t);
 }
 
 /// The n = -2 radial base function G_0(T) = int_0^1 exp(-T(1-t^2)) dt.
