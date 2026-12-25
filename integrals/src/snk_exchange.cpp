@@ -489,10 +489,14 @@ struct SnkPairNeighbor {
     std::size_t pairSlot = 0;
 };
 
-struct SnkPairPotentialEnvelope {
-    double exponent = 0.0;
+struct SnkPairBoundTerm {
     double prefactor = 0.0;
+    double exponent = 0.0;
     std::array<double, 3> center{};
+};
+
+struct SnkPairPotentialEnvelope {
+    std::vector<SnkPairBoundTerm> terms;
 };
 
 struct SnkFilteredPairList {
@@ -509,11 +513,84 @@ SnkFilteredPairList BuildSnkFilteredPairList(const std::vector<internal::MdShell
                                              double pairThreshold) {
     SnkFilteredPairList filtered;
     filtered.neighbors.resize(meta.size());
+    const std::size_t shellCount = meta.size();
+    std::vector<std::vector<double>> primitiveAmplitude(shellCount);
+    std::vector<std::vector<double>> primitiveExponent(shellCount);
+
+    for (std::size_t s = 0; s < shellCount; ++s)
+    {
+        const internal::MdShellContractions& contractions = shells[s].contractions;
+        primitiveAmplitude[s].resize(contractions.exponents.size());
+        primitiveExponent[s].resize(contractions.exponents.size());
+
+        for (std::size_t p = 0; p < contractions.exponents.size(); ++p)
+        {
+            double rowSum = 0.0;
+
+            for (const std::vector<double>& row : contractions.normalized)
+            {
+                rowSum += std::abs(row[p]);
+            }
+
+            primitiveAmplitude[s][p] =
+                meta[s].harmonicBound * rowSum *
+                SnkEnvelopeFactor(contractions.angularMomentum, contractions.exponents[p]);
+            primitiveExponent[s][p] =
+                SnkEnvelopeExponent(contractions.angularMomentum, contractions.exponents[p]);
+        }
+    }
 
     for (const ShellPairIndex& pair : fullPairList.pairs)
     {
-        const double bound = SnkPairPotentialBoundCenter(
-            meta[pair.i], shells[pair.i].contractions, meta[pair.j], shells[pair.j].contractions);
+        const SnkShellData& metaA = meta[pair.i];
+        const SnkShellData& metaB = meta[pair.j];
+        const double dx = metaA.center[0] - metaB.center[0];
+        const double dy = metaA.center[1] - metaB.center[1];
+        const double dz = metaA.center[2] - metaB.center[2];
+        const double r2 = dx * dx + dy * dy + dz * dz;
+        std::vector<SnkPairBoundTerm> terms;
+        double bound = 0.0;
+
+        for (std::size_t pA = 0; pA < primitiveExponent[pair.i].size(); ++pA)
+        {
+            const double ampA = primitiveAmplitude[pair.i][pA];
+
+            if (ampA == 0.0)
+            {
+                continue;
+            }
+
+            const double zA = primitiveExponent[pair.i][pA];
+
+            for (std::size_t pB = 0; pB < primitiveExponent[pair.j].size(); ++pB)
+            {
+                const double ampB = primitiveAmplitude[pair.j][pB];
+
+                if (ampB == 0.0)
+                {
+                    continue;
+                }
+
+                const double zB = primitiveExponent[pair.j][pB];
+                const double p = zA + zB;
+                const double mu = zA * zB / p;
+                const double prefactor = ampA * ampB * std::exp(-mu * r2);
+
+                if (!(prefactor > 0.0))
+                {
+                    continue;
+                }
+
+                SnkPairBoundTerm term;
+                term.prefactor = prefactor;
+                term.exponent = p;
+                term.center = {(zA * metaA.center[0] + zB * metaB.center[0]) / p,
+                               (zA * metaA.center[1] + zB * metaB.center[1]) / p,
+                               (zA * metaA.center[2] + zB * metaB.center[2]) / p};
+                bound += prefactor * (2.0 * std::numbers::pi / p);
+                terms.push_back(term);
+            }
+        }
 
         if (!(bound > pairThreshold))
         {
@@ -521,25 +598,9 @@ SnkFilteredPairList BuildSnkFilteredPairList(const std::vector<internal::MdShell
         }
 
         const std::size_t slot = filtered.pairs.size();
-        const SnkShellData& metaA = meta[pair.i];
-        const SnkShellData& metaB = meta[pair.j];
-        const double zA = metaA.envelopeZ;
-        const double zB = metaB.envelopeZ;
-        const double p = zA + zB;
-        const double mu = zA * zB / p;
-        const double dx = metaA.center[0] - metaB.center[0];
-        const double dy = metaA.center[1] - metaB.center[1];
-        const double dz = metaA.center[2] - metaB.center[2];
-        SnkPairPotentialEnvelope envelope;
-        envelope.exponent = p;
-        envelope.prefactor =
-            metaA.envelopeAmp * metaB.envelopeAmp * std::exp(-mu * (dx * dx + dy * dy + dz * dz));
-        envelope.center = {(zA * metaA.center[0] + zB * metaB.center[0]) / p,
-                           (zA * metaA.center[1] + zB * metaB.center[1]) / p,
-                           (zA * metaA.center[2] + zB * metaB.center[2]) / p};
         filtered.pairs.push_back(pair);
         filtered.bound.push_back(bound);
-        filtered.envelopes.push_back(envelope);
+        filtered.envelopes.push_back(SnkPairPotentialEnvelope{std::move(terms)});
         filtered.neighbors[pair.i].push_back({pair.j, slot});
 
         if (pair.j != pair.i)
@@ -1788,20 +1849,28 @@ void SnkContractKernelPair(const SnkKernelPair& pair,
 }
 
 double SnkPairBatchPotentialBound(const SnkPairPotentialEnvelope& envelope, const SnkBatch& batch) {
-    const double dx = envelope.center[0] - batch.center[0];
-    const double dy = envelope.center[1] - batch.center[1];
-    const double dz = envelope.center[2] - batch.center[2];
-    const double distance = std::sqrt(dx * dx + dy * dy + dz * dz) - batch.radius;
-    const double p = envelope.exponent;
-    const double centerBound = 2.0 * std::numbers::pi / p;
+    double total = 0.0;
 
-    if (distance <= 0.0)
+    for (const SnkPairBoundTerm& term : envelope.terms)
     {
-        return envelope.prefactor * centerBound;
+        const double dx = term.center[0] - batch.center[0];
+        const double dy = term.center[1] - batch.center[1];
+        const double dz = term.center[2] - batch.center[2];
+        const double distance = std::sqrt(dx * dx + dy * dy + dz * dz) - batch.radius;
+        const double p = term.exponent;
+        const double centerBound = 2.0 * std::numbers::pi / p;
+
+        if (distance <= 0.0)
+        {
+            total += term.prefactor * centerBound;
+        } else
+        {
+            const double farBound = std::pow(std::numbers::pi / p, 1.5) / distance;
+            total += term.prefactor * std::min(centerBound, farBound);
+        }
     }
 
-    const double farBound = std::pow(std::numbers::pi / p, 1.5) / distance;
-    return envelope.prefactor * std::min(centerBound, farBound);
+    return total;
 }
 
 void ApplySnkKScreen(const SnkFilteredPairList& filtered,
