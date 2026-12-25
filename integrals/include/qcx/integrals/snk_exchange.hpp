@@ -10,6 +10,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <vector>
 
@@ -91,6 +92,11 @@ struct SnkAtomGridRecord {
     std::size_t retainedPoints = 0; ///< Final points of this atom in the grid.
 };
 
+/// Opaque retained sn-K grid state: the original excgrid blocks and their
+/// block-local derivative provider, used to stream a moving-grid gradient
+/// without dense per-coordinate motion arrays.
+class SnkGridContext;
+
 /// Options for building an sn-K grid from the level catalogue.
 /// Public aggregate: the fields are the API (aggregate-struct exemption).
 /// \ingroup qcx-integrals
@@ -102,19 +108,23 @@ struct SnkGridBuildOptions {
     double alpha = 0.5; ///< Radial mapping scale, Bohr.
     std::size_t radialExponent = 2; ///< Radial mapping exponent.
     std::size_t blockTarget = 1024; ///< Spatial block target.
-    /// Also evaluate the excgrid grid derivative provider and fill motion.
+    /// Retain the grid blocks and excgrid derivative provider in
+    /// SnkGridBuild::context for a moving-grid gradient; the dense
+    /// SnkGridMotion arrays stay empty for a catalogue grid.
     bool includeMotion = false;
 };
 
 /// A grid built from the sn-K level catalogue, with its per-atom records and,
-/// when requested, its geometric motion.
+/// when requested, its retained geometric-motion context.
 /// Public aggregate: the fields are the API (aggregate-struct exemption).
 /// \ingroup qcx-integrals
 struct SnkGridBuild {
     SnkGrid grid; ///< Points, weights and owning atoms in block order.
-    SnkGridMotion motion; ///< Filled only when includeMotion was set.
+    SnkGridMotion motion; ///< Caller-supplied dense motion; empty for catalogue builds.
     std::vector<SnkAtomGridRecord> atoms; ///< One row per atom.
     std::uint16_t level = 0; ///< The logical level requested.
+    /// Retained blocks and derivative provider when includeMotion was set.
+    std::shared_ptr<const SnkGridContext> context;
 };
 
 /// Builds an sn-K quadrature grid from the sn-K level catalogue.
@@ -336,5 +346,31 @@ qcx::Result<SnkExchangeGradient> ComputeSnkExchangeGradient(
     const SnkGrid& grid,
     const SnkOptions& options,
     const SnkGridMotion& motion);
+
+/// Assembles the moving-grid nuclear gradient of the semi-numerical exchange
+/// energy at fixed density using a retained catalogue grid context: the
+/// excgrid block derivative provider is evaluated block by block and
+/// contracted immediately, without dense per-coordinate motion arrays.
+/// \param molecule Molecule providing the basis centres (Bohr).
+/// \param basisSet Basis set; every shell must satisfy l <= 6.
+/// \param density The n x n symmetric AO density in the exchange kernel's
+/// convention.
+/// \param grid The same point set that was built with \p context.
+/// \param options The overlap fit and point trim; screening thresholds must
+/// all be zero as for the other gradient overloads.
+/// \param context The retained grid blocks and provider from BuildSnkGrid
+/// with includeMotion set.
+/// \returns The moving-grid gradient, its energy and the counted work, or an
+/// Error (kInvalidArgument for a shape or grid mismatch, an asymmetric
+/// density, invalid options or a provider refusal; the named sn-K gradient
+/// screening refusal; or a non-positive-definite S_num).
+/// \ingroup qcx-integrals
+qcx::Result<SnkExchangeGradient> ComputeSnkExchangeGradient(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basisSet,
+    const qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>& density,
+    const SnkGrid& grid,
+    const SnkOptions& options,
+    const SnkGridContext& context);
 
 } // namespace qcx::integrals

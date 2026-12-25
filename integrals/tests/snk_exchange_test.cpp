@@ -545,10 +545,11 @@ TEST(SnkExchangeTest, CatalogueBuildsLevelsWithRecordsAndMotion) {
     auto movedBuild = qcx::integrals::BuildSnkGrid(*molecule, moved);
     ASSERT_TRUE(movedBuild.has_value()) << movedBuild.error().message;
     const std::size_t points = movedBuild->grid.points.size();
-    const std::size_t coordinates = 3 * molecule->AtomCount();
-    EXPECT_EQ(movedBuild->motion.nuclearCoordinateCount, coordinates);
-    EXPECT_EQ(movedBuild->motion.pointDerivative.size(), points * 3 * coordinates);
-    EXPECT_EQ(movedBuild->motion.weightDerivative.size(), points * coordinates);
+    EXPECT_EQ(movedBuild->motion.nuclearCoordinateCount, 0u);
+    EXPECT_TRUE(movedBuild->motion.pointDerivative.empty());
+    EXPECT_TRUE(movedBuild->motion.weightDerivative.empty());
+    EXPECT_NE(movedBuild->context, nullptr);
+    EXPECT_EQ(movedBuild->grid.points.size(), points);
 
     qcx::integrals::SnkGridBuildOptions invalid;
     invalid.level = 4;
@@ -572,9 +573,10 @@ TEST(SnkExchangeTest, MovingGridGradientMatchesMovingGridFiniteDifference) {
     auto built = qcx::integrals::BuildSnkGrid(*molecule, gridOptions);
     ASSERT_TRUE(built.has_value()) << built.error().message;
 
+    ASSERT_NE(built->context, nullptr);
     SnkOptions testOptions = ScreenOffOptions();
     auto gradient = qcx::integrals::ComputeSnkExchangeGradient(
-        *molecule, *basis, *densityTensor, built->grid, testOptions, built->motion);
+        *molecule, *basis, *densityTensor, built->grid, testOptions, *built->context);
     ASSERT_TRUE(gradient.has_value()) << gradient.error().message;
     ASSERT_EQ(gradient->gradient.size(), 9);
 
