@@ -108,7 +108,8 @@ def qcx_def2svp_basis():
 
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
-    counts = [int(arg) for arg in sys.argv[1:]] or [4]
+    density_only = "--density-only" in sys.argv
+    counts = [int(arg) for arg in sys.argv[1:] if not arg.startswith("--")] or [4]
     basis = qcx_def2svp_basis()
     for carbon_count in counts:
         rows = oracle.canonical_atoms(alkane_atoms(carbon_count))
@@ -121,10 +122,18 @@ def main():
         mf.conv_tol = 1e-9
         mf.kernel()
         dm_pyscf = mf.make_rdm1()
-        k_exact = scf.hf.get_jk(mol, dm_pyscf, hermi=0, with_j=False)[1]
-        exact_exchange = -0.25 * float(np.einsum("mn,mn->", dm_pyscf, k_exact))
         index = oracle.qcx_of_pyscf(mol)
         dm_qcx = oracle.permute_matrix(dm_pyscf, index)
+        if density_only:
+            path = OUT / f"snk_alkane_c{carbon_count}_def2svp_density.bin"
+            with open(path, "wb") as handle:
+                handle.write(b"QCXSNKDN")
+                handle.write(struct.pack("<QQ", mol.nao_nr(), carbon_count))
+                handle.write(np.asarray(dm_qcx, dtype="<f8").reshape(-1).tobytes())
+            print(f"{path.name}: nao={mol.nao_nr()} atoms={mol.natm} conv={mf.converged}")
+            continue
+        k_exact = scf.hf.get_jk(mol, dm_pyscf, hermi=0, with_j=False)[1]
+        exact_exchange = -0.25 * float(np.einsum("mn,mn->", dm_pyscf, k_exact))
         path = OUT / f"snk_alkane_c{carbon_count}_def2svp.bin"
         with open(path, "wb") as handle:
             handle.write(b"QCXSNKAL")
