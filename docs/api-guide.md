@@ -118,8 +118,9 @@ What each preset gates:
   single-precision path; the engine admits a quartet to that path only while its a-priori
   density-weighted bound stays at or below the gate.
 - **QFMM theta** is the well-separatedness parameter: smaller means a stricter near/far
-  classification, more pairs computed exactly, more cost. A theta of zero degenerates to
-  the near-field-only path.
+  classification, more pairs computed exactly, more cost. The `kTight` preset resolves theta
+  to zero, which degenerates to the near-field-only path; at the other presets an unspecified
+  theta takes the preset's own value.
 - **QFMM order** is the multipole expansion order of the far field. Higher is more
   accurate and more costly per interaction.
 
@@ -133,6 +134,19 @@ of the error your particular system will show.
 The mappers are exhaustive by construction — each has no `default:` arm — so a build
 that adds an enumerator is stopped by the compiler rather than silently answering with
 the default preset's number.
+
+The local benchmark `qcx-bench-option-combinations` (`benchmarks/option_combinations.cpp`,
+never run by CI) exercises accuracy, grid and SCF options singly and together on water,
+formaldehyde, hydrogen sulfide and the water dimer (PBE0/def2-SVP) for the direct,
+RI-J-link, RI-JK and QFMM builder families. Its base settings are `accuracy = "kTight"`,
+`screening_tolerance = 0`, the 99 by 434 grid with `trim_weight = 0`, and SCF tolerances
+`1e-10` and `1e-8`; it switches in `kLoose`, `screening_tolerance = 1e-8`, the 50 by 194
+grid, `trim_weight = 1e-10` and loose SCF tolerances, plus the QFMM `theta` and `l_mult`
+overrides, singly and in a strength-three covering set of combinations. Each run prints its
+energy change from the base, the sum of the corresponding single-option changes and the
+residual between them; a combination is marked when the residual exceeds 1e-6 Eh, and the
+summary lists the options whose base value matters at that threshold. Run the benchmark on
+your build for its numbers.
 
 ## 5. The precision bands
 

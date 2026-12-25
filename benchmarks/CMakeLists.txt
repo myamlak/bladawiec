@@ -426,6 +426,18 @@ target_link_libraries(qcx-bench-xc-hessian-tier PRIVATE
 target_precompile_headers(qcx-bench-xc-hessian-tier PRIVATE
     <qcx/grid/xc_grid_engine.hpp>)
 
+# The option-combination benchmark: PBE0/def2-SVP through the real driver
+# for the four builder families, with the accuracy options switched singly
+# and in covering combinations. Plain main(), local-only, never CI.
+add_executable(qcx-bench-option-combinations option_combinations.cpp)
+target_compile_features(qcx-bench-option-combinations PRIVATE cxx_std_23)
+target_compile_definitions(qcx-bench-option-combinations PRIVATE NOMINMAX)
+target_link_libraries(qcx-bench-option-combinations PRIVATE qcx-driver qcx-backend)
+if (QCX_ENABLE_CUDA AND TARGET qcx-integrals-cuda-md)
+    target_link_libraries(qcx-bench-option-combinations PRIVATE qcx-integrals-cuda-md)
+endif()
+qcx_apply_blas_runtime(qcx-bench-option-combinations)
+
 # Shared mode: every benchmark links the composed qcx image instead of the
 # module archives, so the timing instrument measures the image the mode
 # ships. The rewrite is central because the targets' link lines are otherwise
