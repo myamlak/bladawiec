@@ -11,6 +11,7 @@
 
 #include "qcx/basisset/basis_set.hpp"
 #include "qcx/error.hpp"
+#include "qcx/integrals/accuracy.hpp"
 #include "qcx/integrals/shell_pairs.hpp"
 #include "qcx/integrals/two_electron_kernel.hpp"
 #include "qcx/molecule/molecule.hpp"
@@ -217,6 +218,149 @@ struct TwoElectronPairBound {
         return hasBound() && std::isfinite(curvature);
     }
 };
+
+/// One canonical pair's Coulomb-norm envelopes of its density and its
+/// nuclear-coordinate derivatives, the per-pair data of the rigorous
+/// range-separated derivative screen.
+///
+/// These are norms of the differentiated pair densities themselves, not
+/// derivatives of the pair's self-Schwarz bound:
+/// `valueNorm = max sqrt(<f_p, C f_p>)`,
+/// `firstNorm = max_X sqrt(<f_{p,X}, C f_{p,X}>)` and
+/// `secondNorm = max_{X,Y} sqrt(<f_{p,XY}, C f_{p,XY}>)`, with `C = 1/r`.
+/// A column whose Hermite extent exceeds the generated table is infinity, the
+/// conservative keep. The pair-density norms are kernel-independent; the
+/// operator majorant enters the quartet bound (KernelQuartetDerivativeProduct).
+/// \ingroup qcx-integrals
+struct PairDensityNormBounds {
+    double valueNorm = 0.0; ///< V_p, max sqrt(<f_p, C f_p>).
+    double firstNorm = 0.0; ///< D_p, max_X sqrt(<f_{p,X}, C f_{p,X}>).
+    double secondNorm = 0.0; ///< H_p, max_XY sqrt(<f_{p,XY}, C f_{p,XY}>).
+
+    /// \returns True when the value norm is finite.
+    bool hasValue() const noexcept {
+        return std::isfinite(valueNorm);
+    }
+
+    /// \returns True when value and first norms are finite.
+    bool hasFirst() const noexcept {
+        return hasValue() && std::isfinite(firstNorm);
+    }
+
+    /// \returns True when all three columns are finite.
+    bool hasSecond() const noexcept {
+        return hasFirst() && std::isfinite(secondNorm);
+    }
+};
+
+/// Computes the pair-density Coulomb-norm envelopes of every canonical pair,
+/// in ShellPairList::pairs order, with the value and first-derivative columns.
+/// The second-derivative column is left at infinity; call
+/// ComputePairDensityNormBoundsWithSecondDerivative to evaluate it.
+/// \param molecule Molecule providing the atom coordinates (Bohr).
+/// \param basisSet Basis set; every shell must satisfy l <= kMaxEngineL.
+/// \returns One envelope per canonical pair, or an Error.
+/// \ingroup qcx-integrals
+qcx::Result<std::vector<PairDensityNormBounds>> ComputePairDensityNormBounds(
+    const qcx::molecule::Molecule& molecule, const qcx::basisset::BasisSet& basisSet);
+
+/// Computes the pair-density Coulomb-norm envelopes including the
+/// second-derivative column (the Hessian screen's H_p).
+/// \param molecule Molecule providing the atom coordinates (Bohr).
+/// \param basisSet Basis set; every shell must satisfy l <= kMaxEngineL.
+/// \returns One envelope per canonical pair, or an Error.
+/// \ingroup qcx-integrals
+qcx::Result<std::vector<PairDensityNormBounds>> ComputePairDensityNormBoundsWithSecondDerivative(
+    const qcx::molecule::Molecule& molecule, const qcx::basisset::BasisSet& basisSet);
+
+/// One quartet's rigorous derivative bounds for a served Coulomb-plus-erf
+/// kernel with positive-operator majorant `M = max(A, A + B)`.
+/// \ingroup qcx-integrals
+struct KernelQuartetDerivativeBounds {
+    double value = 0.0; ///< Largest |(ab|K|cd)| magnitude bound.
+    double first = 0.0; ///< Largest |d(ab|K|cd)/dX| magnitude bound.
+    double second = 0.0; ///< Largest |d2(ab|K|cd)/dX dY| magnitude bound.
+};
+
+/// The quartet-level Cauchy-Schwarz product of two pair-density norm
+/// envelopes for the kernel majorant `M = max(A, A + B)`:
+/// `value = M V_p V_q`,
+/// `first = M (D_p V_q + V_p D_q)`,
+/// `second = M (H_p V_q + 2 D_p D_q + V_p H_q)`.
+/// A column missing from either pair makes that column infinity; a missing
+/// value column makes all three infinity. The majorant is applied once.
+/// \param bra The bra pair's envelope.
+/// \param ket The ket pair's envelope.
+/// \param majorant The kernel positive-operator majorant coefficient M.
+/// \returns The quartet's kernel-weighted derivative bound.
+/// \ingroup qcx-integrals
+inline KernelQuartetDerivativeBounds KernelQuartetDerivativeProduct(
+    const PairDensityNormBounds& bra, const PairDensityNormBounds& ket, double majorant) noexcept {
+    const auto infinity = std::numeric_limits<double>::infinity();
+
+    if (!bra.hasValue() || !ket.hasValue() || !std::isfinite(majorant))
+    {
+        return KernelQuartetDerivativeBounds{infinity, infinity, infinity};
+    }
+
+    const KernelQuartetDerivativeBounds bound{
+        majorant * bra.valueNorm * ket.valueNorm,
+        bra.hasFirst() && ket.hasFirst()
+            ? majorant * (bra.firstNorm * ket.valueNorm + bra.valueNorm * ket.firstNorm)
+            : infinity,
+        bra.hasSecond() && ket.hasSecond()
+            ? majorant * (bra.secondNorm * ket.valueNorm + 2.0 * bra.firstNorm * ket.firstNorm +
+                          bra.valueNorm * ket.secondNorm)
+            : infinity};
+    return bound;
+}
+
+/// One scalar threshold per physical dimension for the range-separated
+/// derivative screen. The legacy pure-Coulomb screen keeps its scalar
+/// threshold unchanged.
+/// \ingroup qcx-integrals
+struct DerivativeScreenThresholds {
+    double valueHartree = 0.0; ///< Value bound threshold, Hartree.
+    double gradientHartreePerBohr = 0.0; ///< First-derivative threshold, Hartree/Bohr.
+    double hessianHartreePerBohr2 = 0.0; ///< Second-derivative threshold, Hartree/Bohr^2.
+};
+
+/// The default per-order threshold schedule mapped from an accuracy preset:
+/// the energy Schwarz threshold with the neighbour-list slack margin in all
+/// three fields, the initial schedule calibrated against the unscreened
+/// derivative result and the 1e-7 acceptance gate.
+/// \param accuracy The accuracy preset.
+/// \returns The three per-order thresholds.
+/// \ingroup qcx-integrals
+DerivativeScreenThresholds DerivativeScreenThresholdsForPreset(AccuracyPreset accuracy) noexcept;
+
+/// First-order retention of the rigorous kernel derivative screen: a quartet
+/// survives when its value bound or its first-derivative bound exceeds the
+/// respective threshold.
+/// \param bound The quartet's kernel-weighted bounds.
+/// \param thresholds The per-order thresholds.
+/// \returns True when the quartet is retained.
+/// \ingroup qcx-integrals
+inline bool SurvivesKernelQuartetDerivativeScreen(
+    const KernelQuartetDerivativeBounds& bound,
+    const DerivativeScreenThresholds& thresholds) noexcept {
+    return bound.value > thresholds.valueHartree || bound.first > thresholds.gradientHartreePerBohr;
+}
+
+/// Second-order retention of the rigorous kernel derivative screen: a
+/// quartet survives when any of its value, first or second bounds exceeds the
+/// respective threshold.
+/// \param bound The quartet's kernel-weighted bounds.
+/// \param thresholds The per-order thresholds.
+/// \returns True when the quartet is retained.
+/// \ingroup qcx-integrals
+inline bool SurvivesKernelQuartetSecondDerivativeScreen(
+    const KernelQuartetDerivativeBounds& bound,
+    const DerivativeScreenThresholds& thresholds) noexcept {
+    return bound.value > thresholds.valueHartree ||
+           bound.first > thresholds.gradientHartreePerBohr ||
+           bound.second > thresholds.hessianHartreePerBohr2;
+}
 
 /// Computes the two-electron pair bound of every canonical pair, in
 /// ShellPairList::pairs order - the pair numbers QuartetDerivativeProduct

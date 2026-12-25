@@ -272,6 +272,7 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
         tests/eri_batch_test.cpp
         tests/attenuated_eri_test.cpp
         tests/attenuated_eri_derivative_test.cpp
+        tests/rsh_pair_density_norm_test.cpp
         tests/rsh_schwarz_jk_test.cpp
         tests/eri_cache_test.cpp
         tests/fock_build_test.cpp

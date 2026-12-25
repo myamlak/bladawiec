@@ -23,11 +23,13 @@
 
 #include "qcx/integrals/screening.hpp"
 
+#include "internal/fock_screen.hpp"
 #include "internal/kernel_validation.hpp"
 #include "internal/md_batch.hpp"
 #include "internal/md_derivative.hpp"
 #include "internal/md_engine.hpp"
 #include "internal/md_eri_derivative.hpp"
+#include "internal/md_eri_pair_norm.hpp"
 #include "internal/md_one_electron.hpp"
 #include "internal/schwarz_diagonal.hpp"
 #include "internal/shells_flat.hpp"
@@ -910,6 +912,86 @@ qcx::Result<std::vector<TwoElectronPairBound>> ComputeTwoElectronPairBounds(
 qcx::Result<std::vector<TwoElectronPairBound>> ComputeTwoElectronPairBoundsWithCurvature(
     const qcx::molecule::Molecule& molecule, const qcx::basisset::BasisSet& basisSet) {
     return ComputeTwoElectronPairBoundsImpl(molecule, basisSet, true);
+}
+
+namespace {
+
+qcx::Result<std::vector<PairDensityNormBounds>> ComputePairDensityNormBoundsImpl(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basisSet,
+    int maxOrder) {
+    auto pairList = BuildShellPairs(molecule, basisSet);
+
+    if (!pairList.has_value())
+    {
+        return std::unexpected(pairList.error());
+    }
+
+    for (const ShellInfo& shell : pairList->shells)
+    {
+        if (!SupportsL(shell.angularMomentum))
+        {
+            return std::unexpected(
+                qcx::Refuse(refusal::kShellAngularMomentumCap,
+                            "integrals: shell angular momentum exceeds kMaxEngineL of this build"));
+        }
+    }
+
+    const std::size_t nPairs = pairList->pairs.size();
+    std::vector<PairDensityNormBounds> bounds(nPairs);
+
+    if (nPairs == 0)
+    {
+        return bounds;
+    }
+
+    auto shells = internal::FlattenShells(molecule, basisSet, *pairList);
+
+    if (!shells.has_value())
+    {
+        return std::unexpected(shells.error());
+    }
+
+    internal::MdEriDerivativeScratch scratch;
+
+    for (std::size_t pairIndex = 0; pairIndex < nPairs; ++pairIndex)
+    {
+        const ShellPairIndex& pair = pairList->pairs[pairIndex];
+        internal::MdEriDerivativeQuartet quartet;
+        quartet.shells = {
+            &(*shells)[pair.i], &(*shells)[pair.j], &(*shells)[pair.i], &(*shells)[pair.j]};
+        quartet.atoms = {pairList->shells[pair.i].atomIndex,
+                         pairList->shells[pair.j].atomIndex,
+                         pairList->shells[pair.i].atomIndex,
+                         pairList->shells[pair.j].atomIndex};
+        auto evaluated = internal::EvaluatePairDensityNormBounds(quartet, maxOrder, scratch);
+
+        if (!evaluated.has_value())
+        {
+            return std::unexpected(evaluated.error());
+        }
+
+        bounds[pairIndex] = *evaluated;
+    }
+
+    return bounds;
+}
+
+} // namespace
+
+qcx::Result<std::vector<PairDensityNormBounds>> ComputePairDensityNormBounds(
+    const qcx::molecule::Molecule& molecule, const qcx::basisset::BasisSet& basisSet) {
+    return ComputePairDensityNormBoundsImpl(molecule, basisSet, 1);
+}
+
+qcx::Result<std::vector<PairDensityNormBounds>> ComputePairDensityNormBoundsWithSecondDerivative(
+    const qcx::molecule::Molecule& molecule, const qcx::basisset::BasisSet& basisSet) {
+    return ComputePairDensityNormBoundsImpl(molecule, basisSet, 2);
+}
+
+DerivativeScreenThresholds DerivativeScreenThresholdsForPreset(AccuracyPreset accuracy) noexcept {
+    const double threshold = SchwarzThreshold(accuracy) / (1.0 + internal::kNeighborListSlack);
+    return DerivativeScreenThresholds{threshold, threshold, threshold};
 }
 
 } // namespace qcx::integrals
