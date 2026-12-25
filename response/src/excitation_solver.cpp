@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstddef>
 #include <iomanip>
+#include <limits>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -19,6 +20,37 @@ namespace {
 inline constexpr double kPreconditionerFloor = 1e-4;
 inline constexpr double kOrthogonalizationFloor = 1e-10;
 inline constexpr double kDegenerateDiagonalTolerance = 1e-10;
+
+// The configured root count extended over the degenerate set cut by it:
+// adjacent roots whose values differ by at most the tolerance belong to one
+// set, and a set is returned whole.
+std::size_t RequiredRootCount(const Eigen::VectorXd& values,
+                              std::size_t requested,
+                              double tolerance) {
+    std::size_t count = requested;
+    const auto size = static_cast<std::size_t>(values.size());
+
+    while (count < size && std::abs(values(static_cast<Eigen::Index>(count)) -
+                                    values(static_cast<Eigen::Index>(count - 1))) <= tolerance)
+    {
+        ++count;
+    }
+
+    return count;
+}
+
+std::size_t RequiredRootCount(const std::vector<double>& values,
+                              std::size_t requested,
+                              double tolerance) {
+    std::size_t count = requested;
+
+    while (count < values.size() && std::abs(values[count] - values[count - 1]) <= tolerance)
+    {
+        ++count;
+    }
+
+    return count;
+}
 
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 double Dot(const std::vector<double>& left, const std::vector<double>& right) {
@@ -125,12 +157,14 @@ qcx::Result<ExcitationResult> SolveExcitations(const PairedResponseOperator& op,
     }
 
     if (!(options.residualTolerance > 0.0) || !(options.energyTolerance >= 0.0) ||
-        options.maxIterations == 0 || options.maxSubspace == 0)
+        !(options.degenerateTolerance >= 0.0) || options.maxIterations == 0 ||
+        options.maxSubspace == 0)
     {
         return std::unexpected(
             qcx::Error{qcx::ErrorCode::kInvalidArgument,
                        "excitation solver: the residual tolerance, iteration cap and subspace "
-                       "cap must be positive and the energy tolerance non-negative"});
+                       "cap must be positive and the energy and degeneracy tolerances "
+                       "non-negative"});
     }
 
     if (options.roots == 0)
@@ -265,12 +299,15 @@ qcx::Result<ExcitationResult> SolveExcitations(const PairedResponseOperator& op,
                     "analysis on it rather than reading a negative excitation energy"));
         }
 
-        const std::size_t keepCount = std::min(subspace, options.roots + options.guardRoots);
+        const std::size_t requiredRoots =
+            RequiredRootCount(solver.eigenvalues(), options.roots, options.degenerateTolerance);
+        const std::size_t keepCount =
+            std::min(subspace, std::max(options.roots + options.guardRoots, requiredRoots));
         std::vector<std::vector<double>> ritzVectors(keepCount,
                                                      std::vector<double>(dimension, 0.0));
         std::vector<std::vector<double>> ritzImages(keepCount, std::vector<double>(dimension, 0.0));
-        std::vector<double> ritzValues(options.roots, 0.0);
-        std::vector<double> residuals(options.roots, 0.0);
+        std::vector<double> ritzValues(requiredRoots, 0.0);
+        std::vector<double> residuals(requiredRoots, 0.0);
 
         for (std::size_t column = 0; column < subspace; ++column)
         {
@@ -287,7 +324,7 @@ qcx::Result<ExcitationResult> SolveExcitations(const PairedResponseOperator& op,
             }
         }
 
-        for (std::size_t root = 0; root < options.roots; ++root)
+        for (std::size_t root = 0; root < requiredRoots; ++root)
         {
             ritzValues[root] = solver.eigenvalues()(static_cast<Eigen::Index>(root));
             double residualSquared = 0.0;
@@ -303,16 +340,16 @@ qcx::Result<ExcitationResult> SolveExcitations(const PairedResponseOperator& op,
         }
 
         bool residualConverged = true;
-        bool energyConverged = havePrevious;
+        bool energyConverged = havePrevious && previousValues.size() >= requiredRoots;
 
-        for (std::size_t root = 0; root < options.roots; ++root)
+        for (std::size_t root = 0; root < requiredRoots; ++root)
         {
             if (!(residuals[root] <= options.residualTolerance))
             {
                 residualConverged = false;
             }
 
-            if (havePrevious &&
+            if (energyConverged &&
                 std::abs(ritzValues[root] - previousValues[root]) > options.energyTolerance)
             {
                 energyConverged = false;
@@ -323,9 +360,9 @@ qcx::Result<ExcitationResult> SolveExcitations(const PairedResponseOperator& op,
 
         if (residualConverged && energyConverged)
         {
-            result.states.reserve(options.roots);
+            result.states.reserve(requiredRoots);
 
-            for (std::size_t root = 0; root < options.roots; ++root)
+            for (std::size_t root = 0; root < requiredRoots; ++root)
             {
                 ExcitedState state;
                 state.energy = ritzValues[root];
@@ -334,6 +371,9 @@ qcx::Result<ExcitationResult> SolveExcitations(const PairedResponseOperator& op,
                 result.states.push_back(std::move(state));
             }
 
+            result.requestedRoots = options.roots;
+            result.returnedRoots = result.states.size();
+            result.completedDegenerateRoots = result.returnedRoots - options.roots;
             return result;
         }
 
@@ -341,9 +381,9 @@ qcx::Result<ExcitationResult> SolveExcitations(const PairedResponseOperator& op,
         havePrevious = true;
 
         std::vector<std::vector<double>> corrections;
-        corrections.reserve(options.roots);
+        corrections.reserve(requiredRoots);
 
-        for (std::size_t root = 0; root < options.roots; ++root)
+        for (std::size_t root = 0; root < requiredRoots; ++root)
         {
             if (residuals[root] <= options.residualTolerance)
             {
@@ -393,7 +433,8 @@ qcx::Result<ExcitationResult> SolveExcitations(const PairedResponseOperator& op,
 
         if (basis.size() + corrections.size() > subspaceCap)
         {
-            const std::size_t keep = std::min(subspace, options.roots + options.guardRoots);
+            const std::size_t keep =
+                std::min(subspace, std::max(options.roots + options.guardRoots, requiredRoots));
             basis.assign(ritzVectors.begin(),
                          ritzVectors.begin() + static_cast<std::ptrdiff_t>(keep));
             images.assign(ritzImages.begin(),
@@ -529,12 +570,14 @@ qcx::Result<Eigen::MatrixXd> InverseSquareRoot(const Eigen::MatrixXd& matrix, co
 qcx::Result<ExcitationResult> SolveRpa(const PairedResponseOperator& op,
                                        const ExcitationOptions& options) {
     if (!(options.residualTolerance > 0.0) || !(options.energyTolerance >= 0.0) ||
-        options.maxIterations == 0 || options.maxSubspace == 0)
+        !(options.degenerateTolerance >= 0.0) || options.maxIterations == 0 ||
+        options.maxSubspace == 0)
     {
         return std::unexpected(
             qcx::Error{qcx::ErrorCode::kInvalidArgument,
                        "excitation solver: the residual tolerance, iteration cap and subspace "
-                       "cap must be positive and the energy tolerance non-negative"});
+                       "cap must be positive and the energy and degeneracy tolerances "
+                       "non-negative"});
     }
 
     if (options.roots == 0)
@@ -707,8 +750,20 @@ qcx::Result<ExcitationResult> SolveRpa(const PairedResponseOperator& op,
                                     singular(static_cast<Eigen::Index>(right));
                          });
 
+        const std::size_t available = std::min({pSize, mSize, singularOrder.size()});
+        std::vector<double> projectedValues(available, 0.0);
+
+        for (std::size_t ritz = 0; ritz < available; ++ritz)
+        {
+            const double sigma = singular(static_cast<Eigen::Index>(singularOrder[ritz]));
+            projectedValues[ritz] =
+                sigma > 0.0 ? 1.0 / sigma : std::numeric_limits<double>::infinity();
+        }
+
+        const std::size_t requiredRoots =
+            RequiredRootCount(projectedValues, options.roots, options.degenerateTolerance);
         const std::size_t keepCount =
-            std::min({options.roots + options.guardRoots, pSize, mSize, singularOrder.size()});
+            std::min(available, std::max(options.roots + options.guardRoots, requiredRoots));
         std::vector<std::vector<double>> ritzP(keepCount);
         std::vector<std::vector<double>> ritzM(keepCount);
         std::vector<std::vector<double>> ritzPImages(keepCount);
@@ -738,13 +793,13 @@ qcx::Result<ExcitationResult> SolveRpa(const PairedResponseOperator& op,
             ritzMImages[ritz] = CombineVectors(mImages, bCoefficients, dimension);
         }
 
-        std::vector<std::vector<double>> residualP(options.roots);
-        std::vector<std::vector<double>> residualM(options.roots);
-        std::vector<double> residuals(options.roots, 0.0);
+        std::vector<std::vector<double>> residualP(requiredRoots);
+        std::vector<std::vector<double>> residualM(requiredRoots);
+        std::vector<double> residuals(requiredRoots, 0.0);
         bool residualConverged = true;
-        bool energyConverged = havePrevious;
+        bool energyConverged = havePrevious && previousValues.size() >= requiredRoots;
 
-        for (std::size_t root = 0; root < options.roots; ++root)
+        for (std::size_t root = 0; root < requiredRoots; ++root)
         {
             residualP[root].resize(dimension, 0.0);
             residualM[root].resize(dimension, 0.0);
@@ -769,7 +824,7 @@ qcx::Result<ExcitationResult> SolveRpa(const PairedResponseOperator& op,
                 residualConverged = false;
             }
 
-            if (havePrevious && std::abs(omega - previousValues[root]) > options.energyTolerance)
+            if (energyConverged && std::abs(omega - previousValues[root]) > options.energyTolerance)
             {
                 energyConverged = false;
             }
@@ -779,9 +834,9 @@ qcx::Result<ExcitationResult> SolveRpa(const PairedResponseOperator& op,
 
         if (residualConverged && energyConverged)
         {
-            result.states.reserve(options.roots);
+            result.states.reserve(requiredRoots);
 
-            for (std::size_t root = 0; root < options.roots; ++root)
+            for (std::size_t root = 0; root < requiredRoots; ++root)
             {
                 ExcitedState state;
                 state.energy = ritzValues[root];
@@ -799,19 +854,22 @@ qcx::Result<ExcitationResult> SolveRpa(const PairedResponseOperator& op,
                 result.states.push_back(std::move(state));
             }
 
+            result.requestedRoots = options.roots;
+            result.returnedRoots = result.states.size();
+            result.completedDegenerateRoots = result.returnedRoots - options.roots;
             return result;
         }
 
         previousValues.assign(ritzValues.begin(),
-                              ritzValues.begin() + static_cast<std::ptrdiff_t>(options.roots));
+                              ritzValues.begin() + static_cast<std::ptrdiff_t>(requiredRoots));
         havePrevious = true;
 
         std::vector<std::vector<double>> correctionsP;
         std::vector<std::vector<double>> correctionsM;
-        correctionsP.reserve(options.roots);
-        correctionsM.reserve(options.roots);
+        correctionsP.reserve(requiredRoots);
+        correctionsM.reserve(requiredRoots);
 
-        for (std::size_t root = 0; root < options.roots; ++root)
+        for (std::size_t root = 0; root < requiredRoots; ++root)
         {
             if (residuals[root] <= options.residualTolerance)
             {

@@ -221,6 +221,51 @@ TEST(ExcitationSolverTest, TheDegenerateGuessShellIsCompleted) {
     EXPECT_NEAR(solved->states[4].energy, 0.303, 1e-10);
 }
 
+TEST(ExcitationSolverTest, ADegeneratePairCutByTheRequestedCountIsReturnedWhole) {
+    // A degenerate pair sits at the boundary: roots = 2 lands on 0.40 and
+    // 0.40, but the second requested root is the first member of the pair.
+    // The solve must return both partners and mark the completed count.
+    constexpr std::size_t kDimension = 12;
+    Eigen::MatrixXd matrix = Eigen::MatrixXd::Zero(kDimension, kDimension);
+    matrix(0, 0) = 0.20;
+    matrix(1, 1) = 0.40;
+    matrix(2, 2) = 0.40;
+
+    for (std::size_t entry = 3; entry < kDimension; ++entry)
+    {
+        matrix(static_cast<Eigen::Index>(entry), static_cast<Eigen::Index>(entry)) =
+            0.55 + 0.05 * static_cast<double>(entry);
+    }
+
+    DenseTammOperator op(kDimension, matrix);
+    ExcitationOptions options;
+    options.roots = 2;
+    options.guardRoots = 2;
+    options.residualTolerance = 1e-11;
+    options.energyTolerance = 1e-10;
+    auto solved = SolveExcitations(op, ExcitationMethod::kTda, options);
+    ASSERT_TRUE(solved.has_value()) << solved.error().message;
+    ASSERT_EQ(solved->states.size(), 3u);
+    EXPECT_EQ(solved->requestedRoots, 2u);
+    EXPECT_EQ(solved->returnedRoots, 3u);
+    EXPECT_EQ(solved->completedDegenerateRoots, 1u);
+    EXPECT_NEAR(solved->states[0].energy, 0.20, 1e-10);
+    EXPECT_NEAR(solved->states[1].energy, 0.40, 1e-10);
+    EXPECT_NEAR(solved->states[2].energy, 0.40, 1e-10);
+
+    for (const ExcitedState& state : solved->states)
+    {
+        EXPECT_LE(state.residual, options.residualTolerance);
+    }
+
+    // A cutoff that does not split a set returns exactly the requested roots.
+    options.roots = 1;
+    auto single = SolveExcitations(op, ExcitationMethod::kTda, options);
+    ASSERT_TRUE(single.has_value()) << single.error().message;
+    ASSERT_EQ(single->states.size(), 1u);
+    EXPECT_EQ(single->completedDegenerateRoots, 0u);
+}
+
 TEST(ExcitationSolverTest, TheRestartReproducesTheDenseEigenvalues) {
     constexpr std::size_t kDimension = 40;
     constexpr std::size_t kRoots = 3;
@@ -762,6 +807,40 @@ TEST(ExcitationSolverTest, TheDenseRpaProblemMatchesTheGeneralizedEigenvalues) {
     EXPECT_LE(op.pairCalls, solved->iterations);
     EXPECT_GE(op.pairCalls + 1, solved->iterations);
     EXPECT_EQ(solved->work.builderCalls, op.pairCalls);
+}
+
+TEST(ExcitationSolverTest, ADegenerateRpaPairCutByTheRequestedCountIsReturnedWhole) {
+    constexpr std::size_t kDimension = 12;
+    Eigen::MatrixXd a = Eigen::MatrixXd::Zero(kDimension, kDimension);
+    a(0, 0) = 0.20;
+    a(1, 1) = 0.40;
+    a(2, 2) = 0.40;
+
+    for (std::size_t entry = 3; entry < kDimension; ++entry)
+    {
+        a(static_cast<Eigen::Index>(entry), static_cast<Eigen::Index>(entry)) =
+            0.60 + 0.05 * static_cast<double>(entry);
+    }
+
+    const Eigen::MatrixXd b = Eigen::MatrixXd::Zero(kDimension, kDimension);
+    RotationSpace space;
+    space.occupiedAlpha = 1;
+    space.virtualAlpha = kDimension;
+    space.coupling = SpinCoupling::kSinglet;
+    DenseRpaOperator op(space, a, b);
+    ExcitationOptions options;
+    options.roots = 2;
+    options.guardRoots = 2;
+    options.residualTolerance = 1e-11;
+    options.energyTolerance = 1e-10;
+    auto solved = SolveExcitations(op, ExcitationMethod::kRpa, options);
+    ASSERT_TRUE(solved.has_value()) << solved.error().message;
+    ASSERT_EQ(solved->states.size(), 3u);
+    EXPECT_EQ(solved->requestedRoots, 2u);
+    EXPECT_EQ(solved->completedDegenerateRoots, 1u);
+    EXPECT_NEAR(solved->states[0].energy, 0.20, 1e-9);
+    EXPECT_NEAR(solved->states[1].energy, 0.40, 1e-9);
+    EXPECT_NEAR(solved->states[2].energy, 0.40, 1e-9);
 }
 
 TEST(ExcitationSolverTest, TheRpaInstabilityRefusalsNameBothDirections) {

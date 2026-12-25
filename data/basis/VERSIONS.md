@@ -24,6 +24,7 @@ untouched by it.
 | sto-6g | sto-6g |
 | 3-21g | 3-21g |
 | 6-31g-star | 6-31G* |
+| 6-31g-plus-star | 6-31+G* |
 | 6-31g-dstar | 6-31G** |
 | 6-311g-dstar | 6-311G** |
 | def2-svp | def2-SVP |

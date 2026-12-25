@@ -14,7 +14,10 @@
 #include "qcx/symmetry/point_group.hpp"
 
 #include <Eigen/Core>
+#include <Eigen/Eigenvalues>
+#include <algorithm>
 #include <cstddef>
+#include <map>
 #include <optional>
 #include <string>
 #include <utility>
@@ -213,13 +216,13 @@ qcx::Result<ExcitedStatesResult> ComputeExcitedStatesSpin(
     qcx::response::SpinCoupling coupling,
     const ExcitedStatesOptions& options) {
     if (!(options.stationarityTolerance > 0.0) || !(options.residualTolerance > 0.0) ||
-        !(options.energyTolerance >= 0.0) || options.roots == 0 || options.maxIterations == 0 ||
-        options.maxSubspace == 0)
+        !(options.energyTolerance >= 0.0) || !(options.degenerateTolerance >= 0.0) ||
+        options.roots == 0 || options.maxIterations == 0 || options.maxSubspace == 0)
     {
         return std::unexpected(
             Invalid("excited states: the stationarity gate, residual tolerance, iteration cap, "
-                    "subspace cap and root count must be positive and the energy tolerance "
-                    "non-negative"));
+                    "subspace cap and root count must be positive and the energy and degeneracy "
+                    "tolerances non-negative"));
     }
 
     if (coupling == qcx::response::SpinCoupling::kSpinFlip)
@@ -312,6 +315,7 @@ qcx::Result<ExcitedStatesResult> ComputeExcitedStatesSpin(
     excitationOptions.energyTolerance = options.energyTolerance;
     excitationOptions.maxIterations = options.maxIterations;
     excitationOptions.maxSubspace = options.maxSubspace;
+    excitationOptions.degenerateTolerance = options.degenerateTolerance;
     auto solved = qcx::response::SolveExcitations(*paired, options.method, excitationOptions);
 
     if (!solved.has_value())
@@ -322,9 +326,13 @@ qcx::Result<ExcitedStatesResult> ComputeExcitedStatesSpin(
     ExcitedStatesResult result;
     result.method = options.method;
     result.coupling = coupling;
+    result.space = space;
     result.iterations = solved->iterations;
     result.guesses = solved->guesses;
     result.droppedVectors = solved->droppedVectors;
+    result.requestedRoots = solved->requestedRoots;
+    result.returnedRoots = solved->returnedRoots;
+    result.completedDegenerateRoots = solved->completedDegenerateRoots;
     result.stationarityResidual = data->stationarityResidual;
     result.builderCalls = solved->work.builderCalls;
     result.densities = solved->work.densities;
@@ -367,6 +375,330 @@ qcx::Result<ExcitedStatesResult> ComputeExcitedStatesSpin(
     return result;
 }
 
+inline constexpr double kAveragedNtoWeightFloor = 1e-12;
+
+struct AveragedOrbital {
+    double weight = 0.0;
+    Eigen::VectorXd ao;
+    std::string irrep;
+};
+
+qcx::Result<std::vector<double>> ExpandStateVector(const qcx::response::RotationSpace& space,
+                                                   const std::vector<double>& vector) {
+    if (vector.size() != space.Dimension())
+    {
+        return std::unexpected(
+            Invalid("averaged transition orbitals: a state vector does not hold the space "
+                    "dimension"));
+    }
+
+    if (space.activeIndices.empty())
+    {
+        return vector;
+    }
+
+    std::vector<double> full(space.FullDimension(), 0.0);
+
+    for (std::size_t entry = 0; entry < space.activeIndices.size(); ++entry)
+    {
+        if (space.activeIndices[entry] >= full.size())
+        {
+            return std::unexpected(Invalid(
+                "averaged transition orbitals: an active index lies outside the full space"));
+        }
+
+        full[space.activeIndices[entry]] = vector[entry];
+    }
+
+    return full;
+}
+
+Eigen::MatrixXd StateAmplitudeBlock(const std::vector<double>& full,
+                                    std::size_t occupied,
+                                    std::size_t virtuals) {
+    Eigen::MatrixXd block = Eigen::MatrixXd::Zero(static_cast<Eigen::Index>(occupied),
+                                                  static_cast<Eigen::Index>(virtuals));
+
+    for (std::size_t row = 0; row < occupied; ++row)
+    {
+        for (std::size_t column = 0; column < virtuals; ++column)
+        {
+            block(static_cast<Eigen::Index>(row), static_cast<Eigen::Index>(column)) =
+                full[row * virtuals + column];
+        }
+    }
+
+    return block;
+}
+
+qcx::Result<std::vector<AveragedOrbital>> DiagonalizeOrbitalBlocks(
+    const Eigen::MatrixXd& density,
+    const Eigen::MatrixXd& aoOrbitals,
+    const std::vector<int>& irrepRows,
+    const qcx::symmetry::CharacterTable* table,
+    bool symmetryAvailable) {
+    const auto orbitals = static_cast<std::size_t>(density.rows());
+    std::vector<std::pair<int, std::vector<Eigen::Index>>> groups;
+    std::map<int, std::vector<Eigen::Index>> byRow;
+
+    if (symmetryAvailable)
+    {
+        for (std::size_t index = 0; index < orbitals; ++index)
+        {
+            const int row = irrepRows[index];
+            byRow[row].push_back(static_cast<Eigen::Index>(index));
+        }
+
+        for (const auto& [row, indices] : byRow)
+        {
+            groups.emplace_back(row, indices);
+        }
+    } else
+    {
+        std::vector<Eigen::Index> all(orbitals);
+
+        for (std::size_t index = 0; index < orbitals; ++index)
+        {
+            all[index] = static_cast<Eigen::Index>(index);
+        }
+
+        groups.emplace_back(-1, std::move(all));
+    }
+
+    std::vector<AveragedOrbital> collected;
+
+    for (const auto& [row, indices] : groups)
+    {
+        const auto blockSize = static_cast<Eigen::Index>(indices.size());
+        Eigen::MatrixXd block(blockSize, blockSize);
+
+        for (Eigen::Index left = 0; left < blockSize; ++left)
+        {
+            for (Eigen::Index right = 0; right < blockSize; ++right)
+            {
+                block(left, right) = density(indices[static_cast<std::size_t>(left)],
+                                             indices[static_cast<std::size_t>(right)]);
+            }
+        }
+
+        Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> solver(block);
+
+        if (solver.info() != Eigen::Success)
+        {
+            return std::unexpected(
+                qcx::Error{qcx::ErrorCode::kInternalError,
+                           "averaged transition orbitals: an orbital density block did not "
+                           "diagonalize"});
+        }
+
+        std::string irrep;
+
+        if (row >= 0 && table != nullptr)
+        {
+            irrep = std::string(table->irrepLabels[static_cast<std::size_t>(row)]);
+        }
+
+        for (Eigen::Index mode = blockSize - 1; mode >= 0; --mode)
+        {
+            const double weight = solver.eigenvalues()(mode);
+
+            if (!(weight >= kAveragedNtoWeightFloor))
+            {
+                continue;
+            }
+
+            const Eigen::VectorXd local = solver.eigenvectors().col(mode);
+            Eigen::VectorXd ao = Eigen::VectorXd::Zero(aoOrbitals.rows());
+
+            for (Eigen::Index localIndex = 0; localIndex < blockSize; ++localIndex)
+            {
+                ao += local(localIndex) *
+                      aoOrbitals.col(indices[static_cast<std::size_t>(localIndex)]);
+            }
+
+            collected.push_back(AveragedOrbital{weight, std::move(ao), irrep});
+        }
+    }
+
+    if (collected.empty())
+    {
+        return std::unexpected(
+            Invalid("averaged transition orbitals: the averaged orbital density has no positive "
+                    "weight"));
+    }
+
+    std::stable_sort(collected.begin(),
+                     collected.end(),
+                     [](const AveragedOrbital& left, const AveragedOrbital& right) {
+                         return left.weight > right.weight;
+                     });
+
+    double total = 0.0;
+
+    for (const AveragedOrbital& orbital : collected)
+    {
+        total += orbital.weight;
+    }
+
+    for (AveragedOrbital& orbital : collected)
+    {
+        orbital.weight /= total;
+    }
+
+    return collected;
+}
+
+qcx::Result<AveragedTransitionOrbitals> AverageTransitionOrbitalsSpin(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basisSet,
+    const qcx::scf::SpinGradientReference& reference,
+    const qcx::response::RotationSpace& space,
+    std::span<const qcx::response::ExcitedState> states) {
+    if (reference.kind != qcx::scf::SpinReferenceKind::kRestrictedClosedShell ||
+        (space.coupling != qcx::response::SpinCoupling::kSinglet &&
+         space.coupling != qcx::response::SpinCoupling::kTriplet))
+    {
+        return std::unexpected(qcx::Refuse(
+            refusal::kAveragedNtoOpenShell,
+            "averaged transition orbitals: only the closed-shell singlet and triplet channels "
+            "of a closed-shell reference are served"));
+    }
+
+    if (states.empty())
+    {
+        return std::unexpected(
+            Invalid("averaged transition orbitals: at least one state is required"));
+    }
+
+    const std::size_t numBasis = reference.numBasisFunctions;
+
+    if (reference.coefficientsAlpha.rows() != static_cast<Eigen::Index>(numBasis) ||
+        reference.coefficientsAlpha.cols() != static_cast<Eigen::Index>(numBasis) ||
+        space.occupiedAlpha != reference.numAlpha || space.frozenCore > space.occupiedAlpha ||
+        space.occupiedAlpha + space.virtualAlpha != numBasis)
+    {
+        return std::unexpected(
+            Invalid("averaged transition orbitals: the reference orbitals and the rotation space "
+                    "do not describe the same orbital set"));
+    }
+
+    const std::size_t activeOccupied = space.occupiedAlpha - space.frozenCore;
+    const std::size_t virtuals = space.virtualAlpha;
+    const Eigen::MatrixXd occupiedAo = reference.coefficientsAlpha.middleCols(
+        static_cast<Eigen::Index>(space.frozenCore), static_cast<Eigen::Index>(activeOccupied));
+    const Eigen::MatrixXd virtualAo =
+        reference.coefficientsAlpha.rightCols(static_cast<Eigen::Index>(virtuals));
+
+    const IrrepLabeler labeler = BuildLabeler(molecule, basisSet, reference);
+    const bool symmetryAvailable =
+        labeler.available && labeler.table != nullptr && labeler.alpha.size() >= numBasis;
+    std::vector<int> occupiedRows(activeOccupied, -1);
+    std::vector<int> virtualRows(virtuals, -1);
+
+    if (symmetryAvailable)
+    {
+        for (std::size_t index = 0; index < activeOccupied; ++index)
+        {
+            occupiedRows[index] = labeler.alpha[space.frozenCore + index];
+        }
+
+        for (std::size_t index = 0; index < virtuals; ++index)
+        {
+            virtualRows[index] = labeler.alpha[space.occupiedAlpha + index];
+        }
+    }
+
+    Eigen::MatrixXd occupiedDensity = Eigen::MatrixXd::Zero(
+        static_cast<Eigen::Index>(activeOccupied), static_cast<Eigen::Index>(activeOccupied));
+    Eigen::MatrixXd virtualDensity = Eigen::MatrixXd::Zero(static_cast<Eigen::Index>(virtuals),
+                                                           static_cast<Eigen::Index>(virtuals));
+
+    for (const qcx::response::ExcitedState& state : states)
+    {
+        auto expandedX = ExpandStateVector(space, state.x);
+
+        if (!expandedX.has_value())
+        {
+            return std::unexpected(expandedX.error());
+        }
+
+        std::vector<double> expandedY(expandedX->size(), 0.0);
+
+        if (!state.y.empty())
+        {
+            auto expanded = ExpandStateVector(space, state.y);
+
+            if (!expanded.has_value())
+            {
+                return std::unexpected(expanded.error());
+            }
+
+            expandedY = std::move(*expanded);
+        }
+
+        Eigen::MatrixXd amplitude = StateAmplitudeBlock(*expandedX, activeOccupied, virtuals) +
+                                    StateAmplitudeBlock(expandedY, activeOccupied, virtuals);
+        const double norm = amplitude.norm();
+
+        if (!(norm > 0.0))
+        {
+            return std::unexpected(Invalid(
+                "averaged transition orbitals: a zero state vector has no orbitals to average"));
+        }
+
+        amplitude /= norm;
+        occupiedDensity += amplitude * amplitude.transpose();
+        virtualDensity += amplitude.transpose() * amplitude;
+    }
+
+    const double count = static_cast<double>(states.size());
+    occupiedDensity /= count;
+    virtualDensity /= count;
+
+    auto occupied = DiagonalizeOrbitalBlocks(
+        occupiedDensity, occupiedAo, occupiedRows, labeler.table, symmetryAvailable);
+
+    if (!occupied.has_value())
+    {
+        return std::unexpected(occupied.error());
+    }
+
+    auto virtualOrbitals = DiagonalizeOrbitalBlocks(
+        virtualDensity, virtualAo, virtualRows, labeler.table, symmetryAvailable);
+
+    if (!virtualOrbitals.has_value())
+    {
+        return std::unexpected(virtualOrbitals.error());
+    }
+
+    AveragedTransitionOrbitals result;
+    const auto occCount = static_cast<Eigen::Index>(occupied->size());
+    const auto virCount = static_cast<Eigen::Index>(virtualOrbitals->size());
+    result.occupied.resize(static_cast<Eigen::Index>(numBasis), occCount);
+    result.virtuals.resize(static_cast<Eigen::Index>(numBasis), virCount);
+    result.occupiedWeights.reserve(occupied->size());
+    result.virtualWeights.reserve(virtualOrbitals->size());
+    result.occupiedIrreps.reserve(occupied->size());
+    result.virtualIrreps.reserve(virtualOrbitals->size());
+
+    for (Eigen::Index column = 0; column < occCount; ++column)
+    {
+        const AveragedOrbital& orbital = (*occupied)[static_cast<std::size_t>(column)];
+        result.occupied.col(column) = orbital.ao;
+        result.occupiedWeights.push_back(orbital.weight);
+        result.occupiedIrreps.push_back(orbital.irrep);
+    }
+
+    for (Eigen::Index column = 0; column < virCount; ++column)
+    {
+        const AveragedOrbital& orbital = (*virtualOrbitals)[static_cast<std::size_t>(column)];
+        result.virtuals.col(column) = orbital.ao;
+        result.virtualWeights.push_back(orbital.weight);
+        result.virtualIrreps.push_back(orbital.irrep);
+    }
+
+    return result;
+}
 } // namespace
 
 qcx::Result<ExcitedStatesResult> ComputeExcitedStates(
@@ -386,6 +718,55 @@ qcx::Result<ExcitedStatesResult> ComputeExcitedStates(
     qcx::response::SpinCoupling coupling,
     const ExcitedStatesOptions& options) {
     return ComputeExcitedStatesSpin(molecule, basisSet, reference, coupling, options);
+}
+
+qcx::Result<AveragedTransitionOrbitals> AverageTransitionOrbitals(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basisSet,
+    const qcx::scf::SpinGradientReference& reference,
+    const qcx::response::RotationSpace& space,
+    std::span<const qcx::response::ExcitedState> states) {
+    return AverageTransitionOrbitalsSpin(molecule, basisSet, reference, space, states);
+}
+
+qcx::Result<AveragedTransitionOrbitals> AverageTransitionOrbitals(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basisSet,
+    const qcx::scf::SpinGradientReference& reference,
+    const ExcitedStatesResult& spectrum) {
+    std::vector<qcx::response::ExcitedState> states;
+    states.reserve(spectrum.states.size());
+
+    for (const ExcitedStateRecord& record : spectrum.states)
+    {
+        qcx::response::ExcitedState state;
+        state.energy = record.energy;
+        state.x = record.x;
+        state.y = record.y;
+        state.residual = record.residual;
+        states.push_back(std::move(state));
+    }
+
+    return AverageTransitionOrbitalsSpin(molecule, basisSet, reference, spectrum.space, states);
+}
+
+qcx::Result<AveragedTransitionOrbitals> AverageTransitionOrbitals(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basisSet,
+    const qcx::scf::ScfGradientReference& reference,
+    const qcx::response::RotationSpace& space,
+    std::span<const qcx::response::ExcitedState> states) {
+    return AverageTransitionOrbitals(
+        molecule, basisSet, qcx::scf::ToSpinGradientReference(reference), space, states);
+}
+
+qcx::Result<AveragedTransitionOrbitals> AverageTransitionOrbitals(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basisSet,
+    const qcx::scf::ScfGradientReference& reference,
+    const ExcitedStatesResult& spectrum) {
+    return AverageTransitionOrbitals(
+        molecule, basisSet, qcx::scf::ToSpinGradientReference(reference), spectrum);
 }
 
 } // namespace qcx::properties

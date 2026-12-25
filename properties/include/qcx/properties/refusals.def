@@ -25,6 +25,8 @@ QcxRefusal(ExcitationRestrictedOpenShell, "properties.excitation-restricted-open
            "the excitation entries serve closed-shell and unrestricted references; a restricted open-shell reference is not served")
 QcxRefusal(EmptyBetaBlock, "properties.empty-beta-block", kUnimplemented, kPhase2,
            "the unrestricted spin-resolved entries need a non-empty beta occupied block; an all-alpha reference is not served")
+QcxRefusal(AveragedNtoOpenShell, "properties.averaged-nto-open-shell", kUnimplemented, kPhase4,
+           "state-averaged natural transition orbitals are defined for a closed-shell spatial orbital set; open-shell and spin-flip couplings are not served")
 QcxRefusal(HessianOrbitalIrrepUnknown, "properties.hessian-orbital-irrep-unknown", kUnimplemented, kPhase2,
            "the symmetry-adapted Hessian path needs a determined irrep label for every occupied and virtual orbital")
 QcxRefusal(HessianGridNotSymmetric, "properties.hessian-grid-not-symmetric", kInvalidArgument, kContract,

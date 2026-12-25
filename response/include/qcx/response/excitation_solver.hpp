@@ -54,6 +54,11 @@ struct ExcitationOptions {
     /// Largest subspace dimension before a restart keeps the current best
     /// Ritz vectors.
     std::size_t maxSubspace = 120;
+    /// Two adjacent Ritz values are one degenerate set when their difference
+    /// is at most this value, Hartree. A requested root at the boundary of
+    /// such a set is returned together with every degenerate partner, so a
+    /// cutoff never returns half a degenerate pair unmarked.
+    double degenerateTolerance = 1e-6;
 };
 
 /// \ingroup qcx-response
@@ -92,6 +97,13 @@ struct ExcitationResult {
     /// The number of correction vectors dropped by orthogonalisation (norm
     /// below the 1e-10 floor).
     std::size_t droppedVectors = 0;
+    /// Number of roots the caller asked for (`options.roots`).
+    std::size_t requestedRoots = 0;
+    /// Number of states returned: the requested roots plus any degenerate
+    /// partners returned to complete a set cut by the requested count.
+    std::size_t returnedRoots = 0;
+    /// `returnedRoots - requestedRoots`: the degenerate partners added.
+    std::size_t completedDegenerateRoots = 0;
 };
 
 /// \ingroup qcx-response
@@ -113,6 +125,11 @@ struct ExcitationResult {
 /// at most `residualTolerance` and its Ritz value changed by at most
 /// `energyTolerance` from the previous iteration; the first iteration has no
 /// previous value, so convergence is recorded from the second iteration on.
+/// The returned list is closed under degeneracy: if the last requested root
+/// is within `degenerateTolerance` Hartree of the next Ritz value, every
+/// degenerate partner is converged and returned too, so a cutoff never
+/// returns half of a degenerate set unmarked. `requestedRoots`,
+/// `returnedRoots` and `completedDegenerateRoots` record the counts.
 ///
 /// The Tamm-Dancoff solve applies `op.ApplyMany(ResponseSymmetry::kTamm, ...)`
 /// once to the guess batch and once per iteration to the correction batch. A
@@ -138,8 +155,8 @@ struct ExcitationResult {
 /// \param options Roots, guards, tolerances, iteration and subspace caps.
 /// \returns The converged states, the iteration count and the counted work,
 /// or an Error: kInvalidArgument for an empty space, a zero or oversized
-/// root count, a non-positive option, a diagonal of the wrong size or an
-/// unavailable method; the operator's own error;
+/// root count, a non-positive option, a negative tolerance or a diagonal of
+/// the wrong size, or an unavailable method; the operator's own error;
 /// `response.excitation-not-converged` when the iteration budget is exhausted
 /// or the iteration stagnates; and `response.reference-unstable` when a Ritz
 /// value is negative (TDA) or a projected `(A + B)` or `(A - B)` matrix is
