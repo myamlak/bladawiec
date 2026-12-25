@@ -650,6 +650,82 @@ TEST(AttenuatedEriDerivativeTest, SecondDerivativesMatchFiniteDifferences) {
     }
 }
 
+TEST(AttenuatedEriDerivativeTest, SingleRecurrenceTableMatchesDualChannel) {
+    const std::array<MdEriKernel, 4> kernels = {
+        MdEriKernel{0.19, 0.46, 0.33},
+        MdEriKernel{1.0, -1.0, 0.33},
+        MdEriKernel{0.0, 1.0, 0.33},
+        MdEriKernel{0.5, -0.2, 0.33},
+    };
+    const std::array<double, 2> muValues = {0.07, 3.0};
+    const std::array<double, 3> omegaValues = {1e-3, 0.33, 10.0};
+    const std::array<double, 3> rValues = {0.0, 0.7, 6.0};
+
+    std::vector<double> dual;
+    std::vector<double> single;
+    std::vector<double> coulombReference;
+    std::vector<double> erfReference;
+    std::vector<double> sliceA;
+    std::vector<double> sliceB;
+    std::vector<double> seeds;
+    std::vector<double> seedsErf;
+    std::vector<double> kernelErf;
+
+    for (const MdEriKernel& templateKernel : kernels)
+    {
+        for (const double mu : muValues)
+        {
+            for (const double omega : omegaValues)
+            {
+                MdEriKernel kernel = templateKernel;
+                kernel.omega = omega;
+
+                for (const double radius : rValues)
+                {
+                    const std::array<double, 3> dP = {radius, 0.0, 0.0};
+                    const MdEriKernel coulombDescriptor{1.0, 0.0, 0.0};
+                    const MdEriKernel erfDescriptor{0.0, 1.0, omega};
+
+                    for (int lMax = 0; lMax <= 12; ++lMax)
+                    {
+                        qcx::integrals::internal::BuildEriKernel(
+                            lMax, mu, dP, kernel, dual, sliceA, sliceB, seeds, seedsErf, kernelErf);
+                        qcx::integrals::internal::BuildEriKernelSingleRecurrence(
+                            lMax, mu, dP, kernel, single, sliceA, sliceB, seeds, seedsErf);
+                        qcx::integrals::internal::BuildEriKernel(lMax,
+                                                                 mu,
+                                                                 dP,
+                                                                 coulombDescriptor,
+                                                                 coulombReference,
+                                                                 sliceA,
+                                                                 sliceB,
+                                                                 seeds,
+                                                                 seedsErf,
+                                                                 kernelErf);
+                        qcx::integrals::internal::BuildEriKernel(lMax,
+                                                                 mu,
+                                                                 dP,
+                                                                 erfDescriptor,
+                                                                 erfReference,
+                                                                 sliceA,
+                                                                 sliceB,
+                                                                 seeds,
+                                                                 seedsErf,
+                                                                 kernelErf);
+                        const double scale = std::max(
+                            1e-300,
+                            std::abs(kernel.fullCoulomb) * LargestValue(coulombReference) +
+                                std::abs(kernel.erfCoefficient) * LargestValue(erfReference));
+                        EXPECT_LE(WorstDeviation(single, dual), 1e-10 * scale)
+                            << "lMax " << lMax << " mu " << mu << " omega " << omega << " R "
+                            << radius;
+                    }
+                }
+            }
+        }
+    }
+}
+
 TEST(AttenuatedEriDerivativeTest, PureCoulombKernelKeepsTheLegacyBits) {
     auto water = MakeWater();
     ASSERT_TRUE(water.has_value()) << water.error().message;

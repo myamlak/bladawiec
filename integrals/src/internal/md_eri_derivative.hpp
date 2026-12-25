@@ -543,6 +543,55 @@ inline void BuildEriKernel(int lMax,
     }
 }
 
+/// Fills the K-free [r]^(0) table of a served Coulomb-plus-erf kernel using
+/// the common-rho single recurrence: the raw combined seed
+/// `A F_m(mu R^2) + B kappa^(m+1/2) F_m(mu kappa R^2)` with recurrence
+/// parameter mu. The direct comparison path for the dual-channel builder.
+/// \param lMax The highest Hermite order the call reads, <= 2*kMaxShellL.
+/// \param mu The pair-pair exponent p q / (p + q).
+/// \param dP The vector P - Q (Bohr), per axis.
+/// \param kernel The served kernel descriptor.
+/// \param out The combined kernel table, Hermite3DCount(lMax) entries.
+/// \param sliceA The recurrence's two slice ping-pong buffers.
+/// \param sliceB
+/// \param seeds The Coulomb seed buffer, resized to lMax + 1.
+/// \param seedsErf The erf seed buffer, resized to lMax + 1.
+inline void BuildEriKernelSingleRecurrence(int lMax,
+                                           double mu,
+                                           const std::array<double, 3>& dP,
+                                           const MdEriKernel& kernel,
+                                           std::vector<double>& out,
+                                           std::vector<double>& sliceA,
+                                           std::vector<double>& sliceB,
+                                           std::vector<double>& seeds,
+                                           std::vector<double>& seedsErf) {
+    assert(lMax >= 0 && lMax <= 2 * kMaxShellL);
+
+    if (!kernel.HasErf())
+    {
+        BuildEriKernel(lMax, mu, dP, kernel.fullCoulomb, out, sliceA, sliceB, seeds);
+        return;
+    }
+
+    const double r2 = dP[0] * dP[0] + dP[1] * dP[1] + dP[2] * dP[2];
+    const double kappa = StableKappa(mu, kernel.omega);
+    seeds.assign(static_cast<std::size_t>(lMax) + 1, 0.0);
+    seedsErf.assign(static_cast<std::size_t>(lMax) + 1, 0.0);
+    MdBoysBatch<double>(lMax, mu * r2, seeds.data());
+    MdBoysBatch<double>(lMax, mu * kappa * r2, seedsErf.data());
+    double erfScale = kernel.erfCoefficient * std::sqrt(kappa);
+
+    for (int m = 0; m <= lMax; ++m)
+    {
+        seeds[static_cast<std::size_t>(m)] =
+            kernel.fullCoulomb * seeds[static_cast<std::size_t>(m)] +
+            erfScale * seedsErf[static_cast<std::size_t>(m)];
+        erfScale *= kappa;
+    }
+
+    FillEriKernelSlices(lMax, mu, dP, seeds, out, sliceA, sliceB);
+}
+
 /// Fills one side's per-axis E tables of one primitive pair at the extent the
 /// terms reach: the pair's own angular momenta raised by \p raises, which is
 /// where a differentiated coefficient's index steps land. The recurrence
