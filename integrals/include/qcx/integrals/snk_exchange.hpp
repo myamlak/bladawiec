@@ -129,8 +129,7 @@ qcx::Result<SnkGridBuild> BuildSnkGrid(const qcx::molecule::Molecule& molecule,
 /// Options for the semi-numerical exchange builder.
 /// The current nuclear gradient does not consume the energy build's screen
 /// active set: it requires aoThreshold, densityThreshold, pairThreshold and
-/// kThreshold all zero, and refuses any positive threshold. Screen-on calls
-/// need explicit options only after the shared active-set refinement lands.
+/// kThreshold all zero, and refuses any positive threshold.
 /// Public aggregate: the fields are the API (aggregate-struct exemption).
 /// \ingroup qcx-integrals
 struct SnkOptions {
