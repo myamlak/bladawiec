@@ -450,6 +450,59 @@ TEST(SnkExchangeTest, FixedGridGradientMatchesFrozenGridFiniteDifference) {
     EXPECT_LE(worst, 1e-8);
 }
 
+TEST(SnkExchangeTest, UnfittedGradientMatchesFrozenGridFiniteDifference) {
+    auto molecule = qcx::testing::MakeH2oSto3g();
+    ASSERT_TRUE(molecule.has_value()) << molecule.error().message;
+    auto basis = qcx::testing::MakeH2oSto3gBasis();
+    ASSERT_TRUE(basis.has_value()) << basis.error().message;
+    const Eigen::MatrixXd density = MakeLocalisedDensity(7);
+    auto densityTensor = ToTensor(density);
+    ASSERT_TRUE(densityTensor.has_value()) << densityTensor.error().message;
+    const SnkGrid grid = MakeGrid(*molecule, 10, 26);
+    SnkOptions testOptions = ScreenOffOptions();
+    testOptions.overlapFit = qcx::integrals::SnkOverlapFit::kNone;
+
+    auto gradient = qcx::integrals::ComputeSnkExchangeGradient(
+        *molecule, *basis, *densityTensor, grid, testOptions);
+    ASSERT_TRUE(gradient.has_value()) << gradient.error().message;
+    ASSERT_EQ(gradient->gradient.size(), 9);
+    auto explicitK = qcx::integrals::BuildSnkExchangeMatrix(
+        *molecule, *basis, *densityTensor, grid, testOptions);
+    ASSERT_TRUE(explicitK.has_value()) << explicitK.error().message;
+    EXPECT_NEAR(gradient->exchangeEnergy, ExchangeEnergy(density, ToMatrix(*explicitK)), 1e-12);
+
+    constexpr double kStep = 1e-4;
+    double worst = 0.0;
+
+    for (std::size_t atom = 0; atom < molecule->AtomCount(); ++atom)
+    {
+        for (std::size_t axis = 0; axis < 3; ++axis)
+        {
+            double energies[2] = {};
+
+            for (std::size_t side = 0; side < 2; ++side)
+            {
+                auto displaced =
+                    DisplacedMolecule(*molecule, atom, axis, side == 0 ? kStep : -kStep);
+                ASSERT_TRUE(displaced.has_value()) << displaced.error().message;
+                auto k = qcx::integrals::BuildSnkExchangeMatrix(
+                    *displaced, *basis, *densityTensor, grid, testOptions);
+                ASSERT_TRUE(k.has_value()) << k.error().message;
+                energies[side] = ExchangeEnergy(density, ToMatrix(*k));
+            }
+
+            const double difference = (energies[0] - energies[1]) / (2.0 * kStep);
+            const std::size_t entry = 3 * atom + axis;
+            worst = std::max(
+                worst, std::abs(gradient->gradient(static_cast<Eigen::Index>(entry)) - difference));
+        }
+    }
+
+    std::cout << "[snk unfitted gradient] h = " << kStep
+              << " Bohr worst |analytic fixed-grid - FD| = " << worst << " Hartree/Bohr\n";
+    EXPECT_LE(worst, 1e-8);
+}
+
 TEST(SnkExchangeTest, CatalogueBuildsLevelsWithRecordsAndMotion) {
     auto molecule = qcx::testing::MakeH2oSto3g();
     ASSERT_TRUE(molecule.has_value()) << molecule.error().message;

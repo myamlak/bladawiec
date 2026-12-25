@@ -2840,85 +2840,10 @@ qcx::Result<SnkExchangeGradient> ComputeSnkExchangeGradientImpl(
     const Eigen::MatrixXd y = x * qs;
     const Eigen::MatrixXd f = y * *dense;
 
-    // The overlap matrix's nuclear derivatives, one full matrix per (atom,
-    // axis): the collocation-fit response needs them directly.
-    std::vector<Eigen::MatrixXd> overlapDerivative(nAtoms * 3, Eigen::MatrixXd::Zero(en, en));
     std::vector<internal::MdPairData> store(pairList->pairs.size());
     internal::FillPairGeometry(store, *shells, *pairList);
     std::vector<std::size_t> chunkPairs;
-    internal::MdDerivativeScratch overlapScratch;
     const std::size_t nPairs = pairList->pairs.size();
-
-    for (std::size_t start = 0; start < nPairs;)
-    {
-        const std::size_t end = NextPairChunk(molecule, basisSet, *pairList, start, chunkPairs);
-        internal::BuildChunkPairData(store, *shells, *pairList, chunkPairs);
-
-        for (const std::size_t pairIdx : chunkPairs)
-        {
-            const ShellPairIndex& pairIndex = pairList->pairs[pairIdx];
-            const internal::MdPairData& pair = store[pairIdx];
-            const std::size_t oI = pairList->shells[pairIndex.i].functionOffset;
-            const std::size_t oJ = pairList->shells[pairIndex.j].functionOffset;
-            const std::size_t braAtom = pairList->shells[pairIndex.i].atomIndex;
-            const std::size_t ketAtom = pairList->shells[pairIndex.j].atomIndex;
-            const bool diagonal = pairIndex.i == pairIndex.j;
-            std::vector<std::size_t> coordinates;
-
-            for (std::size_t axis = 0; axis < 3; ++axis)
-            {
-                coordinates.push_back(3 * braAtom + axis);
-            }
-
-            if (ketAtom != braAtom)
-            {
-                for (std::size_t axis = 0; axis < 3; ++axis)
-                {
-                    coordinates.push_back(3 * ketAtom + axis);
-                }
-            }
-
-            std::vector<double> blocks(coordinates.size() * pair.nFuncs, 0.0);
-            auto derivative = internal::BuildOverlapPairDerivative(
-                pair, braAtom, ketAtom, 1, coordinates, blocks, overlapScratch);
-
-            if (!derivative.has_value())
-            {
-                return std::unexpected(derivative.error());
-            }
-
-            for (std::size_t t = 0; t < coordinates.size(); ++t)
-            {
-                const std::size_t atom = coordinates[t] / 3;
-                const std::size_t axis = coordinates[t] % 3;
-                Eigen::MatrixXd& target = overlapDerivative[atom * 3 + axis];
-                const double* block = blocks.data() + t * pair.nFuncs;
-
-                for (std::size_t fa = 0; fa < pair.nFuncsA; ++fa)
-                {
-                    for (std::size_t fb = 0; fb < pair.nFuncsB; ++fb)
-                    {
-                        const double value = block[fa * pair.nFuncsB + fb];
-
-                        if (diagonal)
-                        {
-                            target(static_cast<Eigen::Index>(oI + fa),
-                                   static_cast<Eigen::Index>(oJ + fb)) += value;
-                        } else
-                        {
-                            target(static_cast<Eigen::Index>(oI + fa),
-                                   static_cast<Eigen::Index>(oJ + fb)) += value;
-                            target(static_cast<Eigen::Index>(oJ + fb),
-                                   static_cast<Eigen::Index>(oI + fa)) += value;
-                        }
-                    }
-                }
-            }
-        }
-
-        internal::ReleaseChunkPairData(store, chunkPairs);
-        start = end;
-    }
 
     Eigen::MatrixXd g = Eigen::MatrixXd::Zero(static_cast<Eigen::Index>(nPoints), en);
     Eigen::VectorXd gradient = Eigen::VectorXd::Zero(static_cast<Eigen::Index>(3 * nAtoms));
@@ -3087,12 +3012,37 @@ qcx::Result<SnkExchangeGradient> ComputeSnkExchangeGradientImpl(
         start = end;
     }
 
-    Eigen::MatrixXd h(static_cast<Eigen::Index>(nPoints), en);
+    // Reverse-mode fit adjoint: one solve of S_num T_fit = bar Q_s carries the
+    // collocation response; bar S and bar S_num feed the analytic overlap and
+    // the pointwise AO and weight adjoints.
+    const Eigen::MatrixXd b = -0.5 * weightVector.asDiagonal() * g * dense->transpose();
+    Eigen::MatrixXd barS = Eigen::MatrixXd::Zero(en, en);
+    Eigen::MatrixXd barSnum = Eigen::MatrixXd::Zero(en, en);
+    Eigen::MatrixXd tFit = Eigen::MatrixXd::Zero(en, en);
 
-    for (std::size_t p = 0; p < nPoints; ++p)
+    if (fitted && nPoints > 0)
     {
-        h.row(static_cast<Eigen::Index>(p)) =
-            weights[p] * (g.row(static_cast<Eigen::Index>(p)) * dense->transpose());
+        const Eigen::MatrixXd barQs = x.transpose() * b;
+        const Eigen::LLT<Eigen::MatrixXd> factor(sn);
+
+        if (factor.info() != Eigen::Success)
+        {
+            return std::unexpected(
+                qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                           "sn-K gradient: the numerical overlap matrix is not positive definite"});
+        }
+
+        tFit = factor.solve(barQs);
+        barS = 0.5 * (0.5 * (tFit + tFit.transpose()));
+        const Eigen::MatrixXd tq = tFit * q.transpose();
+        barSnum = -0.5 * (0.5 * (tq + tq.transpose()));
+    }
+
+    Eigen::MatrixXd barX = b * qs.transpose();
+
+    if (fitted)
+    {
+        barX += 2.0 * weightVector.asDiagonal() * x * barSnum;
     }
 
     std::vector<double> pointEnergyGradient(nPoints * 3, 0.0);
@@ -3101,71 +3051,43 @@ qcx::Result<SnkExchangeGradient> ComputeSnkExchangeGradientImpl(
     if (motion != nullptr)
     {
         pointEnergyGradient = pointExplicitA;
-        const Eigen::MatrixXd nmat = x.transpose() * h;
-        Eigen::MatrixXd snInverse = Eigen::MatrixXd::Zero(en, en);
-
-        if (fitted && nPoints > 0)
-        {
-            const Eigen::LLT<Eigen::MatrixXd> snFactor(sn);
-
-            if (snFactor.info() != Eigen::Success)
-            {
-                return std::unexpected(qcx::Error{
-                    qcx::ErrorCode::kInvalidArgument,
-                    "sn-K grid motion: the numerical overlap matrix is not positive definite"});
-            }
-
-            snInverse = snFactor.solve(Eigen::MatrixXd::Identity(en, en));
-        }
 
         for (std::size_t p = 0; p < nPoints; ++p)
         {
+            const Eigen::RowVectorXd barXRow = barX.row(static_cast<Eigen::Index>(p));
             const Eigen::RowVectorXd xRow = x.row(static_cast<Eigen::Index>(p));
-            const Eigen::RowVectorXd hRow = h.row(static_cast<Eigen::Index>(p));
-
-            for (std::size_t c = 0; c < 3; ++c)
-            {
-                Eigen::RowVectorXd aoGradientRow(en);
-
-                for (std::size_t m = 0; m < n; ++m)
-                {
-                    aoGradientRow(static_cast<Eigen::Index>(m)) = xGrad[(p * n + m) * 3 + c];
-                }
-
-                const Eigen::RowVectorXd dXQ = aoGradientRow * qs;
-                double contribution = -0.5 * dXQ.cwiseProduct(hRow).sum();
-
-                if (fitted)
-                {
-                    const Eigen::MatrixXd dSn = weights[p] * (aoGradientRow.transpose() * xRow +
-                                                              xRow.transpose() * aoGradientRow);
-                    const Eigen::MatrixXd dQs = -0.5 * snInverse * (dSn * q);
-                    contribution += -0.5 * dQs.cwiseProduct(nmat).sum();
-                }
-
-                pointEnergyGradient[p * 3 + c] += contribution;
-            }
-
             double weightContribution = -0.25 * (f.row(static_cast<Eigen::Index>(p)).array() *
                                                  g.row(static_cast<Eigen::Index>(p)).array())
                                                     .sum();
 
             if (fitted)
             {
-                const Eigen::MatrixXd dSnWeight = xRow.transpose() * xRow;
-                const Eigen::MatrixXd dQsWeight = -0.5 * snInverse * (dSnWeight * q);
-                weightContribution += -0.5 * dQsWeight.cwiseProduct(nmat).sum();
+                weightContribution += (xRow * barSnum * xRow.transpose())(0, 0);
             }
 
             weightEnergyGradient[p] = weightContribution;
+
+            for (std::size_t c = 0; c < 3; ++c)
+            {
+                double contribution = 0.0;
+
+                for (std::size_t m = 0; m < n; ++m)
+                {
+                    contribution +=
+                        barXRow(static_cast<Eigen::Index>(m)) * xGrad[(p * n + m) * 3 + c];
+                }
+
+                pointEnergyGradient[p * 3 + c] += contribution;
+            }
         }
     }
 
+    // Direct AO-centre derivative through X, at fixed grid points.
     for (std::size_t atom = 0; atom < nAtoms; ++atom)
     {
         for (std::size_t axis = 0; axis < 3; ++axis)
         {
-            Eigen::MatrixXd dx = Eigen::MatrixXd::Zero(static_cast<Eigen::Index>(nPoints), en);
+            double contribution = 0.0;
 
             for (std::size_t p = 0; p < nPoints; ++p)
             {
@@ -3173,25 +3095,94 @@ qcx::Result<SnkExchangeGradient> ComputeSnkExchangeGradientImpl(
                 {
                     if (atomOfFunction[m] == atom)
                     {
-                        dx(static_cast<Eigen::Index>(p), static_cast<Eigen::Index>(m)) =
-                            -xGrad[(p * n + m) * 3 + axis];
+                        contribution +=
+                            barX(static_cast<Eigen::Index>(p), static_cast<Eigen::Index>(m)) *
+                            (-xGrad[(p * n + m) * 3 + axis]);
                     }
                 }
             }
 
-            Eigen::MatrixXd dQs = Eigen::MatrixXd::Zero(en, en);
+            gradient(static_cast<Eigen::Index>(3 * atom + axis)) += contribution;
+        }
+    }
 
-            if (fitted)
+    // Contract the analytic overlap derivative against bar S pair by pair.
+    if (fitted)
+    {
+        internal::MdDerivativeScratch overlapScratch;
+
+        for (std::size_t start = 0; start < nPairs;)
+        {
+            const std::size_t end = NextPairChunk(molecule, basisSet, *pairList, start, chunkPairs);
+            internal::BuildChunkPairData(store, *shells, *pairList, chunkPairs);
+
+            for (const std::size_t pairIdx : chunkPairs)
             {
-                const Eigen::MatrixXd dSnLeft = dx.transpose() * weightVector.asDiagonal() * x;
-                const Eigen::MatrixXd dSn = dSnLeft + Eigen::MatrixXd(dSnLeft.transpose());
-                const Eigen::LLT<Eigen::MatrixXd> factor(sn);
-                dQs = 0.5 * factor.solve(overlapDerivative[atom * 3 + axis] - dSn * q);
+                const ShellPairIndex& pairIndex = pairList->pairs[pairIdx];
+                const internal::MdPairData& pair = store[pairIdx];
+                const std::size_t oI = pairList->shells[pairIndex.i].functionOffset;
+                const std::size_t oJ = pairList->shells[pairIndex.j].functionOffset;
+                const std::size_t braAtom = pairList->shells[pairIndex.i].atomIndex;
+                const std::size_t ketAtom = pairList->shells[pairIndex.j].atomIndex;
+                const bool diagonal = pairIndex.i == pairIndex.j;
+                std::vector<std::size_t> coordinates;
+
+                for (std::size_t axis = 0; axis < 3; ++axis)
+                {
+                    coordinates.push_back(3 * braAtom + axis);
+                }
+
+                if (ketAtom != braAtom)
+                {
+                    for (std::size_t axis = 0; axis < 3; ++axis)
+                    {
+                        coordinates.push_back(3 * ketAtom + axis);
+                    }
+                }
+
+                std::vector<double> blocks(coordinates.size() * pair.nFuncs, 0.0);
+                auto derivative = internal::BuildOverlapPairDerivative(
+                    pair, braAtom, ketAtom, 1, coordinates, blocks, overlapScratch);
+
+                if (!derivative.has_value())
+                {
+                    return std::unexpected(derivative.error());
+                }
+
+                for (std::size_t t = 0; t < coordinates.size(); ++t)
+                {
+                    const double* block = blocks.data() + t * pair.nFuncs;
+                    double contraction = 0.0;
+
+                    for (std::size_t fa = 0; fa < pair.nFuncsA; ++fa)
+                    {
+                        for (std::size_t fb = 0; fb < pair.nFuncsB; ++fb)
+                        {
+                            const double value = block[fa * pair.nFuncsB + fb];
+
+                            if (diagonal)
+                            {
+                                contraction += barS(static_cast<Eigen::Index>(oI + fa),
+                                                    static_cast<Eigen::Index>(oJ + fb)) *
+                                               value;
+                            } else
+                            {
+                                contraction += barS(static_cast<Eigen::Index>(oI + fa),
+                                                    static_cast<Eigen::Index>(oJ + fb)) *
+                                                   value +
+                                               barS(static_cast<Eigen::Index>(oJ + fb),
+                                                    static_cast<Eigen::Index>(oI + fa)) *
+                                                   value;
+                            }
+                        }
+                    }
+
+                    gradient(static_cast<Eigen::Index>(coordinates[t])) += contraction;
+                }
             }
 
-            const Eigen::MatrixXd dY = dx * qs + x * dQs;
-            const double termY = -0.5 * dY.cwiseProduct(h).sum();
-            gradient(static_cast<Eigen::Index>(3 * atom + axis)) += termY;
+            internal::ReleaseChunkPairData(store, chunkPairs);
+            start = end;
         }
     }
 
