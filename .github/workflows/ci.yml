@@ -143,9 +143,7 @@ name: CI
 # The flag checker (tools/check_isa_flags.py) is a step on the avx2 Linux
 # entries, on linux-baseline (--isa baseline), on both dispatch jobs
 # (--isa dispatch) and on the Windows dispatch entries. Its dispatch mode
-# reads the object path of each compile command, because the Boys vector
-# support units are compiled once per tier and their source path alone cannot
-# say which tier a command is.
+# reads the object path of each compile command.
 #
 # NEITHER OF THE TWO LEGS ABOVE IS WIRED INTO BRANCH PROTECTION, and neither is
 # any dispatch leg; .github/required-checks.txt states the rule that keeps it
@@ -398,7 +396,7 @@ jobs:
 
   # -------------------------------------------------------------------------
   # THE DISPATCH AXIS, linux: one image carries the baseline and AVX2 tiers and
-  # the Boys dispatcher selects the machine's tier on its first call. Two
+  # the tier of the machine is selected at run time. Two
   # compilers because the axis has two independent failure modes - clang's
   # stricter intrinsics and its PCH/flag interaction - and neither arm has
   # reported yet (see the header's evidence note).
@@ -406,9 +404,7 @@ jobs:
   # The flag checker runs here in its dispatch mode: every first-party command
   # outside the AVX2 tier object libraries must carry no -mavx2/-mfma/-mf16c,
   # every tier command must carry them, and every command keeps the
-  # contraction pin. It reads the object path of each compile command because
-  # the Boys vector support units are compiled once per tier from the same
-  # submodule source.
+  # contraction pin. It reads the object path of each compile command.
   # -------------------------------------------------------------------------
   linux-dispatch:
     name: linux-${{ matrix.compiler }}-dispatch
@@ -461,7 +457,7 @@ jobs:
         run: python3 tools/check_docs_gate.py
       - name: Check ISA flags (tier units carry AVX2, clients carry none)
         run: python3 tools/check_isa_flags.py --isa dispatch --compile-commands build/${{ matrix.preset }}/compile_commands.json
-      # The inverse of the boys tier-symbol check: every external function a tier object
+      # Every external function a tier object
       # defines must carry the tier token or be a reviewed tier entry. It catches the
       # third-party and standard-library COMDAT bodies no inline-namespace token covers.
       - name: Check tier objects (nothing but the tier in a tier unit)
@@ -538,7 +534,7 @@ jobs:
   # installs it in the step below, and the leg fails if it is unavailable
   # rather than silently skipping - the whole point is that the check ran.
   #
-  # The Boys tests exercise the dispatcher's public entries directly; the H2O
+  # The Boys tests go through the library's own choice of instructions; the H2O
   # SCF run then takes the same image through the Fock contraction, the MD
   # transforms and the host compute-profile probe, all of which dispatch on the
   # same selection and whose vector bodies are linked into the image.
@@ -587,7 +583,7 @@ jobs:
       - name: Assert the emulated CPU runs a baseline system binary
         run: qemu-x86_64 -cpu Nehalem /bin/true
       - name: Boys dispatch under a CPU without AVX2 (SIGILL is the signal)
-        run: qemu-x86_64 -cpu Nehalem build/wsl-gcc-dispatch/integrals/qcx-integrals-tests --gtest_filter='BoysTest.*:BoysAccuracyTest.*'
+        run: qemu-x86_64 -cpu Nehalem build/wsl-gcc-dispatch/integrals/qcx-integrals-tests --gtest_filter='MdBoysTest.*'
       - name: Small SCF through the same image under the same CPU
         run: |
           # The input is inlined: the audit TOMLs under benchmarks/data are
@@ -749,9 +745,9 @@ jobs:
       - name: Build and device-link the CUDA libraries and the executables that link them
         run: |
           cmake --build build -j"$(nproc)" --target \
-                qcx-backend-cuda qcx-integrals-cuda qcx-integrals-cuda-md \
-                qcx-backend-cuda-tests qcx-memory-cuda-tests qcx-integrals-cuda-tests \
-                qcx-cuda-md-tests qcx-driver-run
+                qcx-backend-cuda qcx-integrals-cuda-md \
+                qcx-backend-cuda-tests qcx-memory-cuda-tests qcx-cuda-md-tests \
+                qcx-driver-run
       - name: Planted host-only-call control (compile only)
         run: ctest --test-dir build/backend -R cuda-negative-control --output-on-failure
 
@@ -994,14 +990,9 @@ jobs:
   # -------------------------------------------------------------------------
   # windows-msvc-avx2-shared: the shared, non-dispatch AVX2 consumer link.
   #
-  # This is the arm the dispatch-shared leg cannot cover: a non-dispatch build
-  # compiles the Boys front door's inline bodies into consumer PCHs, whose
-  # direct data references to the coefficient tables an import library cannot
-  # serve. The consumer-side `qcx-boys-table-definitions` archive supplies
-  # them; this leg links and RUNS the two consumers that exercised the defect
-  # (the Fock benchmark's PCH and the integrals tests), audits the unresolved
-  # references against the archive, and keeps the tier-object rule on the
-  # anchors (data-only members are accepted explicitly, nothing else is).
+  # This is the arm the dispatch-shared leg cannot cover: in a non-dispatch build
+  # the consumers compile the Boys library themselves. The leg links two of them
+  # (the Fock benchmark and the integrals tests) against the image and runs one.
   # -------------------------------------------------------------------------
   windows-msvc-avx2-shared:
     name: windows-msvc-avx2-shared Release
@@ -1042,25 +1033,17 @@ jobs:
         run: cmake --build C:/bld/windows-msvc-avx2-shared --target qcx-bench-fock-hot qcx-integrals-tests -j $env:NUMBER_OF_PROCESSORS
       - name: Check ISA flags (avx2)
         run: python tools/check_isa_flags.py --isa avx2 --compile-commands C:/bld/windows-msvc-avx2-shared/compile_commands.json
-      - name: Check tier objects (tier units, and the data-only anchors)
+      - name: Check tier objects
         run: |
           python tools/check_tier_objects.py --self-test
           python tools/check_tier_objects.py --mode msvc-dump --tool dumpbin --build-dir C:/bld/windows-msvc-avx2-shared
-          # Ninja names the object boys_table_anchor.cpp.obj; the Visual Studio
-          # generator drops the .cpp - match the stem, require the extension.
-          $objs = Get-ChildItem -Recurse C:/bld/windows-msvc-avx2-shared -Filter '*boys_table_anchor*' |
-              Where-Object { $_.Extension -eq '.obj' } | ForEach-Object FullName
-          if (-not $objs) { throw "no boys_table_anchor.obj found" }
-          python tools/check_tier_objects.py --mode msvc-dump --tool dumpbin --allow-data-only --objects $objs
-      - name: Check the Boys table link (every consumer reference covered)
-        run: python tools/check_boys_table_link.py --build-dir C:/bld/windows-msvc-avx2-shared --target qcx-bench-fock-hot --target qcx-integrals-tests --tool dumpbin
       - name: Run the integrals tests against the shared image
         shell: pwsh
         run: |
           $exe = Get-ChildItem -Recurse C:/bld/windows-msvc-avx2-shared -Filter qcx-integrals-tests.exe | Select-Object -First 1
           if (-not $exe) { throw "qcx-integrals-tests.exe not found" }
           Push-Location $exe.Directory
-          & $exe.FullName --gtest_filter="BoysTest.*:BoysAccuracyTest.*"
+          & $exe.FullName --gtest_filter="MdBoysTest.*:OneElectronTest.*"
           $code = $LASTEXITCODE
           Pop-Location
           exit $code
@@ -1197,7 +1180,7 @@ jobs:
       - name: Check docs-gate coverage
         run: python3 tools/check_docs_gate.py
       # The routine selection. The AVX2-specific cases skip themselves through
-      # the feature probe - the boys tests through BoysAvx2Available() - so a
+      # the feature probe, so a
       # green run here says the scalar paths passed, not that the vector tier
       # was exercised.
       #
@@ -1627,7 +1610,7 @@ jobs:
           # finding there is fixed upstream, never here).
           # Keep this filter byte-identical to tools/run_clang_tidy.sh.
           files=$(find . -path './build*' -prune -o -path './third_party*' -prune -o -path './.claude' -prune -o -path './external' -prune -o -path './backend/tests/cuda_smoke_test.cpp' -prune -o -path './memory/tests/device_buffer_cuda_test.cpp' -prune -o -path './memory/tests/tensor_cuda_test.cpp' -prune \
-                 -o -path './integrals/tests/boys_cuda_test.cpp' -prune -o -name '*.cpp' -print)
+                 -o -name '*.cpp' -print)
           if [ -n "$files" ]; then
             # run-clang-tidy.py parallelizes per TU: the amgcl TUs parse
             # for ~30-50 s each and would serialize the whole job.

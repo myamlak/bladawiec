@@ -1,6 +1,6 @@
 # integrals — libqcx-integrals
 
-The integral-engines module: the Boys kernel (double/float/SIMD/CUDA lanes), the
+The integral-engines module: the
 one- and two-electron builders, the matrix-form MD engine, the Schwarz and
 density-based screening, the direct J/K and RI-J and QFMM Fock builders, the GPU
 Fock path, the certified fp32 lane, the sparsity `contract()` dispatch,
@@ -19,13 +19,12 @@ consumed by: scf, storage, io, properties, driver. Machine-checked by
 
 ## Public headers / key types
 
-- `integrals/include/qcx/integrals/`: `boys.hpp`, `f16.hpp`,
+- `integrals/include/qcx/integrals/`:
   `eri_batch.hpp`, `eri_dense.hpp`, `eri_cuda.hpp`, `eri_cache.hpp`,
   `one_electron.hpp`, `two_electron.hpp`, `shell_pairs.hpp`, `screening.hpp`,
   `fock_build.hpp`, `gpu_fock_build.hpp`, `incremental_fock.hpp`,
   `ri_engine.hpp`, `qfmm_fock_build.hpp`, `aux_basis.hpp`, `accuracy.hpp`,
   `limits.hpp`, `symmetry_reduction.hpp`, `engine_version.hpp`
-- `BoysAllOrders` / `BoysSingle` — the Boys kernel.
 - `ComputeEriBatch` / `ComputeEriBatchCertified` — the batched ERI API and its
   certified fp32 lane.
 - `DirectJkFockBuilder` — the density-screened direct J/K builder behind the
@@ -48,11 +47,6 @@ public header, next to the value or the choice it explains.
   `tools/gen_integrals_reference.py --check` — all under
   `QCX_REFERENCE_REGENERATION_CHECK` (integrals/CMakeLists.txt). Fix a
   generator, never a generated file.
-- The Boys kernel is an exception: it is owned by the boys submodule
-  (upstream-first). Its generated files
-  (`external/boys/include/boys/boys_coefficients.hpp`,
-  `external/boys/tests/data/boys_reference.csv`) are checked by the
-  same `boys-reference-regeneration` test, which drives the submodule's
-  generator (`external/boys/tools/gen_boys_coefficients.py --check`)
-  with explicit paths. The monorepo never regenerates or edits submodule
-  files; fix upstream.
+- The Boys function comes from `external/boys`, a library with its own tests. Its
+  files are never edited or regenerated here. The integral code calls it through
+  `integrals/src/internal/md_boys.hpp` and `integrals/src/internal/eri_cuda_boys.hpp`.

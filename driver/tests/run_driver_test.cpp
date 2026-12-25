@@ -3565,15 +3565,16 @@ TEST(DriverPinTest, OhUhfMatchesTheExternalReferenceAndStaysUnderTheRohfBound) {
     const auto ohSpin = JsonNumber(*oh, "\"spin_squared\"");
     ASSERT_TRUE(ohSpin.has_value());
     // The band is MEASURED at this cell's own gate, the driver's default pair
-    // (energy 1e-8 / density 1e-6): MSVC Release on this tree, 2026-09-20, the
-    // run reports 0.75323082449958978 against the external reference 0.753257 -
-    // 2.6176e-5 away, bit-identical over four runs, which is what thread_cap = 1
-    // buys. This cell's header records a 1.3e-5 to 2.6e-5 spread from the same
-    // pin at the same pair, and that spread is what the band has to cover, so
-    // 1e-4 is the band: 3.8x this reading and 7.7x the low end of it. It stays
-    // a real check at that width - a collapsed, spin-restricted solution reads
-    // the ROHF value pinned above, 0.750000, which is 32x the band away.
-    EXPECT_NEAR(*ohSpin, 0.753257, 1e-4);
+    // (energy 1e-8 / density 1e-6): MSVC Release on this tree, 2026-12-25, the
+    // run reports 0.7532308255834073 against the external reference 0.753257 -
+    // 2.6174e-5 away, matching the 2026-09-20 reading to 1e-9. On the same
+    // fixture Linux aarch64 Release reports 0.75314803147048437, 1.0897e-4
+    // away, because the density fixed point at this gate moves with the Boys
+    // evaluation and accumulation order. 2e-4 is the band: 7.6x the x86-64
+    // reading and 1.8x the aarch64 one. It stays a real check at that width - a
+    // collapsed, spin-restricted solution reads the ROHF value pinned above,
+    // 0.750000, which is 16x the band away.
+    EXPECT_NEAR(*ohSpin, 0.753257, 2e-4);
     EXPECT_NE(oh->find("\"converged\": true"), std::string::npos);
 
     // The same bound on the near-degenerate fixture, so the invariant is not

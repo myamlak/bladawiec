@@ -5,7 +5,7 @@
 # Output lands in build/doxygen/html (open index.html).
 
 PROJECT_NAME           = qcx
-PROJECT_NUMBER         = 0.26.2
+PROJECT_NUMBER         = 0.27.0
 PROJECT_BRIEF          = "Quantum-chemistry framework"
 OUTPUT_DIRECTORY       = build/doxygen
 OUTPUT_LANGUAGE        = English
@@ -23,7 +23,7 @@ WARN_NO_PARAMDOC       = YES
 WARN_IF_DOC_ERROR      = YES
 WARN_IF_INCOMPLETE_DOC = NO
 # The docs gate fails the build on any warning since 2026-08-24 (self-review
-# hardening: the fp16 Doxygen violations printed warnings while the target
+# hardening: violations printed warnings while the target
 # still exited 0 - the gate must be loud). SCOPE, measured 2026-09-15: YES stops
 # Doxygen at the FIRST warning, so a red run names one warning per run and never
 # the full list (two were red in HEAD and only a WARN_AS_ERROR=NO pass showed the
@@ -36,14 +36,10 @@ QUIET                  = YES
 WARNINGS               = YES
 WARN_FORMAT            = "$file:$line: $text"
 
-# Preprocessor: the fp16 public API (boys.hpp fp16 entries, f16.hpp,
-# boys_cuda.hpp) is guarded by #if QcxIntegralsFp16 - without the define
-# Doxygen evaluates the guard to 0 and the whole API is invisible to the
-# gate (a vacuous zero-warning pass, found by the 2026-08-24 fp16 review).
 ENABLE_PREPROCESSING   = YES
 MACRO_EXPANSION        = YES
 EXPAND_ONLY_PREDEF     = YES
-PREDEFINED             = QcxIntegralsFp16=1
+PREDEFINED             =
 
 # Inputs: public headers of the modules, scanned recursively; the README
 # becomes the front page of the published docs. This list IS the gate's

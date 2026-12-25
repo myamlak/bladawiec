@@ -26,7 +26,7 @@ std::span<const std::string_view> CarriedIsaTiers() noexcept {
 
 std::string_view SelectedIsaTier() noexcept {
 #if QcxIsaDispatch
-    // The predicate the Fock contraction's dispatcher and the Boys tier read:
+    // The predicate the Fock contraction's dispatcher reads:
     // AVX2 with the OS vector state enabled. FMA is not part of the tier
     // selection - a body that needs it gates on CpuHasAvx2Fma itself.
     return CpuHasAvx2() ? std::string_view{"avx2"} : std::string_view{"baseline"};

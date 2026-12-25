@@ -56,10 +56,8 @@ enum class PrecisionCap {
 inline constexpr double kCertifiedBandEpsilon = 1e-7;
 
 /// The fp16 band's certified epsilon (the ladder's own extension beyond
-/// the literature): the fp16 lane stores the Boys values at half-ULP of
-/// fp16 representation (2^-12 for the (0,1] value range) around the
-/// certified fp32 engine's 1e-7 - the boys.hpp contract table. The same
-/// certified chain carries it.
+/// the literature): half an ULP of fp16 (2^-12 for values in (0, 1]) on top
+/// of the certified fp32 engine's 1e-7.
 inline constexpr double kFp16CertifiedEpsilon = (1.0 / 4096.0) + 1e-7;
 
 /// The fp16 band's delivered bound per unit of fp32-unit bound:

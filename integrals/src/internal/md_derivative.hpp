@@ -631,12 +631,9 @@ inline void BuildCenterTable(const MdPrimPair& prim,
     const double alpha = smeared ? prim.p * exponent / (prim.p + exponent) : prim.p;
     const double sourceCharge = smeared ? charge * std::sqrt(alpha / prim.p) : charge;
     const double x = alpha * (dcx * dcx + dcy * dcy + dcz * dcz);
-    double tmp[1 + kMaxBoysOrder];
+    double tmp[1 + boys::kMaxOrder];
     // Seeds the one-center VRR table of this primitive pair at this nucleus.
-    // The library's published bound for the double batch ladder is the larger
-    // of 1e-13 * F_n(x) and 1e-13 * F_0(x) per value - an absolute bound
-    // scaled by F_0(x), since F_n <= F_0.
-    BoysAllOrders(order, x, tmp);
+    BoysOrders(order, x, tmp);
 
     for (int m = 0; m <= order; ++m)
     {

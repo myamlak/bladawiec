@@ -3,7 +3,7 @@
 //
 // THE FIXTURE IS FIXED, so the two arms of a comparison do the same work:
 // C6H14/STO-3G (44 contracted functions) at a fixed diagonal density - the
-// alkane the memory-gate case and the Boys probes use. It is sized so one
+// alkane the memory-gate case uses. It is sized so one
 // Fock build is a few hundred milliseconds: comfortably above the canary's
 // resolution, while a full comparison (each arm launched twice per round)
 // stays minutes rather than an afternoon. C12H26/STO-3G was measured at
@@ -16,8 +16,8 @@
 // the canary would then attribute to the machine. --parallel selects the
 // production lane; the comparison protocol fixes one choice per run.
 //
-// EVERY MEASURED CALL IS WRAPPED IN THE FIXED-WORK INTEGER SPIN from
-// benchmarks/boys_option_cost_windows.cpp: one dependent xorshift step per
+// EVERY MEASURED CALL IS WRAPPED IN THE FIXED-WORK INTEGER SPIN:
+// one dependent xorshift step per
 // round, no memory beyond the accumulator, no floating point, so the reading's
 // cost cannot move with the work being measured. The driver reports the raw
 // spin times instead of a verdict - a single process cannot know the session's

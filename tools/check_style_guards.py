@@ -16,7 +16,7 @@
      markers (the eri_cuda.cu dual-inclusion seam: the .cu is included as a
      header by eri_cuda.cpp and by eri_dispatch_gen.hpp, so its guard and
      header-only switch are file-inclusion mechanics, not policy macros).
-     CMake-side Qcx* compile definitions (QcxBasisDataDir, QcxIntegralsFp16)
+     CMake-side Qcx* compile definitions (QcxBasisDataDir, QcxIntegralsF32)
      are sanctioned by review in the CMakeLists, outside this source-level
      audit.
   4. Raw-array-in-public-headers scan (G6): no raw `type name[N]`
@@ -48,14 +48,9 @@ from check_internal_linkage import linkage_violations
 CPP_EXTENSIONS = (".cpp", ".hpp", ".h", ".cu", ".cc", ".cxx", ".inl")
 
 # The sanctioned Qcx* macros (limits.hpp QcxIntegralsLMax, eri_cuda.hpp
-# QcxIntegralsCudaLMax, boys_impl.hpp QcxBoysForceInline - the last is the
-# compiler-abstraction inline hint: __forceinline is MSVC-only, GCC/Clang
-# spell the same intent always_inline). BoysForceInline is the same hint as
-# it is spelled in a standalone copy of that code, which uses its own macro
-# prefix and carries no Qcx tokens of its own.
+# QcxIntegralsCudaLMax).
 SANCTIONED_MACROS = frozenset({
-    "QcxIntegralsLMax", "QcxIntegralsCudaLMax", "QcxBoysForceInline",
-    "BoysForceInline",
+    "QcxIntegralsLMax", "QcxIntegralsCudaLMax",
     # The architecture test (backend/include/qcx/backend/cpu_features.hpp):
     # 1 on an x86-64 target, 0 elsewhere, read from the compiler's own macros
     # (__x86_64__ / _M_X64). It is a public header's define rather than a
@@ -66,15 +61,9 @@ SANCTIONED_MACROS = frozenset({
     "QcxArchX86_64",
     # The instruction-set tier beside it: 1 when the translation unit was
     # compiled at the shipped AVX2 + FMA tier, 0 at the x86-64 baseline and
-    # elsewhere, derived from the same compiler macros the Boys library reads
-    # (boys/isa_tiers.hpp). Same reason as QcxArchX86_64: a public header's
+    # elsewhere, derived from the compiler's macros. Same reason as QcxArchX86_64: a public header's
     # define the build system and the bodies must agree on.
     "QcxIsaAvx2Fma",
-    # The slice C shim's public status contract (boys_c.h): C consumers
-    # expect all-caps status macros, so the four BOYS_* tokens are the
-    # header's own naming convention, not project snake_case.
-    "BOYS_SUCCESS", "BOYS_ERROR_INVALID_ARGUMENT",
-    "BOYS_ERROR_UNSUPPORTED_MULTIPLIER", "BOYS_MAX_ORDER",
     # eri_cuda.cu's spelling of nvcc's `__grid_constant__` (the qualifier an
     # argument block needs so the device handle inside it is not copied to
     # local memory per thread); the keyword is nvcc's, the wrapper is this
@@ -94,9 +83,6 @@ TU_INCLUSION_MACROS = frozenset({"QCX_ERI_CUDA_HEADER_ONLY", "QCX_ERI_CUDA_FILE_
 # names are not project naming). Grows deliberately when a new library token
 # appears.
 ALLOWED_TOKENS = frozenset({
-    # The boys library's compile definitions (boys/isa_tiers.hpp), read by the
-    # build record: library tokens, not project naming.
-    "BOYS_ISA_AVX2_FMA", "BOYS_ISA_DISPATCH",
     # C++ standard-library trait functions used in static_asserts (std::, not ours).
     "is_abstract_v",
     "is_base_of_v",
@@ -142,8 +128,6 @@ ALLOWED_TOKENS = frozenset({
     "MPI_MAX_LIBRARY_VERSION_STRING", "MPI_MAX_PROCESSOR_NAME", "MPI_MIN",
     "MPI_SUM", "MPI_SUCCESS", "MPI_THREAD_FUNNELED",
     "parse_error",
-    "BOYS_MAX_ORDER", "BOYS_SUCCESS", "BOYS_ERROR_INVALID_ARGUMENT",
-    "BOYS_ERROR_UNSUPPORTED_MULTIPLIER",
     # eri_cuda.cu's nvcc-keyword wrapper, defined and used in that one file.
     "QCX_ERI_CUDA_GRID_CONSTANT",
     "ALL_PROCESSOR_GROUPS", "add_edge", "adjacency_list", "align_val_t",
@@ -226,14 +210,6 @@ ALLOWED_TOKENS = frozenset({
     "uniform_real_distribution", "unique_lock", "unique_ptr", "unordered_map",
     "unordered_set",
     "value_or", "value_type", "write_raw",
-    # The Windows option-cost probe (benchmarks/boys_option_cost_windows.cpp):
-    # GetFileAttributesA answers with the SDK's INVALID_FILE_ATTRIBUTES, the
-    # performance counters hand back LARGE_INTEGER, and the summary's extremes
-    # come from std::minmax_element. fopen_s is the CRT's own checked fopen,
-    # the _s entry point _putenv_s above already is; va_list and its two macros
-    # are <cstdarg>'s.
-    "INVALID_FILE_ATTRIBUTES", "fopen_s", "minmax_element",
-    "LARGE_INTEGER", "va_list", "va_start", "va_end",
 })
 
 # The violation classes: classic snake_case identifiers, underscore-initial

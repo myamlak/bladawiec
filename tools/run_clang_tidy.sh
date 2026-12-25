@@ -30,7 +30,6 @@ mapfile -t files < <(find . \
     -path './backend/tests/cuda_smoke_test.cpp' -prune -o \
     -path './memory/tests/device_buffer_cuda_test.cpp' -prune -o \
     -path './memory/tests/tensor_cuda_test.cpp' -prune -o \
-    -path './integrals/tests/boys_cuda_test.cpp' -prune -o \
     -name '*.cpp' -print)
 # run-clang-tidy.py (clang-tidy-21 has no -j itself): -j 0 parallelizes one
 # process per core - the third-party-heavy TUs (amgcl) parse for

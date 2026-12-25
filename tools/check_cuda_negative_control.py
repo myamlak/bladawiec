@@ -5,7 +5,7 @@ Three assertions, in order, so an unrelated failure cannot be read as the
 expected rejection:
 
   1. the positive control - the CUDA targets' include environment and flags, a
-     device function calling the Boys header-only device lane - compiles;
+     device function calling the Boys library in a kernel - compiles;
   2. the planted translation unit - identical except one call, to a plain,
      non-constexpr host function - fails to compile;
   3. its output carries the device-compilation diagnostic naming the planted
@@ -41,14 +41,14 @@ CONTROL = """\
 // The positive control: the CUDA targets' include environment and flags.
 #include <cuda_runtime.h>
 
-#include <boys/boys_cuda_device.hpp>
-#include <boys/boys_device_tables.hpp>
+#include <boys/defaults.hpp>
+#include <boys/device.hpp>
 
-__device__ double QcxCudaNegativeProbe(double x) {
-    boys::BoysDeviceTables tables{};
-    double value = 0.0;
-    const boys::BoysDeviceStatus status = boys::BoysDeviceSingleF64(tables, 0, x, &value);
-    return status == boys::BoysDeviceStatus::kSuccess ? value : x;
+using BoysTables = boys::device::Tables<
+    double, boys::DefaultOption<boys::Target::kCuda, double, boys::Call::kSingle>::Type>;
+
+__device__ double QcxCudaNegativeProbe(const BoysTables& tables, double x) {
+    return boys::device::Single<0>(tables, x);
 }
 """
 
@@ -59,16 +59,16 @@ PLANTED = """\
 // be the front end's device-compilation diagnostic.
 #include <cuda_runtime.h>
 
-#include <boys/boys_cuda_device.hpp>
-#include <boys/boys_device_tables.hpp>
+#include <boys/defaults.hpp>
+#include <boys/device.hpp>
+
+using BoysTables = boys::device::Tables<
+    double, boys::DefaultOption<boys::Target::kCuda, double, boys::Call::kSingle>::Type>;
 
 __host__ double QcxCudaNegativeHostOnly(double value) { return value; }
 
-__device__ double QcxCudaNegativeProbe(double x) {
-    boys::BoysDeviceTables tables{};
-    double value = 0.0;
-    const boys::BoysDeviceStatus status = boys::BoysDeviceSingleF64(tables, 0, x, &value);
-    return status == boys::BoysDeviceStatus::kSuccess ? QcxCudaNegativeHostOnly(value) : x;
+__device__ double QcxCudaNegativeProbe(const BoysTables& tables, double x) {
+    return QcxCudaNegativeHostOnly(boys::device::Single<0>(tables, x));
 }
 """
 

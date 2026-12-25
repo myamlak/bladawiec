@@ -24,7 +24,7 @@
 // (tier |t| of slice |t|), gathered into [p~|q~] = [p~+q~]^(0).
 //
 // The 4 steps per class batch (contraction-with-recurrence, [LibintXMatrixForm]):
-//   1. VRR: BoysAllOrders(L, a R_PQ^2) seeds -> the slice triangle -> [p~|q~],
+//   1. VRR: the Boys seeds F_0..F_L(a R_PQ^2) -> the slice triangle -> [p~|q~],
 //      contracted over the bra primitive pairs on the fly (CWR part 1:
 //      d_a d_b weights, row-pair-aware - general contractions ride along
 //      the p~ index).
@@ -73,12 +73,9 @@
 
 namespace qcx::integrals::internal {
 
-/// The fp32 lane's fit placement target: the library places its regions
-/// against 1e-7, and its prose says the target is not what a caller
-/// receives. The library's published bound for the float lane is the larger
-/// of 2^-22 * F_n(x) and 1.5e-7 per value, plus 1e-7 under the plain
-/// reciprocal, so this constant carries the target while that bound carries
-/// the headroom over it; the bound is restated when the fp32 seeds move.
+/// The relative error of one value in the fp32 pipeline, as the certified
+/// bound counts it. The Boys values enter it with one rounding from double
+/// (2^-24) on the CPU.
 inline constexpr double kCertifiedEpsilon = 1e-7;
 
 namespace detail {
@@ -112,10 +109,7 @@ void RunVrrQuadruple(const MdPrimPair& braPrim,
 
     T seeds[L + 1];
 
-    // The seed. One arithmetic serves both pipelines: the fp64 entry's
-    // published bound, or the fp32 entry's, whichever the caller's value
-    // type selects.
-    MdBoysBatch<T>(L, x, seeds);
+    BoysOrders<L>(x, seeds);
 
     double seedSum = 0.0;
 

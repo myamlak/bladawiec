@@ -1,11 +1,11 @@
 // Two-electron repulsion integrals: the dense (uv|ws) tensor over s
 // functions. The s-s-s-s primitive integral is the closed-form
-// Gaussian-product expression (Helgaker2000) evaluated through BoysSingle
+// Gaussian-product expression (Helgaker2000) evaluated through F_0
 // (Helgaker2000); no screening and no symmetry compression yet.
 #include "qcx/integrals/two_electron.hpp"
 
+#include "internal/md_boys.hpp"
 #include "internal/shells_flat.hpp"
-#include "qcx/integrals/boys.hpp"
 
 #include <Eigen/Core>
 #include <cmath>
@@ -59,10 +59,11 @@ double PrimitiveEriSum(double twoPiFiveHalves,
                     const Eigen::Vector3d centerQ =
                         (primitiveC.exponent * centerK + primitiveD.exponent * centerL) / q;
                     const double rPq2 = (centerP - centerQ).squaredNorm();
-                    value +=
-                        primitiveA.coefficient * primitiveB.coefficient * primitiveC.coefficient *
-                        primitiveD.coefficient * (twoPiFiveHalves / (p * q * std::sqrt(p + q))) *
-                        std::exp(-abOverP * rAb2 - cdOverQ * rCd2) * BoysSingle(0, alpha * rPq2);
+                    value += primitiveA.coefficient * primitiveB.coefficient *
+                             primitiveC.coefficient * primitiveD.coefficient *
+                             (twoPiFiveHalves / (p * q * std::sqrt(p + q))) *
+                             std::exp(-abOverP * rAb2 - cdOverQ * rCd2) *
+                             internal::BoysZero(alpha * rPq2);
                 }
             }
         }

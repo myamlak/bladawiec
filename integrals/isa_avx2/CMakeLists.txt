@@ -1,9 +1,8 @@
 # The AVX2 tier's own translation units, compiled in a directory of their own.
 #
 # Every configuration that carries the vector bodies holds them HERE, and only
-# here: the Fock contraction, the md_bra micro-GEMMs, the host compute-profile
-# probe's 256-bit lane, and - in a dispatch build - the Boys library's AVX2
-# carried tier. The owning units (integrals/src/fock_contract_simd.cpp,
+# here: the Fock contraction, the md_bra micro-GEMMs and the host compute-profile
+# probe's 256-bit lane. The owning units (integrals/src/fock_contract_simd.cpp,
 # integrals/src/internal/md_bra_simd.cpp, backend/src/
 # host_compute_profile_simd.cpp) are the dispatchers: they name the tier
 # entries and define nothing when the image carries the body. At
@@ -21,8 +20,7 @@
 # for the same reason - the reset removes them.
 #
 # NO PRECOMPILED HEADER, deliberately: a PCH built without this directory's
-# flag set is a PCH at the wrong tier, and the Boys tier units must see the
-# role definitions below before the library headers are first parsed.
+# flag set is a PCH at the wrong tier.
 set_property(DIRECTORY PROPERTY COMPILE_OPTIONS "")
 
 # The integrals module's two vector bodies: the Fock contraction's kernel and
@@ -49,27 +47,6 @@ add_library(qcx-isa-avx2-backend OBJECT
 
 set(_qcxIsaAvx2Libraries qcx-isa-avx2 qcx-isa-avx2-backend)
 
-# The Boys library's AVX2 carried tier: the tier unit and the two vector support
-# units it owns. The option probe is deliberately not here: it is a benchmark
-# instrument, nothing in qcx calls it, and its standard-library bodies would be
-# compiled at the AVX2 tier, which the tier-object check refuses. Only a dispatch
-# build has a carried tier to name - the other two modes carry ONE program-wide
-# tier and compile the support units into qcx-integrals - so the unit's role
-# definitions below are licensed on QCX_ISA=dispatch.
-if (QCX_ISA STREQUAL "dispatch")
-    add_library(qcx-boys-tier-avx2 OBJECT
-        ${_qcxBoysExt}/src/boys_tier_avx2.cpp
-        ${_qcxBoysExt}/src/boys_simd.cpp
-        ${_qcxBoysExt}/src/boys_orders_simd.cpp)
-    # The AVX2 tier, stated rather than detected: a compiler built for an
-    # AVX2 baseline predefines the feature macros everywhere, so detection
-    # cannot tell the carried tiers apart (see the parent's tier interfaces).
-    add_library(qcx-boys-avx2-stated INTERFACE)
-    target_compile_definitions(qcx-boys-avx2-stated INTERFACE BOYS_ISA_AVX2_FMA=1)
-    target_link_libraries(qcx-boys-tier-avx2 PRIVATE qcx-boys-avx2-stated)
-    list(APPEND _qcxIsaAvx2Libraries qcx-boys-tier-avx2)
-endif()
-
 # The composed qcx target takes the nested objects directly (see the parent's
 # registration of the per-class MD shards for why TARGET_OBJECTS on the parent
 # object library cannot).
@@ -93,25 +70,6 @@ target_link_libraries(qcx-isa-avx2 PRIVATE
 target_include_directories(qcx-isa-avx2-backend PRIVATE
     ${CMAKE_SOURCE_DIR}/backend/include
     ${CMAKE_SOURCE_DIR}/backend/src)
-
-if (QCX_ISA STREQUAL "dispatch")
-    # The Boys tier's units state their role in the guard: one CARRIED tier,
-    # at this directory's flags. BOYS_ISA_DISPATCH=1 arrives through
-    # qcx-boys-route, the interface target every unit that includes the
-    # library's headers links; the tier role is private to these four units
-    # because the guard refuses a program whose units disagree about it.
-    # BOYS_SIMD_X86=1 is the answer the library's own CMake states for these
-    # units; the sources would detect it on x86-64, and stating it keeps the
-    # flag set and the source's guard from drifting.
-    set_source_files_properties(
-        ${_qcxBoysExt}/src/boys_tier_avx2.cpp
-        ${_qcxBoysExt}/src/boys_simd.cpp
-        ${_qcxBoysExt}/src/boys_orders_simd.cpp
-        PROPERTIES COMPILE_DEFINITIONS "BOYS_ISA_TIER_UNIT=1;BOYS_SIMD_X86=1")
-    target_include_directories(qcx-boys-tier-avx2 PRIVATE
-        ${_qcxBoysExt}/include)
-    target_link_libraries(qcx-boys-tier-avx2 PRIVATE qcx-boys-route)
-endif()
 
 foreach(_qcxTarget IN LISTS _qcxIsaAvx2Libraries)
     # The AVX2 flag set, with the contraction pin restated after it: -mfma is
