@@ -231,6 +231,18 @@ TEST(KsCompositionTest, ResolvesAShippedFunctionalAndRefusesAnUnknownOne) {
     EXPECT_DOUBLE_EQ(rangeSeparated->exchange.longRange, 0.46);
     EXPECT_DOUBLE_EQ(rangeSeparated->exchange.omega, 0.33);
     EXPECT_TRUE(rangeSeparated->usesGradient);
+
+    // LC-BLYP is 100% long-range exact exchange at omega = 0.33 with no
+    // full-range fraction and no short-range HF.
+    const auto lcBlyp = ResolveKsFunctional("lc_blyp");
+    ASSERT_TRUE(lcBlyp.has_value()) << lcBlyp.error().message;
+    EXPECT_EQ(lcBlyp->name, "lc_blyp");
+    EXPECT_TRUE(lcBlyp->IsRangeSeparated());
+    EXPECT_TRUE(lcBlyp->HasExactExchange());
+    EXPECT_DOUBLE_EQ(lcBlyp->exchange.fullRange, 0.0);
+    EXPECT_DOUBLE_EQ(lcBlyp->exchange.longRange, 1.0);
+    EXPECT_DOUBLE_EQ(lcBlyp->exchange.omega, 0.33);
+    EXPECT_TRUE(lcBlyp->usesGradient);
 }
 
 TEST(KsCompositionTest, RksPlacesEveryTermAndScalesTheExchangeByTheFraction) {

@@ -130,9 +130,11 @@ inline constexpr std::array<std::string_view, 2> kVendoredDef2DiffuseRifits = {"
 /// \ingroup qcx-integrals
 inline constexpr std::string_view kTier3DiffuseAux = "def2-qzvppd-rifit";
 
-/// Whether an orbital basis NAME is diffuse-augmented, by the two vendor
-/// conventions this listing uses: the Dunning \c aug- prefix, and the def2
-/// diffuse \c d suffix (def2-SVPD, def2-TZVPD, def2-QZVPPD). Both are the
+/// Whether an orbital basis NAME is diffuse-augmented, by the vendor
+/// conventions this listing uses: the Dunning \c aug- prefix, the def2
+/// diffuse \c d suffix (def2-SVPD, def2-TZVPD, def2-QZVPPD), and Pople's
+/// \c + diffuse notation (as written with a plus sign or with the data
+/// directory's \c plus spelling, e.g. \c 6-31g-plus-star). These are the
 /// vendors' own spellings.
 ///
 /// Shared by SelectAuxBasis and AuxSelectionNotice on purpose: the two must
@@ -143,7 +145,9 @@ inline constexpr std::string_view kTier3DiffuseAux = "def2-qzvppd-rifit";
 /// \ingroup qcx-integrals
 inline bool IsDiffuseOrbitalBasis(std::string_view orbitalBasisName) {
     return orbitalBasisName.starts_with("aug-") ||
-           (orbitalBasisName.starts_with("def2-") && AuxNameEndsWith(orbitalBasisName, "d"));
+           (orbitalBasisName.starts_with("def2-") && AuxNameEndsWith(orbitalBasisName, "d")) ||
+           orbitalBasisName.find('+') != std::string_view::npos ||
+           orbitalBasisName.find("plus") != std::string_view::npos;
 }
 
 /// Whether a RESOLVED auxiliary basis name is a diffuse-capable fit - the

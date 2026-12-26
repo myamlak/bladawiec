@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <iomanip>
 #include <limits>
 #include <sstream>
@@ -18,38 +19,121 @@ namespace qcx::response {
 namespace {
 
 inline constexpr double kPreconditionerFloor = 1e-4;
-inline constexpr double kOrthogonalizationFloor = 1e-10;
+inline constexpr double kOrthogonalizationFloor = 1e-14;
 inline constexpr double kDegenerateDiagonalTolerance = 1e-10;
 
-// The configured root count extended over the degenerate set cut by it:
-// adjacent roots whose values differ by at most the tolerance belong to one
-// set, and a set is returned whole.
-std::size_t RequiredRootCount(const Eigen::VectorXd& values,
-                              std::size_t requested,
-                              double tolerance) {
-    std::size_t count = requested;
-    const auto size = static_cast<std::size_t>(values.size());
-
-    while (count < size && std::abs(values(static_cast<Eigen::Index>(count)) -
-                                    values(static_cast<Eigen::Index>(count - 1))) <= tolerance)
+// The boundary shell of the requested root count under the total-spread rule:
+// a group runs from its first root through every following root whose energy
+// differs from that first root by at most the tolerance. Adjacent-gap chaining
+// is deliberately not used, so a ladder of individually close roots does not
+// become one wide degenerate group.
+std::size_t CompletedBoundaryCount(const double* values,
+                                   std::size_t available,
+                                   std::size_t requested,
+                                   double tolerance) {
+    if (available == 0 || requested == 0)
     {
-        ++count;
+        return 0;
     }
 
-    return count;
+    const std::size_t target = std::min(requested, available);
+    std::size_t start = 0;
+
+    while (start < available)
+    {
+        std::size_t end = start;
+
+        while (end + 1 < available && (values[end + 1] - values[start]) <= tolerance)
+        {
+            ++end;
+        }
+
+        if (target <= end + 1)
+        {
+            return end + 1;
+        }
+
+        start = end + 1;
+    }
+
+    return target;
 }
 
-std::size_t RequiredRootCount(const std::vector<double>& values,
-                              std::size_t requested,
-                              double tolerance) {
-    std::size_t count = requested;
+std::size_t CompletedBoundaryCount(const std::vector<double>& values,
+                                   std::size_t requested,
+                                   double tolerance) {
+    return CompletedBoundaryCount(values.data(), values.size(), requested, tolerance);
+}
 
-    while (count < values.size() && std::abs(values[count] - values[count - 1]) <= tolerance)
+std::size_t CompletedBoundaryCount(const Eigen::VectorXd& values,
+                                   std::size_t requested,
+                                   double tolerance) {
+    return CompletedBoundaryCount(
+        values.data(), static_cast<std::size_t>(values.size()), requested, tolerance);
+}
+
+void FinalizeResult(ExcitationResult& result,
+                    std::vector<ExcitedState> states,
+                    std::size_t requested,
+                    double tolerance,
+                    std::size_t dimension) {
+    const std::size_t count = states.size();
+    result.degenerateGroups.clear();
+    std::size_t start = 0;
+
+    while (start < count)
     {
-        ++count;
+        std::size_t end = start;
+
+        while (end + 1 < count && states[end + 1].energy - states[start].energy <= tolerance)
+        {
+            ++end;
+        }
+
+        const std::size_t groupSize = end - start + 1;
+
+        if (groupSize >= 2)
+        {
+            const std::size_t groupId = result.degenerateGroups.size();
+            result.degenerateGroups.push_back(
+                DegenerateRootGroup{start, groupSize, states[start].energy, states[end].energy});
+
+            for (std::size_t index = start; index <= end; ++index)
+            {
+                states[index].degenerateGroupId = groupId;
+            }
+        }
+
+        for (std::size_t index = start; index <= end; ++index)
+        {
+            states[index].completedByDegeneracy = index >= requested;
+        }
+
+        start = end + 1;
     }
 
-    return count;
+    result.states = std::move(states);
+    result.rootsRequested = requested;
+    result.rootsReturned = count;
+    result.rootsCompleted = count >= requested ? count - requested : 0;
+    result.reachedRotationSpaceEnd = count == dimension;
+}
+
+std::string SolverDiagnostic(const std::vector<double>& values,
+                             std::size_t requested,
+                             std::size_t candidate,
+                             std::size_t lastRequired) {
+    std::ostringstream message;
+    message << "requested " << requested << ", candidate " << candidate << ", boundary root "
+            << lastRequired;
+
+    if (lastRequired > 0 && lastRequired < values.size())
+    {
+        message << ", boundary gap " << std::scientific << std::setprecision(3)
+                << (values[lastRequired] - values[lastRequired - 1]);
+    }
+
+    return message.str();
 }
 
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
@@ -66,6 +150,25 @@ double Dot(const std::vector<double>& left, const std::vector<double>& right) {
 
 double Norm(const std::vector<double>& vector) {
     return std::sqrt(Dot(vector, vector));
+}
+
+// Deterministic dense probes seed every symmetry block of the operator; the
+// diagonal unit guesses alone can leave a block whose lowest diagonal entry
+// lies past the guess count unseeded, hiding an eigenstate below the boundary.
+constexpr std::size_t kDenseSeedCount = 2;
+
+std::vector<double> DenseSeed(std::size_t dimension, std::size_t seed) {
+    std::vector<double> vector(dimension, 0.0);
+    std::uint64_t state = 0x9E3779B97F4A7C15ULL ^ (static_cast<std::uint64_t>(seed) + 1ULL);
+
+    for (std::size_t entry = 0; entry < dimension; ++entry)
+    {
+        state = state * 6364136223846793005ULL + 1442695040888963407ULL;
+        const std::uint64_t bits = state >> 11;
+        vector[entry] = static_cast<double>(bits & 0x1FFFFFFFFFFFFFULL) / 4503599627370496.0 - 1.0;
+    }
+
+    return vector;
 }
 
 void AccumulateWork(PairedApplyStats& total, const PairedApplyStats& added) {
@@ -215,11 +318,13 @@ qcx::Result<ExcitationResult> SolveExcitations(const PairedResponseOperator& op,
         return diagonalValues[left] < diagonalValues[right];
     });
 
-    // The guess set: max(2n, n + 8) unit vectors on the lowest diagonal
+    // The guess set: max(2n, n + 8, n + 1) unit vectors on the lowest diagonal
     // entries, completed over every degenerate diagonal shell of the last
-    // selected entry.
-    const std::size_t requestedGuesses =
-        std::max(std::size_t{2} * options.roots, options.roots + 8);
+    // selected entry. The extra n + 1 vector is the first lookahead root; a
+    // larger final shell is grown dynamically below.
+    const std::size_t requestedGuesses = std::max({std::size_t{2} * options.roots,
+                                                   options.roots + 8,
+                                                   std::min(dimension, options.roots + 1)});
     std::size_t guessCount = std::min(dimension, requestedGuesses);
 
     while (guessCount < dimension &&
@@ -229,12 +334,9 @@ qcx::Result<ExcitationResult> SolveExcitations(const PairedResponseOperator& op,
         ++guessCount;
     }
 
-    const std::size_t subspaceCap = std::max({options.maxSubspace,
-                                              guessCount + options.roots,
-                                              std::size_t{2} * options.roots + options.guardRoots});
-
+    std::size_t nextGuess = guessCount;
     std::vector<std::vector<double>> basis;
-    basis.reserve(subspaceCap);
+    basis.reserve(dimension);
 
     for (std::size_t guess = 0; guess < guessCount; ++guess)
     {
@@ -243,9 +345,19 @@ qcx::Result<ExcitationResult> SolveExcitations(const PairedResponseOperator& op,
         basis.push_back(std::move(unit));
     }
 
+    for (std::size_t seed = 0; seed < kDenseSeedCount; ++seed)
+    {
+        std::vector<double> dense = DenseSeed(dimension, seed);
+
+        if (Orthonormalize(dense, basis))
+        {
+            basis.push_back(std::move(dense));
+        }
+    }
+
     std::vector<std::vector<double>> images(basis.size(), std::vector<double>(dimension, 0.0));
     ExcitationResult result;
-    result.guesses = guessCount;
+    result.guesses = basis.size();
     {
         auto applied = op.ApplyMany(kSymmetry, basis, images);
 
@@ -257,11 +369,59 @@ qcx::Result<ExcitationResult> SolveExcitations(const PairedResponseOperator& op,
         AccumulateWork(result.work, *applied);
     }
 
+    const auto expandBasis = [&](std::size_t target) -> qcx::Result<bool> {
+        std::vector<std::vector<double>> newUnits;
+
+        while (basis.size() + newUnits.size() < target && nextGuess < dimension)
+        {
+            std::vector<double> unit(dimension, 0.0);
+            unit[order[nextGuess]] = 1.0;
+            ++nextGuess;
+
+            if (!Orthonormalize(unit, basis, &newUnits))
+            {
+                continue;
+            }
+
+            newUnits.push_back(std::move(unit));
+        }
+
+        if (newUnits.empty())
+        {
+            return false;
+        }
+
+        std::vector<std::vector<double>> newImages(newUnits.size(),
+                                                   std::vector<double>(dimension, 0.0));
+        auto applied = op.ApplyMany(kSymmetry, newUnits, newImages);
+
+        if (!applied.has_value())
+        {
+            return std::unexpected(applied.error());
+        }
+
+        AccumulateWork(result.work, *applied);
+
+        for (std::size_t index = 0; index < newUnits.size(); ++index)
+        {
+            basis.push_back(std::move(newUnits[index]));
+            images.push_back(std::move(newImages[index]));
+        }
+
+        result.guesses += newUnits.size();
+        return true;
+    };
+
     std::vector<double> previousValues;
     bool havePrevious = false;
+    std::size_t iteration = 0;
+    std::vector<double> lastValues;
+    std::size_t lastRequired = options.roots;
+    std::size_t lastCandidate = options.roots;
 
-    for (std::size_t iteration = 1; iteration <= options.maxIterations; ++iteration)
+    while (iteration < options.maxIterations)
     {
+        ++iteration;
         const std::size_t subspace = basis.size();
         Eigen::MatrixXd projected = Eigen::MatrixXd::Zero(static_cast<Eigen::Index>(subspace),
                                                           static_cast<Eigen::Index>(subspace));
@@ -299,15 +459,47 @@ qcx::Result<ExcitationResult> SolveExcitations(const PairedResponseOperator& op,
                     "analysis on it rather than reading a negative excitation energy"));
         }
 
+        std::vector<double> values(subspace, 0.0);
+
+        for (std::size_t index = 0; index < subspace; ++index)
+        {
+            values[index] = solver.eigenvalues()(static_cast<Eigen::Index>(index));
+        }
+
         const std::size_t requiredRoots =
-            RequiredRootCount(solver.eigenvalues(), options.roots, options.degenerateTolerance);
-        const std::size_t keepCount =
-            std::min(subspace, std::max(options.roots + options.guardRoots, requiredRoots));
+            std::max(options.roots,
+                     CompletedBoundaryCount(values, options.roots, options.degenerateTolerance));
+        const std::size_t needed =
+            std::min(dimension, requiredRoots < dimension ? requiredRoots + 1 : requiredRoots);
+
+        if (subspace < needed)
+        {
+            auto expanded = expandBasis(needed);
+
+            if (!expanded.has_value())
+            {
+                return std::unexpected(expanded.error());
+            }
+
+            if (*expanded)
+            {
+                --iteration;
+                continue;
+            }
+
+            return std::unexpected(
+                qcx::Refuse(refusal::kExcitationNotConverged,
+                            "excitation solver: the subspace cannot supply the lookahead root " +
+                                SolverDiagnostic(values, options.roots, needed, requiredRoots)));
+        }
+
+        const std::size_t convergenceCount = needed;
+        const std::size_t keepCount = std::min(
+            subspace,
+            std::max(options.roots + options.guardRoots, convergenceCount + options.guardRoots));
         std::vector<std::vector<double>> ritzVectors(keepCount,
                                                      std::vector<double>(dimension, 0.0));
         std::vector<std::vector<double>> ritzImages(keepCount, std::vector<double>(dimension, 0.0));
-        std::vector<double> ritzValues(requiredRoots, 0.0);
-        std::vector<double> residuals(requiredRoots, 0.0);
 
         for (std::size_t column = 0; column < subspace; ++column)
         {
@@ -324,15 +516,16 @@ qcx::Result<ExcitationResult> SolveExcitations(const PairedResponseOperator& op,
             }
         }
 
-        for (std::size_t root = 0; root < requiredRoots; ++root)
+        std::vector<double> residuals(convergenceCount, 0.0);
+
+        for (std::size_t root = 0; root < convergenceCount; ++root)
         {
-            ritzValues[root] = solver.eigenvalues()(static_cast<Eigen::Index>(root));
             double residualSquared = 0.0;
 
             for (std::size_t entry = 0; entry < dimension; ++entry)
             {
                 const double residual =
-                    ritzImages[root][entry] - ritzValues[root] * ritzVectors[root][entry];
+                    ritzImages[root][entry] - values[root] * ritzVectors[root][entry];
                 residualSquared += residual * residual;
             }
 
@@ -340,9 +533,9 @@ qcx::Result<ExcitationResult> SolveExcitations(const PairedResponseOperator& op,
         }
 
         bool residualConverged = true;
-        bool energyConverged = havePrevious && previousValues.size() >= requiredRoots;
+        bool energyConverged = havePrevious && previousValues.size() >= convergenceCount;
 
-        for (std::size_t root = 0; root < requiredRoots; ++root)
+        for (std::size_t root = 0; root < convergenceCount; ++root)
         {
             if (!(residuals[root] <= options.residualTolerance))
             {
@@ -350,40 +543,44 @@ qcx::Result<ExcitationResult> SolveExcitations(const PairedResponseOperator& op,
             }
 
             if (energyConverged &&
-                std::abs(ritzValues[root] - previousValues[root]) > options.energyTolerance)
+                std::abs(values[root] - previousValues[root]) > options.energyTolerance)
             {
                 energyConverged = false;
             }
         }
 
         result.iterations = iteration;
+        lastValues = values;
+        lastRequired = requiredRoots;
+        lastCandidate = convergenceCount;
 
         if (residualConverged && energyConverged)
         {
-            result.states.reserve(requiredRoots);
+            std::vector<ExcitedState> states;
+            states.reserve(requiredRoots);
 
             for (std::size_t root = 0; root < requiredRoots; ++root)
             {
                 ExcitedState state;
-                state.energy = ritzValues[root];
+                state.energy = values[root];
                 state.x = ritzVectors[root];
                 state.residual = residuals[root];
-                result.states.push_back(std::move(state));
+                states.push_back(std::move(state));
             }
 
-            result.requestedRoots = options.roots;
-            result.returnedRoots = result.states.size();
-            result.completedDegenerateRoots = result.returnedRoots - options.roots;
+            FinalizeResult(
+                result, std::move(states), options.roots, options.degenerateTolerance, dimension);
             return result;
         }
 
-        previousValues = ritzValues;
+        previousValues.assign(values.begin(),
+                              values.begin() + static_cast<std::ptrdiff_t>(convergenceCount));
         havePrevious = true;
 
         std::vector<std::vector<double>> corrections;
-        corrections.reserve(requiredRoots);
+        corrections.reserve(convergenceCount);
 
-        for (std::size_t root = 0; root < requiredRoots; ++root)
+        for (std::size_t root = 0; root < convergenceCount; ++root)
         {
             if (residuals[root] <= options.residualTolerance)
             {
@@ -395,8 +592,8 @@ qcx::Result<ExcitationResult> SolveExcitations(const PairedResponseOperator& op,
             for (std::size_t entry = 0; entry < dimension; ++entry)
             {
                 const double residual =
-                    ritzImages[root][entry] - ritzValues[root] * ritzVectors[root][entry];
-                double denominator = diagonalValues[entry] - ritzValues[root];
+                    ritzImages[root][entry] - values[root] * ritzVectors[root][entry];
+                double denominator = diagonalValues[entry] - values[root];
 
                 if (std::abs(denominator) < kPreconditionerFloor)
                 {
@@ -408,7 +605,21 @@ qcx::Result<ExcitationResult> SolveExcitations(const PairedResponseOperator& op,
 
             if (!Orthonormalize(correction, basis, &corrections))
             {
-                ++result.droppedVectors;
+                std::vector<double> residualVector(dimension, 0.0);
+
+                for (std::size_t entry = 0; entry < dimension; ++entry)
+                {
+                    residualVector[entry] =
+                        ritzImages[root][entry] - values[root] * ritzVectors[root][entry];
+                }
+
+                if (!Orthonormalize(residualVector, basis, &corrections))
+                {
+                    ++result.droppedVectors;
+                    continue;
+                }
+
+                corrections.push_back(std::move(residualVector));
                 continue;
             }
 
@@ -419,22 +630,25 @@ qcx::Result<ExcitationResult> SolveExcitations(const PairedResponseOperator& op,
         {
             if (residualConverged)
             {
-                // Every root meets the residual criterion; only the energy
-                // change still has to be measured on the next (unchanged)
-                // subspace.
                 continue;
             }
 
             return std::unexpected(qcx::Refuse(
                 refusal::kExcitationNotConverged,
                 "excitation solver: no correction direction survived orthogonalisation; the "
-                "iteration stagnated before reaching the residual tolerance"));
+                "iteration stagnated before reaching the residual tolerance (" +
+                    SolverDiagnostic(values, options.roots, convergenceCount, requiredRoots) +
+                    ")"));
         }
 
-        if (basis.size() + corrections.size() > subspaceCap)
+        const std::size_t effectiveCap = std::min(
+            dimension, std::max(options.maxSubspace, convergenceCount + options.guardRoots));
+
+        if (basis.size() + corrections.size() > effectiveCap)
         {
-            const std::size_t keep =
-                std::min(subspace, std::max(options.roots + options.guardRoots, requiredRoots));
+            const std::size_t keep = std::min(subspace,
+                                              std::max(options.roots + options.guardRoots,
+                                                       convergenceCount + options.guardRoots));
             basis.assign(ritzVectors.begin(),
                          ritzVectors.begin() + static_cast<std::ptrdiff_t>(keep));
             images.assign(ritzImages.begin(),
@@ -461,15 +675,12 @@ qcx::Result<ExcitationResult> SolveExcitations(const PairedResponseOperator& op,
                 return std::unexpected(qcx::Refuse(
                     refusal::kExcitationNotConverged,
                     "excitation solver: the restart produced no new direction before the "
-                    "residual tolerance was reached"));
+                    "residual tolerance was reached (" +
+                        SolverDiagnostic(values, options.roots, convergenceCount, requiredRoots) +
+                        ")"));
             }
         }
 
-        // The subspace can never hold more than the rotation-space dimension;
-        // capping it here keeps a numerically dependent vector (an orthogonal
-        // residual just above the drop floor once the span is full) out of
-        // the basis, where it would create a spurious roundoff-sized Ritz
-        // value.
         if (basis.size() + corrections.size() > dimension)
         {
             const std::size_t allowed = dimension - basis.size();
@@ -483,10 +694,12 @@ qcx::Result<ExcitationResult> SolveExcitations(const PairedResponseOperator& op,
                     continue;
                 }
 
-                return std::unexpected(
-                    qcx::Refuse(refusal::kExcitationNotConverged,
-                                "excitation solver: the subspace spans the rotation space but the "
-                                "residual tolerance is not met"));
+                return std::unexpected(qcx::Refuse(
+                    refusal::kExcitationNotConverged,
+                    "excitation solver: the subspace spans the rotation space but the "
+                    "residual tolerance is not met (" +
+                        SolverDiagnostic(values, options.roots, convergenceCount, requiredRoots) +
+                        ")"));
             }
         }
 
@@ -508,10 +721,12 @@ qcx::Result<ExcitationResult> SolveExcitations(const PairedResponseOperator& op,
         }
     }
 
-    return std::unexpected(qcx::Refuse(refusal::kExcitationNotConverged,
-                                       "excitation solver: the iteration reached its budget of " +
-                                           std::to_string(options.maxIterations) +
-                                           " without meeting the residual and energy tolerances"));
+    return std::unexpected(qcx::Refuse(
+        refusal::kExcitationNotConverged,
+        "excitation solver: the iteration reached its budget of " +
+            std::to_string(options.maxIterations) +
+            " without meeting the residual and energy tolerances (" +
+            SolverDiagnostic(lastValues, options.roots, lastCandidate, lastRequired) + ")"));
 }
 
 namespace {
@@ -627,8 +842,9 @@ qcx::Result<ExcitationResult> SolveRpa(const PairedResponseOperator& op,
         return diagonalValues[left] < diagonalValues[right];
     });
 
-    const std::size_t requestedGuesses =
-        std::max(std::size_t{2} * options.roots, options.roots + 8);
+    const std::size_t requestedGuesses = std::max({std::size_t{2} * options.roots,
+                                                   options.roots + 8,
+                                                   std::min(dimension, options.roots + 1)});
     std::size_t guessCount = std::min(dimension, requestedGuesses);
 
     while (guessCount < dimension &&
@@ -638,14 +854,11 @@ qcx::Result<ExcitationResult> SolveRpa(const PairedResponseOperator& op,
         ++guessCount;
     }
 
-    const std::size_t subspaceCap = std::max({options.maxSubspace,
-                                              guessCount + options.roots,
-                                              std::size_t{2} * options.roots + options.guardRoots});
-
+    std::size_t nextGuess = guessCount;
     std::vector<std::vector<double>> pBasis;
     std::vector<std::vector<double>> mBasis;
-    pBasis.reserve(subspaceCap);
-    mBasis.reserve(subspaceCap);
+    pBasis.reserve(dimension);
+    mBasis.reserve(dimension);
 
     for (std::size_t guess = 0; guess < guessCount; ++guess)
     {
@@ -655,10 +868,29 @@ qcx::Result<ExcitationResult> SolveRpa(const PairedResponseOperator& op,
         mBasis.push_back(std::move(unit));
     }
 
-    std::vector<std::vector<double>> pImages(guessCount, std::vector<double>(dimension, 0.0));
-    std::vector<std::vector<double>> mImages(guessCount, std::vector<double>(dimension, 0.0));
+    for (std::size_t seed = 0; seed < kDenseSeedCount; ++seed)
+    {
+        std::vector<double> candidateP = DenseSeed(dimension, seed);
+        std::vector<double> candidateM = candidateP;
+
+        if (!Orthonormalize(candidateP, pBasis))
+        {
+            continue;
+        }
+
+        if (!Orthonormalize(candidateM, mBasis))
+        {
+            continue;
+        }
+
+        pBasis.push_back(std::move(candidateP));
+        mBasis.push_back(std::move(candidateM));
+    }
+
+    std::vector<std::vector<double>> pImages(pBasis.size(), std::vector<double>(dimension, 0.0));
+    std::vector<std::vector<double>> mImages(mBasis.size(), std::vector<double>(dimension, 0.0));
     ExcitationResult result;
-    result.guesses = guessCount;
+    result.guesses = std::min(pBasis.size(), mBasis.size());
     {
         auto applied = op.ApplyPairMany(pBasis, pImages, mBasis, mImages);
 
@@ -670,19 +902,77 @@ qcx::Result<ExcitationResult> SolveRpa(const PairedResponseOperator& op,
         AccumulateWork(result.work, *applied);
     }
 
-    std::vector<double> previousValues;
-    bool havePrevious = false;
+    const auto expandBases = [&](std::size_t target) -> qcx::Result<bool> {
+        std::vector<std::vector<double>> newP;
+        std::vector<std::vector<double>> newM;
 
-    for (std::size_t iteration = 1; iteration <= options.maxIterations; ++iteration)
-    {
-        if (pBasis.size() < options.roots || mBasis.size() < options.roots)
+        while (std::min(pBasis.size() + newP.size(), mBasis.size() + newM.size()) < target &&
+               nextGuess < dimension)
         {
-            return std::unexpected(qcx::Refuse(
-                refusal::kExcitationNotConverged,
-                "excitation solver: the RPA trial subspace holds fewer vectors than the root "
-                "count"));
+            std::vector<double> candidateP(dimension, 0.0);
+            std::vector<double> candidateM(dimension, 0.0);
+            candidateP[order[nextGuess]] = 1.0;
+            candidateM[order[nextGuess]] = 1.0;
+            ++nextGuess;
+
+            if (!Orthonormalize(candidateP, pBasis, &newP))
+            {
+                continue;
+            }
+
+            if (!Orthonormalize(candidateM, mBasis, &newM))
+            {
+                continue;
+            }
+
+            newP.push_back(std::move(candidateP));
+            newM.push_back(std::move(candidateM));
         }
 
+        if (newP.empty() && newM.empty())
+        {
+            return false;
+        }
+
+        std::vector<std::vector<double>> newPImages(newP.size(),
+                                                    std::vector<double>(dimension, 0.0));
+        std::vector<std::vector<double>> newMImages(newM.size(),
+                                                    std::vector<double>(dimension, 0.0));
+        auto applied = op.ApplyPairMany(newP, newPImages, newM, newMImages);
+
+        if (!applied.has_value())
+        {
+            return std::unexpected(applied.error());
+        }
+
+        AccumulateWork(result.work, *applied);
+
+        for (std::size_t index = 0; index < newP.size(); ++index)
+        {
+            pBasis.push_back(std::move(newP[index]));
+            pImages.push_back(std::move(newPImages[index]));
+        }
+
+        for (std::size_t index = 0; index < newM.size(); ++index)
+        {
+            mBasis.push_back(std::move(newM[index]));
+            mImages.push_back(std::move(newMImages[index]));
+        }
+
+        result.guesses += std::min(newP.size(), newM.size());
+        return true;
+    };
+
+    std::vector<double> previousValues;
+    bool havePrevious = false;
+    std::size_t iteration = 0;
+    std::vector<double> lastValues;
+    std::size_t lastRequired = options.roots;
+    std::size_t lastCandidate = options.roots;
+
+    while (iteration < options.maxIterations)
+    {
+        ++iteration;
         const std::size_t pSize = pBasis.size();
         const std::size_t mSize = mBasis.size();
         Eigen::MatrixXd gPlus(static_cast<Eigen::Index>(pSize), static_cast<Eigen::Index>(pSize));
@@ -760,10 +1050,37 @@ qcx::Result<ExcitationResult> SolveRpa(const PairedResponseOperator& op,
                 sigma > 0.0 ? 1.0 / sigma : std::numeric_limits<double>::infinity();
         }
 
-        const std::size_t requiredRoots =
-            RequiredRootCount(projectedValues, options.roots, options.degenerateTolerance);
-        const std::size_t keepCount =
-            std::min(available, std::max(options.roots + options.guardRoots, requiredRoots));
+        const std::size_t requiredRoots = std::max(
+            options.roots,
+            CompletedBoundaryCount(projectedValues, options.roots, options.degenerateTolerance));
+        const std::size_t needed =
+            std::min(dimension, requiredRoots < dimension ? requiredRoots + 1 : requiredRoots);
+
+        if (std::min(pSize, mSize) < needed)
+        {
+            auto expanded = expandBases(needed);
+
+            if (!expanded.has_value())
+            {
+                return std::unexpected(expanded.error());
+            }
+
+            if (*expanded)
+            {
+                --iteration;
+                continue;
+            }
+
+            return std::unexpected(qcx::Refuse(
+                refusal::kExcitationNotConverged,
+                "excitation solver: the RPA subspaces cannot supply the lookahead root " +
+                    SolverDiagnostic(projectedValues, options.roots, needed, requiredRoots)));
+        }
+
+        const std::size_t convergenceCount = needed;
+        const std::size_t keepCount = std::min(
+            available,
+            std::max(options.roots + options.guardRoots, convergenceCount + options.guardRoots));
         std::vector<std::vector<double>> ritzP(keepCount);
         std::vector<std::vector<double>> ritzM(keepCount);
         std::vector<std::vector<double>> ritzPImages(keepCount);
@@ -793,13 +1110,13 @@ qcx::Result<ExcitationResult> SolveRpa(const PairedResponseOperator& op,
             ritzMImages[ritz] = CombineVectors(mImages, bCoefficients, dimension);
         }
 
-        std::vector<std::vector<double>> residualP(requiredRoots);
-        std::vector<std::vector<double>> residualM(requiredRoots);
-        std::vector<double> residuals(requiredRoots, 0.0);
+        std::vector<std::vector<double>> residualP(convergenceCount);
+        std::vector<std::vector<double>> residualM(convergenceCount);
+        std::vector<double> residuals(convergenceCount, 0.0);
         bool residualConverged = true;
-        bool energyConverged = havePrevious && previousValues.size() >= requiredRoots;
+        bool energyConverged = havePrevious && previousValues.size() >= convergenceCount;
 
-        for (std::size_t root = 0; root < requiredRoots; ++root)
+        for (std::size_t root = 0; root < convergenceCount; ++root)
         {
             residualP[root].resize(dimension, 0.0);
             residualM[root].resize(dimension, 0.0);
@@ -831,10 +1148,14 @@ qcx::Result<ExcitationResult> SolveRpa(const PairedResponseOperator& op,
         }
 
         result.iterations = iteration;
+        lastValues = projectedValues;
+        lastRequired = requiredRoots;
+        lastCandidate = convergenceCount;
 
         if (residualConverged && energyConverged)
         {
-            result.states.reserve(requiredRoots);
+            std::vector<ExcitedState> states;
+            states.reserve(requiredRoots);
 
             for (std::size_t root = 0; root < requiredRoots; ++root)
             {
@@ -851,25 +1172,24 @@ qcx::Result<ExcitationResult> SolveRpa(const PairedResponseOperator& op,
                 }
 
                 state.residual = residuals[root];
-                result.states.push_back(std::move(state));
+                states.push_back(std::move(state));
             }
 
-            result.requestedRoots = options.roots;
-            result.returnedRoots = result.states.size();
-            result.completedDegenerateRoots = result.returnedRoots - options.roots;
+            FinalizeResult(
+                result, std::move(states), options.roots, options.degenerateTolerance, dimension);
             return result;
         }
 
         previousValues.assign(ritzValues.begin(),
-                              ritzValues.begin() + static_cast<std::ptrdiff_t>(requiredRoots));
+                              ritzValues.begin() + static_cast<std::ptrdiff_t>(convergenceCount));
         havePrevious = true;
 
         std::vector<std::vector<double>> correctionsP;
         std::vector<std::vector<double>> correctionsM;
-        correctionsP.reserve(requiredRoots);
-        correctionsM.reserve(requiredRoots);
+        correctionsP.reserve(convergenceCount);
+        correctionsM.reserve(convergenceCount);
 
-        for (std::size_t root = 0; root < requiredRoots; ++root)
+        for (std::size_t root = 0; root < convergenceCount; ++root)
         {
             if (residuals[root] <= options.residualTolerance)
             {
@@ -897,7 +1217,15 @@ qcx::Result<ExcitationResult> SolveRpa(const PairedResponseOperator& op,
                 correctionsP.push_back(std::move(correctionP));
             } else
             {
-                ++result.droppedVectors;
+                std::vector<double> fallbackP = residualP[root];
+
+                if (Orthonormalize(fallbackP, pBasis, &correctionsP))
+                {
+                    correctionsP.push_back(std::move(fallbackP));
+                } else
+                {
+                    ++result.droppedVectors;
+                }
             }
 
             if (Orthonormalize(correctionM, mBasis, &correctionsM))
@@ -905,7 +1233,15 @@ qcx::Result<ExcitationResult> SolveRpa(const PairedResponseOperator& op,
                 correctionsM.push_back(std::move(correctionM));
             } else
             {
-                ++result.droppedVectors;
+                std::vector<double> fallbackM = residualM[root];
+
+                if (Orthonormalize(fallbackM, mBasis, &correctionsM))
+                {
+                    correctionsM.push_back(std::move(fallbackM));
+                } else
+                {
+                    ++result.droppedVectors;
+                }
             }
         }
 
@@ -919,11 +1255,16 @@ qcx::Result<ExcitationResult> SolveRpa(const PairedResponseOperator& op,
             return std::unexpected(qcx::Refuse(
                 refusal::kExcitationNotConverged,
                 "excitation solver: no RPA correction direction survived orthogonalisation; the "
-                "iteration stagnated before reaching the residual tolerance"));
+                "iteration stagnated before reaching the residual tolerance (" +
+                    SolverDiagnostic(ritzValues, options.roots, convergenceCount, requiredRoots) +
+                    ")"));
         }
 
-        if (pBasis.size() + correctionsP.size() > subspaceCap ||
-            mBasis.size() + correctionsM.size() > subspaceCap)
+        const std::size_t effectiveCap = std::min(
+            dimension, std::max(options.maxSubspace, convergenceCount + options.guardRoots));
+
+        if (pBasis.size() + correctionsP.size() > effectiveCap ||
+            mBasis.size() + correctionsM.size() > effectiveCap)
         {
             std::vector<std::vector<double>> restartedP;
             std::vector<std::vector<double>> restartedPImages;
@@ -1019,7 +1360,10 @@ qcx::Result<ExcitationResult> SolveRpa(const PairedResponseOperator& op,
                 return std::unexpected(qcx::Refuse(
                     refusal::kExcitationNotConverged,
                     "excitation solver: the RPA restart produced no new direction before the "
-                    "residual tolerance was reached"));
+                    "residual tolerance was reached (" +
+                        SolverDiagnostic(
+                            ritzValues, options.roots, convergenceCount, requiredRoots) +
+                        ")"));
             }
         }
 
@@ -1047,7 +1391,9 @@ qcx::Result<ExcitationResult> SolveRpa(const PairedResponseOperator& op,
             return std::unexpected(qcx::Refuse(
                 refusal::kExcitationNotConverged,
                 "excitation solver: the RPA subspaces span the rotation space but the residual "
-                "tolerance is not met"));
+                "tolerance is not met (" +
+                    SolverDiagnostic(ritzValues, options.roots, convergenceCount, requiredRoots) +
+                    ")"));
         }
 
         std::vector<std::vector<double>> newPImages(correctionsP.size(),
@@ -1076,11 +1422,12 @@ qcx::Result<ExcitationResult> SolveRpa(const PairedResponseOperator& op,
         }
     }
 
-    return std::unexpected(qcx::Refuse(refusal::kExcitationNotConverged,
-                                       "excitation solver: the RPA iteration reached its budget "
-                                       "of " +
-                                           std::to_string(options.maxIterations) +
-                                           " without meeting the residual and energy tolerances"));
+    return std::unexpected(qcx::Refuse(
+        refusal::kExcitationNotConverged,
+        "excitation solver: the RPA iteration reached its budget of " +
+            std::to_string(options.maxIterations) +
+            " without meeting the residual and energy tolerances (" +
+            SolverDiagnostic(lastValues, options.roots, lastCandidate, lastRequired) + ")"));
 }
 
 } // namespace

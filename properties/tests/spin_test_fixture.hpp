@@ -7,8 +7,11 @@
 #include "qcx/basisset/basis_set.hpp"
 #include "qcx/grid/xc_grid_engine.hpp"
 #include "qcx/integrals/eri_dense.hpp"
+#include "qcx/integrals/fock_build.hpp"
+#include "qcx/integrals/jk_many.hpp"
 #include "qcx/integrals/one_electron.hpp"
 #include "qcx/integrals/two_electron.hpp"
+#include "qcx/integrals/two_electron_kernel.hpp"
 #include "qcx/memory/tensor.hpp"
 #include "qcx/molecule/mass_properties.hpp"
 #include "qcx/molecule/molecule.hpp"
@@ -28,6 +31,7 @@
 #include <cstddef>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -626,7 +630,8 @@ inline qcx::Result<qcx::scf::ScfGradientReference> MakeClosedShellKsReference(
     const qcx::molecule::Molecule& molecule,
     const qcx::basisset::BasisSet& basis,
     const std::string& functional,
-    const qcx::grid::XcGridSettings& grid) {
+    const qcx::grid::XcGridSettings& grid,
+    double screeningTolerance = 0.0) {
     auto operands = MakeDenseOperands(molecule, basis);
 
     if (!operands.has_value())
@@ -634,7 +639,12 @@ inline qcx::Result<qcx::scf::ScfGradientReference> MakeClosedShellKsReference(
         return std::unexpected(operands.error());
     }
 
-    auto engine = qcx::grid::XcGridEngine::Create(molecule, basis, functional, grid);
+    auto engine =
+        qcx::grid::XcGridEngine::Create(molecule,
+                                        basis,
+                                        functional,
+                                        grid,
+                                        excgrid::ConsumerSupport{/*rangeSeparatedExchange=*/true});
 
     if (!engine.has_value())
     {
@@ -642,26 +652,130 @@ inline qcx::Result<qcx::scf::ScfGradientReference> MakeClosedShellKsReference(
     }
 
     const double fraction = engine->ExchangeFraction();
+    const excgrid::ExactExchange exchangeParts = engine->Functional().ExactExchangeParts();
+    const bool rangeSeparated = exchangeParts.longRange != 0.0;
     const std::size_t numOccupied = static_cast<std::size_t>(molecule.ElectronCount()) / 2;
     const std::size_t n = static_cast<std::size_t>(operands->overlap.rows());
     const qcx::memory::Tensor<double, 4, qcx::backend::CpuTag>& eri = *operands->eri;
 
-    auto rhf = MakeRhfReference(molecule, basis);
+    // The finite-difference Hessian and polarizability tests differentiate
+    // these references; this tight gate keeps the difference noise below the
+    // tested bars (the closed-shell counterpart of the declared open-shell
+    // spin-gradient fixture gate).
+    qcx::scf::RhfOptions rhfOptions;
+    rhfOptions.maxIterations = 400;
+    rhfOptions.energyTolerance = 1e-12;
+    rhfOptions.densityTolerance = 1e-11;
+    auto rhf = qcx::scf::RunRhfScf(molecule, operands->overlap, operands->core, eri, rhfOptions);
 
     if (!rhf.has_value())
     {
         return std::unexpected(rhf.error());
     }
 
-    Eigen::MatrixXd density = rhf->density;
+    if (!rhf->converged)
+    {
+        return std::unexpected(
+            qcx::Error{qcx::ErrorCode::kInternalError, "the fixture's RHF did not converge"});
+    }
+
+    auto initial = qcx::scf::ExtractGradientReference(*rhf, numOccupied);
+
+    if (!initial.has_value())
+    {
+        return std::unexpected(initial.error());
+    }
+
+    Eigen::MatrixXd density = initial->density;
+
+    std::optional<Tensor4> kernelEri;
+
+    if (rangeSeparated)
+    {
+        std::vector<qcx::integrals::KernelTerm> terms;
+
+        if (exchangeParts.fullRange != 0.0)
+        {
+            terms.push_back(qcx::integrals::KernelTerm{
+                qcx::integrals::KernelKind::kCoulomb, exchangeParts.fullRange, 0.0});
+        }
+
+        terms.push_back(qcx::integrals::KernelTerm{
+            qcx::integrals::KernelKind::kErf, exchangeParts.longRange, exchangeParts.omega});
+        auto kernel = qcx::integrals::TwoElectronKernel::Create(std::move(terms));
+
+        if (!kernel.has_value())
+        {
+            return std::unexpected(kernel.error());
+        }
+
+        qcx::integrals::EriDenseOptions denseOptions;
+        denseOptions.accuracy = qcx::integrals::AccuracyPreset::kTight;
+        denseOptions.screen = true;
+        denseOptions.kernel = std::move(*kernel);
+        auto built = qcx::integrals::BuildEriTensorGeneral(molecule, basis, denseOptions);
+
+        if (!built.has_value())
+        {
+            return std::unexpected(built.error());
+        }
+
+        kernelEri.emplace(std::move(*built));
+    }
+
+    const auto twoElectronFock = [&](const Eigen::MatrixXd& currentDensity) -> Eigen::MatrixXd {
+        Eigen::MatrixXd result =
+            Eigen::MatrixXd::Zero(static_cast<Eigen::Index>(n), static_cast<Eigen::Index>(n));
+
+        for (Eigen::Index mu = 0; mu < static_cast<Eigen::Index>(n); ++mu)
+        {
+            for (Eigen::Index nu = 0; nu < static_cast<Eigen::Index>(n); ++nu)
+            {
+                double value = 0.0;
+
+                for (Eigen::Index lambda = 0; lambda < static_cast<Eigen::Index>(n); ++lambda)
+                {
+                    for (Eigen::Index sigma = 0; sigma < static_cast<Eigen::Index>(n); ++sigma)
+                    {
+                        const double exchangeElement =
+                            rangeSeparated ? (*kernelEri)(static_cast<std::size_t>(mu),
+                                                          static_cast<std::size_t>(lambda),
+                                                          static_cast<std::size_t>(nu),
+                                                          static_cast<std::size_t>(sigma))
+                                           : fraction * eri(static_cast<std::size_t>(mu),
+                                                            static_cast<std::size_t>(lambda),
+                                                            static_cast<std::size_t>(nu),
+                                                            static_cast<std::size_t>(sigma));
+                        value +=
+                            currentDensity(lambda, sigma) * (eri(static_cast<std::size_t>(mu),
+                                                                 static_cast<std::size_t>(nu),
+                                                                 static_cast<std::size_t>(lambda),
+                                                                 static_cast<std::size_t>(sigma)) -
+                                                             0.5 * exchangeElement);
+                    }
+                }
+
+                result(mu, nu) = value;
+            }
+        }
+
+        return result;
+    };
+
     Eigen::MatrixXd coefficients =
         Eigen::MatrixXd::Identity(static_cast<Eigen::Index>(n), static_cast<Eigen::Index>(n));
     Eigen::VectorXd energies = Eigen::VectorXd::Zero(static_cast<Eigen::Index>(n));
     int iterations = 0;
+    bool converged = false;
+    constexpr std::size_t kHistory = 8;
+    std::vector<Eigen::MatrixXd> historyFock;
+    std::vector<Eigen::VectorXd> historyError;
 
     for (int iteration = 0; iteration < 400; ++iteration)
     {
-        auto xc = engine->EvaluateClosedShell(density);
+        auto xc = screeningTolerance > 0.0
+                      ? engine->EvaluateClosedShellScreened(density, screeningTolerance)
+                      : engine->EvaluateClosedShell(density);
 
         if (!xc.has_value())
         {
@@ -669,37 +783,82 @@ inline qcx::Result<qcx::scf::ScfGradientReference> MakeClosedShellKsReference(
         }
 
         const Eigen::MatrixXd potential = 0.5 * (xc->potentialAlpha + xc->potentialBeta);
-        Eigen::MatrixXd fock = operands->core;
-        const Eigen::Index dim = density.rows();
+        Eigen::MatrixXd fock = operands->core + twoElectronFock(density) + potential;
+        const Eigen::MatrixXd commutator =
+            fock * density * operands->overlap - operands->overlap * density * fock;
+        Eigen::VectorXd error(commutator.size());
 
-        for (Eigen::Index mu = 0; mu < dim; ++mu)
+        for (Eigen::Index row = 0; row < static_cast<Eigen::Index>(n); ++row)
         {
-            for (Eigen::Index nu = 0; nu < dim; ++nu)
+            for (Eigen::Index column = 0; column < static_cast<Eigen::Index>(n); ++column)
             {
-                double twoElectron = 0.0;
-
-                for (Eigen::Index lambda = 0; lambda < dim; ++lambda)
-                {
-                    for (Eigen::Index sigma = 0; sigma < dim; ++sigma)
-                    {
-                        twoElectron +=
-                            density(lambda, sigma) * (eri(static_cast<std::size_t>(mu),
-                                                          static_cast<std::size_t>(nu),
-                                                          static_cast<std::size_t>(lambda),
-                                                          static_cast<std::size_t>(sigma)) -
-                                                      0.5 * fraction *
-                                                          eri(static_cast<std::size_t>(mu),
-                                                              static_cast<std::size_t>(lambda),
-                                                              static_cast<std::size_t>(nu),
-                                                              static_cast<std::size_t>(sigma)));
-                    }
-                }
-
-                fock(mu, nu) += twoElectron;
+                error(row * static_cast<Eigen::Index>(n) + column) = commutator(row, column);
             }
         }
 
-        fock += potential;
+        historyFock.push_back(fock);
+        historyError.push_back(std::move(error));
+
+        if (historyFock.size() > kHistory)
+        {
+            historyFock.erase(historyFock.begin());
+            historyError.erase(historyError.begin());
+        }
+
+        const std::size_t history = historyError.size();
+
+        if (history >= 2)
+        {
+            Eigen::MatrixXd diis = Eigen::MatrixXd::Zero(static_cast<Eigen::Index>(history + 1),
+                                                         static_cast<Eigen::Index>(history + 1));
+            double largestDiagonal = 0.0;
+
+            for (std::size_t row = 0; row < history; ++row)
+            {
+                for (std::size_t column = 0; column <= row; ++column)
+                {
+                    const double value = historyError[row].dot(historyError[column]);
+                    diis(static_cast<Eigen::Index>(row), static_cast<Eigen::Index>(column)) = value;
+                    diis(static_cast<Eigen::Index>(column), static_cast<Eigen::Index>(row)) = value;
+                }
+
+                largestDiagonal =
+                    std::max(largestDiagonal,
+                             diis(static_cast<Eigen::Index>(row), static_cast<Eigen::Index>(row)));
+            }
+
+            const double regularization = 1e-12 * std::max(1.0, largestDiagonal);
+
+            for (std::size_t row = 0; row < history; ++row)
+            {
+                diis(static_cast<Eigen::Index>(row), static_cast<Eigen::Index>(row)) +=
+                    regularization;
+                diis(static_cast<Eigen::Index>(row), static_cast<Eigen::Index>(history)) = 1.0;
+                diis(static_cast<Eigen::Index>(history), static_cast<Eigen::Index>(row)) = 1.0;
+            }
+
+            Eigen::VectorXd rhs = Eigen::VectorXd::Zero(static_cast<Eigen::Index>(history + 1));
+            rhs(static_cast<Eigen::Index>(history)) = 1.0;
+            Eigen::FullPivLU<Eigen::MatrixXd> lu(diis);
+            const Eigen::VectorXd weights = lu.solve(rhs);
+            const double largestWeight =
+                weights.head(static_cast<Eigen::Index>(history)).cwiseAbs().maxCoeff();
+
+            if (lu.isInvertible() && weights.allFinite() && largestWeight < 1e3)
+            {
+                fock.setZero();
+
+                for (std::size_t entry = 0; entry < history; ++entry)
+                {
+                    fock += weights(static_cast<Eigen::Index>(entry)) * historyFock[entry];
+                }
+            } else
+            {
+                historyFock.clear();
+                historyError.clear();
+            }
+        }
+
         Eigen::GeneralizedSelfAdjointEigenSolver<Eigen::MatrixXd> solver(fock, operands->overlap);
 
         if (solver.info() != Eigen::Success)
@@ -714,54 +873,35 @@ inline qcx::Result<qcx::scf::ScfGradientReference> MakeClosedShellKsReference(
             coefficients.leftCols(static_cast<Eigen::Index>(numOccupied));
         const Eigen::MatrixXd next = 2.0 * occupiedBlock * occupiedBlock.transpose();
         const double change = (next - density).cwiseAbs().maxCoeff();
-        density = 0.5 * next + 0.5 * density;
+        density = next;
         iterations = iteration + 1;
 
-        if (change < 1e-11)
+        if (change < 1e-9 && commutator.cwiseAbs().maxCoeff() < 1e-7)
         {
-            density = next;
+            converged = true;
             break;
         }
     }
 
-    auto finalXc = engine->EvaluateClosedShell(density);
+    if (!converged)
+    {
+        return std::unexpected(
+            qcx::Error{qcx::ErrorCode::kInternalError, "the fixture's KS SCF did not converge"});
+    }
+
+    auto finalXc = screeningTolerance > 0.0
+                       ? engine->EvaluateClosedShellScreened(density, screeningTolerance)
+                       : engine->EvaluateClosedShell(density);
 
     if (!finalXc.has_value())
     {
         return std::unexpected(finalXc.error());
     }
 
-    Eigen::MatrixXd exchangeFock =
-        Eigen::MatrixXd::Zero(static_cast<Eigen::Index>(n), static_cast<Eigen::Index>(n));
-
-    for (Eigen::Index mu = 0; mu < static_cast<Eigen::Index>(n); ++mu)
-    {
-        for (Eigen::Index nu = 0; nu < static_cast<Eigen::Index>(n); ++nu)
-        {
-            double value = 0.0;
-
-            for (Eigen::Index lambda = 0; lambda < static_cast<Eigen::Index>(n); ++lambda)
-            {
-                for (Eigen::Index sigma = 0; sigma < static_cast<Eigen::Index>(n); ++sigma)
-                {
-                    value += density(lambda, sigma) * (eri(static_cast<std::size_t>(mu),
-                                                           static_cast<std::size_t>(nu),
-                                                           static_cast<std::size_t>(lambda),
-                                                           static_cast<std::size_t>(sigma)) -
-                                                       0.5 * fraction *
-                                                           eri(static_cast<std::size_t>(mu),
-                                                               static_cast<std::size_t>(lambda),
-                                                               static_cast<std::size_t>(nu),
-                                                               static_cast<std::size_t>(sigma)));
-                }
-            }
-
-            exchangeFock(mu, nu) = value;
-        }
-    }
-
+    const Eigen::MatrixXd finalTwoElectron = twoElectronFock(density);
     const double electronic = (density.cwiseProduct(operands->core)).sum() +
-                              0.5 * (density.cwiseProduct(exchangeFock)).sum() + finalXc->energy;
+                              0.5 * (density.cwiseProduct(finalTwoElectron)).sum() +
+                              finalXc->energy;
     qcx::scf::ScfGradientReference reference;
     reference.numBasisFunctions = n;
     reference.numOccupied = numOccupied;

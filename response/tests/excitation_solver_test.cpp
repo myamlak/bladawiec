@@ -153,7 +153,7 @@ TEST(ExcitationSolverTest, TheDenseSymmetricProblemIsSolvedToTheEigenvalues) {
     auto solved = SolveExcitations(op, ExcitationMethod::kTda, options);
     ASSERT_TRUE(solved.has_value()) << solved.error().message;
     ASSERT_EQ(solved->states.size(), kRoots);
-    EXPECT_EQ(solved->guesses, std::max<std::size_t>(2 * kRoots, kRoots + 8));
+    EXPECT_EQ(solved->guesses, std::max<std::size_t>(2 * kRoots, kRoots + 8) + 2);
 
     for (std::size_t root = 0; root < kRoots; ++root)
     {
@@ -221,6 +221,39 @@ TEST(ExcitationSolverTest, TheDegenerateGuessShellIsCompleted) {
     EXPECT_NEAR(solved->states[4].energy, 0.303, 1e-10);
 }
 
+TEST(ExcitationSolverTest, AHiddenBlockBelowTheDiagonalGuessIsStillFound) {
+    // The first ten diagonal entries (0.40..0.409) fill the diagonal guess
+    // (roots = 2 -> max(4, 10)).  A decoupled two-state block beyond them has
+    // diagonal 0.45 but a coupled eigenstate at 0.25, below every guess.  The
+    // deterministic dense probes must seed that block so the low root appears.
+    constexpr std::size_t kDimension = 12;
+    Eigen::MatrixXd matrix = Eigen::MatrixXd::Zero(kDimension, kDimension);
+
+    for (std::size_t entry = 0; entry < 10; ++entry)
+    {
+        matrix(static_cast<Eigen::Index>(entry), static_cast<Eigen::Index>(entry)) =
+            0.40 + 0.001 * static_cast<double>(entry);
+    }
+
+    matrix(10, 10) = 0.45;
+    matrix(11, 11) = 0.45;
+    matrix(10, 11) = -0.20;
+    matrix(11, 10) = -0.20;
+
+    DenseTammOperator op(kDimension, matrix);
+    ExcitationOptions options;
+    options.roots = 2;
+    options.guardRoots = 2;
+    options.residualTolerance = 1e-11;
+    options.energyTolerance = 1e-10;
+    auto solved = SolveExcitations(op, ExcitationMethod::kTda, options);
+    ASSERT_TRUE(solved.has_value()) << solved.error().message;
+    ASSERT_EQ(solved->states.size(), 2u);
+    EXPECT_NEAR(solved->states[0].energy, 0.25, 1e-10);
+    EXPECT_NEAR(solved->states[1].energy, 0.40, 1e-10);
+    EXPECT_EQ(solved->guesses, 12u);
+}
+
 TEST(ExcitationSolverTest, ADegeneratePairCutByTheRequestedCountIsReturnedWhole) {
     // A degenerate pair sits at the boundary: roots = 2 lands on 0.40 and
     // 0.40, but the second requested root is the first member of the pair.
@@ -246,9 +279,9 @@ TEST(ExcitationSolverTest, ADegeneratePairCutByTheRequestedCountIsReturnedWhole)
     auto solved = SolveExcitations(op, ExcitationMethod::kTda, options);
     ASSERT_TRUE(solved.has_value()) << solved.error().message;
     ASSERT_EQ(solved->states.size(), 3u);
-    EXPECT_EQ(solved->requestedRoots, 2u);
-    EXPECT_EQ(solved->returnedRoots, 3u);
-    EXPECT_EQ(solved->completedDegenerateRoots, 1u);
+    EXPECT_EQ(solved->rootsRequested, 2u);
+    EXPECT_EQ(solved->rootsReturned, 3u);
+    EXPECT_EQ(solved->rootsCompleted, 1u);
     EXPECT_NEAR(solved->states[0].energy, 0.20, 1e-10);
     EXPECT_NEAR(solved->states[1].energy, 0.40, 1e-10);
     EXPECT_NEAR(solved->states[2].energy, 0.40, 1e-10);
@@ -263,7 +296,7 @@ TEST(ExcitationSolverTest, ADegeneratePairCutByTheRequestedCountIsReturnedWhole)
     auto single = SolveExcitations(op, ExcitationMethod::kTda, options);
     ASSERT_TRUE(single.has_value()) << single.error().message;
     ASSERT_EQ(single->states.size(), 1u);
-    EXPECT_EQ(single->completedDegenerateRoots, 0u);
+    EXPECT_EQ(single->rootsCompleted, 0u);
 }
 
 TEST(ExcitationSolverTest, TheRestartReproducesTheDenseEigenvalues) {
@@ -836,8 +869,8 @@ TEST(ExcitationSolverTest, ADegenerateRpaPairCutByTheRequestedCountIsReturnedWho
     auto solved = SolveExcitations(op, ExcitationMethod::kRpa, options);
     ASSERT_TRUE(solved.has_value()) << solved.error().message;
     ASSERT_EQ(solved->states.size(), 3u);
-    EXPECT_EQ(solved->requestedRoots, 2u);
-    EXPECT_EQ(solved->completedDegenerateRoots, 1u);
+    EXPECT_EQ(solved->rootsRequested, 2u);
+    EXPECT_EQ(solved->rootsCompleted, 1u);
     EXPECT_NEAR(solved->states[0].energy, 0.20, 1e-9);
     EXPECT_NEAR(solved->states[1].energy, 0.40, 1e-9);
     EXPECT_NEAR(solved->states[2].energy, 0.40, 1e-9);
@@ -1000,4 +1033,181 @@ TEST(ExcitationSolverTest, TheWaterRpaMatchesTheDensePairedProblemAndDropsB) {
 }
 
 } // namespace
+
+TEST(ExcitationSolverTest, TotalSpreadDoesNotChainCloseRootsIntoOneShell) {
+    constexpr std::size_t kDimension = 14;
+    Eigen::MatrixXd matrix = Eigen::MatrixXd::Zero(kDimension, kDimension);
+    matrix(0, 0) = 0.20;
+    matrix(1, 1) = 0.28;
+    matrix(2, 2) = 0.36;
+
+    for (std::size_t entry = 3; entry < kDimension; ++entry)
+    {
+        matrix(static_cast<Eigen::Index>(entry), static_cast<Eigen::Index>(entry)) =
+            0.80 + 0.05 * static_cast<double>(entry);
+    }
+
+    DenseTammOperator op(kDimension, matrix);
+    ExcitationOptions options;
+    options.roots = 2;
+    options.guardRoots = 1;
+    options.degenerateTolerance = 0.10;
+    options.residualTolerance = 1e-11;
+    options.energyTolerance = 1e-10;
+    auto solved = SolveExcitations(op, ExcitationMethod::kTda, options);
+    ASSERT_TRUE(solved.has_value()) << solved.error().message;
+    ASSERT_EQ(solved->states.size(), 2u);
+    EXPECT_EQ(solved->rootsRequested, 2u);
+    EXPECT_EQ(solved->rootsReturned, 2u);
+    EXPECT_EQ(solved->rootsCompleted, 0u);
+    ASSERT_EQ(solved->degenerateGroups.size(), 1u);
+    EXPECT_EQ(solved->degenerateGroups[0].firstRoot, 0u);
+    EXPECT_EQ(solved->degenerateGroups[0].rootCount, 2u);
+}
+
+TEST(ExcitationSolverTest, TheLookaheadConvergesAndCompletesAShellBeyondGuardRoots) {
+    constexpr std::size_t kDimension = 16;
+    Eigen::MatrixXd matrix = Eigen::MatrixXd::Zero(kDimension, kDimension);
+    matrix(0, 0) = 0.10;
+
+    for (std::size_t entry = 1; entry <= 5; ++entry)
+    {
+        matrix(static_cast<Eigen::Index>(entry), static_cast<Eigen::Index>(entry)) = 0.30;
+    }
+
+    for (std::size_t entry = 6; entry < kDimension; ++entry)
+    {
+        matrix(static_cast<Eigen::Index>(entry), static_cast<Eigen::Index>(entry)) =
+            0.60 + 0.05 * static_cast<double>(entry);
+    }
+
+    DenseTammOperator op(kDimension, matrix);
+    ExcitationOptions options;
+    options.roots = 2;
+    options.guardRoots = 1;
+    options.residualTolerance = 1e-11;
+    options.energyTolerance = 1e-10;
+    auto solved = SolveExcitations(op, ExcitationMethod::kTda, options);
+    ASSERT_TRUE(solved.has_value()) << solved.error().message;
+    ASSERT_EQ(solved->states.size(), 6u);
+    EXPECT_EQ(solved->rootsRequested, 2u);
+    EXPECT_EQ(solved->rootsReturned, 6u);
+    EXPECT_EQ(solved->rootsCompleted, 4u);
+    ASSERT_EQ(solved->degenerateGroups.size(), 1u);
+    EXPECT_EQ(solved->degenerateGroups[0].firstRoot, 1u);
+    EXPECT_EQ(solved->degenerateGroups[0].rootCount, 5u);
+    EXPECT_NEAR(solved->degenerateGroups[0].minimumEnergy, 0.30, 1e-10);
+    EXPECT_NEAR(solved->degenerateGroups[0].maximumEnergy, 0.30, 1e-10);
+
+    for (std::size_t root = 0; root < solved->states.size(); ++root)
+    {
+        EXPECT_LE(solved->states[root].residual, options.residualTolerance);
+        EXPECT_EQ(solved->states[root].completedByDegeneracy, root >= options.roots);
+    }
+
+    EXPECT_FALSE(solved->states[0].degenerateGroupId.has_value());
+    EXPECT_TRUE(solved->states[1].degenerateGroupId.has_value());
+    EXPECT_TRUE(solved->states[5].degenerateGroupId.has_value());
+}
+
+TEST(ExcitationSolverTest, AShellBeyondTheInitialGuessGrowsTheSubspace) {
+    constexpr std::size_t kDimension = 24;
+    constexpr std::size_t kShell = 11;
+    Eigen::MatrixXd matrix = Eigen::MatrixXd::Zero(kDimension, kDimension);
+    matrix(0, 0) = 0.10;
+
+    for (std::size_t entry = 1; entry <= kShell; ++entry)
+    {
+        matrix(static_cast<Eigen::Index>(entry), static_cast<Eigen::Index>(entry)) = 0.30;
+    }
+
+    for (std::size_t entry = kShell + 1; entry < kDimension; ++entry)
+    {
+        matrix(static_cast<Eigen::Index>(entry), static_cast<Eigen::Index>(entry)) =
+            0.80 + 0.05 * static_cast<double>(entry);
+    }
+
+    DenseTammOperator op(kDimension, matrix);
+    ExcitationOptions options;
+    options.roots = 2;
+    options.guardRoots = 1;
+    options.residualTolerance = 1e-11;
+    options.energyTolerance = 1e-10;
+    auto solved = SolveExcitations(op, ExcitationMethod::kTda, options);
+    ASSERT_TRUE(solved.has_value()) << solved.error().message;
+    ASSERT_EQ(solved->states.size(), 1u + kShell);
+    EXPECT_EQ(solved->rootsRequested, 2u);
+    EXPECT_EQ(solved->rootsReturned, 1u + kShell);
+    EXPECT_EQ(solved->rootsCompleted, kShell - 1);
+    EXPECT_GT(solved->guesses, std::size_t{10});
+    ASSERT_EQ(solved->degenerateGroups.size(), 1u);
+    EXPECT_EQ(solved->degenerateGroups[0].firstRoot, 1u);
+    EXPECT_EQ(solved->degenerateGroups[0].rootCount, kShell);
+}
+
+TEST(ExcitationSolverTest, AShellReachingTheRotationSpaceEndReturnsAllStatesAndMarksIt) {
+    constexpr std::size_t kDimension = 6;
+    Eigen::MatrixXd matrix = Eigen::MatrixXd::Zero(kDimension, kDimension);
+    matrix(0, 0) = 0.10;
+
+    for (std::size_t entry = 1; entry < kDimension; ++entry)
+    {
+        matrix(static_cast<Eigen::Index>(entry), static_cast<Eigen::Index>(entry)) = 0.20;
+    }
+
+    DenseTammOperator op(kDimension, matrix);
+    ExcitationOptions options;
+    options.roots = 2;
+    options.residualTolerance = 1e-11;
+    options.energyTolerance = 1e-10;
+    auto solved = SolveExcitations(op, ExcitationMethod::kTda, options);
+    ASSERT_TRUE(solved.has_value()) << solved.error().message;
+    ASSERT_EQ(solved->states.size(), kDimension);
+    EXPECT_EQ(solved->rootsRequested, 2u);
+    EXPECT_EQ(solved->rootsReturned, kDimension);
+    EXPECT_EQ(solved->rootsCompleted, kDimension - 2);
+    EXPECT_TRUE(solved->reachedRotationSpaceEnd);
+    ASSERT_EQ(solved->degenerateGroups.size(), 1u);
+    EXPECT_EQ(solved->degenerateGroups[0].firstRoot, 1u);
+    EXPECT_EQ(solved->degenerateGroups[0].rootCount, kDimension - 1);
+}
+
+TEST(ExcitationSolverTest, TheRpaLookaheadConvergesAndCompletesAShellBeyondGuardRoots) {
+    constexpr std::size_t kDimension = 12;
+    Eigen::MatrixXd a = Eigen::MatrixXd::Zero(kDimension, kDimension);
+    a(0, 0) = 0.20;
+
+    for (std::size_t entry = 1; entry <= 3; ++entry)
+    {
+        a(static_cast<Eigen::Index>(entry), static_cast<Eigen::Index>(entry)) = 0.40;
+    }
+
+    for (std::size_t entry = 4; entry < kDimension; ++entry)
+    {
+        a(static_cast<Eigen::Index>(entry), static_cast<Eigen::Index>(entry)) =
+            0.80 + 0.05 * static_cast<double>(entry);
+    }
+
+    const Eigen::MatrixXd b = Eigen::MatrixXd::Zero(kDimension, kDimension);
+    RotationSpace space;
+    space.occupiedAlpha = 1;
+    space.virtualAlpha = kDimension;
+    space.coupling = SpinCoupling::kSinglet;
+    DenseRpaOperator op(space, a, b);
+    ExcitationOptions options;
+    options.roots = 2;
+    options.guardRoots = 1;
+    options.residualTolerance = 1e-11;
+    options.energyTolerance = 1e-10;
+    auto solved = SolveExcitations(op, ExcitationMethod::kRpa, options);
+    ASSERT_TRUE(solved.has_value()) << solved.error().message;
+    ASSERT_EQ(solved->states.size(), 4u);
+    EXPECT_EQ(solved->rootsRequested, 2u);
+    EXPECT_EQ(solved->rootsReturned, 4u);
+    EXPECT_EQ(solved->rootsCompleted, 2u);
+    ASSERT_EQ(solved->degenerateGroups.size(), 1u);
+    EXPECT_EQ(solved->degenerateGroups[0].firstRoot, 1u);
+    EXPECT_EQ(solved->degenerateGroups[0].rootCount, 3u);
+}
+
 } // namespace qcx::response

@@ -2,7 +2,9 @@
 
 #include "qcx/grid/xc_grid_engine.hpp"
 #include "qcx/integrals/fock_build.hpp"
+#include "qcx/integrals/jk_many.hpp"
 #include "qcx/integrals/one_electron.hpp"
+#include "qcx/integrals/two_electron_kernel.hpp"
 #include "qcx/memory/tensor.hpp"
 #include "qcx/molecule/molecule.hpp"
 #include "qcx/properties/refusals.hpp"
@@ -12,8 +14,10 @@
 #include <cstddef>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace qcx::properties::internal {
 namespace {
@@ -117,7 +121,7 @@ qcx::Result<std::array<Eigen::MatrixXd, 2>> BuildFocks(
     const qcx::basisset::BasisSet& basisSet,
     const qcx::scf::SpinGradientReference& reference,
     const qcx::integrals::EriDenseOptions& eriOptions,
-    double exchangeFraction,
+    const qcx::response::ExactExchangeSplit& exchange,
     const std::optional<Eigen::MatrixXd>& potentialAlpha,
     const std::optional<Eigen::MatrixXd>& potentialBeta) {
     const std::size_t numBasis = reference.numBasisFunctions;
@@ -163,7 +167,7 @@ qcx::Result<std::array<Eigen::MatrixXd, 2>> BuildFocks(
 
     std::array<Eigen::MatrixXd, 2> focks = {*coulombOnly, *coulombOnly};
 
-    if (exchangeFraction != 0.0)
+    if (exchange.fullRange != 0.0 || exchange.longRange != 0.0)
     {
         auto exchangeOptions = buildOptions;
         exchangeOptions.buildExchangeOnly = true;
@@ -177,23 +181,73 @@ qcx::Result<std::array<Eigen::MatrixXd, 2>> BuildFocks(
 
         const Eigen::MatrixXd* densities[2] = {&reference.densityAlpha, &reference.densityBeta};
 
-        for (std::size_t spin = 0; spin < 2; ++spin)
+        if (exchange.longRange != 0.0)
         {
-            auto density = MatrixTensor(*densities[spin]);
+            std::vector<qcx::integrals::KernelTerm> terms;
 
-            if (!density.has_value())
+            if (exchange.fullRange != 0.0)
             {
-                return std::unexpected(density.error());
+                terms.push_back(qcx::integrals::KernelTerm{
+                    qcx::integrals::KernelKind::kCoulomb, exchange.fullRange, 0.0});
             }
 
-            auto exchangeOnly = BuildFockOf(*exchangeBuilder, *density);
+            terms.push_back(qcx::integrals::KernelTerm{
+                qcx::integrals::KernelKind::kErf, exchange.longRange, exchange.omega});
+            auto kernel = qcx::integrals::TwoElectronKernel::Create(std::move(terms));
 
-            if (!exchangeOnly.has_value())
+            if (!kernel.has_value())
             {
-                return std::unexpected(exchangeOnly.error());
+                return std::unexpected(
+                    qcx::WithContext(kernel.error(), "spin reference: exact-exchange kernel: "));
             }
 
-            focks[spin] += exchangeFraction * (*exchangeOnly - coreMatrix);
+            for (std::size_t spin = 0; spin < 2; ++spin)
+            {
+                auto density = MatrixTensor(*densities[spin]);
+
+                if (!density.has_value())
+                {
+                    return std::unexpected(density.error());
+                }
+
+                const qcx::integrals::JkRequest request{
+                    &*density, qcx::integrals::DensitySymmetry::kSymmetric, false, true};
+                auto built = exchangeBuilder->BuildJkMany(
+                    std::span<const qcx::integrals::JkRequest>(&request, 1), &*kernel);
+
+                if (!built.has_value())
+                {
+                    return std::unexpected(built.error());
+                }
+
+                if (built->matrices.size() != 1 || !built->matrices[0].exchange.has_value())
+                {
+                    return std::unexpected(Invalid(
+                        "spin reference: the exchange builder returned no exchange matrix"));
+                }
+
+                focks[spin] -= MatrixOf(*built->matrices[0].exchange);
+            }
+        } else
+        {
+            for (std::size_t spin = 0; spin < 2; ++spin)
+            {
+                auto density = MatrixTensor(*densities[spin]);
+
+                if (!density.has_value())
+                {
+                    return std::unexpected(density.error());
+                }
+
+                auto exchangeOnly = BuildFockOf(*exchangeBuilder, *density);
+
+                if (!exchangeOnly.has_value())
+                {
+                    return std::unexpected(exchangeOnly.error());
+                }
+
+                focks[spin] += exchange.fullRange * (*exchangeOnly - coreMatrix);
+            }
         }
     }
 
@@ -327,7 +381,11 @@ qcx::Result<SpinReferenceData> BuildSpinReferenceData(
     {
         const TotalGradientXcOptions& xcOptions = *options.xc;
         auto created = qcx::grid::XcGridEngine::Create(
-            molecule, basisSet, xcOptions.functional, xcOptions.grid);
+            molecule,
+            basisSet,
+            xcOptions.functional,
+            xcOptions.grid,
+            excgrid::ConsumerSupport{/*rangeSeparatedExchange=*/true});
 
         if (!created.has_value())
         {
@@ -356,16 +414,14 @@ qcx::Result<SpinReferenceData> BuildSpinReferenceData(
 
         potentialAlpha = std::move(evaluation->potentialAlpha);
         potentialBeta = std::move(evaluation->potentialBeta);
-        data.exchangeFraction = data.engine->Functional().ExchangeFraction();
+        const excgrid::ExactExchange parts = data.engine->Functional().ExactExchangeParts();
+        data.exchange =
+            qcx::response::ExactExchangeSplit{parts.fullRange, parts.longRange, parts.omega};
+        data.exchangeFraction = data.exchange.fullRange;
     }
 
-    auto focks = BuildFocks(molecule,
-                            basisSet,
-                            reference,
-                            options.eri,
-                            data.exchangeFraction,
-                            potentialAlpha,
-                            potentialBeta);
+    auto focks = BuildFocks(
+        molecule, basisSet, reference, options.eri, data.exchange, potentialAlpha, potentialBeta);
 
     if (!focks.has_value())
     {
@@ -430,7 +486,7 @@ qcx::Result<SpinReferenceData> BuildSpinReferenceData(
     data.response.beta = std::move(betaBlocks);
     data.response.densityAlpha = reference.densityAlpha;
     data.response.densityBeta = reference.densityBeta;
-    data.response.exchange = qcx::response::ExactExchangeSplit{data.exchangeFraction, 0.0, 0.0};
+    data.response.exchange = data.exchange;
     data.response.stationarityResidual = data.stationarityResidual;
     return data;
 }

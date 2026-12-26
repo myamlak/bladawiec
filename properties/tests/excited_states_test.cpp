@@ -1159,6 +1159,11 @@ qcx::grid::XcGridSettings PinGrid() {
     return settings;
 }
 
+// The published fixture grid: qcx's default level-1 quadrature.
+qcx::grid::XcGridSettings Stage6Grid() {
+    return qcx::grid::XcGridSettings{};
+}
+
 ExcitedStatesOptions PinOptions() {
     ExcitedStatesOptions options;
     options.eri.accuracy = qcx::integrals::AccuracyPreset::kTight;
@@ -1323,7 +1328,10 @@ TEST(ExcitedStatesTest, TheO2UhfTdaMatchesPyscfAndTheSpinSquares) {
     auto result = ComputeExcitedStates(
         *molecule, *basis, *reference, qcx::response::SpinCoupling::kUnrestricted, options);
     ASSERT_TRUE(result.has_value()) << result.error().message;
-    ASSERT_EQ(result->states.size(), 12u);
+    ASSERT_EQ(result->states.size(), 13u);
+    EXPECT_EQ(result->rootsRequested, 12u);
+    EXPECT_EQ(result->rootsReturned, 13u);
+    EXPECT_EQ(result->rootsCompleted, 1u);
 
     for (std::size_t root = 0; root < 12; ++root)
     {
@@ -1336,6 +1344,10 @@ TEST(ExcitedStatesTest, TheO2UhfTdaMatchesPyscfAndTheSpinSquares) {
         EXPECT_NEAR(result->states[root].transition.spinSquared, kO2UhfSpinSquared[root], 1e-6)
             << "root " << root;
     }
+
+    EXPECT_NEAR(result->states[12].energy, result->states[11].energy, 1e-7);
+    EXPECT_TRUE(result->states[12].completedByDegeneracy);
+    EXPECT_EQ(result->states[12].degenerateGroupId, result->states[11].degenerateGroupId);
 }
 
 TEST(ExcitedStatesTest, AStretchedReferenceIsRefusedAsUnstableInTheTripletChannel) {
@@ -1371,7 +1383,10 @@ TEST(ExcitedStatesTest, TheO2UksPbeTdaMatchesPyscfAndTheSpinSquares) {
     auto result = ComputeExcitedStates(
         *molecule, *basis, *reference, qcx::response::SpinCoupling::kUnrestricted, options);
     ASSERT_TRUE(result.has_value()) << result.error().message;
-    ASSERT_EQ(result->states.size(), 12u);
+    ASSERT_EQ(result->states.size(), 13u);
+    EXPECT_EQ(result->rootsRequested, 12u);
+    EXPECT_EQ(result->rootsReturned, 13u);
+    EXPECT_EQ(result->rootsCompleted, 1u);
 
     for (std::size_t root = 0; root < 12; ++root)
     {
@@ -1386,6 +1401,10 @@ TEST(ExcitedStatesTest, TheO2UksPbeTdaMatchesPyscfAndTheSpinSquares) {
         EXPECT_NEAR(result->states[root].transition.spinSquared, kO2UksPbeSpinSquared[root], 1e-6)
             << "root " << root;
     }
+
+    EXPECT_NEAR(result->states[12].energy, result->states[11].energy, 1e-6);
+    EXPECT_TRUE(result->states[12].completedByDegeneracy);
+    EXPECT_EQ(result->states[12].degenerateGroupId, result->states[11].degenerateGroupId);
 }
 
 namespace {
@@ -1828,7 +1847,10 @@ TEST(ExcitedStatesTest, TheO2UhfRpaMatchesPyscfAndLeavesSpinSquaredUncomputed) {
     auto result = ComputeExcitedStates(
         *molecule, *basis, *reference, qcx::response::SpinCoupling::kUnrestricted, options);
     ASSERT_TRUE(result.has_value()) << result.error().message;
-    ASSERT_EQ(result->states.size(), 12u);
+    ASSERT_EQ(result->states.size(), 13u);
+    EXPECT_EQ(result->rootsRequested, 12u);
+    EXPECT_EQ(result->rootsReturned, 13u);
+    EXPECT_EQ(result->rootsCompleted, 1u);
 
     for (std::size_t root = 0; root < 12; ++root)
     {
@@ -1842,6 +1864,10 @@ TEST(ExcitedStatesTest, TheO2UhfRpaMatchesPyscfAndLeavesSpinSquaredUncomputed) {
             << "root " << root;
         EXPECT_FALSE(result->states[root].transition.spinSquaredComputed);
     }
+
+    EXPECT_NEAR(result->states[12].energy, result->states[11].energy, 1e-7);
+    EXPECT_TRUE(result->states[12].completedByDegeneracy);
+    EXPECT_EQ(result->states[12].degenerateGroupId, result->states[11].degenerateGroupId);
 }
 
 TEST(ExcitedStatesTest, TheO2UhfRpaRefusesTheUnstableSto3gReference) {
@@ -1859,7 +1885,7 @@ TEST(ExcitedStatesTest, TheO2UhfRpaRefusesTheUnstableSto3gReference) {
     EXPECT_EQ(result.error().id, qcx::response::refusal::kReferenceUnstable.id);
 }
 
-TEST(ExcitedStatesTest, AveragedTransitionOrbitalsAverageNormalisedStateDensities) {
+TEST(ExcitedStatesTest, AveragedTransitionOrbitalsAverageRawCanonicalStateDensities) {
     const auto molecule = qcx::testing::MakeH2oSto3g();
     const auto basis = qcx::testing::MakeH2oSto3gBasis();
     ASSERT_TRUE(molecule.has_value() && basis.has_value());
@@ -1871,7 +1897,8 @@ TEST(ExcitedStatesTest, AveragedTransitionOrbitalsAverageNormalisedStateDensitie
     space.virtualAlpha = reference->numVirtual;
     space.coupling = qcx::response::SpinCoupling::kSinglet;
     const std::size_t dimension = space.Dimension();
-    ASSERT_EQ(dimension, reference->numOccupied * reference->numVirtual);
+    const std::size_t virtuals = space.virtualAlpha;
+    ASSERT_EQ(dimension, reference->numOccupied * space.virtualAlpha);
 
     qcx::response::ExcitedState first;
     first.energy = 0.3;
@@ -1880,7 +1907,7 @@ TEST(ExcitedStatesTest, AveragedTransitionOrbitalsAverageNormalisedStateDensitie
     qcx::response::ExcitedState second;
     second.energy = 0.4;
     second.x.assign(dimension, 0.0);
-    second.x[space.virtualAlpha + 1] = 2.0; // unnormalised: each state is normalised to one
+    second.x[virtuals + 1] = 1.0;
     const std::vector<qcx::response::ExcitedState> states{first, second};
 
     auto averaged = AverageTransitionOrbitals(*molecule, *basis, *reference, space, states);
@@ -1899,15 +1926,70 @@ TEST(ExcitedStatesTest, AveragedTransitionOrbitalsAverageNormalisedStateDensitie
     ASSERT_EQ(averaged->virtualIrreps.size(), 2u);
     EXPECT_FALSE(averaged->occupiedIrreps[0].empty());
     EXPECT_FALSE(averaged->virtualIrreps[0].empty());
+    EXPECT_EQ(averaged->irrepSubgroup, "C2v");
+    EXPECT_LE(averaged->occupiedSymmetryLeakage, 1e-8);
+    EXPECT_LE(averaged->virtualSymmetryLeakage, 1e-8);
 
-    // Scaling a state's amplitude vector leaves every weight and orbital alone.
-    qcx::response::ExcitedState scaledFirst = first;
-    scaledFirst.x[0] = 7.0;
-    const std::vector<qcx::response::ExcitedState> scaledStates{scaledFirst, second};
-    auto rescaled = AverageTransitionOrbitals(*molecule, *basis, *reference, space, scaledStates);
-    ASSERT_TRUE(rescaled.has_value()) << rescaled.error().message;
-    EXPECT_NEAR(rescaled->occupiedWeights[0], averaged->occupiedWeights[0], 1e-12);
-    EXPECT_NEAR(rescaled->virtualWeights[0], averaged->virtualWeights[0], 1e-12);
+    // The average is raw, not per-state Frobenius-normalized: a non-canonical
+    // second amplitude of norm two carries four times the weight.
+    qcx::response::ExcitedState scaledSecond = second;
+    scaledSecond.x[virtuals + 1] = 2.0;
+    const std::vector<qcx::response::ExcitedState> scaledStates{first, scaledSecond};
+    auto raw = AverageTransitionOrbitals(*molecule, *basis, *reference, space, scaledStates);
+    ASSERT_TRUE(raw.has_value()) << raw.error().message;
+    ASSERT_EQ(raw->occupiedWeights.size(), 2u);
+    EXPECT_NEAR(raw->occupiedWeights[0], 0.8, 1e-12);
+    EXPECT_NEAR(raw->occupiedWeights[1], 0.2, 1e-12);
+    EXPECT_NEAR(raw->virtualWeights[0], 0.8, 1e-12);
+    EXPECT_NEAR(raw->virtualWeights[1], 0.2, 1e-12);
+
+    // RPA uses M = X + Y with the canonical symplectic state normalization
+    // x^T x - y^T y = 1, never a per-state Frobenius rescaling.
+    qcx::response::ExcitedState rpaFirst;
+    rpaFirst.energy = 0.3;
+    rpaFirst.x.assign(dimension, 0.0);
+    rpaFirst.y.assign(dimension, 0.0);
+    rpaFirst.x[0] = 1.0;
+    qcx::response::ExcitedState rpaSecond;
+    rpaSecond.energy = 0.4;
+    rpaSecond.x.assign(dimension, 0.0);
+    rpaSecond.y.assign(dimension, 0.0);
+    rpaSecond.x[2 * virtuals + 1] = std::sqrt(2.0);
+    rpaSecond.y[2 * virtuals + 1] = 1.0;
+    const std::vector<qcx::response::ExcitedState> rpaStates{rpaFirst, rpaSecond};
+    auto rpa = AverageTransitionOrbitals(*molecule, *basis, *reference, space, rpaStates);
+    ASSERT_TRUE(rpa.has_value()) << rpa.error().message;
+    const double secondWeight = (std::sqrt(2.0) + 1.0) * (std::sqrt(2.0) + 1.0);
+    ASSERT_EQ(rpa->occupiedWeights.size(), 2u);
+    EXPECT_NEAR(rpa->occupiedWeights[0], secondWeight / (1.0 + secondWeight), 1e-12);
+    EXPECT_NEAR(rpa->occupiedWeights[1], 1.0 / (1.0 + secondWeight), 1e-12);
+    EXPECT_NEAR(rpa->virtualWeights[0], secondWeight / (1.0 + secondWeight), 1e-12);
+    EXPECT_NEAR(rpa->virtualWeights[1], 1.0 / (1.0 + secondWeight), 1e-12);
+
+    // A rotation of two degenerate canonical states leaves the raw averaged
+    // spectra invariant.
+    qcx::response::ExcitedState rotatedFirst = first;
+    qcx::response::ExcitedState rotatedSecond = second;
+    rotatedFirst.x.assign(dimension, 0.0);
+    rotatedSecond.x.assign(dimension, 0.0);
+    rotatedFirst.x[0] = 1.0 / std::sqrt(2.0);
+    rotatedFirst.x[virtuals + 1] = 1.0 / std::sqrt(2.0);
+    rotatedSecond.x[0] = 1.0 / std::sqrt(2.0);
+    rotatedSecond.x[virtuals + 1] = -1.0 / std::sqrt(2.0);
+    const std::vector<qcx::response::ExcitedState> rotatedStates{rotatedFirst, rotatedSecond};
+    auto rotated = AverageTransitionOrbitals(*molecule, *basis, *reference, space, rotatedStates);
+    ASSERT_TRUE(rotated.has_value()) << rotated.error().message;
+    ASSERT_EQ(rotated->occupiedWeights.size(), averaged->occupiedWeights.size());
+
+    for (std::size_t index = 0; index < averaged->occupiedWeights.size(); ++index)
+    {
+        EXPECT_NEAR(rotated->occupiedWeights[index], averaged->occupiedWeights[index], 1e-12);
+    }
+
+    for (std::size_t index = 0; index < averaged->virtualWeights.size(); ++index)
+    {
+        EXPECT_NEAR(rotated->virtualWeights[index], averaged->virtualWeights[index], 1e-12);
+    }
 
     // The returned AO orbitals are orthonormal in the AO overlap metric.
     auto overlap = qcx::integrals::BuildOverlapMatrix(*molecule, *basis);
@@ -1971,14 +2053,12 @@ TEST(ExcitedStatesTest, AveragedTransitionOrbitalsRefuseOpenShellAndEmptyInputs)
     const std::vector<qcx::response::ExcitedState> zeroStates{zero};
     auto zeroRefused = AverageTransitionOrbitals(*molecule, *basis, *reference, space, zeroStates);
     ASSERT_FALSE(zeroRefused.has_value());
-    EXPECT_EQ(zeroRefused.error().code, qcx::ErrorCode::kInvalidArgument);
+    EXPECT_EQ(zeroRefused.error().id, refusal::kAveragedNtoEmpty.id);
 }
 
-TEST(ExcitedStatesTest, TheFormaldehyde631PlusGStarHfTdaPinsTheFirstTwoRoots) {
-    // HF/6-31+G* TDA (CIS) on the benchmark geometry. The shipped functional
-    // registry has no LC-BLYP, so the fixture pins the CIS rows computed from
-    // the same qcx basis file in PySCF (2.15.1, conv_tol 1e-12, TDA conv_tol
-    // 1e-10, six roots, no grid).
+TEST(ExcitedStatesTest, TheFormaldehyde631PlusGStarHfCisPinsTheFirstTwoRoots) {
+    // Exact HF/CIS (no DF, no grid) on the benchmark geometry: the strict
+    // strict solver-verification reference values.
     const auto molecule = qcx::testing::BuildMolecule({{"C", 6}, {"O", 8}, {"H", 1}, {"H", 1}},
                                                       {0.0,
                                                        0.0,
@@ -2002,6 +2082,7 @@ TEST(ExcitedStatesTest, TheFormaldehyde631PlusGStarHfTdaPinsTheFirstTwoRoots) {
 
     ExcitedStatesOptions options = PinOptions();
     options.roots = 6;
+    options.residualTolerance = 1e-11;
     constexpr double kEhToEv = 27.211386245988;
 
     struct Row {
@@ -2021,22 +2102,20 @@ TEST(ExcitedStatesTest, TheFormaldehyde631PlusGStarHfTdaPinsTheFirstTwoRoots) {
         auto result = ComputeExcitedStates(*molecule, *basis, *reference, row.coupling, options);
         ASSERT_TRUE(result.has_value()) << result.error().message;
         ASSERT_GE(result->states.size(), 6u);
-        EXPECT_EQ(result->requestedRoots, 6u);
-        EXPECT_EQ(result->returnedRoots, result->states.size());
-        EXPECT_EQ(result->space.occupiedAlpha, reference->numOccupied);
-        EXPECT_EQ(result->space.virtualAlpha, reference->numVirtual);
+        EXPECT_EQ(result->rootsRequested, 6u);
+        EXPECT_EQ(result->rootsReturned, result->states.size());
         EXPECT_NEAR(result->states[0].energy * kEhToEv, row.first, 1e-4);
         EXPECT_NEAR(result->states[1].energy * kEhToEv, row.second, 1e-4);
         EXPECT_NEAR(result->states[0].transition.spinSquared, row.spinSquared, 1e-12);
-        EXPECT_LE(result->states[0].residual, options.residualTolerance);
-        EXPECT_LE(result->states[1].residual, options.residualTolerance);
+
+        for (const ExcitedStateRecord& state : result->states)
+        {
+            EXPECT_LE(state.residual, options.residualTolerance);
+        }
     }
 }
 
-TEST(ExcitedStatesTest, TheC3HfTdaCompletesTheDegeneratePairAndAveragesNtos) {
-    // HF/6-31+G* C3 singlets: 3.442532, 3.739513, 3.739513 eV (PySCF with the
-    // qcx basis file). Two requested roots cut the degenerate 3.7395 pair, so
-    // the solver must return all three states and mark the completion.
+TEST(ExcitedStatesTest, TheC3HfCisCompletesTheDegeneratePair) {
     const auto molecule =
         qcx::testing::BuildMolecule({{"C", 6}, {"C", 6}, {"C", 6}},
                                     {0.0, 0.0, 0.0, 0.0, 0.0, 2.45345613, 0.0, 0.0, -2.45345613},
@@ -2051,25 +2130,149 @@ TEST(ExcitedStatesTest, TheC3HfTdaCompletesTheDegeneratePairAndAveragesNtos) {
     ExcitedStatesOptions options = PinOptions();
     options.roots = 2;
     options.guardRoots = 3;
+    options.residualTolerance = 1e-11;
     auto singlet = ComputeExcitedStates(
         *molecule, *basis, *reference, qcx::response::SpinCoupling::kSinglet, options);
     ASSERT_TRUE(singlet.has_value()) << singlet.error().message;
     ASSERT_EQ(singlet->states.size(), 3u);
-    EXPECT_EQ(singlet->requestedRoots, 2u);
-    EXPECT_EQ(singlet->returnedRoots, 3u);
-    EXPECT_EQ(singlet->completedDegenerateRoots, 1u);
+    EXPECT_EQ(singlet->rootsRequested, 2u);
+    EXPECT_EQ(singlet->rootsReturned, 3u);
+    EXPECT_EQ(singlet->rootsCompleted, 1u);
     constexpr double kEhToEv = 27.211386245988;
     EXPECT_NEAR(singlet->states[0].energy * kEhToEv, 3.44253206, 1e-4);
     EXPECT_NEAR(singlet->states[1].energy * kEhToEv, 3.73951260, 1e-4);
     EXPECT_NEAR(singlet->states[2].energy * kEhToEv, 3.73951260, 1e-4);
+    ASSERT_EQ(singlet->degenerateGroups.size(), 1u);
+    EXPECT_EQ(singlet->degenerateGroups[0].firstRoot, 1u);
+    EXPECT_EQ(singlet->degenerateGroups[0].rootCount, 2u);
+}
+
+TEST(ExcitedStatesTest, TheFormaldehyde631PlusGStarLcBlypTdaPinsTheFirstTwoRoots) {
+    // LC-BLYP/6-31+G* TDA on the benchmark geometry, qcx grid level 1
+    // (radial 150, angular 434). Fixture values: singlet 3.86 and
+    // 6.96 eV, triplet 3.19 and 5.98 eV within about 0.01 eV. The C2 HF/CIS
+    // row is recorded as reference_unstable by the strict protocol (the full
+    // TDA matrix has negative roots); the C2 LC-BLYP refusal remains the
+    // functional-specific fixture.
+    const auto molecule = qcx::testing::BuildMolecule({{"C", 6}, {"O", 8}, {"H", 1}, {"H", 1}},
+                                                      {0.0,
+                                                       0.0,
+                                                       -1.13947666,
+                                                       0.0,
+                                                       0.0,
+                                                       1.14402883,
+                                                       0.0,
+                                                       1.76627623,
+                                                       -2.23398653,
+                                                       0.0,
+                                                       -1.76627623,
+                                                       -2.23398653},
+                                                      0,
+                                                      1);
+    ASSERT_TRUE(molecule.has_value()) << molecule.error().message;
+    const auto basis = Load631PlusGStarBasis({"H", "C", "O"});
+    ASSERT_TRUE(basis.has_value()) << basis.error().message;
+    const auto reference =
+        qcx::testing::MakeClosedShellKsReference(*molecule, *basis, "lc_blyp", Stage6Grid(), 1e-9);
+    ASSERT_TRUE(reference.has_value()) << reference.error().message;
+
+    ExcitedStatesOptions options = PinOptions();
+    options.roots = 6;
+    options.xc = TotalGradientXcOptions{"lc_blyp", Stage6Grid(), 1e-9, {}};
+    options.eri.screen = true;
+    constexpr double kEhToEv = 27.211386245988;
+
+    struct Row {
+        qcx::response::SpinCoupling coupling;
+        double first;
+        double second;
+        double spinSquared;
+    };
+
+    const std::array<Row, 2> rows{{
+        {qcx::response::SpinCoupling::kSinglet, 3.86, 6.96, 0.0},
+        {qcx::response::SpinCoupling::kTriplet, 3.19, 5.98, 2.0},
+    }};
+
+    for (const Row& row : rows)
+    {
+        auto result = ComputeExcitedStates(*molecule, *basis, *reference, row.coupling, options);
+        ASSERT_TRUE(result.has_value()) << result.error().message;
+        ASSERT_GE(result->states.size(), 6u);
+        EXPECT_EQ(result->rootsRequested, 6u);
+        EXPECT_EQ(result->rootsReturned, result->states.size());
+        EXPECT_EQ(result->space.occupiedAlpha, reference->numOccupied);
+        EXPECT_EQ(result->space.virtualAlpha, reference->numVirtual);
+        EXPECT_NEAR(result->states[0].energy * kEhToEv, row.first, 1e-2);
+        EXPECT_NEAR(result->states[1].energy * kEhToEv, row.second, 1e-2);
+        EXPECT_NEAR(result->states[0].transition.spinSquared, row.spinSquared, 1e-12);
+        EXPECT_LE(result->states[0].residual, options.residualTolerance);
+        EXPECT_LE(result->states[1].residual, options.residualTolerance);
+    }
+}
+
+TEST(ExcitedStatesTest, TheC3LcBlypTdaCompletesTheDegeneratePairAndAveragesNtos) {
+    // LC-BLYP/6-31+G* C3 singlets on the benchmark linear geometry:
+    // 3.61, 3.74, 3.74 eV (fixture values, about 0.01 eV). Two
+    // requested roots cut the degenerate 3.74 eV pair, so the solver must
+    // return all three states, record the complete group, and refuse a
+    // partial selection in the state-averaged NTO call.
+    const auto molecule =
+        qcx::testing::BuildMolecule({{"C", 6}, {"C", 6}, {"C", 6}},
+                                    {0.0, 0.0, 0.0, 0.0, 0.0, 2.45345613, 0.0, 0.0, -2.45345613},
+                                    0,
+                                    1);
+    ASSERT_TRUE(molecule.has_value()) << molecule.error().message;
+    const auto basis = Load631PlusGStarBasis({"C"});
+    ASSERT_TRUE(basis.has_value()) << basis.error().message;
+    const auto reference =
+        qcx::testing::MakeClosedShellKsReference(*molecule, *basis, "lc_blyp", Stage6Grid(), 1e-9);
+    ASSERT_TRUE(reference.has_value()) << reference.error().message;
+
+    ExcitedStatesOptions options = PinOptions();
+    options.roots = 2;
+    options.guardRoots = 3;
+    options.xc = TotalGradientXcOptions{"lc_blyp", Stage6Grid(), 1e-9, {}};
+    options.eri.screen = true;
+    auto singlet = ComputeExcitedStates(
+        *molecule, *basis, *reference, qcx::response::SpinCoupling::kSinglet, options);
+    ASSERT_TRUE(singlet.has_value()) << singlet.error().message;
+    ASSERT_EQ(singlet->states.size(), 3u);
+    EXPECT_EQ(singlet->rootsRequested, 2u);
+    EXPECT_EQ(singlet->rootsReturned, 3u);
+    EXPECT_EQ(singlet->rootsCompleted, 1u);
+    EXPECT_FALSE(singlet->reachedRotationSpaceEnd);
+    constexpr double kEhToEv = 27.211386245988;
+    EXPECT_NEAR(singlet->states[0].energy * kEhToEv, 3.61, 1e-2);
+    EXPECT_NEAR(singlet->states[1].energy * kEhToEv, 3.74, 1e-2);
+    EXPECT_NEAR(singlet->states[2].energy * kEhToEv, 3.74, 1e-2);
     EXPECT_NEAR(singlet->states[1].energy, singlet->states[2].energy, 1e-6);
+
+    ASSERT_EQ(singlet->degenerateGroups.size(), 1u);
+    EXPECT_EQ(singlet->degenerateGroups[0].firstRoot, 1u);
+    EXPECT_EQ(singlet->degenerateGroups[0].rootCount, 2u);
+    EXPECT_FALSE(singlet->states[0].degenerateGroupId.has_value());
+    EXPECT_TRUE(singlet->states[1].degenerateGroupId.has_value());
+    EXPECT_TRUE(singlet->states[2].degenerateGroupId.has_value());
+    EXPECT_EQ(singlet->states[1].degenerateGroupId, singlet->states[2].degenerateGroupId);
+    EXPECT_FALSE(singlet->states[0].completedByDegeneracy);
+    EXPECT_FALSE(singlet->states[1].completedByDegeneracy);
+    EXPECT_TRUE(singlet->states[2].completedByDegeneracy);
 
     for (const ExcitedStateRecord& state : singlet->states)
     {
         EXPECT_LE(state.residual, options.residualTolerance);
     }
 
-    auto averaged = AverageTransitionOrbitals(*molecule, *basis, *reference, *singlet);
+    // Selecting only one member of the recorded degenerate pair is refused.
+    const std::array<std::size_t, 1> partial{1};
+    auto partialAverage =
+        AverageTransitionOrbitals(*molecule, *basis, *reference, *singlet, partial);
+    ASSERT_FALSE(partialAverage.has_value());
+    EXPECT_EQ(partialAverage.error().id, refusal::kAveragedNtoIncompleteGroup.id);
+
+    const std::array<std::size_t, 3> complete{0, 1, 2};
+    auto averaged = AverageTransitionOrbitals(*molecule, *basis, *reference, *singlet, complete);
     ASSERT_TRUE(averaged.has_value()) << averaged.error().message;
     ASSERT_FALSE(averaged->occupiedWeights.empty());
     ASSERT_FALSE(averaged->virtualWeights.empty());
@@ -2104,13 +2307,18 @@ TEST(ExcitedStatesTest, TheC3HfTdaCompletesTheDegeneratePairAndAveragesNtos) {
               static_cast<Eigen::Index>(averaged->virtualWeights.size()));
     EXPECT_EQ(averaged->occupiedIrreps.size(), averaged->occupiedWeights.size());
     EXPECT_EQ(averaged->virtualIrreps.size(), averaged->virtualWeights.size());
+    EXPECT_LE(averaged->occupiedSymmetryLeakage, 1e-8);
+    EXPECT_LE(averaged->virtualSymmetryLeakage, 1e-8);
 }
 
-TEST(ExcitedStatesTest, TheC2HfTdaMatchesPyScfWithCompleteDegenerateSets) {
-    // HF/6-31+G* C2 (the benchmark geometry). The shipped functional registry
-    // has no LC-BLYP, whose triplet TDA root is negative on this geometry;
-    // the HF rows are pinned from PySCF using the same qcx basis file, and
-    // the negative-root refusal is covered by the stretched-H2 test below.
+TEST(ExcitedStatesTest, TheC2HfTdaRefusesTheNegativeRoots) {
+    // HF/6-31+G* C2 (the benchmark geometry). The strict protocol records
+    // C2 HF/CIS as reference_unstable: the exact TDA matrix has
+    // negative roots in both channels (symmetric RHF full diagonalization:
+    // singlet -1.203628 eV x2; triplet -2.339457 eV x2 and -1.236670 eV).
+    // The earlier 0.0804 eV triplet was an unconverged PySCF Davidson
+    // artefact, not a physical positive probe. The solver must refuse both
+    // channels as reference-unstable rather than return negative roots.
     const auto molecule = qcx::testing::BuildMolecule(
         {{"C", 6}, {"C", 6}}, {0.0, 0.0, 1.17922927, 0.0, 0.0, -1.17922927}, 0, 1);
     ASSERT_TRUE(molecule.has_value()) << molecule.error().message;
@@ -2121,24 +2329,87 @@ TEST(ExcitedStatesTest, TheC2HfTdaMatchesPyScfWithCompleteDegenerateSets) {
 
     ExcitedStatesOptions options = PinOptions();
     options.roots = 6;
-    constexpr double kEhToEv = 27.211386245988;
-
-    auto singlet = ComputeExcitedStates(
+    const auto singlet = ComputeExcitedStates(
         *molecule, *basis, *reference, qcx::response::SpinCoupling::kSinglet, options);
-    ASSERT_TRUE(singlet.has_value()) << singlet.error().message;
-    ASSERT_GE(singlet->states.size(), 6u);
-    EXPECT_EQ(singlet->requestedRoots, 6u);
-    EXPECT_NEAR(singlet->states[0].energy * kEhToEv, 3.39793, 1e-4);
-    EXPECT_NEAR(singlet->states[1].energy * kEhToEv, 6.21465, 1e-4);
-    EXPECT_NEAR(singlet->states[2].energy, singlet->states[3].energy, 1e-6);
-    EXPECT_NEAR(singlet->states[4].energy, singlet->states[5].energy, 1e-6);
+    ASSERT_FALSE(singlet.has_value());
+    EXPECT_EQ(singlet.error().id, qcx::response::refusal::kReferenceUnstable.id);
+    const auto triplet = ComputeExcitedStates(
+        *molecule, *basis, *reference, qcx::response::SpinCoupling::kTriplet, options);
+    ASSERT_FALSE(triplet.has_value());
+    EXPECT_EQ(triplet.error().id, qcx::response::refusal::kReferenceUnstable.id);
+}
 
+TEST(ExcitedStatesTest, TheC2LcBlypTdaRefusesTheNegativeTripletRoot) {
+    // LC-BLYP/6-31+G* C2 triplet TDA has a negative root near -1.22 eV on
+    // the benchmark geometry; the solver refuses it as reference instability
+    // instead of returning a partial positive-state list.
+    const auto molecule = qcx::testing::BuildMolecule(
+        {{"C", 6}, {"C", 6}}, {0.0, 0.0, 1.17922927, 0.0, 0.0, -1.17922927}, 0, 1);
+    ASSERT_TRUE(molecule.has_value()) << molecule.error().message;
+    const auto basis = Load631PlusGStarBasis({"C"});
+    ASSERT_TRUE(basis.has_value()) << basis.error().message;
+    const auto reference =
+        qcx::testing::MakeClosedShellKsReference(*molecule, *basis, "lc_blyp", Stage6Grid(), 1e-9);
+    ASSERT_TRUE(reference.has_value()) << reference.error().message;
+
+    ExcitedStatesOptions options = PinOptions();
+    options.roots = 2;
+    options.guardRoots = 2;
+    options.xc = TotalGradientXcOptions{"lc_blyp", Stage6Grid(), 1e-9, {}};
+    options.eri.screen = true;
     auto triplet = ComputeExcitedStates(
         *molecule, *basis, *reference, qcx::response::SpinCoupling::kTriplet, options);
-    ASSERT_TRUE(triplet.has_value()) << triplet.error().message;
-    ASSERT_GE(triplet->states.size(), 6u);
-    EXPECT_NEAR(triplet->states[0].energy * kEhToEv, 0.08041, 1e-4);
-    EXPECT_NEAR(triplet->states[1].energy * kEhToEv, 0.11081, 1e-4);
+    ASSERT_FALSE(triplet.has_value());
+    EXPECT_EQ(triplet.error().id, qcx::response::refusal::kReferenceUnstable.id);
+}
+
+TEST(ExcitedStatesTest, AveragedTransitionOrbitalsRespectFrozenCoreAndBlockOption) {
+    const auto molecule = qcx::testing::MakeH2oSto3g();
+    const auto basis = qcx::testing::MakeH2oSto3gBasis();
+    ASSERT_TRUE(molecule.has_value() && basis.has_value());
+    const auto reference = qcx::testing::MakeRhfReference(*molecule, *basis);
+    ASSERT_TRUE(reference.has_value()) << reference.error().message;
+
+    qcx::response::RotationSpace space;
+    space.occupiedAlpha = reference->numOccupied;
+    space.virtualAlpha = reference->numVirtual;
+    space.frozenCore = 1;
+    space.coupling = qcx::response::SpinCoupling::kSinglet;
+    qcx::response::ExcitedState state;
+    state.x.assign(space.Dimension(), 0.0);
+    state.x[0] = 1.0;
+    const std::vector<qcx::response::ExcitedState> states{state};
+
+    StateAveragedNtoOptions unblocked;
+    unblocked.blockByIrrep = false;
+    auto averaged =
+        AverageTransitionOrbitals(*molecule, *basis, *reference, space, states, unblocked);
+    ASSERT_TRUE(averaged.has_value()) << averaged.error().message;
+    EXPECT_TRUE(averaged->irrepSubgroup.empty());
+    EXPECT_TRUE(averaged->occupiedIrreps[0].empty());
+    EXPECT_TRUE(averaged->virtualIrreps[0].empty());
+    EXPECT_DOUBLE_EQ(averaged->occupiedSymmetryLeakage, 0.0);
+    EXPECT_DOUBLE_EQ(averaged->virtualSymmetryLeakage, 0.0);
+    EXPECT_NEAR(averaged->occupiedWeights[0], 1.0, 1e-12);
+    EXPECT_NEAR(averaged->virtualWeights[0], 1.0, 1e-12);
+
+    auto blockAverage = AverageTransitionOrbitals(*molecule, *basis, *reference, space, states);
+    ASSERT_TRUE(blockAverage.has_value()) << blockAverage.error().message;
+    EXPECT_EQ(blockAverage->irrepSubgroup, "C2v");
+    EXPECT_FALSE(blockAverage->occupiedIrreps[0].empty());
+    EXPECT_FALSE(blockAverage->virtualIrreps[0].empty());
+    EXPECT_LE(blockAverage->occupiedSymmetryLeakage, 1e-8);
+    EXPECT_LE(blockAverage->virtualSymmetryLeakage, 1e-8);
+
+    auto overlap = qcx::integrals::BuildOverlapMatrix(*molecule, *basis);
+    ASSERT_TRUE(overlap.has_value()) << overlap.error().message;
+    const Eigen::MatrixXd overlapMatrix = qcx::testing::ToMatrix(*overlap);
+    const Eigen::VectorXd frozen = reference->coefficients.col(0);
+
+    for (Eigen::Index column = 0; column < blockAverage->occupied.cols(); ++column)
+    {
+        EXPECT_NEAR(blockAverage->occupied.col(column).dot(overlapMatrix * frozen), 0.0, 1e-10);
+    }
 }
 
 } // namespace qcx::properties

@@ -27,6 +27,12 @@ QcxRefusal(EmptyBetaBlock, "properties.empty-beta-block", kUnimplemented, kPhase
            "the unrestricted spin-resolved entries need a non-empty beta occupied block; an all-alpha reference is not served")
 QcxRefusal(AveragedNtoOpenShell, "properties.averaged-nto-open-shell", kUnimplemented, kPhase4,
            "state-averaged natural transition orbitals are defined for a closed-shell spatial orbital set; open-shell and spin-flip couplings are not served")
+QcxRefusal(AveragedNtoEmpty, "properties.averaged-nto-empty", kInvalidArgument, kContract,
+           "the selected transition amplitudes have an empty or zero averaged occupied or virtual density")
+QcxRefusal(AveragedNtoIncompleteGroup, "properties.averaged-nto-incomplete-group", kInvalidArgument, kContract,
+           "the selected state set contains only part of a recorded degenerate group")
+QcxRefusal(AveragedNtoSymmetryLeakage, "properties.averaged-nto-symmetry-leakage", kInvalidArgument, kContract,
+           "the averaged transition density loses more symmetry weight in the irrep projection than the leakage tolerance allows")
 QcxRefusal(HessianOrbitalIrrepUnknown, "properties.hessian-orbital-irrep-unknown", kUnimplemented, kPhase2,
            "the symmetry-adapted Hessian path needs a determined irrep label for every occupied and virtual orbital")
 QcxRefusal(HessianGridNotSymmetric, "properties.hessian-grid-not-symmetric", kInvalidArgument, kContract,

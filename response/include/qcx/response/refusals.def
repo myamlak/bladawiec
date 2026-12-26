@@ -15,9 +15,6 @@ QcxRefusal(CombinationUnserved, "response.combination-unserved", kUnimplemented,
 QcxRefusal(EmptyBetaBlock, "response.empty-beta-block", kUnimplemented, kPhase2,
            "the unrestricted paired response needs non-empty beta occupied and virtual blocks; an "
            "empty or fully occupied beta block is not served")
-QcxRefusal(RangeSeparatedExchangeUnserved, "response.range-separated-exchange-unserved",
-           kUnimplemented, kPhase2,
-           "the response does not build the long-range exchange kernel K_omega")
 QcxRefusal(FrozenCoreInCphf, "response.frozen-core-in-cphf", kInvalidArgument, kContract,
            "a frozen core is not a stationary constraint of the SCF energy; CPHF rotates every occupied orbital")
 QcxRefusal(IrrepBlocking, "response.irrep-blocking", kInvalidArgument, kContract,

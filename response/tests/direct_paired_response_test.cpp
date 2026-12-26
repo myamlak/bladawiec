@@ -250,9 +250,10 @@ TEST(DirectPairedResponseTest, TheUnservedCombinationsAreRefusedByName) {
     ASSERT_FALSE(unknown.has_value());
     EXPECT_EQ(unknown.error().code, qcx::ErrorCode::kInvalidArgument);
 
-    // A frozen core, an irrep-restricted space without its list, a long-range
-    // exchange split, a beta reference on a closed-shell space and a missing
-    // beta reference on an unrestricted space are refused by their own names.
+    // A frozen core, an irrep-restricted space without its list, a beta
+    // reference on a closed-shell space and a missing beta reference on an
+    // unrestricted space are refused by their own names; a range-separated
+    // exact-exchange split is served by the weighted kernel walk.
     RotationSpace frozen = fixture.space;
     frozen.frozenCore = 1;
     auto withFrozen = DirectPairedResponse::Create(*molecule, *basis, fixture.reference, frozen);
@@ -265,12 +266,53 @@ TEST(DirectPairedResponseTest, TheUnservedCombinationsAreRefusedByName) {
     ASSERT_FALSE(withIrrep.has_value());
     EXPECT_EQ(withIrrep.error().id, refusal::kIrrepBlocking.id);
 
+    // A range-separated exact-exchange split is served by the kernel walk:
+    // the erf term is weighted by the split, not by a second full-range scalar.
     ResponseReference longRange = fixture.reference;
+    longRange.exchange.fullRange = 0.0;
     longRange.exchange.longRange = 0.25;
     longRange.exchange.omega = 0.3;
     auto withLongRange = DirectPairedResponse::Create(*molecule, *basis, longRange, fixture.space);
-    ASSERT_FALSE(withLongRange.has_value());
-    EXPECT_EQ(withLongRange.error().id, refusal::kRangeSeparatedExchangeUnserved.id);
+    ASSERT_TRUE(withLongRange.has_value()) << withLongRange.error().message;
+    EXPECT_DOUBLE_EQ(withLongRange->ExchangeFraction(), 0.0);
+    std::vector<std::vector<double>> rangedSigma(1);
+    auto ranged = withLongRange->ApplyMany(ResponseSymmetry::kTamm, trials, rangedSigma);
+    ASSERT_TRUE(ranged.has_value()) << ranged.error().message;
+    EXPECT_NE(ranged->jk.exchangeKernelFingerprint, 0u);
+
+    ResponseReference pure = fixture.reference;
+    pure.exchange.fullRange = 0.0;
+    pure.exchange.longRange = 0.0;
+    pure.exchange.omega = 0.0;
+    auto withPure = DirectPairedResponse::Create(*molecule, *basis, pure, fixture.space);
+    ASSERT_TRUE(withPure.has_value()) << withPure.error().message;
+    std::vector<std::vector<double>> pureSigma(1);
+    auto pureApplied = withPure->ApplyMany(ResponseSymmetry::kTamm, trials, pureSigma);
+    ASSERT_TRUE(pureApplied.has_value()) << pureApplied.error().message;
+
+    ResponseReference twiceRange = longRange;
+    twiceRange.exchange.longRange = 0.5;
+    auto withTwice = DirectPairedResponse::Create(*molecule, *basis, twiceRange, fixture.space);
+    ASSERT_TRUE(withTwice.has_value()) << withTwice.error().message;
+    std::vector<std::vector<double>> twiceSigma(1);
+    auto twiceApplied = withTwice->ApplyMany(ResponseSymmetry::kTamm, trials, twiceSigma);
+    ASSERT_TRUE(twiceApplied.has_value()) << twiceApplied.error().message;
+    ASSERT_EQ(twiceSigma[0].size(), rangedSigma[0].size());
+
+    for (std::size_t entry = 0; entry < rangedSigma[0].size(); ++entry)
+    {
+        EXPECT_NEAR(twiceSigma[0][entry] - pureSigma[0][entry],
+                    2.0 * (rangedSigma[0][entry] - pureSigma[0][entry]),
+                    1e-10);
+    }
+
+    ResponseReference badSum = fixture.reference;
+    badSum.exchange.fullRange = 0.8;
+    badSum.exchange.longRange = 0.3;
+    badSum.exchange.omega = 0.3;
+    auto badFraction = DirectPairedResponse::Create(*molecule, *basis, badSum, fixture.space);
+    ASSERT_FALSE(badFraction.has_value());
+    EXPECT_EQ(badFraction.error().code, qcx::ErrorCode::kInvalidArgument);
 
     ResponseReference betaOnClosedShell = fixture.reference;
     betaOnClosedShell.beta = fixture.reference.alpha;

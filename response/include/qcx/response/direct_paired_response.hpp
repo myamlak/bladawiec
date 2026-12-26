@@ -105,11 +105,13 @@ struct DirectPairedResponseOptions {
 /// runs once per batch for (A + B) and for Tamm-Dancoff, and is never called
 /// for (A - B).
 ///
-/// Spin-flip rotations, a frozen core, an irrep-restricted space without its
-/// active-index list and a long-range exchange split are refused by name. An
-/// irrep-restricted space is served when `RotationSpace::activeIndices` names
-/// its active pairs: the operator then acts on the entries of that list in
-/// order.
+/// The exact-exchange split `c_x K[1/r] + c_lr K[erf(omega r)/r]` is carried
+/// whole: a nonzero long-range part builds the weighted erf kernel and passes
+/// it to every many-density exchange build (not a second scalar scaling of
+/// fullRange). Spin-flip rotations, a frozen core and an irrep-restricted
+/// space without its active-index list are refused by name. An irrep-restricted
+/// space is served when `RotationSpace::activeIndices` names its active pairs:
+/// the operator then acts on the entries of that list in order.
 class DirectPairedResponse final : public PairedResponseOperator {
 public:
     /// Builds the operator.
@@ -127,9 +129,9 @@ public:
     /// coupling (spin-flip), a beta reference on a singlet or triplet space, a
     /// missing or zero-dimension beta block on an unrestricted space (an empty
     /// or fully occupied beta block is `response.empty-beta-block`), a frozen
-    /// core, an irrep restriction without an active-index list or a long-range
-    /// exchange split; kInvalidArgument for a shape mismatch, a kernel of another AO
-    /// count or a fraction outside [0, 1]; the Fock builder's own error
+    /// core or an irrep restriction without an active-index list; kInvalidArgument
+    /// for a shape mismatch, a kernel of another AO count, a negative exact-exchange
+    /// fraction or fractions summing above one; the Fock builder's own error
     /// otherwise.
     static qcx::Result<DirectPairedResponse> Create(
         const qcx::molecule::Molecule& molecule,
@@ -185,8 +187,8 @@ public:
     [[nodiscard]] qcx::Result<std::vector<double>> Diagonal(
         ResponseSymmetry symmetry) const override;
 
-    /// \returns The exact-exchange fraction the two-electron term scales its
-    /// exchange by.
+    /// \returns The full-range exact-exchange fraction (`reference.exchange.fullRange`);
+    /// the long-range part is carried by the kernel, not by this scalar.
     double ExchangeFraction() const;
 
     /// \returns The AO count of the basis the operator was built in.

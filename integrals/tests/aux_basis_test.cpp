@@ -54,6 +54,7 @@ using qcx::integrals::SelectAuxBasis;
 const std::vector<std::string> kAllBundledOrbitalBases = {"3-21g",
                                                           "6-311g-dstar",
                                                           "6-31g-dstar",
+                                                          "6-31g-plus-star",
                                                           "6-31g-star",
                                                           "aug-cc-pvdz",
                                                           "aug-cc-pvtz",
@@ -403,6 +404,21 @@ TEST(AuxSelectionNoticeTest, DiffuseClauseReportsTheCaseTheRunIsActuallyIn) {
 // tier table. This is the regression pin for a real defect caught while
 // writing it: an aug-cc-* J request resolves to its own -rifit, and a second
 // copy of the table in the message had claimed the universal J-fit instead.
+TEST(AuxSelectionNoticeTest, PoplePlusDiffuseSpellingIsRecognisedAsDiffuse) {
+    EXPECT_TRUE(qcx::integrals::IsDiffuseOrbitalBasis("6-31g-plus-star"));
+    EXPECT_TRUE(qcx::integrals::IsDiffuseOrbitalBasis("6-31+g*"));
+    EXPECT_FALSE(qcx::integrals::IsDiffuseOrbitalBasis("6-31g-star"));
+
+    const auto selected = SelectAuxBasis("6-31g-plus-star", FockBuilderKind::kDefault);
+    ASSERT_TRUE(selected.has_value());
+    EXPECT_EQ(*selected, "def2-universal-jfit");
+
+    const auto notice = AuxSelectionNotice("6-31g-plus-star", FockBuilderKind::kDefault);
+    ASSERT_TRUE(notice.has_value());
+    EXPECT_NE(notice->find("diffuse-augmented"), std::string::npos) << *notice;
+    EXPECT_NE(notice->find("NOT diffuse-capable"), std::string::npos) << *notice;
+}
+
 TEST(AuxSelectionNoticeTest, NoticeNamesTheAuxTheSelectionActuallyReturns) {
     // aug-cc-pvdz is the one bundled name that is BOTH diffuse-flagged and
     // resolved through the cc-family arm, so it is the case that separates

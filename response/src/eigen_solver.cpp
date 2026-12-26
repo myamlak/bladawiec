@@ -17,7 +17,7 @@ namespace qcx::response {
 namespace {
 
 inline constexpr double kPreconditionerFloor = 1e-4;
-inline constexpr double kOrthogonalizationFloor = 1e-10;
+inline constexpr double kOrthogonalizationFloor = 1e-14;
 
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 double Dot(const std::vector<double>& left, const std::vector<double>& right) {

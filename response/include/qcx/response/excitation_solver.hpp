@@ -22,6 +22,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 namespace qcx::response {
@@ -54,11 +55,13 @@ struct ExcitationOptions {
     /// Largest subspace dimension before a restart keeps the current best
     /// Ritz vectors.
     std::size_t maxSubspace = 120;
-    /// Two adjacent Ritz values are one degenerate set when their difference
-    /// is at most this value, Hartree. A requested root at the boundary of
-    /// such a set is returned together with every degenerate partner, so a
-    /// cutoff never returns half a degenerate pair unmarked.
-    double degenerateTolerance = 1e-6;
+    /// Absolute energy tolerance, Hartree, that defines a final degenerate
+    /// shell on the converged Ritz values. A shell runs from its first root
+    /// through every following root whose energy differs from the first by at
+    /// most this value (total spread, not transitive adjacent gaps). A
+    /// requested root at the boundary of such a shell is returned together
+    /// with every degenerate partner.
+    double degenerateTolerance = 1e-8;
 };
 
 /// \ingroup qcx-response
@@ -75,9 +78,24 @@ struct ExcitedState {
     /// de-excitation amplitudes normalised with X for the RPA method.
     std::vector<double> y;
     /// Residual norm at convergence, Hartree: `||A x - energy x||` for TDA,
-    /// and `sqrt(||A X + B Y - energy X||^2 + ||B X + A Y + energy Y||^2)`
-    /// for RPA.
+    /// and the paired (A + B)/(A - B) residual for RPA.
     double residual = 0.0;
+    /// The result-level degenerate group this state belongs to, when it lies
+    /// in a group of two or more states.
+    std::optional<std::size_t> degenerateGroupId;
+    /// True when this state was added beyond the requested root count to
+    /// complete a degenerate shell cut by that count.
+    bool completedByDegeneracy = false;
+};
+
+/// \ingroup qcx-response
+/// One final degenerate shell of the returned spectrum.
+/// Public aggregate: the fields are the API (aggregate-struct exemption).
+struct DegenerateRootGroup {
+    std::size_t firstRoot = 0; ///< Zero-based index of the group's first state.
+    std::size_t rootCount = 0; ///< Number of states in the group.
+    double minimumEnergy = 0.0; ///< Lowest energy in the group, Hartree.
+    double maximumEnergy = 0.0; ///< Highest energy in the group, Hartree.
 };
 
 /// \ingroup qcx-response
@@ -91,19 +109,25 @@ struct ExcitationResult {
     /// Counted operator work summed over the initial guess batch and every
     /// correction batch.
     PairedApplyStats work;
-    /// The number of initial guess vectors built from the diagonal,
-    /// including the completed degenerate shell.
+    /// The number of initial guess vectors: the diagonal unit guesses
+    /// (including the completed degenerate shell) plus deterministic dense
+    /// probes that seed every symmetry block.
     std::size_t guesses = 0;
     /// The number of correction vectors dropped by orthogonalisation (norm
-    /// below the 1e-10 floor).
+    /// below the 1e-14 floor).
     std::size_t droppedVectors = 0;
     /// Number of roots the caller asked for (`options.roots`).
-    std::size_t requestedRoots = 0;
+    std::size_t rootsRequested = 0;
     /// Number of states returned: the requested roots plus any degenerate
-    /// partners returned to complete a set cut by the requested count.
-    std::size_t returnedRoots = 0;
-    /// `returnedRoots - requestedRoots`: the degenerate partners added.
-    std::size_t completedDegenerateRoots = 0;
+    /// partners returned to complete a shell cut by the requested count.
+    std::size_t rootsReturned = 0;
+    /// `rootsReturned - rootsRequested`: the degenerate partners added.
+    std::size_t rootsCompleted = 0;
+    /// Every multi-state degenerate shell in the returned spectrum, with the
+    /// shell boundaries fixed by total energy spread.
+    std::vector<DegenerateRootGroup> degenerateGroups;
+    /// True when the returned shell reached the full rotation-space dimension.
+    bool reachedRotationSpaceEnd = false;
 };
 
 /// \ingroup qcx-response
@@ -112,24 +136,34 @@ struct ExcitationResult {
 ///
 /// Both methods share the initial guess, the preconditioner, the
 /// orthogonalisation, the restart and the convergence criteria. The initial
-/// guess is `max(2 * roots, roots + 8)` unit vectors on the lowest entries of
-/// the operator's diagonal, completed over every degenerate diagonal shell of
-/// the last selected entry (entries within 1e-10 Hartree of it), capped by
-/// the rotation-space dimension. The iteration is a block Davidson with
+/// guess is `max(2 * roots, roots + 8, roots + 1)` unit vectors on the lowest
+/// entries of the operator's diagonal, completed over every degenerate
+/// diagonal shell of the last selected entry (entries within 1e-10 Hartree of
+/// it), capped by the rotation-space dimension; the guess and the subspace can
+/// grow dynamically up to the rotation-space dimension when the final shell or
+/// its lookahead needs more vectors. The iteration is a block Davidson with
 /// `(D - w)^-1` preconditioning (the denominator floored at 1e-4 in
 /// magnitude), two-pass modified Gram-Schmidt orthogonalisation (a vector
 /// whose norm falls below 1e-10 after projection is dropped and counted), and
-/// a restart that keeps the lowest `roots + guardRoots` Ritz vectors when the
-/// subspace would exceed the effective cap `max(maxSubspace, guesses + roots,
-/// 2 * roots + guardRoots)`. A root is converged when its residual norm is
-/// at most `residualTolerance` and its Ritz value changed by at most
-/// `energyTolerance` from the previous iteration; the first iteration has no
-/// previous value, so convergence is recorded from the second iteration on.
-/// The returned list is closed under degeneracy: if the last requested root
-/// is within `degenerateTolerance` Hartree of the next Ritz value, every
-/// degenerate partner is converged and returned too, so a cutoff never
-/// returns half of a degenerate set unmarked. `requestedRoots`,
-/// `returnedRoots` and `completedDegenerateRoots` record the counts.
+/// a restart that keeps the lowest Ritz vectors needed for the candidate shell
+/// plus `guardRoots` when the subspace exceeds the effective cap
+/// `max(maxSubspace, candidateCount + guardRoots)`.
+///
+/// The final degenerate shells are defined on the converged Ritz values by
+/// total energy spread: a shell runs from its first root through every
+/// following root whose energy differs from that first root by at most
+/// `degenerateTolerance` Hartree (transitive adjacent gaps do not merge a
+/// ladder into one shell). The solver converges every requested/completed root
+/// in the boundary shell and at least one lookahead root above the shell under
+/// the same residual and energy-change tolerances; if the boundary root at the
+/// requested count belongs to a shell, every partner is returned. A root is
+/// converged when its residual norm is at most `residualTolerance` and its
+/// Ritz value changed by at most `energyTolerance` from the previous
+/// iteration; the first iteration has no previous value, so convergence is
+/// recorded from the second iteration on. `rootsRequested`, `rootsReturned`,
+/// `rootsCompleted`, the multi-state `degenerateGroups`, per-state
+/// `degenerateGroupId`/`completedByDegeneracy` flags and
+/// `reachedRotationSpaceEnd` record the result.
 ///
 /// The Tamm-Dancoff solve applies `op.ApplyMany(ResponseSymmetry::kTamm, ...)`
 /// once to the guess batch and once per iteration to the correction batch. A

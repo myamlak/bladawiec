@@ -151,7 +151,7 @@ TEST(ExcgridKernelContractTest, TheSeamRefusesByDefaultAndLeavesTheOutputsUntouc
 // names publish a non-empty ThirdDerivativeMask and answer; every other
 // registry name keeps the default refusal. A name joining or leaving the
 // tranche in a later pin fails here by name, never silently.
-constexpr std::array<std::string_view, 12> kThirdTierTranche = {"slater",
+constexpr std::array<std::string_view, 13> kThirdTierTranche = {"slater",
                                                                 "vwn5",
                                                                 "svwn",
                                                                 "becke88",
@@ -162,7 +162,8 @@ constexpr std::array<std::string_view, 12> kThirdTierTranche = {"slater",
                                                                 "pbe",
                                                                 "pbe0",
                                                                 "b3lyp",
-                                                                "cam_b3lyp"};
+                                                                "cam_b3lyp",
+                                                                "lc_blyp"};
 
 TEST(ExcgridKernelContractTest, OnlyTheTrancheAnswersTheThirdTier) {
     const std::span<const std::string_view> names = excgrid::FunctionalNames();

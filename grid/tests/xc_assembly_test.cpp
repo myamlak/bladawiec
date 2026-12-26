@@ -507,6 +507,77 @@ TEST(XcGridEngineTest, RangeSeparatedFunctionalIsRefusedByName) {
     EXPECT_NE(engine.error().message.find("range-separated"), std::string::npos);
 }
 
+TEST(XcGridEngineTest, RangeSeparatedLcBlypResolvesWithExplicitSupport) {
+    const auto molecule = qcx::testing::MakeH2Sto3g();
+    const auto basis = qcx::testing::MakeSto3gBasis();
+    ASSERT_TRUE(molecule.has_value() && basis.has_value());
+
+    const auto refused = XcGridEngine::Create(*molecule, *basis, "lc_blyp");
+    ASSERT_FALSE(refused.has_value());
+    EXPECT_EQ(refused.error().id, refusal::kXcRangeSeparatedExchange.id);
+
+    const auto lcBlyp =
+        XcGridEngine::Create(*molecule,
+                             *basis,
+                             "lc_blyp",
+                             {},
+                             excgrid::ConsumerSupport{/*rangeSeparatedExchange=*/true});
+    ASSERT_TRUE(lcBlyp.has_value()) << lcBlyp.error().message;
+    EXPECT_DOUBLE_EQ(lcBlyp->Functional().ExchangeFraction(), 0.0);
+    const excgrid::ExactExchange parts = lcBlyp->Functional().ExactExchangeParts();
+    EXPECT_DOUBLE_EQ(parts.fullRange, 0.0);
+    EXPECT_DOUBLE_EQ(parts.longRange, 1.0);
+    EXPECT_DOUBLE_EQ(parts.omega, 0.33);
+}
+
+TEST(XcGridEngineTest, FixedGridExportRoundTripsVerbatimAndRefusesTampering) {
+    const auto molecule = qcx::testing::MakeH2Sto3g();
+    const auto basis = qcx::testing::MakeSto3gBasis();
+    ASSERT_TRUE(molecule.has_value() && basis.has_value());
+    const auto engine = XcGridEngine::Create(*molecule, *basis, "slater");
+    ASSERT_TRUE(engine.has_value()) << engine.error().message;
+
+    const XcFixedGrid exported = engine->ExportFixedGrid();
+    ASSERT_FALSE(exported.points.empty());
+    EXPECT_EQ(exported.weights.size(), exported.points.size());
+    EXPECT_EQ(exported.atomIndex.size(), exported.points.size());
+    EXPECT_EQ(exported.digest, XcFixedGridDigest(exported));
+    EXPECT_NE(exported.digest, 0u);
+
+    const auto imported =
+        XcGridEngine::CreateFromFixedGrid(*molecule, *basis, "slater", exported, 7);
+    ASSERT_TRUE(imported.has_value()) << imported.error().message;
+    const XcFixedGrid roundTripped = imported->ExportFixedGrid();
+    EXPECT_EQ(roundTripped.digest, exported.digest);
+    ASSERT_EQ(roundTripped.points.size(), exported.points.size());
+    EXPECT_EQ(roundTripped.weights, exported.weights);
+    EXPECT_EQ(roundTripped.atomIndex, exported.atomIndex);
+
+    for (std::size_t index = 0; index < exported.points.size(); ++index)
+    {
+        EXPECT_EQ(roundTripped.points[index], exported.points[index]);
+    }
+
+    const Eigen::MatrixXd density = H2ClosedShellDensity();
+    const auto originalEvaluation = engine->EvaluateClosedShell(density);
+    const auto importedEvaluation = imported->EvaluateClosedShell(density);
+    ASSERT_TRUE(originalEvaluation.has_value() && importedEvaluation.has_value());
+    EXPECT_NEAR(importedEvaluation->energy, originalEvaluation->energy, 1e-13);
+
+    XcFixedGrid tampered = exported;
+    tampered.weights[0] += 1e-6;
+    const auto refused = XcGridEngine::CreateFromFixedGrid(*molecule, *basis, "slater", tampered);
+    ASSERT_FALSE(refused.has_value());
+    EXPECT_EQ(refused.error().code, qcx::ErrorCode::kInvalidArgument);
+
+    XcFixedGrid badSize = exported;
+    badSize.weights.pop_back();
+    const auto sizeRefused =
+        XcGridEngine::CreateFromFixedGrid(*molecule, *basis, "slater", badSize);
+    ASSERT_FALSE(sizeRefused.has_value());
+    EXPECT_EQ(sizeRefused.error().code, qcx::ErrorCode::kInvalidArgument);
+}
+
 TEST(XcGridEngineTest, DensityShapeIsChecked) {
     const auto engine = MakeEngine("slater");
     ASSERT_TRUE(engine.has_value());

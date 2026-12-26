@@ -69,10 +69,10 @@ struct ExcitedStatesOptions {
     double energyTolerance = 1e-8;
     std::size_t maxIterations = 100;
     std::size_t maxSubspace = 120;
-    /// Two adjacent Ritz values are one degenerate set when their difference
-    /// is at most this value, Hartree; a requested root cut from a degenerate
-    /// set is returned with the whole set.
-    double degenerateTolerance = 1e-6;
+    /// Absolute energy tolerance, Hartree, defining a final degenerate shell
+    /// on converged Ritz values by total spread; a requested root cut from a
+    /// shell is returned with the whole shell.
+    double degenerateTolerance = 1e-8;
     /// Whether the transition properties are computed for every state.
     bool transitionProperties = true;
 };
@@ -99,6 +99,12 @@ struct ExcitedStateRecord {
     /// The Abelian subgroup the irrep label is stated in (for example
     /// "C2v"); empty when irrepLabel is empty.
     std::string irrepSubgroup;
+    /// The result-level degenerate group this state belongs to, when it lies
+    /// in a group of two or more states.
+    std::optional<std::size_t> degenerateGroupId;
+    /// True when this state was added beyond the requested root count to
+    /// complete a degenerate shell cut by that count.
+    bool completedByDegeneracy = false;
 };
 
 /// \ingroup qcx-properties
@@ -120,9 +126,13 @@ struct ExcitedStatesResult {
     std::size_t droppedVectors = 0;
     /// The requested root count, the returned state count (requested roots
     /// plus completed degenerate partners), and the number of partners added.
-    std::size_t requestedRoots = 0;
-    std::size_t returnedRoots = 0;
-    std::size_t completedDegenerateRoots = 0;
+    std::size_t rootsRequested = 0;
+    std::size_t rootsReturned = 0;
+    std::size_t rootsCompleted = 0;
+    /// Every multi-state degenerate shell in the returned spectrum.
+    std::vector<response::DegenerateRootGroup> degenerateGroups;
+    /// True when the returned shell reached the full rotation-space dimension.
+    bool reachedRotationSpaceEnd = false;
     /// The reference's `max|2 F_ai|` at the rebuilt Fock.
     double stationarityResidual = 0.0;
     /// The counted operator work: two-electron builder calls, densities,
@@ -134,15 +144,37 @@ struct ExcitedStatesResult {
 };
 
 /// \ingroup qcx-properties
-/// State-averaged natural transition orbitals of a set of excited states.
-/// Every state's spatial transition amplitude `X + Y` is normalised to unit
-/// Frobenius norm and the average of `M M^T` (occupied block) and `M^T M`
-/// (virtual block) is diagonalised, block by block in the Abelian irrep
-/// labelling of the reference orbitals when symmetry determines it, so the
-/// returned orbitals keep pure symmetry. For the Tamm-Dancoff approximation
-/// `Y` is empty and `M = X`. The occupied and virtual weights are normalised
-/// separately to sum one and sorted descending; orbitals whose weight is
-/// below 1e-12 are dropped.
+/// The numerical and symmetry settings of the state-averaged NTO average.
+/// Public aggregate: the fields are the API (aggregate-struct exemption).
+struct StateAveragedNtoOptions {
+    /// Averaged orbital weights below this numerical floor are discarded before
+    /// each spectrum is normalized; the 0.12 active-space threshold is a
+    /// separate method-level cut applied after this floor.
+    double numericalWeightFloor = 1e-12;
+    /// Whether the averaged hole and particle densities are block-projected
+    /// onto the Abelian orbital-irrep blocks before diagonalization.
+    bool blockByIrrep = true;
+    /// Whether a selected state set must contain every member of each recorded
+    /// degenerate group it intersects.
+    bool requireCompleteDegenerateGroups = true;
+    /// Relative Frobenius norm removed by the irrep projection above which the
+    /// result is refused as a symmetry-leakage diagnostic.
+    double symmetryLeakageTolerance = 1e-8;
+};
+
+/// \ingroup qcx-properties
+/// State-averaged natural transition orbitals of a selected set of states.
+/// Each state's spatial transition amplitude is the canonical solver
+/// amplitude `M = X` for TDA and `M = X + Y` for RPA, without independent
+/// Frobenius normalization. The equal-state averages of `M M^T` (occupied
+/// block) and `M^T M` (virtual block) are diagonalized independently, block by
+/// block in the Abelian irrep labelling of the active reference orbitals when
+/// symmetry and the option allow it, so the returned orbitals keep pure
+/// symmetry. The occupied and virtual spectra are normalized separately to
+/// sum one and sorted descending; weights below `numericalWeightFloor` are
+/// dropped before that normalization. Frozen-core occupied orbitals are
+/// excluded from the active spectrum. The occupied and virtual lists are
+/// independent spectra, not matched hole-particle column pairs.
 /// Public aggregate: the fields are the API (aggregate-struct exemption).
 struct AveragedTransitionOrbitals {
     /// Occupied orbital weights, descending, sum one.
@@ -153,12 +185,21 @@ struct AveragedTransitionOrbitals {
     Eigen::MatrixXd occupied;
     /// Virtual AO coefficient columns, numBasisFunctions x virtualWeights.size().
     Eigen::MatrixXd virtuals;
-    /// Irrep label of every occupied column (empty when symmetry is unavailable
-    /// or the orbital's irrep is undetermined).
+    /// Irrep label of every occupied column (empty when symmetry was not
+    /// available, block projection was disabled, or the orbital's irrep was
+    /// undetermined).
     std::vector<std::string> occupiedIrreps;
-    /// Irrep label of every virtual column (empty when symmetry is unavailable
-    /// or the orbital's irrep is undetermined).
+    /// Irrep label of every virtual column (empty under the same conditions).
     std::vector<std::string> virtualIrreps;
+    /// The Abelian subgroup the orbital labels are stated in; empty when no
+    /// irrep block projection was applied.
+    std::string irrepSubgroup;
+    /// Relative Frobenius norm removed from the averaged occupied density by
+    /// the irrep projection (zero when no projection was applied).
+    double occupiedSymmetryLeakage = 0.0;
+    /// Relative Frobenius norm removed from the averaged virtual density by
+    /// the irrep projection (zero when no projection was applied).
+    double virtualSymmetryLeakage = 0.0;
 };
 
 /// \ingroup qcx-properties
@@ -173,13 +214,15 @@ struct AveragedTransitionOrbitals {
 /// \param reference The converged closed-shell reference.
 /// \param space The rotation space of the states.
 /// \param states The converged states to average; at least one.
+/// \param options The numerical floor, irrep block, completeness and leakage settings.
 /// \returns The averaged orbitals and weights, or an Error.
 qcx::Result<AveragedTransitionOrbitals> AverageTransitionOrbitals(
     const qcx::molecule::Molecule& molecule,
     const qcx::basisset::BasisSet& basisSet,
     const qcx::scf::SpinGradientReference& reference,
     const qcx::response::RotationSpace& space,
-    std::span<const qcx::response::ExcitedState> states);
+    std::span<const qcx::response::ExcitedState> states,
+    const StateAveragedNtoOptions& options = {});
 
 /// \ingroup qcx-properties
 /// Averages the natural transition orbitals of every state in a spectrum.
@@ -187,12 +230,35 @@ qcx::Result<AveragedTransitionOrbitals> AverageTransitionOrbitals(
 /// \param basisSet The basis the reference was run in.
 /// \param reference The converged closed-shell reference.
 /// \param spectrum The spectrum and the rotation space it was solved in.
+/// \param options The numerical floor, irrep block, completeness and leakage settings.
 /// \returns The averaged orbitals and weights, or an Error.
 qcx::Result<AveragedTransitionOrbitals> AverageTransitionOrbitals(
     const qcx::molecule::Molecule& molecule,
     const qcx::basisset::BasisSet& basisSet,
     const qcx::scf::SpinGradientReference& reference,
-    const ExcitedStatesResult& spectrum);
+    const ExcitedStatesResult& spectrum,
+    const StateAveragedNtoOptions& options = {});
+
+/// \ingroup qcx-properties
+/// Averages the natural transition orbitals of an explicitly selected set of
+/// states in a spectrum. When `options.requireCompleteDegenerateGroups` is
+/// set, a selection intersecting a recorded degenerate group must contain the
+/// whole group.
+/// \param molecule The reference molecule, coordinates in Bohr.
+/// \param basisSet The basis the reference was run in.
+/// \param reference The converged closed-shell reference.
+/// \param spectrum The spectrum and the rotation space it was solved in.
+/// \param stateIndices The zero-based state indices to average; unique,
+/// in range.
+/// \param options The numerical floor, irrep block and completeness settings.
+/// \returns The averaged orbitals and weights, or an Error.
+qcx::Result<AveragedTransitionOrbitals> AverageTransitionOrbitals(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basisSet,
+    const qcx::scf::SpinGradientReference& reference,
+    const ExcitedStatesResult& spectrum,
+    std::span<const std::size_t> stateIndices,
+    const StateAveragedNtoOptions& options = {});
 
 /// \ingroup qcx-properties
 /// Computes the lowest Tamm-Dancoff or random phase approximation excitations
@@ -259,13 +325,15 @@ qcx::Result<ExcitedStatesResult> ComputeExcitedStates(
 /// \param reference The converged closed-shell reference.
 /// \param space The rotation space of the states.
 /// \param states The converged states to average; at least one.
+/// \param options The numerical floor, irrep block, completeness and leakage settings.
 /// \returns The averaged orbitals and weights, or an Error.
 qcx::Result<AveragedTransitionOrbitals> AverageTransitionOrbitals(
     const qcx::molecule::Molecule& molecule,
     const qcx::basisset::BasisSet& basisSet,
     const qcx::scf::ScfGradientReference& reference,
     const qcx::response::RotationSpace& space,
-    std::span<const qcx::response::ExcitedState> states);
+    std::span<const qcx::response::ExcitedState> states,
+    const StateAveragedNtoOptions& options = {});
 
 /// \ingroup qcx-properties
 /// Averages the natural transition orbitals of every state in a spectrum at
@@ -274,11 +342,32 @@ qcx::Result<AveragedTransitionOrbitals> AverageTransitionOrbitals(
 /// \param basisSet The basis the reference was run in.
 /// \param reference The converged closed-shell reference.
 /// \param spectrum The spectrum and the rotation space it was solved in.
+/// \param options The numerical floor, irrep block, completeness and leakage settings.
 /// \returns The averaged orbitals and weights, or an Error.
 qcx::Result<AveragedTransitionOrbitals> AverageTransitionOrbitals(
     const qcx::molecule::Molecule& molecule,
     const qcx::basisset::BasisSet& basisSet,
     const qcx::scf::ScfGradientReference& reference,
-    const ExcitedStatesResult& spectrum);
+    const ExcitedStatesResult& spectrum,
+    const StateAveragedNtoOptions& options = {});
+
+/// \ingroup qcx-properties
+/// Averages the natural transition orbitals of an explicitly selected set of
+/// states in a spectrum at a closed-shell reference.
+/// \param molecule The reference molecule, coordinates in Bohr.
+/// \param basisSet The basis the reference was run in.
+/// \param reference The converged closed-shell reference.
+/// \param spectrum The spectrum and the rotation space it was solved in.
+/// \param stateIndices The zero-based state indices to average; unique,
+/// in range.
+/// \param options The numerical floor, irrep block and completeness settings.
+/// \returns The averaged orbitals and weights, or an Error.
+qcx::Result<AveragedTransitionOrbitals> AverageTransitionOrbitals(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basisSet,
+    const qcx::scf::ScfGradientReference& reference,
+    const ExcitedStatesResult& spectrum,
+    std::span<const std::size_t> stateIndices,
+    const StateAveragedNtoOptions& options = {});
 
 } // namespace qcx::properties

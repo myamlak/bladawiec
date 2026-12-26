@@ -112,7 +112,9 @@ qcx::Result<CpuTensor4> BuildEriTensorGeneral(const qcx::molecule::Molecule& mol
 
     if (options.screen)
     {
-        auto bounds = ComputeSchwarzBounds(molecule, basisSet);
+        auto bounds = options.kernel.has_value()
+                          ? ComputeSchwarzBounds(molecule, basisSet, *options.kernel)
+                          : ComputeSchwarzBounds(molecule, basisSet);
 
         if (!bounds.has_value())
         {
@@ -146,6 +148,7 @@ qcx::Result<CpuTensor4> BuildEriTensorGeneral(const qcx::molecule::Molecule& mol
     EriBatchOptions batchOptions;
     batchOptions.accuracy = options.accuracy;
     batchOptions.maxBatchBytes = options.maxBatchBytes;
+    batchOptions.kernel = options.kernel;
     auto batch = ComputeEriBatch(molecule, basisSet, quartets, batchOptions);
 
     if (!batch.has_value())
