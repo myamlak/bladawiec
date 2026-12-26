@@ -24,6 +24,7 @@
 #include <Eigen/Core>
 #include <Eigen/Dense>
 #include <Eigen/Eigenvalues>
+#include <Eigen/Geometry>
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -2180,4 +2181,499 @@ TEST(SnkExchangeTest, CoreGradientAdjointsMatchPointwiseDerivatives) {
     EXPECT_LE(atomError, 1e-11);
     EXPECT_LE(pointError, 1e-11);
     EXPECT_LE(weightError, 1e-11);
+}
+
+namespace {
+
+qcx::Result<qcx::molecule::Molecule> MakeGeometryMolecule(
+    std::vector<qcx::molecule::Atom> atoms,
+    const std::vector<std::array<double, 3>>& coordinatesBohr) {
+    auto coordinates = CpuTensor2::Create({atoms.size(), 3});
+
+    if (!coordinates.has_value())
+    {
+        return std::unexpected(coordinates.error());
+    }
+
+    for (std::size_t atom = 0; atom < atoms.size(); ++atom)
+    {
+        for (std::size_t axis = 0; axis < 3; ++axis)
+        {
+            (*coordinates)(atom, axis) = coordinatesBohr[atom][axis];
+        }
+    }
+
+    coordinates->MarkHostDirty();
+    return qcx::molecule::Molecule::Create(std::move(atoms), std::move(*coordinates), 0, 1);
+}
+
+Eigen::Matrix3d GenericRotation() {
+    return (Eigen::AngleAxisd(0.41, Eigen::Vector3d::UnitX()) *
+            Eigen::AngleAxisd(0.73, Eigen::Vector3d::UnitY()) *
+            Eigen::AngleAxisd(0.19, Eigen::Vector3d::UnitZ()))
+        .toRotationMatrix();
+}
+
+qcx::Result<qcx::molecule::Molecule> RotateMolecule(const qcx::molecule::Molecule& molecule) {
+    auto coordinates = CpuTensor2::Create({molecule.AtomCount(), 3});
+
+    if (!coordinates.has_value())
+    {
+        return std::unexpected(coordinates.error());
+    }
+
+    const Eigen::Matrix3d rotation = GenericRotation();
+    const auto& source = molecule.CoordinatesBohr();
+
+    for (std::size_t atom = 0; atom < molecule.AtomCount(); ++atom)
+    {
+        const Eigen::Vector3d point(source(atom, 0), source(atom, 1), source(atom, 2));
+        const Eigen::Vector3d rotated = rotation * point;
+
+        for (std::size_t axis = 0; axis < 3; ++axis)
+        {
+            (*coordinates)(atom, axis) = rotated(static_cast<Eigen::Index>(axis));
+        }
+    }
+
+    coordinates->MarkHostDirty();
+    return qcx::molecule::Molecule::Create(
+        molecule.Atoms(), std::move(*coordinates), molecule.Charge(), molecule.Multiplicity());
+}
+
+qcx::Result<qcx::molecule::Molecule> MakeNh3Sto3g() {
+    const double pi = std::acos(-1.0);
+    const double bond = 1.012 * qcx::molecule::kAngstromToBohr;
+    const double angle = 107.0 * pi / 180.0;
+    const double cosPolar = std::sqrt((std::cos(angle) + 0.5) / 1.5);
+    const double sinPolar = std::sqrt(1.0 - cosPolar * cosPolar);
+    const double rho = bond * sinPolar;
+    const double z = bond * cosPolar;
+    std::vector<qcx::molecule::Atom> atoms{
+        {"N", 7, 0.0}, {"H", 1, 0.0}, {"H", 1, 0.0}, {"H", 1, 0.0}};
+    std::vector<std::array<double, 3>> coordinates;
+    coordinates.reserve(4);
+    coordinates.push_back({0.0, 0.0, 0.0});
+
+    for (int hydrogen = 0; hydrogen < 3; ++hydrogen)
+    {
+        const double phi = 0.35 + 2.0 * pi * static_cast<double>(hydrogen) / 3.0;
+        coordinates.push_back({rho * std::cos(phi), rho * std::sin(phi), -z});
+    }
+
+    return MakeGeometryMolecule(std::move(atoms), coordinates);
+}
+
+qcx::Result<qcx::molecule::Molecule> MakeFormaldehydeSto3g() {
+    const double pi = std::acos(-1.0);
+    const double co = 1.21 * qcx::molecule::kAngstromToBohr;
+    const double ch = 1.11 * qcx::molecule::kAngstromToBohr;
+    const double halfAngle = 59.0 * pi / 180.0;
+    const double x = ch * std::sin(halfAngle);
+    const double z = -ch * std::cos(halfAngle);
+    std::vector<qcx::molecule::Atom> atoms{
+        {"C", 6, 0.0}, {"O", 8, 0.0}, {"H", 1, 0.0}, {"H", 1, 0.0}};
+    const std::vector<std::array<double, 3>> coordinates{
+        {0.0, 0.0, 0.0}, {0.0, 0.0, co}, {x, 0.0, z}, {-x, 0.0, z}};
+    auto planar = MakeGeometryMolecule(std::move(atoms), coordinates);
+
+    if (!planar.has_value())
+    {
+        return std::unexpected(planar.error());
+    }
+
+    return RotateMolecule(*planar);
+}
+
+qcx::Result<qcx::molecule::Molecule> MakeRotatedButaneSto3g() {
+    auto butane = qcx::testing::MakeAlkaneSto3g(4);
+
+    if (!butane.has_value())
+    {
+        return std::unexpected(butane.error());
+    }
+
+    return RotateMolecule(*butane);
+}
+
+template <std::size_t N>
+qcx::Result<qcx::basisset::BasisSet> MakeSto3gBasis(const std::array<int, N>& atomicNumbers) {
+    return qcx::basisset::ParseNwchemDirectoryFiltered(std::string(QcxBasisDataDir) + "/sto-3g",
+                                                       atomicNumbers);
+}
+
+void ExpectCanonicalOrderStable(const qcx::molecule::Molecule& molecule, double step) {
+    const auto& coordinates = molecule.CoordinatesBohr();
+
+    for (std::size_t a = 0; a < molecule.AtomCount(); ++a)
+    {
+        for (std::size_t b = a + 1; b < molecule.AtomCount(); ++b)
+        {
+            if (molecule.Atoms()[a].atomicNumber == molecule.Atoms()[b].atomicNumber)
+            {
+                EXPECT_GT(std::abs(coordinates(a, 0) - coordinates(b, 0)), 2.0 * step)
+                    << "same-element atoms " << a << " and " << b << " share x";
+            }
+        }
+    }
+}
+
+std::size_t FirstHeavyAtom(const qcx::molecule::Molecule& molecule) {
+    for (std::size_t atom = 0; atom < molecule.AtomCount(); ++atom)
+    {
+        if (molecule.Atoms()[atom].atomicNumber > 1)
+        {
+            return atom;
+        }
+    }
+
+    return 0;
+}
+
+std::vector<std::size_t> AllComponents(const qcx::molecule::Molecule& molecule) {
+    std::vector<std::size_t> components;
+    components.reserve(3 * molecule.AtomCount());
+
+    for (std::size_t entry = 0; entry < 3 * molecule.AtomCount(); ++entry)
+    {
+        components.push_back(entry);
+    }
+
+    return components;
+}
+
+std::vector<std::size_t> HeavyAtomComponents(const qcx::molecule::Molecule& molecule) {
+    const std::size_t atom = FirstHeavyAtom(molecule);
+    return {3 * atom, 3 * atom + 1, 3 * atom + 2};
+}
+
+double FixedGridComponentFiniteDifference(const qcx::molecule::Molecule& molecule,
+                                          const qcx::basisset::BasisSet& basis,
+                                          const Eigen::MatrixXd& density,
+                                          const CpuTensor2& densityTensor,
+                                          const SnkGrid& grid,
+                                          const SnkOptions& options,
+                                          std::size_t component,
+                                          double step) {
+    const std::size_t atom = component / 3;
+    const std::size_t axis = component % 3;
+    double energies[2] = {};
+
+    for (std::size_t side = 0; side < 2; ++side)
+    {
+        auto displaced = DisplacedMolecule(molecule, atom, axis, side == 0 ? step : -step);
+        EXPECT_TRUE(displaced.has_value()) << displaced.error().message;
+
+        if (!displaced.has_value())
+        {
+            return std::numeric_limits<double>::infinity();
+        }
+
+        auto k =
+            qcx::integrals::BuildSnkExchangeMatrix(*displaced, basis, densityTensor, grid, options);
+        EXPECT_TRUE(k.has_value()) << k.error().message;
+
+        if (!k.has_value())
+        {
+            return std::numeric_limits<double>::infinity();
+        }
+
+        energies[side] = ExchangeEnergy(density, ToMatrix(*k));
+    }
+
+    return (energies[0] - energies[1]) / (2.0 * step);
+}
+
+double FixedGridFiniteDifferenceError(const qcx::molecule::Molecule& molecule,
+                                      const qcx::basisset::BasisSet& basis,
+                                      const Eigen::MatrixXd& density,
+                                      const CpuTensor2& densityTensor,
+                                      const SnkGrid& grid,
+                                      const SnkOptions& options,
+                                      const Eigen::VectorXd& analytic,
+                                      double step,
+                                      const std::vector<std::size_t>& components) {
+    double worst = 0.0;
+
+    for (const std::size_t component : components)
+    {
+        const double difference = FixedGridComponentFiniteDifference(
+            molecule, basis, density, densityTensor, grid, options, component, step);
+        worst =
+            std::max(worst, std::abs(analytic(static_cast<Eigen::Index>(component)) - difference));
+    }
+
+    return worst;
+}
+
+double MovingGridComponentFiniteDifference(const qcx::molecule::Molecule& molecule,
+                                           const qcx::basisset::BasisSet& basis,
+                                           const Eigen::MatrixXd& density,
+                                           const CpuTensor2& densityTensor,
+                                           std::uint16_t level,
+                                           const SnkOptions& options,
+                                           std::size_t component,
+                                           double step) {
+    const std::size_t atom = component / 3;
+    const std::size_t axis = component % 3;
+    double energies[2] = {};
+
+    for (std::size_t side = 0; side < 2; ++side)
+    {
+        auto displaced = DisplacedMolecule(molecule, atom, axis, side == 0 ? step : -step);
+        EXPECT_TRUE(displaced.has_value()) << displaced.error().message;
+
+        if (!displaced.has_value())
+        {
+            return std::numeric_limits<double>::infinity();
+        }
+
+        qcx::integrals::SnkGridBuildOptions gridOptions;
+        gridOptions.level = level;
+        auto grid = qcx::integrals::BuildSnkGrid(*displaced, gridOptions);
+        EXPECT_TRUE(grid.has_value()) << grid.error().message;
+
+        if (!grid.has_value())
+        {
+            return std::numeric_limits<double>::infinity();
+        }
+
+        auto k = qcx::integrals::BuildSnkExchangeMatrix(
+            *displaced, basis, densityTensor, grid->grid, options);
+        EXPECT_TRUE(k.has_value()) << k.error().message;
+
+        if (!k.has_value())
+        {
+            return std::numeric_limits<double>::infinity();
+        }
+
+        energies[side] = ExchangeEnergy(density, ToMatrix(*k));
+    }
+
+    return (energies[0] - energies[1]) / (2.0 * step);
+}
+
+double MovingGridFiniteDifferenceError(const qcx::molecule::Molecule& molecule,
+                                       const qcx::basisset::BasisSet& basis,
+                                       const Eigen::MatrixXd& density,
+                                       const CpuTensor2& densityTensor,
+                                       std::uint16_t level,
+                                       const SnkOptions& options,
+                                       const Eigen::VectorXd& analytic,
+                                       double step,
+                                       const std::vector<std::size_t>& components) {
+    double worst = 0.0;
+
+    for (const std::size_t component : components)
+    {
+        const double difference = MovingGridComponentFiniteDifference(
+            molecule, basis, density, densityTensor, level, options, component, step);
+        worst =
+            std::max(worst, std::abs(analytic(static_cast<Eigen::Index>(component)) - difference));
+    }
+
+    return worst;
+}
+
+} // namespace
+
+TEST(SnkExchangeTest, SmallMoleculeFixedGridGradientsMatchFiniteDifferenceSteps) {
+    auto water = qcx::testing::MakeH2oSto3g();
+    ASSERT_TRUE(water.has_value()) << water.error().message;
+    auto waterBasis = qcx::testing::MakeH2oSto3gBasis();
+    ASSERT_TRUE(waterBasis.has_value()) << waterBasis.error().message;
+    auto nh3 = MakeNh3Sto3g();
+    ASSERT_TRUE(nh3.has_value()) << nh3.error().message;
+    const std::array<int, 2> nhElements{1, 7};
+    auto nh3Basis = MakeSto3gBasis(nhElements);
+    ASSERT_TRUE(nh3Basis.has_value()) << nh3Basis.error().message;
+    auto formaldehyde = MakeFormaldehydeSto3g();
+    ASSERT_TRUE(formaldehyde.has_value()) << formaldehyde.error().message;
+    const std::array<int, 3> h2coElements{1, 6, 8};
+    auto h2coBasis = MakeSto3gBasis(h2coElements);
+    ASSERT_TRUE(h2coBasis.has_value()) << h2coBasis.error().message;
+    auto butane = MakeRotatedButaneSto3g();
+    ASSERT_TRUE(butane.has_value()) << butane.error().message;
+    const std::array<int, 2> chElements{1, 6};
+    auto butaneBasis = MakeSto3gBasis(chElements);
+    ASSERT_TRUE(butaneBasis.has_value()) << butaneBasis.error().message;
+
+    auto runCase = [&](const char* label,
+                       const qcx::molecule::Molecule& molecule,
+                       const qcx::basisset::BasisSet& basis,
+                       std::size_t radial,
+                       std::size_t angular,
+                       const std::vector<double>& steps,
+                       bool allStepsFull,
+                       bool firstStepFull) {
+        const double maxStep = *std::max_element(steps.begin(), steps.end());
+        ExpectCanonicalOrderStable(molecule, maxStep);
+        const SnkGrid grid = MakeGrid(molecule, radial, angular);
+        auto overlap = qcx::integrals::BuildOverlapMatrix(molecule, basis);
+        ASSERT_TRUE(overlap.has_value()) << label << ": " << overlap.error().message;
+        const Eigen::MatrixXd density = MakeLocalisedDensity(overlap->Shape()[0]);
+        auto densityTensor = ToTensor(density);
+        ASSERT_TRUE(densityTensor.has_value()) << label;
+        const SnkOptions options = ScreenOffOptions();
+        auto gradient = qcx::integrals::ComputeSnkExchangeGradient(
+            molecule, basis, *densityTensor, grid, options);
+        ASSERT_TRUE(gradient.has_value()) << label << ": " << gradient.error().message;
+        auto k =
+            qcx::integrals::BuildSnkExchangeMatrix(molecule, basis, *densityTensor, grid, options);
+        ASSERT_TRUE(k.has_value()) << label << ": " << k.error().message;
+        EXPECT_NEAR(gradient->exchangeEnergy, ExchangeEnergy(density, ToMatrix(*k)), 1e-12)
+            << label;
+        const std::vector<std::size_t> all = AllComponents(molecule);
+        const std::vector<std::size_t> heavy = HeavyAtomComponents(molecule);
+
+        for (std::size_t index = 0; index < steps.size(); ++index)
+        {
+            const std::vector<std::size_t>& components =
+                (allStepsFull || (firstStepFull && index == 0)) ? all : heavy;
+            const double worst = FixedGridFiniteDifferenceError(molecule,
+                                                                basis,
+                                                                density,
+                                                                *densityTensor,
+                                                                grid,
+                                                                options,
+                                                                gradient->gradient,
+                                                                steps[index],
+                                                                components);
+            std::cout << "[snk validation fixed] " << label << " step " << steps[index]
+                      << " components " << components.size() << " worst " << worst << "\n";
+            EXPECT_LE(worst, 1e-8) << label << " step " << steps[index];
+        }
+    };
+
+    runCase("H2O/STO-3G", *water, *waterBasis, 10, 26, {2e-4, 1e-4, 5e-5}, true, true);
+    runCase("NH3/STO-3G", *nh3, *nh3Basis, 10, 26, {1e-4, 2e-4, 5e-5}, false, true);
+    runCase("H2CO/STO-3G", *formaldehyde, *h2coBasis, 12, 50, {1e-4, 2e-4, 5e-5}, false, true);
+    runCase("butane/STO-3G", *butane, *butaneBasis, 10, 26, {2e-4, 1e-4, 5e-5}, false, false);
+}
+
+TEST(SnkExchangeTest, SmallMoleculeMovingGridGradientsMatchFiniteDifferenceSteps) {
+    auto water = qcx::testing::MakeH2oSto3g();
+    ASSERT_TRUE(water.has_value()) << water.error().message;
+    auto waterBasis = qcx::testing::MakeH2oSto3gBasis();
+    ASSERT_TRUE(waterBasis.has_value()) << waterBasis.error().message;
+    auto nh3 = MakeNh3Sto3g();
+    ASSERT_TRUE(nh3.has_value()) << nh3.error().message;
+    const std::array<int, 2> nhElements{1, 7};
+    auto nh3Basis = MakeSto3gBasis(nhElements);
+    ASSERT_TRUE(nh3Basis.has_value()) << nh3Basis.error().message;
+    auto formaldehyde = MakeFormaldehydeSto3g();
+    ASSERT_TRUE(formaldehyde.has_value()) << formaldehyde.error().message;
+    const std::array<int, 3> h2coElements{1, 6, 8};
+    auto h2coBasis = MakeSto3gBasis(h2coElements);
+    ASSERT_TRUE(h2coBasis.has_value()) << h2coBasis.error().message;
+
+    auto runCase = [&](const char* label,
+                       const qcx::molecule::Molecule& molecule,
+                       const qcx::basisset::BasisSet& basis,
+                       const std::vector<double>& steps,
+                       bool fullFirst) {
+        const double maxStep = *std::max_element(steps.begin(), steps.end());
+        ExpectCanonicalOrderStable(molecule, maxStep);
+        qcx::integrals::SnkGridBuildOptions gridOptions;
+        gridOptions.level = 1;
+        gridOptions.includeMotion = true;
+        auto built = qcx::integrals::BuildSnkGrid(molecule, gridOptions);
+        ASSERT_TRUE(built.has_value()) << label << ": " << built.error().message;
+        ASSERT_NE(built->context, nullptr);
+        auto overlap = qcx::integrals::BuildOverlapMatrix(molecule, basis);
+        ASSERT_TRUE(overlap.has_value()) << label << ": " << overlap.error().message;
+        const Eigen::MatrixXd density = MakeLocalisedDensity(overlap->Shape()[0]);
+        auto densityTensor = ToTensor(density);
+        ASSERT_TRUE(densityTensor.has_value()) << label;
+        const SnkOptions options = ScreenOffOptions();
+        auto gradient = qcx::integrals::ComputeSnkExchangeGradient(
+            molecule, basis, *densityTensor, built->grid, options, *built->context);
+        ASSERT_TRUE(gradient.has_value()) << label << ": " << gradient.error().message;
+        auto k = qcx::integrals::BuildSnkExchangeMatrix(
+            molecule, basis, *densityTensor, built->grid, options);
+        ASSERT_TRUE(k.has_value()) << label << ": " << k.error().message;
+        EXPECT_NEAR(gradient->exchangeEnergy, ExchangeEnergy(density, ToMatrix(*k)), 1e-12)
+            << label;
+        const std::vector<std::size_t> all = AllComponents(molecule);
+        const std::vector<std::size_t> heavy = HeavyAtomComponents(molecule);
+
+        for (std::size_t index = 0; index < steps.size(); ++index)
+        {
+            const std::vector<std::size_t>& components = (fullFirst && index == 0) ? all : heavy;
+            const double worst = MovingGridFiniteDifferenceError(molecule,
+                                                                 basis,
+                                                                 density,
+                                                                 *densityTensor,
+                                                                 1,
+                                                                 options,
+                                                                 gradient->gradient,
+                                                                 steps[index],
+                                                                 components);
+            std::cout << "[snk validation moving] " << label << " points "
+                      << built->grid.points.size() << " step " << steps[index] << " components "
+                      << components.size() << " worst " << worst << "\n";
+            EXPECT_LE(worst, 1e-6) << label << " step " << steps[index];
+        }
+    };
+
+    runCase("H2O/STO-3G", *water, *waterBasis, {2e-4, 1e-4, 5e-5}, false);
+    runCase("NH3/STO-3G", *nh3, *nh3Basis, {1e-4, 2e-4, 5e-5}, true);
+    runCase("H2CO/STO-3G", *formaldehyde, *h2coBasis, {1e-4, 2e-4, 5e-5}, true);
+}
+
+TEST(SnkExchangeTest, FitResponseNegativeControlOnButane) {
+    auto molecule = MakeRotatedButaneSto3g();
+    ASSERT_TRUE(molecule.has_value()) << molecule.error().message;
+    ExpectCanonicalOrderStable(*molecule, 1e-4);
+    const std::array<int, 2> elements{1, 6};
+    auto basis = MakeSto3gBasis(elements);
+    ASSERT_TRUE(basis.has_value()) << basis.error().message;
+    const SnkGrid grid = MakeGrid(*molecule, 10, 26);
+    std::cout << "[snk validation fit] butane points " << grid.points.size() << " metric "
+              << OverlapFitMetricMinEigenvalue(*molecule, *basis, grid) << "\n";
+    auto overlap = qcx::integrals::BuildOverlapMatrix(*molecule, *basis);
+    ASSERT_TRUE(overlap.has_value()) << overlap.error().message;
+    const Eigen::MatrixXd density = MakeLocalisedDensity(overlap->Shape()[0]);
+    auto densityTensor = ToTensor(density);
+    ASSERT_TRUE(densityTensor.has_value());
+    SnkOptions fittedOptions = ScreenOffOptions();
+    auto fitted = qcx::integrals::ComputeSnkExchangeGradient(
+        *molecule, *basis, *densityTensor, grid, fittedOptions);
+    ASSERT_TRUE(fitted.has_value()) << fitted.error().message;
+    SnkOptions unfittedOptions = fittedOptions;
+    unfittedOptions.overlapFit = SnkOverlapFit::kNone;
+    auto unfitted = qcx::integrals::ComputeSnkExchangeGradient(
+        *molecule, *basis, *densityTensor, grid, unfittedOptions);
+    ASSERT_TRUE(unfitted.has_value()) << unfitted.error().message;
+
+    double maxDifference = 0.0;
+    std::size_t entry = 0;
+
+    for (std::size_t component = 0; component < static_cast<std::size_t>(fitted->gradient.size());
+         ++component)
+    {
+        const double difference =
+            std::abs(fitted->gradient(static_cast<Eigen::Index>(component)) -
+                     unfitted->gradient(static_cast<Eigen::Index>(component)));
+
+        if (difference > maxDifference)
+        {
+            maxDifference = difference;
+            entry = component;
+        }
+    }
+
+    constexpr double kStep = 1e-4;
+    const double finiteDifference = FixedGridComponentFiniteDifference(
+        *molecule, *basis, density, *densityTensor, grid, fittedOptions, entry, kStep);
+    const double fittedError =
+        std::abs(fitted->gradient(static_cast<Eigen::Index>(entry)) - finiteDifference);
+    const double unfittedError =
+        std::abs(unfitted->gradient(static_cast<Eigen::Index>(entry)) - finiteDifference);
+    std::cout << "[snk validation fit] max |fitted - unfitted| " << maxDifference << " component "
+              << entry << " fitted error " << fittedError << " unfitted error " << unfittedError
+              << "\n";
+    EXPECT_GT(maxDifference, 1e-4);
+    EXPECT_LE(fittedError, 1e-8);
+    EXPECT_GT(unfittedError, 0.5 * maxDifference);
 }
