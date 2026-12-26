@@ -1,6 +1,7 @@
 #include "qcx/properties/excited_states.hpp"
 
 #include "internal/hessian_symmetry.hpp"
+#include "internal/irrep_block_labels.hpp"
 #include "internal/spin_reference.hpp"
 #include "qcx/grid/xc_kernel_many.hpp"
 #include "qcx/molecule/molecule.hpp"
@@ -59,24 +60,14 @@ std::vector<int> MapOrbitalLabels(const std::vector<qcx::scf::VectorLabel>& labe
     return rows;
 }
 
-// The Abelian-subgroup irrep labels of the reference orbitals and the product
-// table of that subgroup; empty (available = false) when the molecule has no
-// symmetry beyond C1 or the labelling cannot be realized. A missing label
-// leaves that orbital's row at -1 and the states that depend on it unlabeled.
-struct IrrepLabeler {
-    bool available = false;
-    bool hasBeta = false;
-    std::string subgroup;
-    const qcx::symmetry::CharacterTable* table = nullptr;
-    std::vector<std::vector<int>> product;
-    std::vector<int> alpha;
-    std::vector<int> beta;
-};
+} // namespace
 
-IrrepLabeler BuildLabeler(const qcx::molecule::Molecule& molecule,
-                          const qcx::basisset::BasisSet& basisSet,
-                          const qcx::scf::SpinGradientReference& reference) {
-    IrrepLabeler labeler;
+namespace internal {
+
+OrbitalIrrepLabels BuildOrbitalIrrepLabels(const qcx::molecule::Molecule& molecule,
+                                           const qcx::basisset::BasisSet& basisSet,
+                                           const qcx::scf::SpinGradientReference& reference) {
+    OrbitalIrrepLabels labeler;
     const auto analysis = qcx::symmetry::DetectPointGroup(molecule);
 
     if (analysis.computational == qcx::symmetry::PointGroup::kC1)
@@ -84,7 +75,7 @@ IrrepLabeler BuildLabeler(const qcx::molecule::Molecule& molecule,
         return labeler;
     }
 
-    auto symmetry = internal::BuildHessianSymmetry(molecule, analysis);
+    auto symmetry = BuildHessianSymmetry(molecule, analysis);
 
     if (!symmetry.has_value())
     {
@@ -94,6 +85,7 @@ IrrepLabeler BuildLabeler(const qcx::molecule::Molecule& molecule,
     const auto& table = qcx::symmetry::CharacterTableFor(symmetry->group);
     const int order = table.order;
     labeler.table = &table;
+    labeler.operationsAxisAligned = symmetry->operationsAxisAligned;
     labeler.product.assign(static_cast<std::size_t>(order), std::vector<int>(order, -1));
 
     for (int left = 0; left < order; ++left)
@@ -151,6 +143,13 @@ IrrepLabeler BuildLabeler(const qcx::molecule::Molecule& molecule,
 
         labeler.beta = MapOrbitalLabels(*betaLabels, table);
         labeler.hasBeta = true;
+    } else
+    {
+        // A closed-shell reference has one spatial orbital set; the
+        // unrestricted coupling viewed through it uses the same orbital
+        // irreps for both spins.
+        labeler.beta = labeler.alpha;
+        labeler.hasBeta = true;
     }
 
     labeler.subgroup = std::string(qcx::symmetry::ToString(symmetry->group));
@@ -158,20 +157,42 @@ IrrepLabeler BuildLabeler(const qcx::molecule::Molecule& molecule,
     return labeler;
 }
 
-bool FillBlockLabels(const IrrepLabeler& labeler, qcx::response::RotationSpace& space) {
+BlockLabelFill FillBlockLabels(const OrbitalIrrepLabels& labeler,
+                               qcx::response::RotationSpace& space,
+                               bool requireGridSymmetry) {
     if (!labeler.available || labeler.table == nullptr)
     {
-        return false;
+        return BlockLabelFill::kUnavailable;
+    }
+
+    if (requireGridSymmetry && !labeler.operationsAxisAligned)
+    {
+        return BlockLabelFill::kGridNotSymmetric;
+    }
+
+    const int order = labeler.table->order;
+
+    if (order <= 0 || labeler.product.size() != static_cast<std::size_t>(order))
+    {
+        return BlockLabelFill::kError;
+    }
+
+    for (const std::vector<int>& row : labeler.product)
+    {
+        if (row.size() != static_cast<std::size_t>(order))
+        {
+            return BlockLabelFill::kError;
+        }
     }
 
     std::vector<int> labels;
     labels.reserve(space.Dimension());
     const auto appendSpin = [&](const std::vector<int>& orbitalRows,
                                 std::size_t occupiedTotal,
-                                std::size_t virtualCount) -> bool {
+                                std::size_t virtualCount) -> BlockLabelFill {
         if (orbitalRows.size() < occupiedTotal + virtualCount || occupiedTotal < space.frozenCore)
         {
-            return false;
+            return BlockLabelFill::kError;
         }
 
         const std::size_t activeOccupied = occupiedTotal - space.frozenCore;
@@ -182,7 +203,12 @@ bool FillBlockLabels(const IrrepLabeler& labeler, qcx::response::RotationSpace& 
 
             if (left < 0)
             {
-                return false;
+                return BlockLabelFill::kIncomplete;
+            }
+
+            if (left >= order)
+            {
+                return BlockLabelFill::kError;
             }
 
             for (std::size_t virtualIndex = 0; virtualIndex < virtualCount; ++virtualIndex)
@@ -191,46 +217,77 @@ bool FillBlockLabels(const IrrepLabeler& labeler, qcx::response::RotationSpace& 
 
                 if (right < 0)
                 {
-                    return false;
+                    return BlockLabelFill::kIncomplete;
+                }
+
+                if (right >= order)
+                {
+                    return BlockLabelFill::kError;
                 }
 
                 const int product =
                     labeler
                         .product[static_cast<std::size_t>(left)][static_cast<std::size_t>(right)];
 
-                if (product < 0)
+                if (product < 0 || product >= order)
                 {
-                    return false;
+                    return BlockLabelFill::kError;
                 }
 
                 labels.push_back(product);
             }
         }
 
-        return true;
+        return BlockLabelFill::kFilled;
     };
 
     if (space.coupling == qcx::response::SpinCoupling::kUnrestricted)
     {
-        if (!labeler.hasBeta || labeler.beta.empty() ||
-            !appendSpin(labeler.alpha, space.occupiedAlpha, space.virtualAlpha) ||
-            !appendSpin(labeler.beta, space.occupiedBeta, space.virtualBeta))
+        if (!labeler.hasBeta || labeler.beta.empty())
         {
-            return false;
+            return BlockLabelFill::kIncomplete;
         }
-    } else if (!appendSpin(labeler.alpha, space.occupiedAlpha, space.virtualAlpha))
-    { return false; }
+
+        const BlockLabelFill alphaFill =
+            appendSpin(labeler.alpha, space.occupiedAlpha, space.virtualAlpha);
+
+        if (alphaFill != BlockLabelFill::kFilled)
+        {
+            return alphaFill;
+        }
+
+        const BlockLabelFill betaFill =
+            appendSpin(labeler.beta, space.occupiedBeta, space.virtualBeta);
+
+        if (betaFill != BlockLabelFill::kFilled)
+        {
+            return betaFill;
+        }
+    } else
+    {
+        const BlockLabelFill alphaFill =
+            appendSpin(labeler.alpha, space.occupiedAlpha, space.virtualAlpha);
+
+        if (alphaFill != BlockLabelFill::kFilled)
+        {
+            return alphaFill;
+        }
+    }
 
     if (labels.size() != space.Dimension())
     {
-        return false;
+        return BlockLabelFill::kError;
     }
 
     space.blockLabels = std::move(labels);
-    return true;
+    return BlockLabelFill::kFilled;
 }
 
-void DecorateStateIrrep(const IrrepLabeler& labeler,
+} // namespace internal
+
+namespace {
+
+void DecorateStateIrrep(const internal::OrbitalIrrepLabels& labeler,
                         const qcx::scf::SpinGradientReference& reference,
                         ExcitedStateRecord& record) {
     if (!labeler.available || labeler.table == nullptr || record.transition.dominantPairs.empty())
@@ -352,7 +409,8 @@ qcx::Result<ExcitedStatesResult> ComputeExcitedStatesSpin(
     const std::size_t virtualBeta = numBasis - occupiedBeta;
 
     qcx::response::ResponseReference responseReference = data->response;
-    IrrepLabeler labeler = BuildLabeler(molecule, basisSet, reference);
+    internal::OrbitalIrrepLabels labeler =
+        internal::BuildOrbitalIrrepLabels(molecule, basisSet, reference);
     qcx::response::RotationSpace space;
     space.occupiedAlpha = occupiedAlpha;
     space.virtualAlpha = virtualAlpha;
@@ -367,7 +425,16 @@ qcx::Result<ExcitedStatesResult> ComputeExcitedStatesSpin(
         responseReference.beta.reset();
     }
 
-    FillBlockLabels(labeler, space);
+    const internal::BlockLabelFill blockFill =
+        internal::FillBlockLabels(labeler, space, options.xc.has_value());
+
+    if (blockFill == internal::BlockLabelFill::kError)
+    {
+        return std::unexpected(
+            qcx::Error{qcx::ErrorCode::kInternalError,
+                       "excited states: the symmetry block labels could not be filled from the "
+                       "available orbital irrep table"});
+    }
 
     qcx::response::DirectPairedResponseOptions operatorOptions;
     operatorOptions.accuracy = options.eri.accuracy;
@@ -768,7 +835,8 @@ qcx::Result<AveragedTransitionOrbitals> AverageTransitionOrbitalsSpin(
     const Eigen::MatrixXd virtualAo =
         reference.coefficientsAlpha.rightCols(static_cast<Eigen::Index>(virtuals));
 
-    const IrrepLabeler labeler = BuildLabeler(molecule, basisSet, reference);
+    const internal::OrbitalIrrepLabels labeler =
+        internal::BuildOrbitalIrrepLabels(molecule, basisSet, reference);
     bool symmetryAvailable =
         labeler.available && labeler.table != nullptr && labeler.alpha.size() >= numBasis;
     std::vector<int> occupiedRows(activeOccupied, -1);

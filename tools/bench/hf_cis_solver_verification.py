@@ -527,7 +527,11 @@ def validate_json_finite(value: Any, path: str = "json") -> None:
     if value is None or isinstance(value, (bool, str)):
         return
     if isinstance(value, (int, float)):
-        if not math.isfinite(float(value)):
+        try:
+            numeric = float(value)
+        except OverflowError as error:
+            raise ValueError(f"{path} contains a number outside double range: {value!r}") from error
+        if not math.isfinite(numeric):
             raise ValueError(f"{path} contains a non-finite number: {value!r}")
         return
     if isinstance(value, list):
@@ -1422,7 +1426,13 @@ def match_channel(
             return [], failures
         tensor = state.get("_tensor")
         if tensor is not None:
-            tensor_array = np.asarray(tensor, dtype=float)
+            try:
+                tensor_array = np.asarray(tensor, dtype=float)
+            except Exception as error:  # noqa: BLE001 - recorded as a failure
+                failures.append(
+                    f"qcx_transition_invalid(root {index}: {type(error).__name__}: {error})"
+                )
+                return [], failures
             if tensor_array.shape != overlap_array.shape:
                 failures.append(
                     f"qcx_transition_shape_mismatch(root {index}: "
@@ -1434,7 +1444,13 @@ def match_channel(
                 return [], failures
     for index, tensor in enumerate(p_transitions):
         if tensor is not None:
-            tensor_array = np.asarray(tensor, dtype=float)
+            try:
+                tensor_array = np.asarray(tensor, dtype=float)
+            except Exception as error:  # noqa: BLE001 - recorded as a failure
+                failures.append(
+                    f"pyscf_transition_invalid(root {index}: {type(error).__name__}: {error})"
+                )
+                return [], failures
             if tensor_array.shape != overlap_array.shape:
                 failures.append(
                     f"pyscf_transition_shape_mismatch(root {index}: "
@@ -1448,7 +1464,7 @@ def match_channel(
     for index, state in enumerate(q_states):
         try:
             value = float(state["energy_hartree"])
-        except (KeyError, TypeError, ValueError) as error:
+        except (KeyError, TypeError, ValueError, OverflowError) as error:
             failures.append(f"qcx_energy_invalid(root {index}: {type(error).__name__}: {error})")
             return [], failures
         if not math.isfinite(value):
@@ -1459,7 +1475,7 @@ def match_channel(
     for index, value in enumerate(p_energies):
         try:
             energy = float(value)
-        except (TypeError, ValueError) as error:
+        except (TypeError, ValueError, OverflowError) as error:
             failures.append(f"pyscf_energy_invalid(root {index}: {type(error).__name__}: {error})")
             return [], failures
         if not math.isfinite(energy):
@@ -1657,10 +1673,11 @@ def self_test() -> int:
         except ValueError:
             pass
 
-    for text in ('{"x": NaN}', '{"x": Infinity}', '{"x": 1e309}'):
+    for text in ('{"x": NaN}', '{"x": Infinity}', '{"x": 1e309}',
+                 '{"x": ' + '9' * 400 + '}'):
         try:
             parse_json_finite(text)
-            failures.append(f"non-finite JSON accepted: {text}")
+            failures.append(f"non-finite JSON accepted: {text[:80]}")
         except ValueError:
             pass
 
@@ -1796,6 +1813,17 @@ def self_test() -> int:
         not any(item["status"] == "matched" for item in nan_matches)
         and any("non_finite" in reason for reason in nan_failures),
         "NaN mapped qcx overlap was not rejected fail-closed",
+    )
+
+    bad_tensor_matches, bad_tensor_failures = match_channel(
+        {"status": "ok", "states": [{"_tensor": [["not", "a", "matrix"]],
+                                     "energy_hartree": 1.0}]},
+        pyscf, overlap, None, 1e-5, 0.9999, 1e-8
+    )
+    check(
+        not any(item["status"] == "matched" for item in bad_tensor_matches)
+        and any("transition_invalid" in reason for reason in bad_tensor_failures),
+        "malformed tensor type raised instead of recording a failure",
     )
 
     if failures:
@@ -2236,7 +2264,7 @@ def main(argv: list[str] | None = None) -> int:
                 try:
                     qcx_energy_value = float(qcx_scf_energy)
                     pyscf_energy_value = float(pyscf_scf_energy)
-                except (TypeError, ValueError) as error:
+                except (TypeError, ValueError, OverflowError) as error:
                     diagnostics["reference_energy_error"] = (
                         f"invalid SCF energy ({type(error).__name__}: {error})"
                     )

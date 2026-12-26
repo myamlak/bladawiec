@@ -998,8 +998,10 @@ Correctness details that decide the item:
   directions in every declared block not fully covered by the diagonal units (all uncovered
   coordinate units for small blocks, otherwise one dense probe), tracks each declared block's
   lowest Ritz root in the convergence/correction set, and without declared blocks seeds the full
-  unguessed complement when it is no larger than the diagonal guess set. The lookahead converges
-  `max(1, guardRoots)` roots above the boundary shell.
+  unguessed complement when it is no larger than the diagonal guess set. `FillBlockLabels`
+  requires axis-aligned operations when an XC grid is present (the Lebedev-grid invariance
+  condition), mirrors alpha labels for beta on closed-shell references, and surfaces label-table
+  errors. The lookahead converges `max(1, guardRoots)` roots above the boundary shell.
 - **Preconditioner:** `(D − ω)⁻¹` with a floor of 1e-4 on `|D − ω|`.
 - **Orthogonalisation:** two passes of modified Gram–Schmidt against the current basis and the
   pending batch; a vector is rejected when its post-projection norm is ≤1e-12 or ≤1e-10 times its

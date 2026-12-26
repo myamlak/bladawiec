@@ -7,6 +7,7 @@
 
 #include "h2o_ccpvdz.hpp"
 #include "h2o_sto3g.hpp"
+#include "internal/irrep_block_labels.hpp"
 #include "internal/spin_reference.hpp"
 #include "o2_sto3g.hpp"
 #include "qcx/grid/xc_grid_engine.hpp"
@@ -15,6 +16,7 @@
 #include "qcx/properties/excited_states.hpp"
 #include "qcx/properties/refusals.hpp"
 #include "qcx/response/direct_paired_response.hpp"
+#include "qcx/response/excitation_solver.hpp"
 #include "qcx/response/refusals.hpp"
 #include "qcx/response/transition_properties.hpp"
 #include "qcx/scf/gradient_reference.hpp"
@@ -30,6 +32,7 @@
 #include <gtest/gtest.h>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -2458,6 +2461,331 @@ TEST(ExcitedStatesTest, AveragedTransitionOrbitalsRespectFrozenCoreAndBlockOptio
     {
         EXPECT_NEAR(blockAverage->occupied.col(column).dot(overlapMatrix * frozen), 0.0, 1e-10);
     }
+}
+
+namespace {
+
+class BlockMatrixOperator final : public qcx::response::PairedResponseOperator {
+public:
+    BlockMatrixOperator(qcx::response::RotationSpace space, Eigen::MatrixXd matrix) :
+        _space(std::move(space)), _matrix(std::move(matrix)) {}
+
+    const qcx::response::RotationSpace& Space() const noexcept override {
+        return _space;
+    }
+
+    qcx::Result<qcx::response::PairedApplyStats> ApplyMany(
+        qcx::response::ResponseSymmetry symmetry,
+        std::span<const std::vector<double>> trial,
+        std::span<std::vector<double>> sigma) const override {
+        if (symmetry != qcx::response::ResponseSymmetry::kTamm)
+        {
+            return std::unexpected(qcx::Refuse(qcx::response::refusal::kCombinationUnserved,
+                                               "block matrix operator: kTamm only"));
+        }
+
+        if (sigma.size() != trial.size())
+        {
+            return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                                              "block matrix operator: shape mismatch"});
+        }
+
+        qcx::response::PairedApplyStats stats;
+        stats.builderCalls = 1;
+        stats.densities = trial.size();
+        const Eigen::Index dimension = _matrix.rows();
+
+        for (std::size_t index = 0; index < trial.size(); ++index)
+        {
+            if (trial[index].size() != static_cast<std::size_t>(dimension))
+            {
+                return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                                                  "block matrix operator: trial size mismatch"});
+            }
+
+            Eigen::VectorXd vector(dimension);
+
+            for (Eigen::Index entry = 0; entry < dimension; ++entry)
+            {
+                vector(entry) = trial[index][static_cast<std::size_t>(entry)];
+            }
+
+            const Eigen::VectorXd image = _matrix * vector;
+            sigma[index].assign(static_cast<std::size_t>(dimension), 0.0);
+
+            for (Eigen::Index entry = 0; entry < dimension; ++entry)
+            {
+                sigma[index][static_cast<std::size_t>(entry)] = image(entry);
+            }
+        }
+
+        return stats;
+    }
+
+    qcx::Result<std::vector<double>> Diagonal(
+        qcx::response::ResponseSymmetry symmetry) const override {
+        if (symmetry != qcx::response::ResponseSymmetry::kTamm)
+        {
+            return std::unexpected(qcx::Refuse(qcx::response::refusal::kCombinationUnserved,
+                                               "block matrix operator: kTamm only"));
+        }
+
+        std::vector<double> diagonal(static_cast<std::size_t>(_matrix.rows()), 0.0);
+
+        for (Eigen::Index entry = 0; entry < _matrix.rows(); ++entry)
+        {
+            diagonal[static_cast<std::size_t>(entry)] = _matrix(entry, entry);
+        }
+
+        return diagonal;
+    }
+
+private:
+    qcx::response::RotationSpace _space;
+    Eigen::MatrixXd _matrix;
+};
+
+ExcitedStatesOptions SingleRootLabelOptions() {
+    ExcitedStatesOptions options;
+    options.eri.accuracy = qcx::integrals::AccuracyPreset::kTight;
+    options.eri.screen = false;
+    options.roots = 1;
+    options.guardRoots = 1;
+    options.residualTolerance = 1e-8;
+    options.energyTolerance = 1e-10;
+    options.transitionProperties = false;
+    return options;
+}
+
+std::vector<int> Repeated(const std::vector<int>& labels, std::size_t times) {
+    std::vector<int> repeated;
+    repeated.reserve(labels.size() * times);
+
+    for (std::size_t index = 0; index < times; ++index)
+    {
+        repeated.insert(repeated.end(), labels.begin(), labels.end());
+    }
+
+    return repeated;
+}
+
+} // namespace
+
+TEST(ExcitedStatesTest, TheSymmetryBlockLabelsArePinnedForRealReferences) {
+    const auto molecule = qcx::testing::MakeH2oSto3g();
+    const auto basis = qcx::testing::MakeH2oSto3gBasis();
+    ASSERT_TRUE(molecule.has_value() && basis.has_value());
+    const std::vector<int> closedShellLabels{0, 3, 0, 3, 3, 0, 0, 3, 2, 1};
+    ExcitedStatesOptions options = SingleRootLabelOptions();
+
+    const auto rhf = qcx::testing::MakeRhfReference(*molecule, *basis);
+    ASSERT_TRUE(rhf.has_value()) << rhf.error().message;
+    auto singlet = ComputeExcitedStates(
+        *molecule, *basis, *rhf, qcx::response::SpinCoupling::kSinglet, options);
+    ASSERT_TRUE(singlet.has_value()) << singlet.error().message;
+    EXPECT_EQ(singlet->space.blockLabels, closedShellLabels);
+
+    auto unrestrictedFromClosed = ComputeExcitedStates(
+        *molecule, *basis, *rhf, qcx::response::SpinCoupling::kUnrestricted, options);
+    ASSERT_TRUE(unrestrictedFromClosed.has_value()) << unrestrictedFromClosed.error().message;
+    EXPECT_EQ(unrestrictedFromClosed->space.blockLabels, Repeated(closedShellLabels, 2));
+
+    const auto rks = qcx::testing::MakeClosedShellKsReference(*molecule, *basis, "pbe0", PinGrid());
+    ASSERT_TRUE(rks.has_value()) << rks.error().message;
+    ExcitedStatesOptions rksOptions = options;
+    rksOptions.xc = TotalGradientXcOptions{"pbe0", PinGrid(), 0.0, {}};
+    auto rksSinglet = ComputeExcitedStates(
+        *molecule, *basis, *rks, qcx::response::SpinCoupling::kSinglet, rksOptions);
+    ASSERT_TRUE(rksSinglet.has_value()) << rksSinglet.error().message;
+    EXPECT_EQ(rksSinglet->space.blockLabels, closedShellLabels);
+
+    const auto uhf = qcx::testing::MakeSpinReference(*molecule, *basis);
+    ASSERT_TRUE(uhf.has_value()) << uhf.error().message;
+    auto uhfResult = ComputeExcitedStates(
+        *molecule, *basis, *uhf, qcx::response::SpinCoupling::kUnrestricted, options);
+    ASSERT_TRUE(uhfResult.has_value()) << uhfResult.error().message;
+    EXPECT_EQ(uhfResult->space.blockLabels, Repeated(closedShellLabels, 2));
+
+    const auto uks = qcx::testing::MakeSpinReference(
+        *molecule, *basis, std::string("pbe"), std::nullopt, PinGrid());
+    ASSERT_TRUE(uks.has_value()) << uks.error().message;
+    ExcitedStatesOptions uksOptions = options;
+    uksOptions.xc = TotalGradientXcOptions{"pbe", PinGrid(), 0.0, {}};
+    auto uksResult = ComputeExcitedStates(
+        *molecule, *basis, *uks, qcx::response::SpinCoupling::kUnrestricted, uksOptions);
+    ASSERT_TRUE(uksResult.has_value()) << uksResult.error().message;
+    EXPECT_EQ(uksResult->space.blockLabels, Repeated(closedShellLabels, 2));
+}
+
+TEST(ExcitedStatesTest, TheSymmetryBlockLabelsPinProductsFrozenCoreAndGridGate) {
+    const auto molecule = qcx::testing::MakeH2oSto3g();
+    const auto basis = qcx::testing::MakeH2oSto3gBasis();
+    ASSERT_TRUE(molecule.has_value() && basis.has_value());
+    const auto reference = qcx::testing::MakeRhfReference(*molecule, *basis);
+    ASSERT_TRUE(reference.has_value()) << reference.error().message;
+
+    const auto labels = internal::BuildOrbitalIrrepLabels(
+        *molecule, *basis, qcx::scf::ToSpinGradientReference(*reference));
+    ASSERT_TRUE(labels.available);
+    EXPECT_EQ(labels.subgroup, "C2v");
+    EXPECT_TRUE(labels.hasBeta);
+    EXPECT_EQ(labels.beta, labels.alpha);
+    ASSERT_NE(labels.table, nullptr);
+    ASSERT_EQ(labels.table->order, 4);
+    const std::vector<int> orbitalRows{0, 0, 3, 0, 2, 0, 3};
+    EXPECT_EQ(labels.alpha, orbitalRows);
+    const std::vector<std::vector<int>> product{
+        {0, 1, 2, 3}, {1, 0, 3, 2}, {2, 3, 0, 1}, {3, 2, 1, 0}};
+    EXPECT_EQ(labels.product, product);
+
+    qcx::response::RotationSpace frozenSinglet;
+    frozenSinglet.occupiedAlpha = 5;
+    frozenSinglet.virtualAlpha = 2;
+    frozenSinglet.frozenCore = 1;
+    frozenSinglet.coupling = qcx::response::SpinCoupling::kSinglet;
+    EXPECT_EQ(internal::FillBlockLabels(labels, frozenSinglet, false),
+              internal::BlockLabelFill::kFilled);
+    const std::vector<int> frozenExpected{0, 3, 3, 0, 0, 3, 2, 1};
+    EXPECT_EQ(frozenSinglet.blockLabels, frozenExpected);
+
+    qcx::response::RotationSpace frozenUnrestricted;
+    frozenUnrestricted.occupiedAlpha = 5;
+    frozenUnrestricted.virtualAlpha = 2;
+    frozenUnrestricted.occupiedBeta = 5;
+    frozenUnrestricted.virtualBeta = 2;
+    frozenUnrestricted.frozenCore = 1;
+    frozenUnrestricted.coupling = qcx::response::SpinCoupling::kUnrestricted;
+    EXPECT_EQ(internal::FillBlockLabels(labels, frozenUnrestricted, false),
+              internal::BlockLabelFill::kFilled);
+    EXPECT_EQ(frozenUnrestricted.blockLabels, Repeated(frozenExpected, 2));
+
+    constexpr double kCos = 0.8660254037844386;
+    constexpr double kSin = 0.5;
+    const auto rotated =
+        qcx::testing::BuildMolecule({{"O", 8}, {"H", 1}, {"H", 1}},
+                                    {0.0,
+                                     0.0,
+                                     0.0,
+                                     kCos * 1.430428808474167 - kSin * 1.107157044080814,
+                                     kSin * 1.430428808474167 + kCos * 1.107157044080814,
+                                     0.0,
+                                     -kCos * 1.430428808474167 - kSin * 1.107157044080814,
+                                     -kSin * 1.430428808474167 + kCos * 1.107157044080814,
+                                     0.0},
+                                    0,
+                                    1);
+    ASSERT_TRUE(rotated.has_value()) << rotated.error().message;
+    const auto rotatedReference = qcx::testing::MakeRhfReference(*rotated, *basis);
+    ASSERT_TRUE(rotatedReference.has_value()) << rotatedReference.error().message;
+    const auto rotatedLabels = internal::BuildOrbitalIrrepLabels(
+        *rotated, *basis, qcx::scf::ToSpinGradientReference(*rotatedReference));
+    ASSERT_TRUE(rotatedLabels.available);
+
+    qcx::response::RotationSpace gridSpace;
+    gridSpace.occupiedAlpha = 5;
+    gridSpace.virtualAlpha = 2;
+    gridSpace.coupling = qcx::response::SpinCoupling::kSinglet;
+    EXPECT_EQ(internal::FillBlockLabels(rotatedLabels, gridSpace, true),
+              internal::BlockLabelFill::kGridNotSymmetric);
+    EXPECT_TRUE(gridSpace.blockLabels.empty());
+    const std::vector<int> expectedClosedShell{0, 3, 0, 3, 3, 0, 0, 3, 2, 1};
+    EXPECT_EQ(internal::FillBlockLabels(rotatedLabels, gridSpace, false),
+              internal::BlockLabelFill::kFilled);
+    EXPECT_EQ(gridSpace.blockLabels, expectedClosedShell);
+}
+
+TEST(ExcitedStatesTest, ARealReferenceBlockPartitionSeedsAHiddenBlock) {
+    const auto molecule = qcx::testing::MakeH2oCcpvdz();
+    const auto basis = qcx::testing::MakeH2oCcpvdzBasis();
+    ASSERT_TRUE(molecule.has_value() && basis.has_value());
+    const auto reference = qcx::testing::MakeRhfReference(*molecule, *basis);
+    ASSERT_TRUE(reference.has_value()) << reference.error().message;
+    const auto labels = internal::BuildOrbitalIrrepLabels(
+        *molecule, *basis, qcx::scf::ToSpinGradientReference(*reference));
+    ASSERT_TRUE(labels.available);
+
+    qcx::response::RotationSpace space;
+    space.occupiedAlpha = reference->numOccupied;
+    space.virtualAlpha = reference->numVirtual;
+    space.coupling = qcx::response::SpinCoupling::kSinglet;
+    ASSERT_EQ(internal::FillBlockLabels(labels, space, false), internal::BlockLabelFill::kFilled);
+    ASSERT_EQ(space.blockLabels.size(), space.Dimension());
+
+    const std::size_t dimension = space.Dimension();
+    ASSERT_GT(dimension, 20u);
+    int hiddenLabel = -1;
+    std::vector<std::size_t> hiddenCoordinates;
+
+    for (int candidate = 0; candidate < labels.table->order; ++candidate)
+    {
+        std::vector<std::size_t> coordinates;
+
+        for (std::size_t index = 0; index < dimension; ++index)
+        {
+            if (space.blockLabels[index] == candidate)
+            {
+                coordinates.push_back(index);
+            }
+        }
+
+        if (coordinates.size() > hiddenCoordinates.size())
+        {
+            hiddenLabel = candidate;
+            hiddenCoordinates = std::move(coordinates);
+        }
+    }
+
+    ASSERT_GE(hiddenCoordinates.size(), 2u);
+    EXPECT_GE(hiddenLabel, 0);
+    std::vector<std::size_t> lowCoordinates;
+
+    for (std::size_t index = 0; index < dimension && lowCoordinates.size() < 10; ++index)
+    {
+        if (space.blockLabels[index] != hiddenLabel)
+        {
+            lowCoordinates.push_back(index);
+        }
+    }
+
+    ASSERT_EQ(lowCoordinates.size(), 10u);
+    Eigen::MatrixXd matrix = Eigen::MatrixXd::Zero(static_cast<Eigen::Index>(dimension),
+                                                   static_cast<Eigen::Index>(dimension));
+
+    for (std::size_t slot = 0; slot < lowCoordinates.size(); ++slot)
+    {
+        const std::size_t coordinate = lowCoordinates[slot];
+        matrix(static_cast<Eigen::Index>(coordinate), static_cast<Eigen::Index>(coordinate)) =
+            0.40 + 0.001 * static_cast<double>(slot);
+    }
+
+    for (std::size_t index = 0; index < dimension; ++index)
+    {
+        if (std::find(lowCoordinates.begin(), lowCoordinates.end(), index) == lowCoordinates.end())
+        {
+            matrix(static_cast<Eigen::Index>(index), static_cast<Eigen::Index>(index)) =
+                0.80 + 0.01 * static_cast<double>(index);
+        }
+    }
+
+    const std::size_t hiddenFirst = hiddenCoordinates[0];
+    const std::size_t hiddenSecond = hiddenCoordinates[1];
+    matrix(static_cast<Eigen::Index>(hiddenFirst), static_cast<Eigen::Index>(hiddenFirst)) = 0.45;
+    matrix(static_cast<Eigen::Index>(hiddenSecond), static_cast<Eigen::Index>(hiddenSecond)) = 0.45;
+    matrix(static_cast<Eigen::Index>(hiddenFirst), static_cast<Eigen::Index>(hiddenSecond)) = -0.20;
+    matrix(static_cast<Eigen::Index>(hiddenSecond), static_cast<Eigen::Index>(hiddenFirst)) = -0.20;
+
+    BlockMatrixOperator op(space, std::move(matrix));
+    qcx::response::ExcitationOptions options;
+    options.roots = 2;
+    options.guardRoots = 2;
+    options.residualTolerance = 1e-11;
+    options.energyTolerance = 1e-10;
+    auto solved =
+        qcx::response::SolveExcitations(op, qcx::response::ExcitationMethod::kTda, options);
+    ASSERT_TRUE(solved.has_value()) << solved.error().message;
+    ASSERT_EQ(solved->states.size(), 2u);
+    EXPECT_NEAR(solved->states[0].energy, 0.25, 1e-10);
+    EXPECT_NEAR(solved->states[1].energy, 0.40, 1e-10);
 }
 
 } // namespace qcx::properties

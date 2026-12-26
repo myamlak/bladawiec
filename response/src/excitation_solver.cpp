@@ -976,6 +976,7 @@ qcx::Result<Eigen::MatrixXd> InverseSquareRoot(const Eigen::MatrixXd& matrix, co
 
 struct RpaProjectedRoot {
     double value = 0.0;
+    bool positive = false;
     int block = -1;
     std::vector<double> pCoefficients;
     std::vector<double> mCoefficients;
@@ -1018,15 +1019,9 @@ qcx::Result<std::vector<RpaProjectedRoot>> DiagonalizeRpaSubspace(
         {
             const double sigma = singular(source);
 
-            if (!(sigma > 0.0))
-            {
-                return std::unexpected(qcx::Refuse(
-                    refusal::kExcitationNotConverged,
-                    "excitation solver: the projected RPA matrix has a zero singular value"));
-            }
-
             RpaProjectedRoot root;
-            root.value = 1.0 / sigma;
+            root.positive = sigma > 0.0;
+            root.value = root.positive ? 1.0 / sigma : std::numeric_limits<double>::infinity();
             root.block = block;
             root.pCoefficients.assign(pSize, 0.0);
             root.mCoefficients.assign(pSize, 0.0);
@@ -1428,6 +1423,13 @@ qcx::Result<ExcitationResult> SolveRpa(const PairedResponseOperator& op,
 
         for (std::size_t ritz = 0; ritz < keepCount; ++ritz)
         {
+            if (!ritzRoots[ritz].positive)
+            {
+                return std::unexpected(qcx::Refuse(
+                    refusal::kExcitationNotConverged,
+                    "excitation solver: the projected RPA matrix has a zero singular value"));
+            }
+
             ritzValues[ritz] = ritzRoots[ritz].value;
             rootBlocks[ritz] = ritzRoots[ritz].block;
 
