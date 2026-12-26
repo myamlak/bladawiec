@@ -310,8 +310,11 @@ TEST(SnkExchangeTest, PointTrimDropsZeroWeightPointsWithoutChangingK) {
 
     EXPECT_EQ(trimmedStats.gridPoints, basePoints + 1);
     EXPECT_EQ(trimmedStats.keptPoints, basePoints);
+    EXPECT_EQ(trimmedStats.trimmedPoints, 1u);
+    EXPECT_EQ(allStats.trimmedPoints, 0u);
     EXPECT_EQ(allStats.keptPoints, basePoints + 1);
     EXPECT_LT(trimmedStats.potentialBlocks, allStats.potentialBlocks);
+    EXPECT_GT(trimmedStats.peakWorkspaceBytes, 0u);
     EXPECT_LE((ToMatrix(*trimmedK) - ToMatrix(*allK)).cwiseAbs().maxCoeff(), 1e-12);
 }
 
@@ -351,6 +354,17 @@ TEST(SnkExchangeTest, DensityScreenPrunesPotentialBlocksWithinTolerance) {
     EXPECT_EQ(screenedStats.potentialBlocks + screenedStats.skippedPotentialBlocks,
               screenedStats.livePoints * pairCount);
     EXPECT_EQ(fullStats.skippedPotentialBlocks, 0u);
+    EXPECT_EQ(screenedStats.trimmedPoints, 0u);
+    EXPECT_EQ(screenedStats.candidatePairs, pairCount);
+    EXPECT_GT(screenedStats.aoSkippedShellPoints, 0u);
+    EXPECT_GT(screenedStats.densitySkippedShells, 0u);
+    EXPECT_TRUE(screenedStats.minAoScreenMargin.has_value());
+    EXPECT_TRUE(screenedStats.minDensityScreenMargin.has_value());
+    EXPECT_GE(*screenedStats.minAoScreenMargin, 0.0);
+    EXPECT_GE(*screenedStats.minDensityScreenMargin, 0.0);
+    EXPECT_FALSE(fullStats.minAoScreenMargin.has_value());
+    EXPECT_FALSE(fullStats.minDensityScreenMargin.has_value());
+    EXPECT_GT(screenedStats.peakWorkspaceBytes, 0u);
     EXPECT_LE(difference, 1e-6);
 
     // With the AO screen off, no point or shell is dropped; the density
@@ -365,6 +379,77 @@ TEST(SnkExchangeTest, DensityScreenPrunesPotentialBlocksWithinTolerance) {
     EXPECT_EQ(aoStats.potentialBlocks + aoStats.skippedPotentialBlocks,
               aoStats.livePoints * pairCount);
     EXPECT_LE((ToMatrix(*aoK) - ToMatrix(*fullK)).cwiseAbs().maxCoeff(), 1e-9);
+}
+
+TEST(SnkExchangeTest, ScreenDiagnosticsCoverPairAndKScreens) {
+    auto molecule = qcx::testing::MakeH2oSto3g();
+    ASSERT_TRUE(molecule.has_value()) << molecule.error().message;
+    auto basis = qcx::testing::MakeH2oSto3gBasis();
+    ASSERT_TRUE(basis.has_value()) << basis.error().message;
+    auto densityTensor = ToTensor(MakeLocalisedDensity(7));
+    ASSERT_TRUE(densityTensor.has_value());
+    const SnkGrid grid = MakeGrid(*molecule, 10, 26);
+    auto pairList = qcx::integrals::BuildShellPairs(*molecule, *basis);
+    ASSERT_TRUE(pairList.has_value()) << pairList.error().message;
+
+    SnkOptions pairOptions;
+    pairOptions.overlapFit = qcx::integrals::SnkOverlapFit::kNone;
+    SnkExchangeStats pairStats;
+    auto pairK = qcx::integrals::BuildSnkExchangeMatrix(
+        *molecule, *basis, *densityTensor, grid, pairOptions, &pairStats);
+    ASSERT_TRUE(pairK.has_value()) << pairK.error().message;
+    EXPECT_EQ(pairStats.candidatePairs, pairList->pairs.size());
+    EXPECT_LE(pairStats.pairListExcludedPairs, pairStats.candidatePairs);
+    EXPECT_TRUE(pairStats.minPairListMargin.has_value());
+    EXPECT_GE(*pairStats.minPairListMargin, 0.0);
+    EXPECT_FALSE(pairStats.minAoScreenMargin.has_value());
+    EXPECT_FALSE(pairStats.minDensityScreenMargin.has_value());
+    EXPECT_FALSE(pairStats.minKScreenMargin.has_value());
+    EXPECT_TRUE(pairStats.omittedPotentialEnergyBound.has_value());
+    EXPECT_GE(*pairStats.omittedPotentialEnergyBound, 0.0);
+
+    SnkOptions kOptions;
+    kOptions.overlapFit = qcx::integrals::SnkOverlapFit::kNone;
+    kOptions.pairThreshold = 0.0;
+    kOptions.kThreshold = 1e30;
+    SnkExchangeStats kStats;
+    auto kMatrix = qcx::integrals::BuildSnkExchangeMatrix(
+        *molecule, *basis, *densityTensor, grid, kOptions, &kStats);
+    ASSERT_TRUE(kMatrix.has_value()) << kMatrix.error().message;
+    EXPECT_GT(kStats.kSkippedPairSlots, 0u);
+    EXPECT_TRUE(kStats.minKScreenMargin.has_value());
+    EXPECT_GE(*kStats.minKScreenMargin, 0.0);
+    EXPECT_FALSE(kStats.minAoScreenMargin.has_value());
+    EXPECT_FALSE(kStats.minDensityScreenMargin.has_value());
+    EXPECT_EQ(kStats.potentialBlocks, 0u);
+    EXPECT_FALSE(kStats.minPairListMargin.has_value());
+    EXPECT_TRUE(kStats.omittedPotentialEnergyBound.has_value());
+    EXPECT_GT(*kStats.omittedPotentialEnergyBound, 0.0);
+}
+
+TEST(SnkExchangeTest, GradientStatsCountDerivativeWork) {
+    auto molecule = qcx::testing::MakeH2oSto3g();
+    ASSERT_TRUE(molecule.has_value()) << molecule.error().message;
+    auto basis = qcx::testing::MakeH2oSto3gBasis();
+    ASSERT_TRUE(basis.has_value()) << basis.error().message;
+    const Eigen::MatrixXd density = MakeLocalisedDensity(7);
+    auto densityTensor = ToTensor(density);
+    ASSERT_TRUE(densityTensor.has_value());
+    const SnkGrid grid = MakeGrid(*molecule, 10, 26);
+    const SnkOptions options = ScreenOffOptions();
+
+    auto gradient = qcx::integrals::ComputeSnkExchangeGradient(
+        *molecule, *basis, *densityTensor, grid, options);
+    ASSERT_TRUE(gradient.has_value()) << gradient.error().message;
+    const SnkExchangeStats& stats = gradient->stats;
+    EXPECT_EQ(stats.potentialDerivativeBlocks, stats.potentialBlocks);
+    EXPECT_GT(stats.potentialDerivativeComponents, 0u);
+    EXPECT_GT(stats.overlapDerivativePairBlocks, 0u);
+    EXPECT_GT(stats.overlapDerivativeCenterBlocks, 0u);
+    EXPECT_EQ(stats.fitAdjointAoRows, stats.keptPoints * 7);
+    EXPECT_EQ(stats.gridPointMotionEntries, 0u);
+    EXPECT_EQ(stats.gridWeightDerivativeEntries, 0u);
+    EXPECT_GT(stats.peakWorkspaceBytes, 0u);
 }
 
 qcx::Result<qcx::molecule::Molecule> DisplacedMolecule(const qcx::molecule::Molecule& molecule,

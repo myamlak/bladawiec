@@ -457,12 +457,40 @@ struct SnkPairPotentialEnvelope {
     std::vector<SnkPairBoundTerm> terms;
 };
 
+void SnkRecordMargin(std::optional<double>& margin, double value) noexcept {
+    if (!(value >= 0.0))
+    {
+        return;
+    }
+
+    if (!margin.has_value() || value < *margin)
+    {
+        margin = value;
+    }
+}
+
+void SnkCombineMargin(std::optional<double>& target, const std::optional<double>& source) noexcept {
+    if (source.has_value())
+    {
+        SnkRecordMargin(target, *source);
+    }
+}
+
+struct SnkExcludedPair {
+    ShellPairIndex pair{};
+    double bound = 0.0;
+};
+
 struct SnkFilteredPairList {
     std::vector<ShellPairIndex> pairs;
     std::vector<double> bound;
     std::vector<SnkPairPotentialEnvelope> envelopes;
     std::vector<std::vector<SnkPairNeighbor>> neighbors;
+    std::vector<SnkExcludedPair> excluded;
     std::size_t orderedDegreeSum = 0;
+    std::size_t candidatePairs = 0;
+    std::size_t excludedPairs = 0;
+    std::optional<double> minPairMargin;
 };
 
 SnkFilteredPairList BuildSnkFilteredPairList(const std::vector<internal::MdShellInput>& shells,
@@ -471,6 +499,7 @@ SnkFilteredPairList BuildSnkFilteredPairList(const std::vector<internal::MdShell
                                              double pairThreshold) {
     SnkFilteredPairList filtered;
     filtered.neighbors.resize(meta.size());
+    filtered.candidatePairs = fullPairList.pairs.size();
     const std::size_t shellCount = meta.size();
     std::vector<std::vector<double>> primitiveAmplitude(shellCount);
     std::vector<std::vector<double>> primitiveExponent(shellCount);
@@ -550,8 +579,15 @@ SnkFilteredPairList BuildSnkFilteredPairList(const std::vector<internal::MdShell
             }
         }
 
+        if (pairThreshold > 0.0)
+        {
+            SnkRecordMargin(filtered.minPairMargin, std::abs(bound - pairThreshold));
+        }
+
         if (!(bound > pairThreshold))
         {
+            ++filtered.excludedPairs;
+            filtered.excluded.push_back(SnkExcludedPair{pair, bound});
             continue;
         }
 
@@ -697,6 +733,11 @@ struct SnkBatchX {
     std::vector<std::size_t> aoGlobal;
     std::vector<SnkShellRowBlock> blocks;
     std::vector<double> shellMax;
+    std::size_t aoSkippedShellPoints = 0;
+    std::optional<double> minAoMargin;
+    /// Per kept-function, per-point AO screen survival flags (row-major by
+    /// function); empty only when there are no live points.
+    std::vector<unsigned char> active;
 };
 
 qcx::Result<SnkBatchX> EvaluateSnkBatchX(const qcx::grid::AoEvaluator& evaluator,
@@ -720,6 +761,8 @@ qcx::Result<SnkBatchX> EvaluateSnkBatchX(const qcx::grid::AoEvaluator& evaluator
 
         if (meta[s].cutoffSq < 0.0)
         {
+            output.aoSkippedShellPoints += batch.indices.size();
+            SnkRecordMargin(output.minAoMargin, aoThreshold - meta[s].amplitudeBound);
             continue;
         }
 
@@ -732,6 +775,10 @@ qcx::Result<SnkBatchX> EvaluateSnkBatchX(const qcx::grid::AoEvaluator& evaluator
         if (distance <= cutoff + batch.radius + 1e-12)
         {
             candidateShells.push_back(s);
+        } else
+        {
+            output.aoSkippedShellPoints += batch.indices.size();
+            SnkRecordMargin(output.minAoMargin, distance - (cutoff + batch.radius + 1e-12));
         }
     }
 
@@ -754,6 +801,7 @@ qcx::Result<SnkBatchX> EvaluateSnkBatchX(const qcx::grid::AoEvaluator& evaluator
     liveBatchPositions.reserve(batchPoints);
     std::vector<double> rowMax(candidateShells.size(), 0.0);
     std::vector<double> pointShellMax(candidateShells.size(), 0.0);
+    std::vector<unsigned char> shellSurvives(candidateShells.size() * batchPoints, 0);
 
     if (globalRow.size() < nAo)
     {
@@ -780,6 +828,17 @@ qcx::Result<SnkBatchX> EvaluateSnkBatchX(const qcx::grid::AoEvaluator& evaluator
 
             const bool survives = aoThreshold <= 0.0 || maximum > aoThreshold;
             pointShellMax[c] = survives ? maximum : 0.0;
+            shellSurvives[c * batchPoints + b] = survives ? 1 : 0;
+
+            if (aoThreshold > 0.0)
+            {
+                SnkRecordMargin(output.minAoMargin, std::abs(maximum - aoThreshold));
+
+                if (!survives)
+                {
+                    ++output.aoSkippedShellPoints;
+                }
+            }
 
             if (survives)
             {
@@ -833,6 +892,7 @@ qcx::Result<SnkBatchX> EvaluateSnkBatchX(const qcx::grid::AoEvaluator& evaluator
 
     output.x = SnkRowMatrix(static_cast<Eigen::Index>(keptFunctions),
                             static_cast<Eigen::Index>(output.pointCount));
+    output.active.assign(keptFunctions * output.pointCount, 0);
     output.aoGlobal.reserve(keptFunctions);
     std::size_t sourceRow = 0;
     std::size_t outputRow = 0;
@@ -864,6 +924,8 @@ qcx::Result<SnkBatchX> EvaluateSnkBatchX(const qcx::grid::AoEvaluator& evaluator
                 output.x(static_cast<Eigen::Index>(outputRow + f),
                          static_cast<Eigen::Index>(live)) =
                     xAll(static_cast<Eigen::Index>(sourceRow + f), static_cast<Eigen::Index>(b));
+                output.active[(outputRow + f) * output.pointCount + live] =
+                    (aoThreshold <= 0.0 || shellSurvives[c * batchPoints + b] != 0) ? 1 : 0;
             }
         }
 
@@ -999,8 +1061,13 @@ struct SnkPanelBatchData {
     std::vector<std::size_t> activeShells;
     std::vector<std::size_t> gAoGlobal;
     std::vector<double> fShellMax;
+    /// Per-shell upper bound on |F| for this batch: the computed maximum for
+    /// shells whose F block was built, or the density-bound value otherwise.
+    std::vector<double> fShellUpper;
     SnkRowMatrix f;
     SnkRowMatrix g;
+    std::size_t densitySkippedShells = 0;
+    std::optional<double> minDensityMargin;
 };
 
 void BuildSnkPanelBatch(const SnkDensityPanel& panel,
@@ -1014,9 +1081,12 @@ void BuildSnkPanelBatch(const SnkDensityPanel& panel,
     out.fRowStart.assign(nShells, -1);
     out.gRowStart.assign(nShells, -1);
     out.fShellMax.assign(nShells, 0.0);
+    out.fShellUpper.assign(nShells, 0.0);
     out.activeShells.clear();
     out.f = SnkRowMatrix();
     out.g = SnkRowMatrix();
+    out.densitySkippedShells = 0;
+    out.minDensityMargin.reset();
 
     if (densityThreshold <= 0.0 && !needF)
     {
@@ -1055,9 +1125,15 @@ void BuildSnkPanelBatch(const SnkDensityPanel& panel,
 
         for (std::size_t s = 0; s < nShells; ++s)
         {
+            out.fShellUpper[s] = fBound[s];
+            SnkRecordMargin(out.minDensityMargin, std::abs(fBound[s] - densityThreshold));
+
             if (fBound[s] > densityThreshold)
             {
                 selectedShells.push_back(s);
+            } else
+            {
+                ++out.densitySkippedShells;
             }
         }
     } else
@@ -1126,6 +1202,17 @@ void BuildSnkPanelBatch(const SnkDensityPanel& panel,
         }
 
         out.fShellMax[s] = maximum;
+        out.fShellUpper[s] = maximum;
+
+        if (densityThreshold > 0.0)
+        {
+            SnkRecordMargin(out.minDensityMargin, std::abs(maximum - densityThreshold));
+
+            if (!(maximum > densityThreshold))
+            {
+                ++out.densitySkippedShells;
+            }
+        }
 
         if (densityThreshold <= 0.0 || maximum > densityThreshold)
         {
@@ -2272,13 +2359,18 @@ void ApplySnkKScreen(const SnkFilteredPairList& filtered,
                      const SnkBatchX& batchX,
                      const SnkBatch& batch,
                      double kThreshold,
-                     SnkBatchPlan& plan) {
+                     SnkBatchPlan& plan,
+                     const std::vector<SnkShellData>& meta,
+                     std::size_t& kSkippedPairSlots,
+                     std::optional<double>& minKMargin,
+                     double& omittedEnergyBound) {
     if (kThreshold <= 0.0 || plan.pairSlots.empty())
     {
         return;
     }
 
     double weightTimesX = 0.0;
+    double sumAbsWeights = 0.0;
     const std::size_t rowCount = static_cast<std::size_t>(batchX.x.rows());
     const std::size_t pointCount = batchX.pointCount;
 
@@ -2292,10 +2384,13 @@ void ApplySnkKScreen(const SnkFilteredPairList& filtered,
         }
 
         weightTimesX = std::max(weightTimesX, std::abs(batchX.weights[g]) * maxX);
+        sumAbsWeights += std::abs(batchX.weights[g]);
     }
 
     if (!(weightTimesX > 0.0))
     {
+        kSkippedPairSlots += plan.pairSlots.size();
+        SnkRecordMargin(minKMargin, kThreshold);
         plan.pairSlots.clear();
         plan.contractionsPerPoint = 0;
         plan.allPairs = false;
@@ -2309,7 +2404,7 @@ void ApplySnkKScreen(const SnkFilteredPairList& filtered,
     {
         const ShellPairIndex& pair = filtered.pairs[slot];
         const double potentialBound = SnkPairBatchPotentialBound(filtered.envelopes[slot], batch);
-        bool keep = false;
+        double maxContributionBound = 0.0;
 
         if (potentialBound > 0.0)
         {
@@ -2327,18 +2422,34 @@ void ApplySnkKScreen(const SnkFilteredPairList& filtered,
                 const double maxFJ = activeJ ? panel.fShellMax[pair.j] : 0.0;
                 const double maxF = std::max(maxFI, maxFJ);
                 const double contributionBound = weightTimesX * potentialBound * maxF;
-
-                if (contributionBound > kThreshold)
-                {
-                    keep = true;
-                    break;
-                }
+                SnkRecordMargin(minKMargin, std::abs(contributionBound - kThreshold));
+                maxContributionBound = std::max(maxContributionBound, contributionBound);
             }
+        } else
+        {
+            SnkRecordMargin(minKMargin, kThreshold);
         }
 
-        if (keep)
+        if (maxContributionBound > kThreshold)
         {
             keptPairs.push_back(slot);
+        } else
+        {
+            ++kSkippedPairSlots;
+
+            if (potentialBound > 0.0)
+            {
+                const double factor = pair.i == pair.j ? 0.25 : 0.5;
+                const double functionCount = static_cast<double>(meta[pair.i].functions) *
+                                             static_cast<double>(meta[pair.j].functions);
+
+                for (const SnkPanelBatchData& panel : panels)
+                {
+                    omittedEnergyBound += factor * sumAbsWeights * functionCount *
+                                          panel.fShellUpper[pair.i] * panel.fShellUpper[pair.j] *
+                                          potentialBound;
+                }
+            }
         }
     }
 
@@ -2508,6 +2619,9 @@ qcx::Result<SnkCoreOutput> RunSnkCore(const qcx::molecule::Molecule& molecule,
     SnkCoreOutput output;
     SnkExchangeStats& stats = output.stats;
     stats.gridPoints = grid.points.size();
+    stats.candidatePairs = filtered.candidatePairs;
+    stats.pairListExcludedPairs = filtered.excludedPairs;
+    stats.minPairListMargin = filtered.minPairMargin;
     std::vector<std::array<double, 3>> keptPoints;
     std::vector<double> keptWeights;
     keptPoints.reserve(grid.points.size());
@@ -2536,6 +2650,7 @@ qcx::Result<SnkCoreOutput> RunSnkCore(const qcx::molecule::Molecule& molecule,
     }
 
     stats.keptPoints = keptPoints.size();
+    stats.trimmedPoints = stats.gridPoints - stats.keptPoints;
 
     if (gradientOut != nullptr)
     {
@@ -2711,6 +2826,12 @@ qcx::Result<SnkCoreOutput> RunSnkCore(const qcx::molecule::Molecule& molecule,
     std::optional<qcx::Error> firstError;
     const bool needPairList = needKernel || options.kThreshold > 0.0;
     const bool needF = needKernel || options.kThreshold > 0.0;
+
+    if (needF && (options.pairThreshold > 0.0 || options.kThreshold > 0.0))
+    {
+        stats.omittedPotentialEnergyBound = 0.0;
+    }
+
     std::vector<std::size_t> allShells(meta.size());
 
     for (std::size_t s = 0; s < meta.size(); ++s)
@@ -2749,6 +2870,7 @@ qcx::Result<SnkCoreOutput> RunSnkCore(const qcx::molecule::Molecule& molecule,
         std::vector<double> aoGradBuffer(3 * n, 0.0);
         std::vector<double> weightedG(n, 0.0);
         Eigen::VectorXd adjVector(static_cast<Eigen::Index>(n));
+        double localOmittedEnergyBound = 0.0;
 
         if (needKernel)
         {
@@ -2788,6 +2910,9 @@ qcx::Result<SnkCoreOutput> RunSnkCore(const qcx::molecule::Molecule& molecule,
                 break;
             }
 
+            localStats.aoSkippedShellPoints += batchX->aoSkippedShellPoints;
+            SnkCombineMargin(localStats.minAoScreenMargin, batchX->minAoMargin);
+
             if (batchX->pointCount == 0)
             {
                 continue;
@@ -2802,6 +2927,8 @@ qcx::Result<SnkCoreOutput> RunSnkCore(const qcx::molecule::Molecule& molecule,
             {
                 BuildSnkPanelBatch(
                     panels[p], *batchX, meta, options.densityThreshold, needF, panelData[p]);
+                localStats.densitySkippedShells += panelData[p].densitySkippedShells;
+                SnkCombineMargin(localStats.minDensityScreenMargin, panelData[p].minDensityMargin);
             }
 
             SnkBatchPlan plan;
@@ -2812,12 +2939,78 @@ qcx::Result<SnkCoreOutput> RunSnkCore(const qcx::molecule::Molecule& molecule,
                               pairStamp,
                               stamp,
                               plan);
-            ApplySnkKScreen(filtered, panelData, *batchX, batch, options.kThreshold, plan);
+
+            if (needF && options.pairThreshold > 0.0 && !filtered.excluded.empty())
+            {
+                double sumAbsWeights = 0.0;
+
+                for (std::size_t g = 0; g < np; ++g)
+                {
+                    sumAbsWeights += std::abs(batchX->weights[g]);
+                }
+
+                for (const SnkPanelBatchData& panel : panelData)
+                {
+                    for (const SnkExcludedPair& excluded : filtered.excluded)
+                    {
+                        const ShellPairIndex& pair = excluded.pair;
+                        const double factor = pair.i == pair.j ? 0.25 : 0.5;
+                        const double functionCount = static_cast<double>(meta[pair.i].functions) *
+                                                     static_cast<double>(meta[pair.j].functions);
+                        localOmittedEnergyBound += factor * sumAbsWeights * functionCount *
+                                                   panel.fShellUpper[pair.i] *
+                                                   panel.fShellUpper[pair.j] * excluded.bound;
+                    }
+                }
+            }
+
+            ApplySnkKScreen(filtered,
+                            panelData,
+                            *batchX,
+                            batch,
+                            options.kThreshold,
+                            plan,
+                            meta,
+                            localStats.kSkippedPairSlots,
+                            localStats.minKScreenMargin,
+                            localOmittedEnergyBound);
             const std::size_t selectedCount =
                 plan.allPairs ? filtered.pairs.size() : plan.pairSlots.size();
             localStats.potentialBlocks += np * selectedCount;
             localStats.skippedPotentialBlocks += np * (filtered.pairs.size() - selectedCount);
             localStats.densityContractions += np * plan.contractionsPerPoint;
+
+            std::size_t workspaceBytes =
+                (xs.size() + ys.size() + zs.size() + vBuffer.size() + dABuffer.size() +
+                 dBBuffer.size() + dGBuffer.size() + chunkRow.size() + aoValueBuffer.size() +
+                 aoGradBuffer.size() + weightedG.size() +
+                 static_cast<std::size_t>(adjVector.size())) *
+                    sizeof(double) +
+                pairStamp.size() * sizeof(unsigned int) +
+                static_cast<std::size_t>(batchX->x.size()) * sizeof(double) +
+                batchX->active.size() + plan.pairSlots.size() * sizeof(std::size_t);
+
+            if (needKernel)
+            {
+                workspaceBytes += densities.size() * n * n * sizeof(double);
+            }
+
+            if (gradientOut != nullptr)
+            {
+                workspaceBytes += densities.size() * 6 * molecule.AtomCount() * sizeof(double);
+            }
+
+            for (const SnkPanelBatchData& data : panelData)
+            {
+                workspaceBytes += (static_cast<std::size_t>(data.f.size()) +
+                                   static_cast<std::size_t>(data.g.size())) *
+                                      sizeof(double) +
+                                  data.active.size() +
+                                  data.activeShells.size() * sizeof(std::size_t) +
+                                  data.gAoGlobal.size() * sizeof(std::size_t);
+            }
+
+            localStats.peakWorkspaceBytes = std::max(localStats.peakWorkspaceBytes, workspaceBytes);
 
             if (!needKernel)
             {
@@ -2934,6 +3127,9 @@ qcx::Result<SnkCoreOutput> RunSnkCore(const qcx::molecule::Molecule& molecule,
 
                 if (gradientOut != nullptr)
                 {
+                    localStats.potentialDerivativeBlocks += np;
+                    localStats.potentialDerivativeComponents +=
+                        9 * pair.nFuncsA * pair.nFuncsB * np;
                     SnkContractKernelPairDerivatives(pair,
                                                      meta[pair.shellA].atomIndex,
                                                      meta[pair.shellB].atomIndex,
@@ -3071,6 +3267,22 @@ qcx::Result<SnkCoreOutput> RunSnkCore(const qcx::molecule::Molecule& molecule,
             stats.potentialBlocks += localStats.potentialBlocks;
             stats.skippedPotentialBlocks += localStats.skippedPotentialBlocks;
             stats.densityContractions += localStats.densityContractions;
+            stats.aoSkippedShellPoints += localStats.aoSkippedShellPoints;
+            stats.densitySkippedShells += localStats.densitySkippedShells;
+            stats.kSkippedPairSlots += localStats.kSkippedPairSlots;
+            stats.potentialDerivativeBlocks += localStats.potentialDerivativeBlocks;
+            stats.potentialDerivativeComponents += localStats.potentialDerivativeComponents;
+            stats.peakWorkspaceBytes =
+                std::max(stats.peakWorkspaceBytes, localStats.peakWorkspaceBytes);
+
+            if (stats.omittedPotentialEnergyBound.has_value())
+            {
+                *stats.omittedPotentialEnergyBound += localOmittedEnergyBound;
+            }
+
+            SnkCombineMargin(stats.minAoScreenMargin, localStats.minAoScreenMargin);
+            SnkCombineMargin(stats.minDensityScreenMargin, localStats.minDensityScreenMargin);
+            SnkCombineMargin(stats.minKScreenMargin, localStats.minKScreenMargin);
             ++nextAdd;
             addCv.notify_all();
         }
@@ -3464,6 +3676,9 @@ qcx::Result<SnkExchangeGradient> ComputeSnkExchangeGradientImpl(
                     return std::unexpected(derivative.error());
                 }
 
+                ++result.stats.overlapDerivativePairBlocks;
+                result.stats.overlapDerivativeCenterBlocks += coordinates.size();
+
                 for (std::size_t t = 0; t < coordinates.size(); ++t)
                 {
                     const double* block = blocks.data() + t * pair.nFuncs;
@@ -3507,6 +3722,7 @@ qcx::Result<SnkExchangeGradient> ComputeSnkExchangeGradientImpl(
 
     if (core->fitSymmetric)
     {
+        result.stats.fitAdjointAoRows += keptCount * n;
         std::vector<std::size_t> atomOfFunction(n, 0);
 
         for (const ShellInfo& shell : pairList->shells)
@@ -3616,6 +3832,9 @@ qcx::Result<SnkExchangeGradient> ComputeSnkExchangeGradientImpl(
                         std::to_string(static_cast<int>(status)) + ")"});
             }
 
+            result.stats.gridPointMotionEntries += block.pointCount * 3 * nuclearCoordinates;
+            result.stats.gridWeightDerivativeEntries += block.pointCount * nuclearCoordinates;
+
             for (std::size_t point = 0; point < block.pointCount; ++point)
             {
                 const std::size_t source = offset + point;
@@ -3658,6 +3877,9 @@ qcx::Result<SnkExchangeGradient> ComputeSnkExchangeGradientImpl(
         }
     } else if (motion != nullptr)
     {
+        result.stats.gridPointMotionEntries += keptCount * 3 * nuclearCoordinates;
+        result.stats.gridWeightDerivativeEntries += keptCount * nuclearCoordinates;
+
         for (std::size_t coordinate = 0; coordinate < nuclearCoordinates; ++coordinate)
         {
             double contribution = 0.0;
