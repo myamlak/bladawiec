@@ -241,7 +241,9 @@ struct SnkExchangeStats {
     std::size_t gridPointMotionEntries = 0;
     /// Grid weight-motion derivative entries contracted (same caveat).
     std::size_t gridWeightDerivativeEntries = 0;
-    /// High-water batch/chunk workspace estimate in bytes (not process RSS).
+    /// High-water workspace estimate in bytes for the core batch/chunk
+    /// buffers and gradient pass-3/context buffers (not process RSS; the
+    /// two phases are compared and the larger estimate is reported).
     std::size_t peakWorkspaceBytes = 0;
     /// Minimum |bound - aoThreshold| over evaluated AO screen decisions;
     /// empty when the AO screen is off or no decision was evaluated.

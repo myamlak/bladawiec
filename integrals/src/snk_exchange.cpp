@@ -3977,6 +3977,7 @@ qcx::Result<SnkExchangeGradient> ComputeSnkExchangeGradientImpl(
     const std::size_t keptCount = core->keptSourceIndices.size();
     std::vector<double> pointFitGradient(keptCount * 3, 0.0);
     std::vector<double> weightFitGradient(keptCount, 0.0);
+    std::size_t gradientWorkspaceBytes = keptCount * 4 * sizeof(double);
 
     if (core->fitSymmetric)
     {
@@ -4065,6 +4066,7 @@ qcx::Result<SnkExchangeGradient> ComputeSnkExchangeGradientImpl(
     if (context != nullptr)
     {
         std::vector<std::size_t> keptIndex(grid.points.size(), keptCount);
+        gradientWorkspaceBytes += keptIndex.size() * sizeof(std::size_t);
 
         for (std::size_t kept = 0; kept < keptCount; ++kept)
         {
@@ -4077,6 +4079,7 @@ qcx::Result<SnkExchangeGradient> ComputeSnkExchangeGradientImpl(
         request.nuclearCoordinateCount = nuclearCoordinates;
         std::vector<double> positionFirst;
         std::vector<double> weightFirst;
+        std::size_t contextBufferBytes = 0;
         std::size_t offset = 0;
 
         for (const excgrid::Block& block : context->Blocks())
@@ -4099,6 +4102,8 @@ qcx::Result<SnkExchangeGradient> ComputeSnkExchangeGradientImpl(
 
             positionFirst.resize(sizes.positionFirst);
             weightFirst.resize(sizes.weightFirst);
+            contextBufferBytes = std::max(
+                contextBufferBytes, (sizes.positionFirst + sizes.weightFirst) * sizeof(double));
 
             excgrid::BlockDerivatives derivatives;
             derivatives.positionFirst =
@@ -4117,8 +4122,7 @@ qcx::Result<SnkExchangeGradient> ComputeSnkExchangeGradientImpl(
                         std::to_string(static_cast<int>(status)) + ")"});
             }
 
-            result.stats.gridPointMotionEntries += block.pointCount * 3 * nuclearCoordinates;
-            result.stats.gridWeightDerivativeEntries += block.pointCount * nuclearCoordinates;
+            std::size_t keptInBlock = 0;
 
             for (std::size_t point = 0; point < block.pointCount; ++point)
             {
@@ -4130,6 +4134,7 @@ qcx::Result<SnkExchangeGradient> ComputeSnkExchangeGradientImpl(
                     continue;
                 }
 
+                ++keptInBlock;
                 std::array<double, 3> pointGradient{};
 
                 for (std::size_t c = 0; c < 3; ++c)
@@ -4158,8 +4163,12 @@ qcx::Result<SnkExchangeGradient> ComputeSnkExchangeGradientImpl(
                 }
             }
 
+            result.stats.gridPointMotionEntries += keptInBlock * 3 * nuclearCoordinates;
+            result.stats.gridWeightDerivativeEntries += keptInBlock * nuclearCoordinates;
             offset += block.pointCount;
         }
+
+        gradientWorkspaceBytes += contextBufferBytes;
     } else if (motion != nullptr)
     {
         result.stats.gridPointMotionEntries += keptCount * 3 * nuclearCoordinates;
@@ -4194,6 +4203,8 @@ qcx::Result<SnkExchangeGradient> ComputeSnkExchangeGradientImpl(
         }
     }
 
+    result.stats.peakWorkspaceBytes =
+        std::max(result.stats.peakWorkspaceBytes, gradientWorkspaceBytes);
     return result;
 }
 } // namespace

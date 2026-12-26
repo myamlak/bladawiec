@@ -540,7 +540,7 @@ TEST(SnkExchangeTest, ScreenedGradientMatchesFixedGridFiniteDifference) {
                   << " aoSkips = " << gradient->stats.aoSkippedShellPoints
                   << " fSkips = " << gradient->stats.densitySkippedShells
                   << " kSkips = " << gradient->stats.kSkippedPairSlots << "\n";
-        EXPECT_LE(worst, 1e-7) << label;
+        EXPECT_LE(worst, 1e-8) << label;
     };
 
     SnkOptions pairOptions = ScreenOffOptions();
@@ -2629,8 +2629,10 @@ TEST(SnkExchangeTest, FitResponseNegativeControlOnButane) {
     auto basis = MakeSto3gBasis(elements);
     ASSERT_TRUE(basis.has_value()) << basis.error().message;
     const SnkGrid grid = MakeGrid(*molecule, 10, 26);
+    const double fitMetric = OverlapFitMetricMinEigenvalue(*molecule, *basis, grid);
     std::cout << "[snk validation fit] butane points " << grid.points.size() << " metric "
-              << OverlapFitMetricMinEigenvalue(*molecule, *basis, grid) << "\n";
+              << fitMetric << "\n";
+    EXPECT_GT(fitMetric, qcx::integrals::kSnkFitMetricFloor);
     auto overlap = qcx::integrals::BuildOverlapMatrix(*molecule, *basis);
     ASSERT_TRUE(overlap.has_value()) << overlap.error().message;
     const Eigen::MatrixXd density = MakeLocalisedDensity(overlap->Shape()[0]);
@@ -2640,6 +2642,10 @@ TEST(SnkExchangeTest, FitResponseNegativeControlOnButane) {
     auto fitted = qcx::integrals::ComputeSnkExchangeGradient(
         *molecule, *basis, *densityTensor, grid, fittedOptions);
     ASSERT_TRUE(fitted.has_value()) << fitted.error().message;
+    ASSERT_TRUE(fitted->stats.fitMetricMinEigenvalue.has_value());
+    EXPECT_NEAR(*fitted->stats.fitMetricMinEigenvalue, fitMetric, 1e-9);
+    EXPECT_GT(fitted->stats.fitAdjointAoRows, 0u);
+    EXPECT_GT(fitted->stats.fitMaxAbsDeviation, 0.0);
     SnkOptions unfittedOptions = fittedOptions;
     unfittedOptions.overlapFit = SnkOverlapFit::kNone;
     auto unfitted = qcx::integrals::ComputeSnkExchangeGradient(
@@ -2673,8 +2679,9 @@ TEST(SnkExchangeTest, FitResponseNegativeControlOnButane) {
     std::cout << "[snk validation fit] max |fitted - unfitted| " << maxDifference << " component "
               << entry << " fitted error " << fittedError << " unfitted error " << unfittedError
               << "\n";
-    EXPECT_GT(maxDifference, 1e-4);
+    EXPECT_GT(maxDifference, 5e-3);
     EXPECT_LE(fittedError, 1e-8);
+    EXPECT_GT(unfittedError, 5e-3);
     EXPECT_GT(unfittedError, 0.5 * maxDifference);
 }
 
@@ -2793,4 +2800,72 @@ TEST(SnkExchangeTest, SymmetryInvarianceCheckRefusesNonAlignedFrames) {
     auto displacedRefused = qcx::integrals::BuildSnkGrid(*displaced, checked);
     ASSERT_FALSE(displacedRefused.has_value());
     EXPECT_EQ(displacedRefused.error().id, qcx::integrals::refusal::kSnkGridNotInvariant.id);
+}
+
+TEST(SnkExchangeTest, MovingGradientTrimCountsOnlyKeptRows) {
+    auto molecule = qcx::testing::MakeH2oSto3g();
+    ASSERT_TRUE(molecule.has_value()) << molecule.error().message;
+    auto basis = qcx::testing::MakeH2oSto3gBasis();
+    ASSERT_TRUE(basis.has_value()) << basis.error().message;
+    auto densityTensor = ToTensor(MakeLocalisedDensity(7));
+    ASSERT_TRUE(densityTensor.has_value());
+
+    qcx::integrals::SnkGridBuildOptions gridOptions;
+    gridOptions.level = 1;
+    gridOptions.includeMotion = true;
+    auto built = qcx::integrals::BuildSnkGrid(*molecule, gridOptions);
+    ASSERT_TRUE(built.has_value()) << built.error().message;
+    ASSERT_NE(built->context, nullptr);
+
+    std::vector<double> magnitudes;
+
+    for (const double weight : built->grid.weights)
+    {
+        magnitudes.push_back(std::abs(weight));
+    }
+
+    std::sort(magnitudes.begin(), magnitudes.end());
+    std::vector<double> thresholds;
+
+    for (std::size_t index = 1; index < magnitudes.size() && thresholds.size() < 16; ++index)
+    {
+        if (magnitudes[index] > magnitudes[index - 1])
+        {
+            thresholds.push_back(0.5 * (magnitudes[index - 1] + magnitudes[index]));
+        }
+    }
+
+    ASSERT_FALSE(thresholds.empty());
+    std::optional<qcx::integrals::SnkExchangeGradient> chosen;
+
+    for (const double threshold : thresholds)
+    {
+        SnkOptions options = ScreenOffOptions();
+        options.trimWeight = threshold;
+        auto gradient = qcx::integrals::ComputeSnkExchangeGradient(
+            *molecule, *basis, *densityTensor, built->grid, options, *built->context);
+
+        if (!gradient.has_value() || gradient->stats.trimmedPoints == 0 ||
+            gradient->stats.keptPoints == 0)
+        {
+            continue;
+        }
+
+        chosen = std::move(*gradient);
+        break;
+    }
+
+    ASSERT_TRUE(chosen.has_value()) << "no trim threshold produced a retained gradient";
+    const std::size_t nuclearCoordinates = 3 * molecule->AtomCount();
+    EXPECT_LT(chosen->stats.keptPoints, chosen->stats.gridPoints);
+    EXPECT_EQ(chosen->stats.gridPointMotionEntries,
+              chosen->stats.keptPoints * 3 * nuclearCoordinates);
+    EXPECT_EQ(chosen->stats.gridWeightDerivativeEntries,
+              chosen->stats.keptPoints * nuclearCoordinates);
+    EXPECT_EQ(chosen->stats.fitAdjointAoRows, chosen->stats.keptPoints * 7);
+    EXPECT_EQ(chosen->stats.potentialDerivativeBlocks, chosen->stats.potentialBlocks);
+    EXPECT_GT(chosen->stats.potentialDerivativeComponents, 0u);
+    EXPECT_GT(chosen->stats.overlapDerivativePairBlocks, 0u);
+    EXPECT_GT(chosen->stats.overlapDerivativeCenterBlocks, 0u);
+    EXPECT_GT(chosen->stats.peakWorkspaceBytes, 0u);
 }
