@@ -2869,3 +2869,113 @@ TEST(SnkExchangeTest, MovingGradientTrimCountsOnlyKeptRows) {
     EXPECT_GT(chosen->stats.overlapDerivativeCenterBlocks, 0u);
     EXPECT_GT(chosen->stats.peakWorkspaceBytes, 0u);
 }
+
+TEST(SnkExchangeTest, ScreenedGradientMatchesFiniteDifferenceOnSmallMolecules) {
+    auto nh3 = MakeNh3Sto3g();
+    ASSERT_TRUE(nh3.has_value()) << nh3.error().message;
+    const std::array<int, 2> nhElements{1, 7};
+    auto nh3Basis = MakeSto3gBasis(nhElements);
+    ASSERT_TRUE(nh3Basis.has_value()) << nh3Basis.error().message;
+    auto formaldehyde = MakeFormaldehydeSto3g();
+    ASSERT_TRUE(formaldehyde.has_value()) << formaldehyde.error().message;
+    const std::array<int, 3> h2coElements{1, 6, 8};
+    auto h2coBasis = MakeSto3gBasis(h2coElements);
+    ASSERT_TRUE(h2coBasis.has_value()) << h2coBasis.error().message;
+    auto butane = MakeRotatedButaneSto3g();
+    ASSERT_TRUE(butane.has_value()) << butane.error().message;
+    const std::array<int, 2> chElements{1, 6};
+    auto butaneBasis = MakeSto3gBasis(chElements);
+    ASSERT_TRUE(butaneBasis.has_value()) << butaneBasis.error().message;
+
+    auto sameMembership = [](const SnkExchangeStats& left, const SnkExchangeStats& right) {
+        return left.livePoints == right.livePoints &&
+               left.potentialBlocks == right.potentialBlocks &&
+               left.skippedPotentialBlocks == right.skippedPotentialBlocks &&
+               left.aoSkippedShellPoints == right.aoSkippedShellPoints &&
+               left.densitySkippedShells == right.densitySkippedShells &&
+               left.kSkippedPairSlots == right.kSkippedPairSlots &&
+               left.pairListExcludedPairs == right.pairListExcludedPairs;
+    };
+
+    auto runCase = [&](const char* label,
+                       const qcx::molecule::Molecule& molecule,
+                       const qcx::basisset::BasisSet& basis,
+                       std::size_t radial,
+                       std::size_t angular) {
+        ExpectCanonicalOrderStable(molecule, 1e-4);
+        const SnkGrid grid = MakeGrid(molecule, radial, angular);
+        auto overlap = qcx::integrals::BuildOverlapMatrix(molecule, basis);
+        ASSERT_TRUE(overlap.has_value()) << label << ": " << overlap.error().message;
+        const Eigen::MatrixXd density = MakeLocalisedDensity(overlap->Shape()[0]);
+        auto densityTensor = ToTensor(density);
+        ASSERT_TRUE(densityTensor.has_value()) << label;
+        const SnkOptions screenOff = ScreenOffOptions();
+        auto base = qcx::integrals::ComputeSnkExchangeGradient(
+            molecule, basis, *densityTensor, grid, screenOff);
+        ASSERT_TRUE(base.has_value()) << label << ": " << base.error().message;
+        SnkOptions screened = ScreenOffOptions();
+        screened.pairThreshold = 1e-10;
+        screened.aoThreshold = 1e-10;
+        screened.densityThreshold = 1e-8;
+        screened.kThreshold = 1e-10;
+        auto gradient = qcx::integrals::ComputeSnkExchangeGradient(
+            molecule, basis, *densityTensor, grid, screened);
+        ASSERT_TRUE(gradient.has_value()) << label << ": " << gradient.error().message;
+        auto explicitK =
+            qcx::integrals::BuildSnkExchangeMatrix(molecule, basis, *densityTensor, grid, screened);
+        ASSERT_TRUE(explicitK.has_value()) << label << ": " << explicitK.error().message;
+        EXPECT_NEAR(gradient->exchangeEnergy, ExchangeEnergy(density, ToMatrix(*explicitK)), 1e-12)
+            << label;
+        EXPECT_TRUE(gradient->stats.minPairListMargin.has_value()) << label;
+        EXPECT_TRUE(gradient->stats.minAoScreenMargin.has_value()) << label;
+        EXPECT_TRUE(gradient->stats.minDensityScreenMargin.has_value()) << label;
+        EXPECT_TRUE(gradient->stats.minKScreenMargin.has_value()) << label;
+        const double gradientDifference =
+            (gradient->gradient - base->gradient).cwiseAbs().maxCoeff();
+        const double energyDifference = std::abs(gradient->exchangeEnergy - base->exchangeEnergy);
+        constexpr double kStep = 1e-4;
+        double worst = 0.0;
+
+        for (std::size_t atom = 0; atom < molecule.AtomCount(); ++atom)
+        {
+            for (std::size_t axis = 0; axis < 3; ++axis)
+            {
+                double energies[2] = {};
+                std::array<SnkExchangeStats, 2> displacedStats{};
+
+                for (std::size_t side = 0; side < 2; ++side)
+                {
+                    auto displaced =
+                        DisplacedMolecule(molecule, atom, axis, side == 0 ? kStep : -kStep);
+                    ASSERT_TRUE(displaced.has_value()) << displaced.error().message;
+                    auto k = qcx::integrals::BuildSnkExchangeMatrix(
+                        *displaced, basis, *densityTensor, grid, screened, &displacedStats[side]);
+                    ASSERT_TRUE(k.has_value()) << k.error().message;
+                    energies[side] = ExchangeEnergy(density, ToMatrix(*k));
+                }
+
+                EXPECT_TRUE(sameMembership(displacedStats[0], displacedStats[1])) << label;
+                EXPECT_TRUE(sameMembership(displacedStats[0], gradient->stats)) << label;
+                const double difference = (energies[0] - energies[1]) / (2.0 * kStep);
+                const std::size_t entry = 3 * atom + axis;
+                worst = std::max(
+                    worst,
+                    std::abs(gradient->gradient(static_cast<Eigen::Index>(entry)) - difference));
+            }
+        }
+
+        std::cout << "[snk screened small] " << label << " points " << grid.points.size()
+                  << " worst " << worst << " vsOff " << gradientDifference << " energyVsOff "
+                  << energyDifference << " skippedBlocks " << gradient->stats.skippedPotentialBlocks
+                  << " aoSkips " << gradient->stats.aoSkippedShellPoints << " fSkips "
+                  << gradient->stats.densitySkippedShells << " kSkips "
+                  << gradient->stats.kSkippedPairSlots << "\n";
+        EXPECT_LE(worst, 1e-8) << label;
+        EXPECT_LE(gradientDifference, 1e-6) << label;
+        EXPECT_LE(energyDifference, 1e-6) << label;
+    };
+
+    runCase("NH3/STO-3G", *nh3, *nh3Basis, 10, 26);
+    runCase("H2CO/STO-3G", *formaldehyde, *h2coBasis, 12, 50);
+    runCase("butane/STO-3G", *butane, *butaneBasis, 10, 26);
+}
