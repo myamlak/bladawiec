@@ -74,7 +74,7 @@ target_compile_features(qcx-integrals PUBLIC cxx_std_23)
 # the internal kernel headers.
 target_link_libraries(qcx-integrals
   PUBLIC qcx-core qcx-molecule qcx-basisset qcx-memory ${_qcxBoysLibrary}
-  PRIVATE eigen qcx-linalg qcx-backend qcx-grid)
+  PRIVATE eigen qcx-linalg qcx-backend qcx-grid qcx-symmetry)
 # The engine caps consumed by the public limits.hpp and the internal
 # dispatch table (QcxIntegralsF32=0 is defined too so #if guards are
 # uniform).

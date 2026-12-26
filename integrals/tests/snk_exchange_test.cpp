@@ -2677,3 +2677,120 @@ TEST(SnkExchangeTest, FitResponseNegativeControlOnButane) {
     EXPECT_LE(fittedError, 1e-8);
     EXPECT_GT(unfittedError, 0.5 * maxDifference);
 }
+
+TEST(SnkExchangeTest, SymmetryInvarianceCheckAcceptsAlignedFramesAndC1) {
+    qcx::integrals::SnkGridBuildOptions options;
+    options.level = 1;
+    options.requireSymmetryInvariance = true;
+
+    auto water = qcx::testing::MakeH2oSto3g();
+    ASSERT_TRUE(water.has_value()) << water.error().message;
+    auto waterGrid = qcx::integrals::BuildSnkGrid(*water, options);
+    ASSERT_TRUE(waterGrid.has_value()) << waterGrid.error().message;
+
+    auto butane = qcx::testing::MakeAlkaneSto3g(4);
+    ASSERT_TRUE(butane.has_value()) << butane.error().message;
+    auto butaneGrid = qcx::integrals::BuildSnkGrid(*butane, options);
+    ASSERT_TRUE(butaneGrid.has_value()) << butaneGrid.error().message;
+
+    auto alignedNh3 = []() {
+        const double pi = std::acos(-1.0);
+        const double bond = 1.012 * qcx::molecule::kAngstromToBohr;
+        const double angle = 107.0 * pi / 180.0;
+        const double cosPolar = std::sqrt((std::cos(angle) + 0.5) / 1.5);
+        const double sinPolar = std::sqrt(1.0 - cosPolar * cosPolar);
+        const double rho = bond * sinPolar;
+        const double z = bond * cosPolar;
+        std::vector<qcx::molecule::Atom> atoms{
+            {"N", 7, 0.0}, {"H", 1, 0.0}, {"H", 1, 0.0}, {"H", 1, 0.0}};
+        std::vector<std::array<double, 3>> coordinates{{0.0, 0.0, 0.0}};
+
+        for (int hydrogen = 0; hydrogen < 3; ++hydrogen)
+        {
+            const double phi = 2.0 * pi * static_cast<double>(hydrogen) / 3.0;
+            coordinates.push_back({rho * std::cos(phi), rho * std::sin(phi), -z});
+        }
+
+        return MakeGeometryMolecule(std::move(atoms), coordinates);
+    };
+    auto nh3 = alignedNh3();
+    ASSERT_TRUE(nh3.has_value()) << nh3.error().message;
+    auto nh3Grid = qcx::integrals::BuildSnkGrid(*nh3, options);
+    ASSERT_TRUE(nh3Grid.has_value()) << nh3Grid.error().message;
+
+    auto alignedFormaldehyde = []() {
+        const double pi = std::acos(-1.0);
+        const double co = 1.21 * qcx::molecule::kAngstromToBohr;
+        const double ch = 1.11 * qcx::molecule::kAngstromToBohr;
+        const double halfAngle = 59.0 * pi / 180.0;
+        const double x = ch * std::sin(halfAngle);
+        const double z = -ch * std::cos(halfAngle);
+        std::vector<qcx::molecule::Atom> atoms{
+            {"C", 6, 0.0}, {"O", 8, 0.0}, {"H", 1, 0.0}, {"H", 1, 0.0}};
+        std::vector<std::array<double, 3>> coordinates{
+            {0.0, 0.0, 0.0}, {0.0, 0.0, co}, {x, 0.0, z}, {-x, 0.0, z}};
+        return MakeGeometryMolecule(std::move(atoms), coordinates);
+    };
+    auto h2co = alignedFormaldehyde();
+    ASSERT_TRUE(h2co.has_value()) << h2co.error().message;
+    auto h2coGrid = qcx::integrals::BuildSnkGrid(*h2co, options);
+    ASSERT_TRUE(h2coGrid.has_value()) << h2coGrid.error().message;
+
+    const double pi = std::acos(-1.0);
+    std::vector<qcx::molecule::Atom> benzeneAtoms;
+    std::vector<std::array<double, 3>> benzeneCoordinates;
+
+    for (int spoke = 0; spoke < 6; ++spoke)
+    {
+        const double phi = 2.0 * pi * static_cast<double>(spoke) / 6.0;
+        benzeneAtoms.push_back({"C", 6, 0.0});
+        benzeneCoordinates.push_back({2.636168 * std::cos(phi), 2.636168 * std::sin(phi), 0.0});
+    }
+
+    for (int spoke = 0; spoke < 6; ++spoke)
+    {
+        const double phi = 2.0 * pi * static_cast<double>(spoke) / 6.0;
+        benzeneAtoms.push_back({"H", 1, 0.0});
+        benzeneCoordinates.push_back({4.686530 * std::cos(phi), 4.686530 * std::sin(phi), 0.0});
+    }
+
+    auto benzene = MakeGeometryMolecule(std::move(benzeneAtoms), benzeneCoordinates);
+    ASSERT_TRUE(benzene.has_value()) << benzene.error().message;
+    auto benzeneGrid = qcx::integrals::BuildSnkGrid(*benzene, options);
+    ASSERT_TRUE(benzeneGrid.has_value()) << benzeneGrid.error().message;
+
+    auto c1 = MakeGeometryMolecule(
+        {{"H", 1, 0.0}, {"C", 6, 0.0}, {"N", 7, 0.0}, {"O", 8, 0.0}},
+        {{0.0, 0.0, 0.0}, {1.1, 0.4, -0.2}, {0.3, 1.3, 0.7}, {-0.5, 0.2, 1.1}});
+    ASSERT_TRUE(c1.has_value()) << c1.error().message;
+    auto c1Grid = qcx::integrals::BuildSnkGrid(*c1, options);
+    ASSERT_TRUE(c1Grid.has_value()) << c1Grid.error().message;
+}
+
+TEST(SnkExchangeTest, SymmetryInvarianceCheckRefusesNonAlignedFrames) {
+    auto water = qcx::testing::MakeH2oSto3g();
+    ASSERT_TRUE(water.has_value()) << water.error().message;
+    auto rotated = RotateMolecule(*water);
+    ASSERT_TRUE(rotated.has_value()) << rotated.error().message;
+
+    qcx::integrals::SnkGridBuildOptions checked;
+    checked.level = 1;
+    checked.requireSymmetryInvariance = true;
+    auto refused = qcx::integrals::BuildSnkGrid(*rotated, checked);
+    ASSERT_FALSE(refused.has_value());
+    EXPECT_EQ(refused.error().code, qcx::ErrorCode::kUnimplemented);
+    EXPECT_EQ(refused.error().id, qcx::integrals::refusal::kSnkGridNotInvariant.id);
+
+    qcx::integrals::SnkGridBuildOptions unchecked;
+    unchecked.level = 1;
+    auto allowed = qcx::integrals::BuildSnkGrid(*rotated, unchecked);
+    ASSERT_TRUE(allowed.has_value()) << allowed.error().message;
+
+    auto displaced = DisplacedMolecule(*water, 1, 2, 0.05);
+    ASSERT_TRUE(displaced.has_value()) << displaced.error().message;
+    auto displacedAllowed = qcx::integrals::BuildSnkGrid(*displaced, unchecked);
+    ASSERT_TRUE(displacedAllowed.has_value()) << displacedAllowed.error().message;
+    auto displacedRefused = qcx::integrals::BuildSnkGrid(*displaced, checked);
+    ASSERT_FALSE(displacedRefused.has_value());
+    EXPECT_EQ(displacedRefused.error().id, qcx::integrals::refusal::kSnkGridNotInvariant.id);
+}

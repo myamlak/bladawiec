@@ -113,6 +113,16 @@ struct SnkGridBuildOptions {
     /// gradient overload. A caller-supplied custom grid passes SnkGridMotion
     /// directly to the motion overload.
     bool includeMotion = false;
+    /// Require the built full grid to be invariant under the detected Abelian
+    /// computational point group in the current molecular frame (the S5
+    /// symmetry frame). False (the default) skips the symmetry check, so
+    /// displaced finite-difference geometries and qualification grids with
+    /// arbitrary orientations stay allowed. When true, the grid's points,
+    /// weights, owners and owner-partition sums must map onto themselves under
+    /// every non-identity computational-group operation; a non-invariant grid
+    /// is refused with `integrals.snk-grid-not-invariant`. No symmetry
+    /// reduction is applied.
+    bool requireSymmetryInvariance = false;
 };
 
 /// A grid built from the sn-K level catalogue, with its per-atom records and,
@@ -129,10 +139,13 @@ struct SnkGridBuild {
 
 /// Builds an sn-K quadrature grid from the sn-K level catalogue.
 /// \param molecule Molecule (Bohr).
-/// \param options Level, trim, radial settings and whether to retain the
-/// grid context for motion.
+/// \param options Level, trim, radial settings, whether to retain the grid
+/// context for motion and whether to require symmetry-frame invariance.
 /// \returns The grid, its per-atom records and optional retained context, or
-/// an Error (kInvalidArgument for an unknown level or a grid-build failure).
+/// an Error (kInvalidArgument for an unknown level or a grid-build failure;
+/// `integrals.snk-grid-not-invariant` when requireSymmetryInvariance is set
+/// and the full grid does not map onto itself under the detected Abelian
+/// computational point group in the current frame).
 /// \ingroup qcx-integrals
 qcx::Result<SnkGridBuild> BuildSnkGrid(const qcx::molecule::Molecule& molecule,
                                        const SnkGridBuildOptions& options = {});
