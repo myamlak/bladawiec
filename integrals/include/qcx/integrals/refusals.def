@@ -53,9 +53,6 @@ QcxRefusal(LinkRouteUnserved, "integrals.link-route-unserved", kUnimplemented, k
            "the LinK exchange screen does not compose with the LightPath chunk loop or the precision ladder yet")
 QcxRefusal(LinkKernelUnserved, "integrals.link-kernel-unserved", kUnimplemented, kPhase5,
            "the LinK exchange screen serves the Coulomb exchange kernel only; attenuated and Gaussian exchange kernels are not screened by it")
-QcxRefusal(SnkGradientScreenUnserved, "integrals.snk-gradient-screen-unserved", kUnimplemented,
-           kPhase2,
-           "the sn-K gradient does not compose with active AO, density, pair-list or K-contribution screens yet; set the AO, density, pair-list and K-contribution thresholds to zero")
 QcxRefusal(SnkGridTooCoarse, "integrals.snk-grid-too-coarse", kInvalidArgument, kContract,
            "the sn-K grid's overlap-fit metric is below the first-order fit floor; the grid is too coarse for the symmetric overlap fit, choose a finer snk.level or fit=none")
 QcxRefusal(SnkStartLevel, "integrals.snk-start-level", kUnimplemented, kPhase5,
