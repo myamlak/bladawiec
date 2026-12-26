@@ -1,55 +1,42 @@
 # The CI legs branch protection requires on main, one check name per line.
 #
-# This file is the single source of truth for the branch protection rule
-# itself (required_status_checks.contexts, set through the API by the owner -
-# this file is the input to that call, not the call). Adding a leg to ci.yml
-# does NOT require it; adding a name here does not create a leg.
-#
-# Names are the rendered job names from a completed run. ci.yml spells them
-# explicitly (`name: linux-x86 ${{ matrix.compiler }} ${{ matrix.build_type }}`,
-# `name: docs (zero-warning Doxygen gate)`) rather than leaving them to GitHub's
-# matrix rendering, so this list is readable against the workflow file with no
-# guessing: every name below IS a `name:` value in .github/workflows/ci.yml with
-# the matrix placeholders substituted.
+# This file is the single source of truth for the branch protection rule's
+# required_status_checks.contexts. Every CI name below is a rendered job name
+# from .github/workflows/ci.yml; the three Analyze rows are the repository's
+# GitHub CodeQL default setup and are not in ci.yml.
 #
 # A NAME THAT MATCHES NOTHING IS SILENTLY UNENFORCED, and a name that never
-# reports blocks every pull request - the two ways this file fails. Both are
-# avoided the same way: add a name only from a leg that has reported.
-#
-# PROVENANCE, because two of these spellings are new:
-#   * linux-x86 gcc Debug / clang Debug / gcc Release - these three LEGS are
-#     proven: run 33204849605 (2026-08-28, sha cd8b07a) carried all three
-#     (presets wsl-gcc, wsl-clang, wsl-gcc-release) and every job was green,
-#     under GitHub's matrix rendering of that revision's file, which is why the
-#     names there read `linux (gcc, wsl-gcc, Debug)` and so on.
-#   * windows-msvc Release - the SHAPE is proven: run 31994157028 (2026-08-17)
-#     ran windows-latest + msvc-dev-cmd + vcpkg boost-graph + Ninja Release and
-#     was green end to end. That job's own context was `windows-msvc-release`;
-#     this leg is the same build at the same flags under a name that does not
-#     collide with the weekly workflow's job of that name.
-#   * docs (zero-warning Doxygen gate) - the JOB is proven (run 33204849605,
-#     context `docs`) and the gate itself was re-checked on 2026-09-18 against a
-#     code-only copy of the tree: exit 0, zero warnings, index.html produced.
-#
-# VERIFIED 2026-11-29 against public CI. All five names below were observed,
-# all green, on run 44393715379 (2026-11-18, sha 1ae1c7e0) - the run that
-# carried 1ae1c7e0 to main. The earlier note that nothing had run since
-# 2026-08-28 was the private repository's Actions budget, not a code defect;
-# the repository is public now and the legs report.
-#
-# Other green legs on that run are deliberately NOT required: `linux-mpi
-# openmpi Release` is extended and required with the C1 driver work (it runs
-# today, but not the distributed Fock test); the arm64 and macOS legs and the
-# sanitizer leg are platform coverage; clang-tidy and the weekly peak-memory
-# tripwire are cadence-bound or alert-only. The dispatch legs are added by the
-# ISA change and are required only after one of them reports on main.
-#
-# A leg deliberately NOT here is not a gate. Before adding a name, require a
-# completed run that carried it: a name that never reports blocks every pull
-# request, and a name that matches nothing is silently unenforced.
+# reports blocks every pull request. Add a name only from a leg that has
+# reported. The previous list here named only five legs while branch protection
+# carried stale sanitizer names and a gates job that did not exist; the job
+# list and this file now agree.
 
+# Workflow ci.yml
 linux-x86 gcc Debug
 linux-x86 clang Debug
 linux-x86 gcc Release
+linux-x86 clang Release
+linux-gcc-dispatch
+linux-clang-dispatch
+linux-baseline gcc Debug
+linux-dispatch-qemu Nehalem
+linux-mpi openmpi Release
+linux-x86 cuda compile-only (compile and device-link only; no GPU, nothing executed)
 windows-msvc Release
+windows-msvc Debug
+windows-msvc-dispatch static
+windows-msvc-dispatch shared
+windows-msvc-avx2-shared Release
+linux-sanitizers asan
+linux-sanitizers ubsan
+linux-arm64 gcc Release
+windows-arm64 msvc Release
+macos x64 Release
 docs (zero-warning Doxygen gate)
+gates (static checks)
+clang-tidy
+
+# GitHub CodeQL default setup (not defined in ci.yml)
+Analyze (c-cpp)
+Analyze (python)
+Analyze (actions)
