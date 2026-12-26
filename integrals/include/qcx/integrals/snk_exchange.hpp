@@ -198,6 +198,56 @@ struct SnkExchangeStats {
     /// Ordered block-times-F contractions: one per active side of an
     /// evaluated block (one for a diagonal pair), summed over panels.
     std::size_t densityContractions = 0;
+    /// Grid points dropped by the weight trim.
+    std::size_t trimmedPoints = 0;
+    /// Full canonical shell pairs before the pair-list threshold.
+    std::size_t candidatePairs = 0;
+    /// Canonical shell pairs dropped by the pair-list threshold.
+    std::size_t pairListExcludedPairs = 0;
+    /// (point, shell) decisions skipped by the AO screen.
+    std::size_t aoSkippedShellPoints = 0;
+    /// Per-batch, per-panel shell decisions skipped by the density (F) screen.
+    std::size_t densitySkippedShells = 0;
+    /// Per-batch pair slots dropped by the K-contribution screen.
+    std::size_t kSkippedPairSlots = 0;
+    /// Canonical (point, pair) derivative blocks evaluated (bra, ket and
+    /// point-source derivative arrays together).
+    std::size_t potentialDerivativeBlocks = 0;
+    /// Scalar derivative components evaluated across those blocks.
+    std::size_t potentialDerivativeComponents = 0;
+    /// Canonical shell-pair blocks differentiated for the analytic overlap.
+    std::size_t overlapDerivativePairBlocks = 0;
+    /// Centre-derivative blocks passed to BuildOverlapPairDerivative.
+    std::size_t overlapDerivativeCenterBlocks = 0;
+    /// Kept-point x AO rows replayed in the fit-adjoint AO pass.
+    std::size_t fitAdjointAoRows = 0;
+    /// Grid point-motion derivative entries contracted (dense provider
+    /// entries until a sparse derivative view lands).
+    std::size_t gridPointMotionEntries = 0;
+    /// Grid weight-motion derivative entries contracted (same caveat).
+    std::size_t gridWeightDerivativeEntries = 0;
+    /// High-water batch/chunk workspace estimate in bytes (not process RSS).
+    std::size_t peakWorkspaceBytes = 0;
+    /// Minimum |bound - aoThreshold| over evaluated AO screen decisions;
+    /// empty when the AO screen is off or no decision was evaluated.
+    std::optional<double> minAoScreenMargin;
+    /// Minimum |bound - densityThreshold| over evaluated F-screen decisions;
+    /// empty when the density screen is off or no decision was evaluated.
+    std::optional<double> minDensityScreenMargin;
+    /// Minimum |bound - pairThreshold| over candidate pairs; empty when the
+    /// pair-list screen is off or no candidate pair was evaluated.
+    std::optional<double> minPairListMargin;
+    /// Minimum |contributionBound - kThreshold| over K-screen decisions;
+    /// empty when the K-contribution screen is off or no pair slot was
+    /// evaluated.
+    std::optional<double> minKScreenMargin;
+    /// Conservative aggregate bound on the exchange energy omitted by the
+    /// pair-list and K-contribution potential-block screens, from the stored
+    /// pair potential bounds and the per-batch F-shell upper bounds. It
+    /// excludes AO and density (F) screen skips and any other omission;
+    /// empty when both pair-list and K-contribution screens are off, or when
+    /// the dry counting pass has no F-shell bounds to evaluate the term.
+    std::optional<double> omittedPotentialEnergyBound;
 };
 
 /// Counts the screened potential work of an sn-K build without evaluating
