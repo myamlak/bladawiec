@@ -109,8 +109,9 @@ struct SnkGridBuildOptions {
     std::size_t radialExponent = 2; ///< Radial mapping exponent.
     std::size_t blockTarget = 1024; ///< Spatial block target.
     /// Retain the grid blocks and excgrid derivative provider in
-    /// SnkGridBuild::context for a moving-grid gradient; the dense
-    /// SnkGridMotion arrays stay empty for a catalogue grid.
+    /// SnkGridBuild::context for a moving-grid gradient; use the context
+    /// gradient overload. A caller-supplied custom grid passes SnkGridMotion
+    /// directly to the motion overload.
     bool includeMotion = false;
 };
 
@@ -120,7 +121,6 @@ struct SnkGridBuildOptions {
 /// \ingroup qcx-integrals
 struct SnkGridBuild {
     SnkGrid grid; ///< Points, weights and owning atoms in block order.
-    SnkGridMotion motion; ///< Caller-supplied dense motion; empty for catalogue builds.
     std::vector<SnkAtomGridRecord> atoms; ///< One row per atom.
     std::uint16_t level = 0; ///< The logical level requested.
     /// Retained blocks and derivative provider when includeMotion was set.
@@ -129,9 +129,10 @@ struct SnkGridBuild {
 
 /// Builds an sn-K quadrature grid from the sn-K level catalogue.
 /// \param molecule Molecule (Bohr).
-/// \param options Level, trim, radial settings and whether to include motion.
-/// \returns The grid, its per-atom records and optional motion, or an Error
-/// (kInvalidArgument for an unknown level or a grid-build failure).
+/// \param options Level, trim, radial settings and whether to retain the
+/// grid context for motion.
+/// \returns The grid, its per-atom records and optional retained context, or
+/// an Error (kInvalidArgument for an unknown level or a grid-build failure).
 /// \ingroup qcx-integrals
 qcx::Result<SnkGridBuild> BuildSnkGrid(const qcx::molecule::Molecule& molecule,
                                        const SnkGridBuildOptions& options = {});
