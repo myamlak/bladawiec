@@ -138,9 +138,11 @@ qcx::Result<SnkGridBuild> BuildSnkGrid(const qcx::molecule::Molecule& molecule,
                                        const SnkGridBuildOptions& options = {});
 
 /// Options for the semi-numerical exchange builder.
-/// The current nuclear gradient does not consume the energy build's screen
-/// active set: it requires aoThreshold, densityThreshold, pairThreshold and
-/// kThreshold all zero, and refuses any positive threshold.
+/// The nuclear gradient consumes the same screen plan and active sets as the
+/// energy build when given the same options; membership is held fixed locally
+/// (the derivative is within a fixed active-set region, not at a screen
+/// boundary). Finite-difference qualification uses screen-off options
+/// (`trimWeight=0`, all four thresholds zero, `pointBatch=128`).
 /// Public aggregate: the fields are the API (aggregate-struct exemption).
 /// \ingroup qcx-integrals
 struct SnkOptions {
@@ -352,16 +354,14 @@ struct SnkExchangeGradient {
 /// uses the symmetric-density response formula (K_hat remains the response
 /// operator for asymmetric densities).
 /// \param grid The fixed quadrature point set (points, weights).
-/// \param options The overlap fit and point trim. AO, density, pair-list and
-/// K-contribution screening thresholds (aoThreshold, densityThreshold,
-/// pairThreshold, kThreshold) must all be zero: the gradient does not consume
-/// the energy build's screen active set yet, so a positive threshold is
-/// refused with the named sn-K gradient screening refusal. Pass the same
-/// screen-off options object to the energy build and the gradient.
+/// \param options The overlap fit, point trim and screens. Pass the same
+/// options object to the energy build and the gradient: the gradient reuses
+/// the energy build's screen plan and active sets (frozen locally, with
+/// membership indicators not differentiated at a screen boundary). The
+/// screen margins and skip counters are reported in the returned stats.
 /// \returns The fixed-grid gradient, its energy and the counted work, or an
 /// Error (kInvalidArgument for a shape mismatch, an asymmetric density,
-/// invalid options, or non-positive-definite S_num; the named sn-K gradient
-/// screening refusal for an active screen).
+/// invalid options, or non-positive-definite S_num).
 /// \ingroup qcx-integrals
 qcx::Result<SnkExchangeGradient> ComputeSnkExchangeGradient(
     const qcx::molecule::Molecule& molecule,
@@ -380,15 +380,14 @@ qcx::Result<SnkExchangeGradient> ComputeSnkExchangeGradient(
 /// convention; asymmetric densities are refused as for the fixed-grid
 /// overload.
 /// \param grid The fixed quadrature point set the grid was built from.
-/// \param options The overlap fit and point trim. AO, density, pair-list and
-/// K-contribution screening thresholds must all be zero; any positive
-/// threshold is refused with the named sn-K gradient screening refusal.
+/// \param options The overlap fit, point trim and screens; the gradient uses
+/// the same screen plan and frozen-local active sets as the energy build with
+/// these options.
 /// \param motion The grid's point and weight derivatives for the same point
 /// order, shape and geometry as \p grid.
 /// \returns The moving-grid gradient, its energy and the counted work, or an
 /// Error (kInvalidArgument for a shape mismatch, asymmetric density, invalid
-/// options or invalid motion; the named sn-K gradient screening refusal; or a
-/// non-positive-definite S_num).
+/// options or invalid motion; or a non-positive-definite S_num).
 /// \ingroup qcx-integrals
 qcx::Result<SnkExchangeGradient> ComputeSnkExchangeGradient(
     const qcx::molecule::Molecule& molecule,
@@ -407,14 +406,15 @@ qcx::Result<SnkExchangeGradient> ComputeSnkExchangeGradient(
 /// \param density The n x n symmetric AO density in the exchange kernel's
 /// convention.
 /// \param grid The same point set that was built with \p context.
-/// \param options The overlap fit and point trim; screening thresholds must
-/// all be zero as for the other gradient overloads.
+/// \param options The overlap fit, point trim and screens; the gradient uses
+/// the same screen plan and frozen-local active sets as the energy build with
+/// these options.
 /// \param context The retained grid blocks and provider from BuildSnkGrid
 /// with includeMotion set.
 /// \returns The moving-grid gradient, its energy and the counted work, or an
 /// Error (kInvalidArgument for a shape or grid mismatch, an asymmetric
-/// density, invalid options or a provider refusal; the named sn-K gradient
-/// screening refusal; or a non-positive-definite S_num).
+/// density, invalid options or a provider refusal; or a non-positive-definite
+/// S_num).
 /// \ingroup qcx-integrals
 qcx::Result<SnkExchangeGradient> ComputeSnkExchangeGradient(
     const qcx::molecule::Molecule& molecule,
