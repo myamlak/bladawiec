@@ -506,7 +506,7 @@ TEST(SnkExchangeTest, UnfittedGradientMatchesFrozenGridFiniteDifference) {
     EXPECT_LE(worst, 1e-8);
 }
 
-TEST(SnkExchangeTest, CatalogueBuildsLevelsWithRecordsAndMotion) {
+TEST(SnkExchangeTest, CatalogueBuildsLevelsWithRecordsAndContext) {
     auto molecule = qcx::testing::MakeH2oSto3g();
     ASSERT_TRUE(molecule.has_value()) << molecule.error().message;
 
@@ -518,7 +518,7 @@ TEST(SnkExchangeTest, CatalogueBuildsLevelsWithRecordsAndMotion) {
     EXPECT_EQ(coarseBuild->grid.points.size(), coarseBuild->grid.weights.size());
     EXPECT_EQ(coarseBuild->grid.points.size(), coarseBuild->grid.pointAtoms.size());
     ASSERT_EQ(coarseBuild->atoms.size(), molecule->AtomCount());
-    EXPECT_TRUE(coarseBuild->motion.pointDerivative.empty());
+    EXPECT_EQ(coarseBuild->context, nullptr);
     std::size_t retainedSum = 0;
 
     for (std::size_t atom = 0; atom < coarseBuild->atoms.size(); ++atom)
@@ -545,9 +545,6 @@ TEST(SnkExchangeTest, CatalogueBuildsLevelsWithRecordsAndMotion) {
     auto movedBuild = qcx::integrals::BuildSnkGrid(*molecule, moved);
     ASSERT_TRUE(movedBuild.has_value()) << movedBuild.error().message;
     const std::size_t points = movedBuild->grid.points.size();
-    EXPECT_EQ(movedBuild->motion.nuclearCoordinateCount, 0u);
-    EXPECT_TRUE(movedBuild->motion.pointDerivative.empty());
-    EXPECT_TRUE(movedBuild->motion.weightDerivative.empty());
     EXPECT_NE(movedBuild->context, nullptr);
     EXPECT_EQ(movedBuild->grid.points.size(), points);
 

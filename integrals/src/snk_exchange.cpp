@@ -2556,7 +2556,7 @@ qcx::Result<SnkCoreOutput> RunSnkCore(const qcx::molecule::Molecule& molecule,
     std::vector<double> globalRow(n, 0.0);
     const bool fitSymmetric = options.overlapFit == SnkOverlapFit::kSymmetric;
     const bool needFit = fitSymmetric && (needKernel || options.densityThreshold > 0.0);
-    output.fitSymmetric = fitSymmetric;
+    output.fitSymmetric = needFit;
     Eigen::MatrixXd qs;
     Eigen::MatrixXd sNum;
 
