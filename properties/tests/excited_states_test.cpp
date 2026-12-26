@@ -1160,7 +1160,7 @@ qcx::grid::XcGridSettings PinGrid() {
 }
 
 // The published fixture grid: qcx's default level-1 quadrature.
-qcx::grid::XcGridSettings Stage6Grid() {
+qcx::grid::XcGridSettings PublishedGrid() {
     return qcx::grid::XcGridSettings{};
 }
 
@@ -1345,9 +1345,25 @@ TEST(ExcitedStatesTest, TheO2UhfTdaMatchesPyscfAndTheSpinSquares) {
             << "root " << root;
     }
 
-    EXPECT_NEAR(result->states[12].energy, result->states[11].energy, 1e-7);
-    EXPECT_TRUE(result->states[12].completedByDegeneracy);
-    EXPECT_EQ(result->states[12].degenerateGroupId, result->states[11].degenerateGroupId);
+    ASSERT_FALSE(result->degenerateGroups.empty());
+    const auto& group = result->degenerateGroups.back();
+    EXPECT_EQ(group.firstRoot, 11u);
+    EXPECT_EQ(group.rootCount, 2u);
+    EXPECT_EQ(group.minimumEnergy, result->states[11].energy);
+    EXPECT_EQ(group.maximumEnergy, result->states[12].energy);
+    EXPECT_LE(group.maximumEnergy - group.minimumEnergy, options.degenerateTolerance);
+    EXPECT_LE(std::abs(result->states[12].energy - result->states[11].energy),
+              options.degenerateTolerance);
+    ASSERT_TRUE(result->states[11].degenerateGroupId.has_value());
+    ASSERT_TRUE(result->states[12].degenerateGroupId.has_value());
+    EXPECT_EQ(*result->states[11].degenerateGroupId, result->degenerateGroups.size() - 1);
+    EXPECT_EQ(*result->states[12].degenerateGroupId, *result->states[11].degenerateGroupId);
+    EXPECT_FALSE(result->states[11].completedByDegeneracy);
+
+    for (std::size_t root = 0; root < result->states.size(); ++root)
+    {
+        EXPECT_EQ(result->states[root].completedByDegeneracy, root == 12u) << "root " << root;
+    }
 }
 
 TEST(ExcitedStatesTest, AStretchedReferenceIsRefusedAsUnstableInTheTripletChannel) {
@@ -1402,9 +1418,25 @@ TEST(ExcitedStatesTest, TheO2UksPbeTdaMatchesPyscfAndTheSpinSquares) {
             << "root " << root;
     }
 
-    EXPECT_NEAR(result->states[12].energy, result->states[11].energy, 1e-6);
-    EXPECT_TRUE(result->states[12].completedByDegeneracy);
-    EXPECT_EQ(result->states[12].degenerateGroupId, result->states[11].degenerateGroupId);
+    ASSERT_FALSE(result->degenerateGroups.empty());
+    const auto& group = result->degenerateGroups.back();
+    EXPECT_EQ(group.firstRoot, 11u);
+    EXPECT_EQ(group.rootCount, 2u);
+    EXPECT_EQ(group.minimumEnergy, result->states[11].energy);
+    EXPECT_EQ(group.maximumEnergy, result->states[12].energy);
+    EXPECT_LE(group.maximumEnergy - group.minimumEnergy, options.degenerateTolerance);
+    EXPECT_LE(std::abs(result->states[12].energy - result->states[11].energy),
+              options.degenerateTolerance);
+    ASSERT_TRUE(result->states[11].degenerateGroupId.has_value());
+    ASSERT_TRUE(result->states[12].degenerateGroupId.has_value());
+    EXPECT_EQ(*result->states[11].degenerateGroupId, result->degenerateGroups.size() - 1);
+    EXPECT_EQ(*result->states[12].degenerateGroupId, *result->states[11].degenerateGroupId);
+    EXPECT_FALSE(result->states[11].completedByDegeneracy);
+
+    for (std::size_t root = 0; root < result->states.size(); ++root)
+    {
+        EXPECT_EQ(result->states[root].completedByDegeneracy, root == 12u) << "root " << root;
+    }
 }
 
 namespace {
@@ -1865,9 +1897,25 @@ TEST(ExcitedStatesTest, TheO2UhfRpaMatchesPyscfAndLeavesSpinSquaredUncomputed) {
         EXPECT_FALSE(result->states[root].transition.spinSquaredComputed);
     }
 
-    EXPECT_NEAR(result->states[12].energy, result->states[11].energy, 1e-7);
-    EXPECT_TRUE(result->states[12].completedByDegeneracy);
-    EXPECT_EQ(result->states[12].degenerateGroupId, result->states[11].degenerateGroupId);
+    ASSERT_FALSE(result->degenerateGroups.empty());
+    const auto& group = result->degenerateGroups.back();
+    EXPECT_EQ(group.firstRoot, 11u);
+    EXPECT_EQ(group.rootCount, 2u);
+    EXPECT_EQ(group.minimumEnergy, result->states[11].energy);
+    EXPECT_EQ(group.maximumEnergy, result->states[12].energy);
+    EXPECT_LE(group.maximumEnergy - group.minimumEnergy, options.degenerateTolerance);
+    EXPECT_LE(std::abs(result->states[12].energy - result->states[11].energy),
+              options.degenerateTolerance);
+    ASSERT_TRUE(result->states[11].degenerateGroupId.has_value());
+    ASSERT_TRUE(result->states[12].degenerateGroupId.has_value());
+    EXPECT_EQ(*result->states[11].degenerateGroupId, result->degenerateGroups.size() - 1);
+    EXPECT_EQ(*result->states[12].degenerateGroupId, *result->states[11].degenerateGroupId);
+    EXPECT_FALSE(result->states[11].completedByDegeneracy);
+
+    for (std::size_t root = 0; root < result->states.size(); ++root)
+    {
+        EXPECT_EQ(result->states[root].completedByDegeneracy, root == 12u) << "root " << root;
+    }
 }
 
 TEST(ExcitedStatesTest, TheO2UhfRpaRefusesTheUnstableSto3gReference) {
@@ -2172,13 +2220,13 @@ TEST(ExcitedStatesTest, TheFormaldehyde631PlusGStarLcBlypTdaPinsTheFirstTwoRoots
     ASSERT_TRUE(molecule.has_value()) << molecule.error().message;
     const auto basis = Load631PlusGStarBasis({"H", "C", "O"});
     ASSERT_TRUE(basis.has_value()) << basis.error().message;
-    const auto reference =
-        qcx::testing::MakeClosedShellKsReference(*molecule, *basis, "lc_blyp", Stage6Grid(), 1e-9);
+    const auto reference = qcx::testing::MakeClosedShellKsReference(
+        *molecule, *basis, "lc_blyp", PublishedGrid(), 1e-9);
     ASSERT_TRUE(reference.has_value()) << reference.error().message;
 
     ExcitedStatesOptions options = PinOptions();
     options.roots = 6;
-    options.xc = TotalGradientXcOptions{"lc_blyp", Stage6Grid(), 1e-9, {}};
+    options.xc = TotalGradientXcOptions{"lc_blyp", PublishedGrid(), 1e-9, {}};
     options.eri.screen = true;
     constexpr double kEhToEv = 27.211386245988;
 
@@ -2225,14 +2273,14 @@ TEST(ExcitedStatesTest, TheC3LcBlypTdaCompletesTheDegeneratePairAndAveragesNtos)
     ASSERT_TRUE(molecule.has_value()) << molecule.error().message;
     const auto basis = Load631PlusGStarBasis({"C"});
     ASSERT_TRUE(basis.has_value()) << basis.error().message;
-    const auto reference =
-        qcx::testing::MakeClosedShellKsReference(*molecule, *basis, "lc_blyp", Stage6Grid(), 1e-9);
+    const auto reference = qcx::testing::MakeClosedShellKsReference(
+        *molecule, *basis, "lc_blyp", PublishedGrid(), 1e-9);
     ASSERT_TRUE(reference.has_value()) << reference.error().message;
 
     ExcitedStatesOptions options = PinOptions();
     options.roots = 2;
     options.guardRoots = 3;
-    options.xc = TotalGradientXcOptions{"lc_blyp", Stage6Grid(), 1e-9, {}};
+    options.xc = TotalGradientXcOptions{"lc_blyp", PublishedGrid(), 1e-9, {}};
     options.eri.screen = true;
     auto singlet = ComputeExcitedStates(
         *molecule, *basis, *reference, qcx::response::SpinCoupling::kSinglet, options);
@@ -2348,14 +2396,14 @@ TEST(ExcitedStatesTest, TheC2LcBlypTdaRefusesTheNegativeTripletRoot) {
     ASSERT_TRUE(molecule.has_value()) << molecule.error().message;
     const auto basis = Load631PlusGStarBasis({"C"});
     ASSERT_TRUE(basis.has_value()) << basis.error().message;
-    const auto reference =
-        qcx::testing::MakeClosedShellKsReference(*molecule, *basis, "lc_blyp", Stage6Grid(), 1e-9);
+    const auto reference = qcx::testing::MakeClosedShellKsReference(
+        *molecule, *basis, "lc_blyp", PublishedGrid(), 1e-9);
     ASSERT_TRUE(reference.has_value()) << reference.error().message;
 
     ExcitedStatesOptions options = PinOptions();
     options.roots = 2;
     options.guardRoots = 2;
-    options.xc = TotalGradientXcOptions{"lc_blyp", Stage6Grid(), 1e-9, {}};
+    options.xc = TotalGradientXcOptions{"lc_blyp", PublishedGrid(), 1e-9, {}};
     options.eri.screen = true;
     auto triplet = ComputeExcitedStates(
         *molecule, *basis, *reference, qcx::response::SpinCoupling::kTriplet, options);

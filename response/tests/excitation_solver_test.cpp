@@ -5,10 +5,12 @@
 // iteration count; the water/STO-3G RHF reference pins the Tamm-Dancoff
 // solver against the dense MO matrix assembled from the same integrals.
 
+#include "../src/internal/davidson_orthonormalization.hpp"
 #include "h2o_sto3g.hpp"
 #include "qcx/integrals/eri_dense.hpp"
 #include "qcx/integrals/one_electron.hpp"
 #include "qcx/response/direct_paired_response.hpp"
+#include "qcx/response/eigen_solver.hpp"
 #include "qcx/response/excitation_solver.hpp"
 #include "qcx/response/paired_response.hpp"
 #include "qcx/response/refusals.hpp"
@@ -135,6 +137,28 @@ Eigen::MatrixXd OrthogonalMatrix(std::size_t dimension, unsigned seed) {
     return qr.householderQ();
 }
 
+TEST(DavidsonOrthonormalizationTest, NearDependentDirectionsAreRejectedByBothFloors) {
+    using internal::Orthonormalize;
+    const std::vector<std::vector<double>> basis{{1.0, 0.0, 0.0}};
+
+    // Tiny residual norm: rejected by the absolute floor even though the
+    // relative ratio exceeds the relative floor.
+    std::vector<double> small{1.0e-3, 5.0e-13, 0.0};
+    EXPECT_FALSE(Orthonormalize(small, basis));
+
+    // Large original vector with a residual component well above the absolute
+    // floor but below the relative floor.
+    std::vector<double> relative{1.0e6, 1.0e-5, 0.0};
+    EXPECT_FALSE(Orthonormalize(relative, basis));
+
+    // A direction far enough from the subspace is accepted and normalised.
+    std::vector<double> accepted{1.0, 1.0e-8, 0.0};
+    EXPECT_TRUE(Orthonormalize(accepted, basis));
+    EXPECT_NEAR(accepted[0], 0.0, 1e-15);
+    EXPECT_NEAR(accepted[1], 1.0, 1e-15);
+    EXPECT_NEAR(accepted[2], 0.0, 1e-15);
+}
+
 TEST(ExcitationSolverTest, TheDenseSymmetricProblemIsSolvedToTheEigenvalues) {
     constexpr std::size_t kDimension = 30;
     constexpr std::size_t kRoots = 4;
@@ -153,7 +177,7 @@ TEST(ExcitationSolverTest, TheDenseSymmetricProblemIsSolvedToTheEigenvalues) {
     auto solved = SolveExcitations(op, ExcitationMethod::kTda, options);
     ASSERT_TRUE(solved.has_value()) << solved.error().message;
     ASSERT_EQ(solved->states.size(), kRoots);
-    EXPECT_EQ(solved->guesses, std::max<std::size_t>(2 * kRoots, kRoots + 8) + 2);
+    EXPECT_EQ(solved->guesses, std::max<std::size_t>(2 * kRoots, kRoots + 8));
 
     for (std::size_t root = 0; root < kRoots; ++root)
     {
@@ -221,37 +245,39 @@ TEST(ExcitationSolverTest, TheDegenerateGuessShellIsCompleted) {
     EXPECT_NEAR(solved->states[4].energy, 0.303, 1e-10);
 }
 
-TEST(ExcitationSolverTest, AHiddenBlockBelowTheDiagonalGuessIsStillFound) {
-    // The first ten diagonal entries (0.40..0.409) fill the diagonal guess
-    // (roots = 2 -> max(4, 10)).  A decoupled two-state block beyond them has
-    // diagonal 0.45 but a coupled eigenstate at 0.25, below every guess.  The
-    // deterministic dense probes must seed that block so the low root appears.
+TEST(ExcitationSolverTest, TheLookaheadConvergesAGuardRootOutsideTheDiagonalGuess) {
+    // Ten diagonal units (0.10..0.19) fill the initial guess (roots = 2 ->
+    // max(4, 10)).  Coordinate 3 couples to unguessed coordinate 10, so the
+    // coupled eigenstate lies below every diagonal entry.  That coupling sits
+    // in the fourth Ritz root, beyond the first lookahead root: only
+    // convergence of the whole guard set exposes it and adds coordinate 10.
     constexpr std::size_t kDimension = 12;
     Eigen::MatrixXd matrix = Eigen::MatrixXd::Zero(kDimension, kDimension);
 
     for (std::size_t entry = 0; entry < 10; ++entry)
     {
         matrix(static_cast<Eigen::Index>(entry), static_cast<Eigen::Index>(entry)) =
-            0.40 + 0.001 * static_cast<double>(entry);
+            0.10 + 0.01 * static_cast<double>(entry);
     }
 
-    matrix(10, 10) = 0.45;
-    matrix(11, 11) = 0.45;
-    matrix(10, 11) = -0.20;
-    matrix(11, 10) = -0.20;
-
+    matrix(10, 10) = 0.30;
+    matrix(11, 11) = 0.31;
+    matrix(3, 10) = -0.10;
+    matrix(10, 3) = -0.10;
     DenseTammOperator op(kDimension, matrix);
+
     ExcitationOptions options;
     options.roots = 2;
-    options.guardRoots = 2;
+    options.guardRoots = 3;
     options.residualTolerance = 1e-11;
     options.energyTolerance = 1e-10;
     auto solved = SolveExcitations(op, ExcitationMethod::kTda, options);
     ASSERT_TRUE(solved.has_value()) << solved.error().message;
     ASSERT_EQ(solved->states.size(), 2u);
-    EXPECT_NEAR(solved->states[0].energy, 0.25, 1e-10);
-    EXPECT_NEAR(solved->states[1].energy, 0.40, 1e-10);
-    EXPECT_EQ(solved->guesses, 12u);
+    const double lowest = 0.215 - std::sqrt(0.085 * 0.085 + 0.10 * 0.10);
+    EXPECT_NEAR(solved->states[0].energy, lowest, 1e-10);
+    EXPECT_NEAR(solved->states[1].energy, 0.10, 1e-10);
+    EXPECT_EQ(solved->guesses, 10u);
 }
 
 TEST(ExcitationSolverTest, ADegeneratePairCutByTheRequestedCountIsReturnedWhole) {
@@ -701,6 +727,13 @@ public:
                 qcx::Error{qcx::ErrorCode::kInvalidArgument, "dense RPA operator: shape mismatch"});
         }
 
+        if (plusTrial.size() != minusTrial.size())
+        {
+            return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                                              "dense RPA operator: plus and minus trial counts "
+                                              "differ"});
+        }
+
         ++pairCalls;
         const Eigen::MatrixXd plusMatrix = _a + _b;
         const Eigen::MatrixXd minusMatrix = _a - _b;
@@ -840,6 +873,119 @@ TEST(ExcitationSolverTest, TheDenseRpaProblemMatchesTheGeneralizedEigenvalues) {
     EXPECT_LE(op.pairCalls, solved->iterations);
     EXPECT_GE(op.pairCalls + 1, solved->iterations);
     EXPECT_EQ(solved->work.builderCalls, op.pairCalls);
+}
+
+TEST(ExcitationSolverTest, TheEigenSolverFallsBackToTheRawResidual) {
+    // The lowest guessed state couples to an unguessed coordinate with a huge
+    // diagonal entry.  Its preconditioned correction is scaled below the
+    // orthonormalisation floor, so only the raw residual direction makes
+    // progress.
+    constexpr std::size_t kDimension = 12;
+    Eigen::MatrixXd a = Eigen::MatrixXd::Zero(kDimension, kDimension);
+
+    for (std::size_t entry = 0; entry < 8; ++entry)
+    {
+        a(static_cast<Eigen::Index>(entry), static_cast<Eigen::Index>(entry)) =
+            0.10 + 0.01 * static_cast<double>(entry);
+    }
+
+    a(8, 8) = 1.0e12;
+    a(9, 9) = 1.0e12;
+    a(10, 10) = 1.0e12;
+    a(11, 11) = 1.0e12;
+    a(0, 8) = 1.0e-3;
+    a(8, 0) = 1.0e-3;
+    const Eigen::MatrixXd b = Eigen::MatrixXd::Zero(kDimension, kDimension);
+    RotationSpace space;
+    space.occupiedAlpha = 1;
+    space.virtualAlpha = kDimension;
+    space.coupling = SpinCoupling::kSinglet;
+    DenseRpaOperator op(space, a, b);
+    DavidsonOptions options;
+    options.residualTolerance = 1e-11;
+    options.initialGuessCount = 8;
+    auto solved = SolveLowestEigenpairs(op, ResponseSymmetry::kPlus, 1, options);
+    ASSERT_TRUE(solved.has_value()) << solved.error().message;
+    ASSERT_EQ(solved->eigenvalues.size(), 1u);
+    EXPECT_NEAR(solved->eigenvalues[0], 0.10, 1e-10);
+    EXPECT_LE(solved->residuals[0], options.residualTolerance);
+    EXPECT_GE(solved->iterations, 2u);
+}
+
+TEST(ExcitationSolverTest, TheRpaRestartKeepsPlusAndMinusBasesPaired) {
+    constexpr std::size_t kDimension = 36;
+    constexpr std::size_t kRoots = 3;
+    const Eigen::MatrixXd orthogonal = OrthogonalMatrix(kDimension, 13);
+    Eigen::VectorXd aValues(kDimension);
+    Eigen::VectorXd bValues(kDimension);
+
+    for (std::size_t entry = 0; entry < kDimension; ++entry)
+    {
+        aValues(static_cast<Eigen::Index>(entry)) = 0.4 + 0.04 * static_cast<double>(entry);
+        bValues(static_cast<Eigen::Index>(entry)) = 0.03 * ((entry % 2 == 0) ? 1.0 : -1.0);
+    }
+
+    const Eigen::MatrixXd a = orthogonal * aValues.asDiagonal() * orthogonal.transpose();
+    const Eigen::MatrixXd b = orthogonal * bValues.asDiagonal() * orthogonal.transpose();
+    RotationSpace space;
+    space.occupiedAlpha = 1;
+    space.virtualAlpha = kDimension;
+    space.coupling = SpinCoupling::kSinglet;
+    DenseRpaOperator op(space, a, b);
+    ExcitationOptions options;
+    options.roots = kRoots;
+    options.guardRoots = 1;
+    options.maxSubspace = 14;
+    options.residualTolerance = 1e-10;
+    options.energyTolerance = 1e-10;
+    auto solved = SolveExcitations(op, ExcitationMethod::kRpa, options);
+    ASSERT_TRUE(solved.has_value()) << solved.error().message;
+    ASSERT_EQ(solved->states.size(), kRoots);
+    const std::vector<double> exact = ExactRpaEnergies(a, b, kRoots);
+    ASSERT_EQ(exact.size(), kRoots);
+
+    for (std::size_t root = 0; root < kRoots; ++root)
+    {
+        EXPECT_NEAR(solved->states[root].energy, exact[root], 1e-8);
+        EXPECT_LE(solved->states[root].residual, options.residualTolerance);
+    }
+
+    EXPECT_GT(solved->iterations, 2u);
+    EXPECT_GT(op.pairCalls, 0u);
+}
+
+TEST(ExcitationSolverTest, TheRpaRawFallbackKeepsBothCorrectionSides) {
+    constexpr std::size_t kDimension = 12;
+    Eigen::MatrixXd a = Eigen::MatrixXd::Zero(kDimension, kDimension);
+
+    for (std::size_t entry = 0; entry < 9; ++entry)
+    {
+        a(static_cast<Eigen::Index>(entry), static_cast<Eigen::Index>(entry)) =
+            0.10 + 0.01 * static_cast<double>(entry);
+    }
+
+    a(9, 9) = 1.0e3;
+    a(10, 10) = 1.0e3;
+    a(11, 11) = 1.0e3;
+    a(0, 9) = 1.0e-10;
+    a(9, 0) = 1.0e-10;
+    const Eigen::MatrixXd b = Eigen::MatrixXd::Zero(kDimension, kDimension);
+    RotationSpace space;
+    space.occupiedAlpha = 1;
+    space.virtualAlpha = kDimension;
+    space.coupling = SpinCoupling::kSinglet;
+    DenseRpaOperator op(space, a, b);
+    ExcitationOptions options;
+    options.roots = 1;
+    options.guardRoots = 1;
+    options.residualTolerance = 1e-11;
+    options.energyTolerance = 1e-10;
+    auto solved = SolveExcitations(op, ExcitationMethod::kRpa, options);
+    ASSERT_TRUE(solved.has_value()) << solved.error().message;
+    ASSERT_EQ(solved->states.size(), 1u);
+    EXPECT_NEAR(solved->states[0].energy, 0.10, 1e-10);
+    EXPECT_LE(solved->states[0].residual, options.residualTolerance);
+    EXPECT_GT(op.pairCalls, 0u);
 }
 
 TEST(ExcitationSolverTest, ADegenerateRpaPairCutByTheRequestedCountIsReturnedWhole) {
@@ -1208,6 +1354,39 @@ TEST(ExcitationSolverTest, TheRpaLookaheadConvergesAndCompletesAShellBeyondGuard
     ASSERT_EQ(solved->degenerateGroups.size(), 1u);
     EXPECT_EQ(solved->degenerateGroups[0].firstRoot, 1u);
     EXPECT_EQ(solved->degenerateGroups[0].rootCount, 3u);
+}
+
+TEST(ExcitationSolverTest, TheRpaLookaheadConvergesAGuardRootOutsideTheDiagonalGuess) {
+    constexpr std::size_t kDimension = 12;
+    Eigen::MatrixXd a = Eigen::MatrixXd::Zero(kDimension, kDimension);
+
+    for (std::size_t entry = 0; entry < 10; ++entry)
+    {
+        a(static_cast<Eigen::Index>(entry), static_cast<Eigen::Index>(entry)) =
+            0.10 + 0.01 * static_cast<double>(entry);
+    }
+
+    a(10, 10) = 0.30;
+    a(11, 11) = 0.31;
+    a(3, 10) = -0.10;
+    a(10, 3) = -0.10;
+    const Eigen::MatrixXd b = Eigen::MatrixXd::Zero(kDimension, kDimension);
+    RotationSpace space;
+    space.occupiedAlpha = 1;
+    space.virtualAlpha = kDimension;
+    space.coupling = SpinCoupling::kSinglet;
+    DenseRpaOperator op(space, a, b);
+    ExcitationOptions options;
+    options.roots = 2;
+    options.guardRoots = 3;
+    options.residualTolerance = 1e-11;
+    options.energyTolerance = 1e-10;
+    auto solved = SolveExcitations(op, ExcitationMethod::kRpa, options);
+    ASSERT_TRUE(solved.has_value()) << solved.error().message;
+    ASSERT_EQ(solved->states.size(), 2u);
+    const double lowest = 0.215 - std::sqrt(0.085 * 0.085 + 0.10 * 0.10);
+    EXPECT_NEAR(solved->states[0].energy, lowest, 1e-10);
+    EXPECT_NEAR(solved->states[1].energy, 0.10, 1e-10);
 }
 
 } // namespace qcx::response

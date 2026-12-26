@@ -1,5 +1,6 @@
 #include "qcx/response/eigen_solver.hpp"
 
+#include "internal/davidson_orthonormalization.hpp"
 #include "qcx/response/refusals.hpp"
 
 #include <Eigen/Core>
@@ -17,23 +18,10 @@ namespace qcx::response {
 namespace {
 
 inline constexpr double kPreconditionerFloor = 1e-4;
-inline constexpr double kOrthogonalizationFloor = 1e-14;
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
-double Dot(const std::vector<double>& left, const std::vector<double>& right) {
-    double sum = 0.0;
-
-    for (std::size_t entry = 0; entry < left.size(); ++entry)
-    {
-        sum += left[entry] * right[entry];
-    }
-
-    return sum;
-}
-
-double Norm(const std::vector<double>& vector) {
-    return std::sqrt(Dot(vector, vector));
-}
+using internal::Dot;
+using internal::Norm;
+using internal::Orthonormalize;
 
 void AccumulateWork(PairedApplyStats& total, const PairedApplyStats& added) {
     total.builderCalls += added.builderCalls;
@@ -52,35 +40,6 @@ void AccumulateWork(PairedApplyStats& total, const PairedApplyStats& added) {
     total.jk.batches += added.jk.batches;
     total.jk.blockVisits += added.jk.blockVisits;
     total.jk.certifiedLaneDemoted = total.jk.certifiedLaneDemoted || added.jk.certifiedLaneDemoted;
-}
-
-bool Orthonormalize(std::vector<double>& vector, const std::vector<std::vector<double>>& basis) {
-    for (std::size_t pass = 0; pass < 2; ++pass)
-    {
-        for (const std::vector<double>& column : basis)
-        {
-            const double projection = Dot(vector, column);
-
-            for (std::size_t entry = 0; entry < vector.size(); ++entry)
-            {
-                vector[entry] -= projection * column[entry];
-            }
-        }
-    }
-
-    const double norm = Norm(vector);
-
-    if (!(norm > kOrthogonalizationFloor))
-    {
-        return false;
-    }
-
-    for (double& entry : vector)
-    {
-        entry /= norm;
-    }
-
-    return true;
 }
 
 } // namespace
@@ -294,11 +253,13 @@ qcx::Result<DavidsonResult> SolveLowestEigenpairs(const PairedResponseOperator& 
             }
 
             std::vector<double> correction(dimension, 0.0);
+            std::vector<double> residualVector(dimension, 0.0);
 
             for (std::size_t entry = 0; entry < dimension; ++entry)
             {
                 const double residual =
                     ritzImages[root][entry] - ritzValues[root] * ritzVectors[root][entry];
+                residualVector[entry] = residual;
                 double denominator = diagonalValues[entry] - ritzValues[root];
 
                 if (std::abs(denominator) < kPreconditionerFloor)
@@ -309,13 +270,14 @@ qcx::Result<DavidsonResult> SolveLowestEigenpairs(const PairedResponseOperator& 
                 correction[entry] = residual / denominator;
             }
 
-            if (!Orthonormalize(correction, basis))
+            if (!Orthonormalize(correction, basis, &corrections))
             {
-                continue;
-            }
+                if (!Orthonormalize(residualVector, basis, &corrections))
+                {
+                    continue;
+                }
 
-            if (!corrections.empty() && !Orthonormalize(correction, corrections))
-            {
+                corrections.push_back(std::move(residualVector));
                 continue;
             }
 
@@ -346,8 +308,7 @@ qcx::Result<DavidsonResult> SolveLowestEigenpairs(const PairedResponseOperator& 
 
             for (std::vector<double>& correction : corrections)
             {
-                if (Orthonormalize(correction, basis) &&
-                    (filtered.empty() || Orthonormalize(correction, filtered)))
+                if (Orthonormalize(correction, basis, &filtered))
                 {
                     filtered.push_back(std::move(correction));
                 }

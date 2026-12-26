@@ -1,5 +1,6 @@
 #include "qcx/response/excitation_solver.hpp"
 
+#include "internal/davidson_orthonormalization.hpp"
 #include "qcx/response/refusals.hpp"
 
 #include <Eigen/Core>
@@ -7,7 +8,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
-#include <cstdint>
 #include <iomanip>
 #include <limits>
 #include <sstream>
@@ -19,8 +19,13 @@ namespace qcx::response {
 namespace {
 
 inline constexpr double kPreconditionerFloor = 1e-4;
-inline constexpr double kOrthogonalizationFloor = 1e-14;
 inline constexpr double kDegenerateDiagonalTolerance = 1e-10;
+
+using internal::Dot;
+using internal::kOrthogonalizationFloor;
+using internal::kOrthogonalizationRelativeFloor;
+using internal::Norm;
+using internal::Orthonormalize;
 
 // The boundary shell of the requested root count under the total-spread rule:
 // a group runs from its first root through every following root whose energy
@@ -136,41 +141,6 @@ std::string SolverDiagnostic(const std::vector<double>& values,
     return message.str();
 }
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
-double Dot(const std::vector<double>& left, const std::vector<double>& right) {
-    double sum = 0.0;
-
-    for (std::size_t entry = 0; entry < left.size(); ++entry)
-    {
-        sum += left[entry] * right[entry];
-    }
-
-    return sum;
-}
-
-double Norm(const std::vector<double>& vector) {
-    return std::sqrt(Dot(vector, vector));
-}
-
-// Deterministic dense probes seed every symmetry block of the operator; the
-// diagonal unit guesses alone can leave a block whose lowest diagonal entry
-// lies past the guess count unseeded, hiding an eigenstate below the boundary.
-constexpr std::size_t kDenseSeedCount = 2;
-
-std::vector<double> DenseSeed(std::size_t dimension, std::size_t seed) {
-    std::vector<double> vector(dimension, 0.0);
-    std::uint64_t state = 0x9E3779B97F4A7C15ULL ^ (static_cast<std::uint64_t>(seed) + 1ULL);
-
-    for (std::size_t entry = 0; entry < dimension; ++entry)
-    {
-        state = state * 6364136223846793005ULL + 1442695040888963407ULL;
-        const std::uint64_t bits = state >> 11;
-        vector[entry] = static_cast<double>(bits & 0x1FFFFFFFFFFFFFULL) / 4503599627370496.0 - 1.0;
-    }
-
-    return vector;
-}
-
 void AccumulateWork(PairedApplyStats& total, const PairedApplyStats& added) {
     total.builderCalls += added.builderCalls;
     total.densities += added.densities;
@@ -188,56 +158,6 @@ void AccumulateWork(PairedApplyStats& total, const PairedApplyStats& added) {
     total.jk.batches += added.jk.batches;
     total.jk.blockVisits += added.jk.blockVisits;
     total.jk.certifiedLaneDemoted = total.jk.certifiedLaneDemoted || added.jk.certifiedLaneDemoted;
-}
-
-// Two passes of modified Gram-Schmidt against one or two lists of orthonormal
-// vectors, with a normalisation after pass; a pass whose residual norm is at or
-// below the floor drops the vector. Projecting against both lists inside each
-// pass (rather than one list after the other, normalising in between) keeps
-// the result orthogonal to the first list when it is nearly dependent on the
-// second.
-bool Orthonormalize(std::vector<double>& vector,
-                    const std::vector<std::vector<double>>& first,
-                    const std::vector<std::vector<double>>* second = nullptr) {
-    for (std::size_t pass = 0; pass < 2; ++pass)
-    {
-        for (const std::vector<double>& column : first)
-        {
-            const double projection = Dot(vector, column);
-
-            for (std::size_t entry = 0; entry < vector.size(); ++entry)
-            {
-                vector[entry] -= projection * column[entry];
-            }
-        }
-
-        if (second != nullptr)
-        {
-            for (const std::vector<double>& column : *second)
-            {
-                const double projection = Dot(vector, column);
-
-                for (std::size_t entry = 0; entry < vector.size(); ++entry)
-                {
-                    vector[entry] -= projection * column[entry];
-                }
-            }
-        }
-
-        const double norm = Norm(vector);
-
-        if (!(norm > kOrthogonalizationFloor))
-        {
-            return false;
-        }
-
-        for (double& entry : vector)
-        {
-            entry /= norm;
-        }
-    }
-
-    return true;
 }
 
 qcx::Result<ExcitationResult> SolveRpa(const PairedResponseOperator& op,
@@ -345,19 +265,9 @@ qcx::Result<ExcitationResult> SolveExcitations(const PairedResponseOperator& op,
         basis.push_back(std::move(unit));
     }
 
-    for (std::size_t seed = 0; seed < kDenseSeedCount; ++seed)
-    {
-        std::vector<double> dense = DenseSeed(dimension, seed);
-
-        if (Orthonormalize(dense, basis))
-        {
-            basis.push_back(std::move(dense));
-        }
-    }
-
     std::vector<std::vector<double>> images(basis.size(), std::vector<double>(dimension, 0.0));
     ExcitationResult result;
-    result.guesses = basis.size();
+    result.guesses = guessCount;
     {
         auto applied = op.ApplyMany(kSymmetry, basis, images);
 
@@ -469,8 +379,10 @@ qcx::Result<ExcitationResult> SolveExcitations(const PairedResponseOperator& op,
         const std::size_t requiredRoots =
             std::max(options.roots,
                      CompletedBoundaryCount(values, options.roots, options.degenerateTolerance));
-        const std::size_t needed =
-            std::min(dimension, requiredRoots < dimension ? requiredRoots + 1 : requiredRoots);
+        const std::size_t needed = std::min(
+            dimension,
+            requiredRoots < dimension ? requiredRoots + std::max<std::size_t>(1, options.guardRoots)
+                                      : requiredRoots);
 
         if (subspace < needed)
         {
@@ -868,29 +780,10 @@ qcx::Result<ExcitationResult> SolveRpa(const PairedResponseOperator& op,
         mBasis.push_back(std::move(unit));
     }
 
-    for (std::size_t seed = 0; seed < kDenseSeedCount; ++seed)
-    {
-        std::vector<double> candidateP = DenseSeed(dimension, seed);
-        std::vector<double> candidateM = candidateP;
-
-        if (!Orthonormalize(candidateP, pBasis))
-        {
-            continue;
-        }
-
-        if (!Orthonormalize(candidateM, mBasis))
-        {
-            continue;
-        }
-
-        pBasis.push_back(std::move(candidateP));
-        mBasis.push_back(std::move(candidateM));
-    }
-
-    std::vector<std::vector<double>> pImages(pBasis.size(), std::vector<double>(dimension, 0.0));
-    std::vector<std::vector<double>> mImages(mBasis.size(), std::vector<double>(dimension, 0.0));
+    std::vector<std::vector<double>> pImages(guessCount, std::vector<double>(dimension, 0.0));
+    std::vector<std::vector<double>> mImages(guessCount, std::vector<double>(dimension, 0.0));
     ExcitationResult result;
-    result.guesses = std::min(pBasis.size(), mBasis.size());
+    result.guesses = guessCount;
     {
         auto applied = op.ApplyPairMany(pBasis, pImages, mBasis, mImages);
 
@@ -975,6 +868,14 @@ qcx::Result<ExcitationResult> SolveRpa(const PairedResponseOperator& op,
         ++iteration;
         const std::size_t pSize = pBasis.size();
         const std::size_t mSize = mBasis.size();
+
+        if (pSize != mSize || pImages.size() != pSize || mImages.size() != mSize)
+        {
+            return std::unexpected(
+                qcx::Error{qcx::ErrorCode::kInternalError,
+                           "excitation solver: the RPA plus and minus bases diverged"});
+        }
+
         Eigen::MatrixXd gPlus(static_cast<Eigen::Index>(pSize), static_cast<Eigen::Index>(pSize));
         Eigen::MatrixXd gMinus(static_cast<Eigen::Index>(mSize), static_cast<Eigen::Index>(mSize));
         Eigen::MatrixXd overlap(static_cast<Eigen::Index>(pSize), static_cast<Eigen::Index>(mSize));
@@ -1040,7 +941,7 @@ qcx::Result<ExcitationResult> SolveRpa(const PairedResponseOperator& op,
                                     singular(static_cast<Eigen::Index>(right));
                          });
 
-        const std::size_t available = std::min({pSize, mSize, singularOrder.size()});
+        const std::size_t available = std::min(pSize, singularOrder.size());
         std::vector<double> projectedValues(available, 0.0);
 
         for (std::size_t ritz = 0; ritz < available; ++ritz)
@@ -1053,10 +954,12 @@ qcx::Result<ExcitationResult> SolveRpa(const PairedResponseOperator& op,
         const std::size_t requiredRoots = std::max(
             options.roots,
             CompletedBoundaryCount(projectedValues, options.roots, options.degenerateTolerance));
-        const std::size_t needed =
-            std::min(dimension, requiredRoots < dimension ? requiredRoots + 1 : requiredRoots);
+        const std::size_t needed = std::min(
+            dimension,
+            requiredRoots < dimension ? requiredRoots + std::max<std::size_t>(1, options.guardRoots)
+                                      : requiredRoots);
 
-        if (std::min(pSize, mSize) < needed)
+        if (pSize < needed)
         {
             auto expanded = expandBases(needed);
 
@@ -1212,40 +1115,32 @@ qcx::Result<ExcitationResult> SolveRpa(const PairedResponseOperator& op,
                 correctionM[entry] = residualM[root][entry] / denominator;
             }
 
-            if (Orthonormalize(correctionP, pBasis, &correctionsP))
+            const bool preconditionedP = Orthonormalize(correctionP, pBasis, &correctionsP);
+            const bool preconditionedM = Orthonormalize(correctionM, mBasis, &correctionsM);
+
+            if (preconditionedP && preconditionedM)
             {
                 correctionsP.push_back(std::move(correctionP));
-            } else
-            {
-                std::vector<double> fallbackP = residualP[root];
-
-                if (Orthonormalize(fallbackP, pBasis, &correctionsP))
-                {
-                    correctionsP.push_back(std::move(fallbackP));
-                } else
-                {
-                    ++result.droppedVectors;
-                }
+                correctionsM.push_back(std::move(correctionM));
+                continue;
             }
 
-            if (Orthonormalize(correctionM, mBasis, &correctionsM))
+            std::vector<double> fallbackP = residualP[root];
+            std::vector<double> fallbackM = residualM[root];
+            const bool rawP = Orthonormalize(fallbackP, pBasis, &correctionsP);
+            const bool rawM = Orthonormalize(fallbackM, mBasis, &correctionsM);
+
+            if (rawP && rawM)
             {
-                correctionsM.push_back(std::move(correctionM));
+                correctionsP.push_back(std::move(fallbackP));
+                correctionsM.push_back(std::move(fallbackM));
             } else
             {
-                std::vector<double> fallbackM = residualM[root];
-
-                if (Orthonormalize(fallbackM, mBasis, &correctionsM))
-                {
-                    correctionsM.push_back(std::move(fallbackM));
-                } else
-                {
-                    ++result.droppedVectors;
-                }
+                result.droppedVectors += 2;
             }
         }
 
-        if (correctionsP.empty() && correctionsM.empty())
+        if (correctionsP.empty())
         {
             if (residualConverged)
             {
@@ -1263,60 +1158,77 @@ qcx::Result<ExcitationResult> SolveRpa(const PairedResponseOperator& op,
         const std::size_t effectiveCap = std::min(
             dimension, std::max(options.maxSubspace, convergenceCount + options.guardRoots));
 
-        if (pBasis.size() + correctionsP.size() > effectiveCap ||
-            mBasis.size() + correctionsM.size() > effectiveCap)
+        if (pBasis.size() + correctionsP.size() > effectiveCap)
         {
             std::vector<std::vector<double>> restartedP;
             std::vector<std::vector<double>> restartedPImages;
             std::vector<std::vector<double>> restartedM;
             std::vector<std::vector<double>> restartedMImages;
-            const auto restartBasis = [](const std::vector<std::vector<double>>& vectors,
-                                         const std::vector<std::vector<double>>& images,
-                                         std::vector<std::vector<double>>& newBasis,
-                                         std::vector<std::vector<double>>& newImages) {
-                for (std::size_t index = 0; index < vectors.size(); ++index)
+            const auto orthonormalizePair = [](std::vector<double>& vector,
+                                               std::vector<double>& image,
+                                               const std::vector<std::vector<double>>& basis,
+                                               const std::vector<std::vector<double>>& images) {
+                const double originalNorm = Norm(vector);
+
+                if (!(originalNorm > 0.0))
                 {
-                    std::vector<double> vector = vectors[index];
-                    std::vector<double> image = images[index];
-                    bool kept = true;
+                    return false;
+                }
 
-                    for (std::size_t pass = 0; pass < 2 && kept; ++pass)
+                for (std::size_t pass = 0; pass < 2; ++pass)
+                {
+                    for (std::size_t column = 0; column < basis.size(); ++column)
                     {
-                        for (std::size_t column = 0; column < newBasis.size(); ++column)
-                        {
-                            const double projection = Dot(vector, newBasis[column]);
-
-                            for (std::size_t entry = 0; entry < vector.size(); ++entry)
-                            {
-                                vector[entry] -= projection * newBasis[column][entry];
-                                image[entry] -= projection * newImages[column][entry];
-                            }
-                        }
-
-                        const double norm = Norm(vector);
-
-                        if (!(norm > kOrthogonalizationFloor))
-                        {
-                            kept = false;
-                            break;
-                        }
+                        const double projection = Dot(vector, basis[column]);
 
                         for (std::size_t entry = 0; entry < vector.size(); ++entry)
                         {
-                            vector[entry] /= norm;
-                            image[entry] /= norm;
+                            vector[entry] -= projection * basis[column][entry];
+                            image[entry] -= projection * images[column][entry];
                         }
                     }
-
-                    if (kept)
-                    {
-                        newBasis.push_back(std::move(vector));
-                        newImages.push_back(std::move(image));
-                    }
                 }
+
+                const double norm = Norm(vector);
+
+                if (!(norm > kOrthogonalizationFloor) ||
+                    norm <= kOrthogonalizationRelativeFloor * originalNorm)
+                {
+                    return false;
+                }
+
+                for (std::size_t entry = 0; entry < vector.size(); ++entry)
+                {
+                    vector[entry] /= norm;
+                    image[entry] /= norm;
+                }
+
+                return true;
             };
-            restartBasis(ritzP, ritzPImages, restartedP, restartedPImages);
-            restartBasis(ritzM, ritzMImages, restartedM, restartedMImages);
+
+            for (std::size_t index = 0; index < ritzP.size(); ++index)
+            {
+                std::vector<double> pVector = ritzP[index];
+                std::vector<double> pImage = ritzPImages[index];
+                std::vector<double> mVector = ritzM[index];
+                std::vector<double> mImage = ritzMImages[index];
+
+                if (!orthonormalizePair(pVector, pImage, restartedP, restartedPImages))
+                {
+                    continue;
+                }
+
+                if (!orthonormalizePair(mVector, mImage, restartedM, restartedMImages))
+                {
+                    continue;
+                }
+
+                restartedP.push_back(std::move(pVector));
+                restartedPImages.push_back(std::move(pImage));
+                restartedM.push_back(std::move(mVector));
+                restartedMImages.push_back(std::move(mImage));
+            }
+
             pBasis = std::move(restartedP);
             pImages = std::move(restartedPImages);
             mBasis = std::move(restartedM);
@@ -1325,32 +1237,27 @@ qcx::Result<ExcitationResult> SolveRpa(const PairedResponseOperator& op,
             std::vector<std::vector<double>> filteredP;
             std::vector<std::vector<double>> filteredM;
 
-            for (std::vector<double>& correction : correctionsP)
+            for (std::size_t index = 0; index < correctionsP.size(); ++index)
             {
-                if (Orthonormalize(correction, pBasis, &filteredP))
-                {
-                    filteredP.push_back(std::move(correction));
-                } else
-                {
-                    ++result.droppedVectors;
-                }
-            }
+                std::vector<double> pVector = std::move(correctionsP[index]);
+                std::vector<double> mVector = std::move(correctionsM[index]);
+                const bool pKept = Orthonormalize(pVector, pBasis, &filteredP);
+                const bool mKept = Orthonormalize(mVector, mBasis, &filteredM);
 
-            for (std::vector<double>& correction : correctionsM)
-            {
-                if (Orthonormalize(correction, mBasis, &filteredM))
+                if (pKept && mKept)
                 {
-                    filteredM.push_back(std::move(correction));
+                    filteredP.push_back(std::move(pVector));
+                    filteredM.push_back(std::move(mVector));
                 } else
                 {
-                    ++result.droppedVectors;
+                    result.droppedVectors += 2;
                 }
             }
 
             correctionsP = std::move(filteredP);
             correctionsM = std::move(filteredM);
 
-            if (correctionsP.empty() && correctionsM.empty())
+            if (correctionsP.empty())
             {
                 if (residualConverged)
                 {
@@ -1370,18 +1277,12 @@ qcx::Result<ExcitationResult> SolveRpa(const PairedResponseOperator& op,
         if (pBasis.size() + correctionsP.size() > dimension)
         {
             const std::size_t allowed = dimension - pBasis.size();
-            result.droppedVectors += correctionsP.size() - allowed;
+            result.droppedVectors += 2 * (correctionsP.size() - allowed);
             correctionsP.resize(allowed);
-        }
-
-        if (mBasis.size() + correctionsM.size() > dimension)
-        {
-            const std::size_t allowed = dimension - mBasis.size();
-            result.droppedVectors += correctionsM.size() - allowed;
             correctionsM.resize(allowed);
         }
 
-        if (correctionsP.empty() && correctionsM.empty())
+        if (correctionsP.empty())
         {
             if (residualConverged)
             {
@@ -1394,6 +1295,13 @@ qcx::Result<ExcitationResult> SolveRpa(const PairedResponseOperator& op,
                 "tolerance is not met (" +
                     SolverDiagnostic(ritzValues, options.roots, convergenceCount, requiredRoots) +
                     ")"));
+        }
+
+        if (correctionsP.size() != correctionsM.size())
+        {
+            return std::unexpected(
+                qcx::Error{qcx::ErrorCode::kInternalError,
+                           "excitation solver: the RPA correction pairs diverged"});
         }
 
         std::vector<std::vector<double>> newPImages(correctionsP.size(),

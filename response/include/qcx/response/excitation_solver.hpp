@@ -42,7 +42,8 @@ struct ExcitationOptions {
     /// dimension.
     std::size_t roots = 5;
     /// Extra roots carried in the subspace at a restart to protect the wanted
-    /// ones from root flipping.
+    /// ones from root flipping, and the number of lookahead roots converged
+    /// above the boundary shell (at least one is always converged).
     std::size_t guardRoots = 3;
     /// Residual norm `||A x - w x||` at or below which a root meets its
     /// residual criterion, Hartree.
@@ -109,12 +110,13 @@ struct ExcitationResult {
     /// Counted operator work summed over the initial guess batch and every
     /// correction batch.
     PairedApplyStats work;
-    /// The number of initial guess vectors: the diagonal unit guesses
-    /// (including the completed degenerate shell) plus deterministic dense
-    /// probes that seed every symmetry block.
+    /// The number of diagonal unit initial guesses, including the completed
+    /// degenerate diagonal shell and the diagonal unit vectors added by the
+    /// dynamic subspace expansion.
     std::size_t guesses = 0;
-    /// The number of correction vectors dropped by orthogonalisation (norm
-    /// below the 1e-14 floor).
+    /// The number of correction vectors dropped by orthogonalisation (zero or
+    /// near-dependent direction: below the absolute floor or the relative
+    /// floor against its pre-projection norm).
     std::size_t droppedVectors = 0;
     /// Number of roots the caller asked for (`options.roots`).
     std::size_t rootsRequested = 0;
@@ -143,10 +145,12 @@ struct ExcitationResult {
 /// grow dynamically up to the rotation-space dimension when the final shell or
 /// its lookahead needs more vectors. The iteration is a block Davidson with
 /// `(D - w)^-1` preconditioning (the denominator floored at 1e-4 in
-/// magnitude), two-pass modified Gram-Schmidt orthogonalisation (a vector
-/// whose norm falls below 1e-10 after projection is dropped and counted), and
-/// a restart that keeps the lowest Ritz vectors needed for the candidate shell
-/// plus `guardRoots` when the subspace exceeds the effective cap
+/// magnitude), two-pass modified Gram-Schmidt orthogonalisation with an
+/// absolute 1e-12 floor and a 1e-10 relative near-dependence floor (a vector
+/// dominated by the projection is dropped and counted; an unconverged root
+/// whose preconditioned correction is dropped falls back to its raw residual),
+/// and a restart that keeps the lowest Ritz vectors needed for the candidate
+/// shell plus `guardRoots` when the subspace exceeds the effective cap
 /// `max(maxSubspace, candidateCount + guardRoots)`.
 ///
 /// The final degenerate shells are defined on the converged Ritz values by
@@ -154,10 +158,11 @@ struct ExcitationResult {
 /// following root whose energy differs from that first root by at most
 /// `degenerateTolerance` Hartree (transitive adjacent gaps do not merge a
 /// ladder into one shell). The solver converges every requested/completed root
-/// in the boundary shell and at least one lookahead root above the shell under
-/// the same residual and energy-change tolerances; if the boundary root at the
-/// requested count belongs to a shell, every partner is returned. A root is
-/// converged when its residual norm is at most `residualTolerance` and its
+/// in the boundary shell and `max(1, guardRoots)` lookahead roots above the
+/// shell under the same residual and energy-change tolerances; if the boundary
+/// root at the requested count belongs to a shell, every partner is returned.
+/// A root is converged when its residual norm is at most `residualTolerance`
+/// and its
 /// Ritz value changed by at most `energyTolerance` from the previous
 /// iteration; the first iteration has no previous value, so convergence is
 /// recorded from the second iteration on. `rootsRequested`, `rootsReturned`,
@@ -182,7 +187,10 @@ struct ExcitationResult {
 /// projected eigenvalue of `G_+` or `G_-` is refused as
 /// `response.reference-unstable`, because it is a negative value of
 /// `(A + B)` or `(A - B)` in the trial subspace. Each iteration calls
-/// `op.ApplyPairMany` once with the plus and minus correction batches.
+/// `op.ApplyPairMany` once with the plus and minus correction batches; a
+/// correction pair is accepted only when both its P and M directions survive,
+/// a rejected pair falls back to the raw paired residuals, and the restart
+/// keeps the two bases the same size.
 /// \param op The paired response operator, acting in the excitation space.
 /// \param method The excitation method: `ExcitationMethod::kTda` or
 /// `ExcitationMethod::kRpa`.

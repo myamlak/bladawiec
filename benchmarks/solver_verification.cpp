@@ -304,6 +304,8 @@ qcx::Result<qcx::molecule::Molecule> BuildMolecule(const Geometry& geometry) {
 struct Settings {
     std::string geometryPath;
     std::string basisDirectory = QcxBasisDataDir;
+    std::string basisName;
+    std::string basisSource;
     std::string outputPath;
     std::string aoDirectory;
     std::size_t roots = 6;
@@ -359,6 +361,27 @@ qcx::Result<Settings> ParseArguments(int argc, char** argv) {
             }
 
             settings.basisDirectory = *text;
+        } else if (argument == "--basis-name")
+        {
+            auto text = value();
+
+            if (!text.has_value())
+            {
+                return std::unexpected(Invalid("solver verification: --basis-name needs a value"));
+            }
+
+            settings.basisName = *text;
+        } else if (argument == "--basis-source")
+        {
+            auto text = value();
+
+            if (!text.has_value())
+            {
+                return std::unexpected(
+                    Invalid("solver verification: --basis-source needs a value"));
+            }
+
+            settings.basisSource = *text;
         } else if (argument == "--output")
         {
             auto text = value();
@@ -564,6 +587,12 @@ qcx::Result<Settings> ParseArguments(int argc, char** argv) {
     {
         return std::unexpected(
             Invalid("solver verification: --geometry and --output are required"));
+    }
+
+    if (settings.basisName.empty() || settings.basisSource.empty())
+    {
+        return std::unexpected(
+            Invalid("solver verification: --basis-name and --basis-source are required"));
     }
 
     return settings;
@@ -903,8 +932,8 @@ int Run(const Settings& settings) {
     output << "  \"functional\":\"HF\",\n";
     output << "  \"eri_route\":\"exact_four_index_direct\",\n";
     output << "  \"grid\":null,\n";
-    output << "  \"basis_name\":\"6-31+G*\",\n";
-    output << "  \"basis_source\":\"BSE v0.12\",\n";
+    output << "  \"basis_name\":\"" << EscapeJson(settings.basisName) << "\",\n";
+    output << "  \"basis_source\":\"" << EscapeJson(settings.basisSource) << "\",\n";
     output << "  \"basis_dir\":\"" << EscapeJson(settings.basisDirectory) << "\",\n";
     output << "  \"nao\":" << numBasis << ",\n";
     output << "  \"nocc\":" << occupied << ",\n";

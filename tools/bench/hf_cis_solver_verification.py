@@ -23,10 +23,16 @@ Davidson probe (`td.converged == False`) and is not a physical probe.
 
 The qcx side is computed by the qcx-bench-solver-verification executable (or
 any runner with the same geometry-deck/JSON contract); the optional PySCF side
-is computed in process when --pyscf is passed. Inputs, basis files and the
-runner/protocol are hashed into the output records. Per-state rows and a
-molecule/spin summary follow the strict solver-verification schema; unmatched or
-failed roots are reported as failures, never as zero-error rows.
+runs in a supervised worker subprocess when --pyscf is passed. Basis name and
+source are verified from the BSE manifest and NWChem headers and passed to the
+qcx runner; AO binary headers, shapes and the mapped overlap are validated.
+Each molecule runs under one shared wall-clock budget and per-worker peak-RSS
+measurement and cap (Windows job object with a psutil polling fallback), and
+every worker's elapsed time and peak RSS are recorded in protocol.json. Inputs,
+basis files and the runner/protocol are hashed into the output records.
+Per-state rows and a molecule/spin summary follow the strict solver-verification
+schema; unmatched or failed roots are reported as failures, never as zero-error
+rows.
 
 Run order defaults to largest molecules first because the full exact direct
 lane is expensive; --only/--limit make small development runs deterministic.
@@ -50,8 +56,6 @@ from typing import Any
 
 EH_TO_EV = 27.211386245988
 HARTREE_TO_EV = EH_TO_EV
-DEFAULT_BASIS_NAME = "6-31+G*"
-DEFAULT_BASIS_SOURCE = "BSE v0.12"
 DEFAULT_BASIS_DIR = Path(__file__).resolve().parents[2] / "data" / "basis" / "6-31g-plus-star"
 AO_CONVENTION = (
     "qcx canonical atom order (Z, x, y, z); BSE file shell order (SP split s then p); "
@@ -270,7 +274,7 @@ def qcx_row(
         "metric_floor": "",
         "metric_rank": "",
         "scf_energy_hartree": fmt_float(scf.get("total_energy_hartree")),
-        "scf_converged": "true",
+        "scf_converged": fmt_bool(scf.get("converged")),
         "density_rms": "",
         "stationarity_residual": fmt_float(channel_data.get("stationarity_residual")),
         "roots_requested": channel_data.get("roots_requested", protocol.get("roots", "")),
@@ -348,12 +352,21 @@ def failed_rows(
 
 
 def run_qcx_molecule(
-    *, runner: Path, geometry_deck: Path, output: Path, ao_dir: Path | None, args: argparse.Namespace,
-) -> tuple[int, float, dict[str, Any] | None, str]:
+    *,
+    runner: Path,
+    geometry_deck: Path,
+    output: Path,
+    ao_dir: Path | None,
+    basis_name: str,
+    basis_source: str,
+    args: argparse.Namespace,
+) -> dict[str, Any]:
     command = [
         str(runner),
         "--geometry", str(geometry_deck),
         "--basis-dir", str(args.basis_dir),
+        "--basis-name", basis_name,
+        "--basis-source", basis_source,
         "--output", str(output),
         "--roots", str(args.roots),
         "--guard-roots", str(args.guard_roots),
@@ -372,39 +385,49 @@ def run_qcx_molecule(
     ]
     if ao_dir is not None:
         command += ["--ao-dir", str(ao_dir)]
-    started = time.monotonic()
-    try:
-        completed = subprocess.run(
-            command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-            timeout=args.max_seconds,
-        )
-    except subprocess.TimeoutExpired:
-        return 124, time.monotonic() - started, None, f"timeout after {args.max_seconds}s"
-    elapsed = time.monotonic() - started
-    (output.with_suffix(".stderr.log")).write_text(completed.stderr, encoding="utf-8")
+    result = run_limited(
+        command, timeout_seconds=float(args.max_seconds), max_rss_mib=args.max_rss_mib
+    )
+    (output.with_suffix(".stderr.log")).write_text(result["stderr"], encoding="utf-8")
     payload: dict[str, Any] | None = None
     if output.exists():
         try:
             payload = json.loads(output.read_text(encoding="utf-8"))
         except json.JSONDecodeError:
             payload = None
-    return completed.returncode, elapsed, payload, (
-        "" if completed.returncode == 0 else completed.stderr.strip()[-500:]
-    )
-
-
-def qcx_summary_from_rows(rows: list[dict[str, Any]], molecule: str, channel: str) -> dict[str, Any]:
-    subset = [row for row in rows if row["molecule_id"] == molecule and row["spin_channel"] == channel]
-    energies = [float(row["energy_ev"]) for row in subset if row["energy_ev"] != ""]
-    return {
-        "molecule_id": molecule,
-        "spin_channel": channel,
-        "roots_requested": subset[0]["roots_requested"] if subset else "",
-        "roots_returned": len([row for row in subset if row["energy_ev"] != ""]),
-        "roots_completed": subset[0]["roots_completed"] if subset else "",
-        "status": "failed" if any(row["status"] == "failed" for row in subset) else "unmatched",
+    failure = ""
+    returncode = int(result["returncode"]) if result["returncode"] is not None else 1
+    if result["timed_out"]:
+        returncode = 124
+        failure = f"timeout after {args.max_seconds}s"
+    elif result["memory_exceeded"]:
+        returncode = 137
+        failure = (
+            f"memory_limit_exceeded(max_rss_mib={args.max_rss_mib}, "
+            f"peak_rss_mib={result['peak_rss_mib']})"
+        )
+    elif result["resource_error"]:
+        returncode = 1
+        failure = result["resource_error"]
+    elif returncode != 0:
+        failure = result["stderr"].strip()[-500:]
+    resource = {
+        "elapsed_seconds": round(float(result["elapsed_seconds"]), 3),
+        "peak_rss_mib": result["peak_rss_mib"],
+        "timed_out": bool(result["timed_out"]),
+        "memory_exceeded": bool(result["memory_exceeded"]),
+        "memory_limit_enforced": bool(result["memory_limit_enforced"]),
+        "enforcement": result["enforcement"],
+        "resource_error": result["resource_error"],
+        "returncode": returncode,
     }
-
+    return {
+        "returncode": returncode,
+        "elapsed_seconds": float(result["elapsed_seconds"]),
+        "payload": payload,
+        "failure": failure,
+        "resource": resource,
+    }
 
 def build_row_summary(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     summaries = []
@@ -416,12 +439,33 @@ def build_row_summary(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     for molecule, channel in seen:
         subset = [row for row in rows if row["molecule_id"] == molecule and row["spin_channel"] == channel]
         failures = sorted({row["failure_reason"] for row in subset if row["failure_reason"]})
+        groups: dict[str, dict[str, Any]] = {}
+        for row in subset:
+            group_id = str(row.get("degenerate_group_id", "")).strip()
+            if group_id in ("", "None"):
+                continue
+            try:
+                group_first = int(row["group_first"])
+                group_size = int(row["group_size"])
+                root_index = int(row["root_index"])
+            except (TypeError, ValueError):
+                groups[group_id] = {"valid": False}
+                continue
+            entry = groups.setdefault(group_id, {
+                "valid": True, "first": group_first, "size": group_size, "indices": set(),
+            })
+            if not entry.get("valid", False) or entry["first"] != group_first \
+                    or entry["size"] != group_size:
+                entry["valid"] = False
+            else:
+                entry["indices"].add(root_index)
         complete_groups = 0
-        group_sizes = [int(row["group_size"]) for row in subset if str(row["group_size"]) not in ("", "1")]
-        complete_groups = len(set(
-            (row["degenerate_group_id"], row["group_size"]) for row in subset
-            if str(row["group_size"]) not in ("", "1")
-        ))
+        for entry in groups.values():
+            if not entry.get("valid", False) or entry["size"] < 2:
+                continue
+            expected = set(range(entry["first"], entry["first"] + entry["size"]))
+            if entry["indices"] == expected:
+                complete_groups += 1
         matched = [row for row in subset if row["status"] == "matched"]
         deltas = [float(row["delta_ev"]) for row in matched if row["delta_ev"] != ""]
         overlaps = [float(row["overlap_singular_min"]) for row in matched if row["overlap_singular_min"] != ""]
@@ -460,14 +504,280 @@ def build_row_summary(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return summaries
 
 
-def read_ao_binary(path: Path) -> Any:
+def fmt_bool(value: Any) -> str:
+    if value is None or value == "":
+        return ""
+    return "true" if bool(value) else "false"
+
+
+def basis_metadata(elements: list[str], basis_dir: Path) -> dict[str, Any]:
+    """Verify the BSE manifest and NWChem headers for the selected elements."""
+    manifest_path = basis_dir.parent / "manifest.json"
+    if not manifest_path.exists():
+        raise ValueError(f"basis manifest is missing: {manifest_path}")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if not isinstance(manifest, dict) or not isinstance(manifest.get(basis_dir.name), dict):
+        raise ValueError(f"basis manifest has no entry for {basis_dir.name}")
+    manifest_entry = manifest[basis_dir.name]
+    names: set[str] = set()
+    versions: set[str] = set()
+    hashes: dict[str, str] = {}
+    for element in sorted(set(elements)):
+        file = basis_dir / f"{element}.nwchem"
+        if not file.exists():
+            raise ValueError(f"missing basis file for {element}: {file}")
+        digest = sha256_file(file)
+        expected = manifest_entry.get(element)
+        if expected != digest:
+            raise ValueError(
+                f"basis file hash mismatch for {element}: manifest {expected}, actual {digest}"
+            )
+        hashes[element] = digest
+        header = file.read_text(encoding="utf-8").splitlines()[:80]
+        name = None
+        version = None
+        for line in header:
+            match = re.match(r"^#\s*Basis set:\s*(\S.*?)\s*$", line)
+            if match:
+                name = match.group(1).strip()
+            match = re.match(r"^#\s*Version\s+(\S+)\s*$", line)
+            if match:
+                version = match.group(1).strip()
+        if not name or not version:
+            raise ValueError(f"basis header lacks basis name or BSE version: {file}")
+        names.add(name)
+        versions.add(version)
+    if len(names) != 1 or len(versions) != 1:
+        raise ValueError(
+            f"basis header metadata is not unique for {basis_dir}: names={sorted(names)} "
+            f"versions={sorted(versions)}"
+        )
+    return {
+        "basis_name": next(iter(names)),
+        "basis_source": f"BSE v{next(iter(versions))}",
+        "manifest_sha256": sha256_file(manifest_path),
+        "basis_hashes": hashes,
+    }
+
+
+def read_ao_binary(path: Path, expected_shape: tuple[int, int] | None = None) -> Any:
     import numpy as np
 
-    with path.open("rb") as handle:
-        rows = int.from_bytes(handle.read(8), "little")
-        columns = int.from_bytes(handle.read(8), "little")
-        data = np.frombuffer(handle.read(8 * rows * columns), dtype="<f8").reshape(rows, columns)
-    return data
+    if not path.exists():
+        raise ValueError(f"AO binary file is missing: {path}")
+    raw = path.read_bytes()
+    if len(raw) < 16:
+        raise ValueError(f"AO binary header is truncated: {path}")
+    rows = int.from_bytes(raw[:8], "little")
+    columns = int.from_bytes(raw[8:16], "little")
+    if rows <= 0 or columns <= 0 or rows > 100000 or columns > 100000:
+        raise ValueError(f"AO binary header has invalid shape {(rows, columns)}: {path}")
+    expected_size = 16 + 8 * rows * columns
+    if len(raw) != expected_size:
+        raise ValueError(
+            f"AO binary size mismatch for {path}: expected {expected_size}, got {len(raw)}"
+        )
+    if expected_shape is not None and (rows, columns) != tuple(expected_shape):
+        raise ValueError(
+            f"AO binary shape mismatch for {path}: expected {expected_shape}, got {(rows, columns)}"
+        )
+    return np.frombuffer(raw[16:], dtype="<f8").reshape(rows, columns)
+
+
+def _load_memory_gate() -> Any:
+    try:
+        import memory_gate
+        return memory_gate
+    except ImportError:
+        import importlib.util
+        path = Path(__file__).with_name("memory_gate.py")
+        spec = importlib.util.spec_from_file_location("memory_gate", path)
+        if spec is None or spec.loader is None:
+            raise ImportError(f"cannot load memory_gate from {path}")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+
+def _try_import_psutil() -> Any:
+    try:
+        import psutil
+        return psutil
+    except ImportError:
+        return None
+
+
+def _sample_tree_rss_bytes(proc: subprocess.Popen, psutil_module: Any) -> int | None:
+    if psutil_module is None:
+        return None
+    try:
+        parent = psutil_module.Process(proc.pid)
+        return sum(
+            process.memory_info().rss
+            for process in [parent] + parent.children(recursive=True)
+        )
+    except Exception:
+        return None
+
+
+def _kill_process_tree(proc: subprocess.Popen, psutil_module: Any) -> None:
+    if psutil_module is not None:
+        try:
+            parent = psutil_module.Process(proc.pid)
+            for child in parent.children(recursive=True):
+                child.kill()
+            parent.kill()
+            return
+        except Exception:
+            pass
+    try:
+        proc.kill()
+    except Exception:
+        pass
+
+
+def run_limited(
+    command: list[str],
+    *,
+    timeout_seconds: float | None,
+    max_rss_mib: int,
+) -> dict[str, Any]:
+    """Run a worker under a wall-clock limit and an enforced RSS cap."""
+    if timeout_seconds is not None and timeout_seconds <= 0.0:
+        return {
+            "returncode": 124,
+            "elapsed_seconds": 0.0,
+            "stdout": "",
+            "stderr": "",
+            "peak_rss_mib": None,
+            "memory_limit_enforced": False,
+            "enforcement": "",
+            "timed_out": True,
+            "memory_exceeded": False,
+            "resource_error": "no wall-clock budget remained before launch",
+        }
+    started = time.monotonic()
+    proc = subprocess.Popen(
+        command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace"
+    )
+    memory_gate_module = None
+    psutil_module = _try_import_psutil()
+    enforcement = ""
+    resource_error = ""
+    job_attached = False
+    if os.name == "nt":
+        try:
+            memory_gate_module = _load_memory_gate()
+            memory_gate_module.ApplyToChild(proc, float(max_rss_mib) / 1024.0)
+            enforcement = "windows_job_object"
+            job_attached = True
+        except Exception as error:  # noqa: BLE001 - fall back to polling or fail closed
+            try:
+                proc.kill()
+                proc.communicate()
+            except Exception:
+                pass
+            if psutil_module is None:
+                return {
+                    "returncode": 1,
+                    "elapsed_seconds": time.monotonic() - started,
+                    "stdout": "",
+                    "stderr": "",
+                    "peak_rss_mib": None,
+                    "memory_limit_enforced": False,
+                    "enforcement": "",
+                    "timed_out": False,
+                    "memory_exceeded": False,
+                    "resource_error": f"memory_limit_unavailable: {error}",
+                }
+            enforcement = "psutil_polling"
+            # ApplyToChild killed the process above; relaunch under polling.
+            proc = subprocess.Popen(
+                command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                errors="replace",
+            )
+    else:
+        if psutil_module is None:
+            _kill_process_tree(proc, psutil_module)
+            proc.communicate()
+            return {
+                "returncode": 1,
+                "elapsed_seconds": time.monotonic() - started,
+                "stdout": "",
+                "stderr": "",
+                "peak_rss_mib": None,
+                "memory_limit_enforced": False,
+                "enforcement": "",
+                "timed_out": False,
+                "memory_exceeded": False,
+                "resource_error": "memory_limit_unavailable: psutil is not installed",
+            }
+        enforcement = "psutil_polling"
+
+    limit_bytes = int(max_rss_mib) * 1024 * 1024
+    sampled_peak = 0
+    timed_out = False
+    memory_exceeded = False
+    stdout = ""
+    stderr = ""
+    try:
+        while True:
+            wait_for = 0.1
+            if timeout_seconds is not None:
+                remaining = timeout_seconds - (time.monotonic() - started)
+                if remaining <= 0.0:
+                    _kill_process_tree(proc, psutil_module)
+                    stdout, stderr = proc.communicate()
+                    timed_out = True
+                    break
+                wait_for = min(wait_for, max(0.01, remaining))
+            try:
+                stdout, stderr = proc.communicate(timeout=wait_for)
+                break
+            except subprocess.TimeoutExpired:
+                if psutil_module is not None:
+                    rss = _sample_tree_rss_bytes(proc, psutil_module)
+                    if rss is not None:
+                        sampled_peak = max(sampled_peak, rss)
+                        if rss > limit_bytes:
+                            _kill_process_tree(proc, psutil_module)
+                            stdout, stderr = proc.communicate()
+                            memory_exceeded = True
+                            break
+    except Exception as error:  # noqa: BLE001 - recorded on the failed row
+        _kill_process_tree(proc, psutil_module)
+        try:
+            proc.communicate()
+        except Exception:
+            pass
+        resource_error = f"worker supervision failed: {type(error).__name__}: {error}"
+
+    elapsed = time.monotonic() - started
+    job_peak_kib = None
+    if job_attached and memory_gate_module is not None:
+        try:
+            job_peak_kib = memory_gate_module.JobPeakMemoryKib(proc)
+        except Exception:
+            job_peak_kib = None
+    peak_kib = job_peak_kib if job_peak_kib is not None else None
+    if sampled_peak > 0:
+        sampled_kib = sampled_peak // 1024
+        peak_kib = sampled_kib if peak_kib is None else max(peak_kib, sampled_kib)
+    peak_rss_mib = round(peak_kib / 1024.0, 3) if peak_kib is not None else None
+    if peak_kib is not None and peak_kib > int(max_rss_mib) * 1024:
+        memory_exceeded = True
+    return {
+        "returncode": proc.returncode,
+        "elapsed_seconds": elapsed,
+        "stdout": stdout,
+        "stderr": stderr,
+        "peak_rss_mib": peak_rss_mib,
+        "memory_limit_enforced": enforcement != "",
+        "enforcement": enforcement,
+        "timed_out": timed_out,
+        "memory_exceeded": memory_exceeded,
+        "resource_error": resource_error,
+    }
 
 
 def pyscf_basis_dict(elements: list[str], basis_dir: Path) -> dict[str, Any]:
@@ -769,6 +1079,29 @@ def pyscf_channel(
     return last
 
 
+def failed_pyscf_result(reason: str, nao: int | None = None) -> dict[str, Any]:
+    return {
+        "status": "failed",
+        "failure_reason": reason,
+        "nao": nao,
+        "scf_converged": False,
+        "scf_energy_hartree": None,
+        "scf_cycles": 0,
+        "scf_guess": "hcore",
+        "overlap": None,
+        "channels": {
+            coupling: {
+                "status": "failed",
+                "failure_reason": reason,
+                "energies": [],
+                "transitions": [],
+                "converged": False,
+            }
+            for coupling in ("singlet", "triplet")
+        },
+    }
+
+
 def run_pyscf_molecule(
     *,
     geometry: list[list[Any]],
@@ -783,39 +1116,54 @@ def run_pyscf_molecule(
     import numpy as np
     from pyscf import gto, scf
 
-    symbols = [atom_symbol(entry) for entry in geometry]
-    atoms = []
-    for entry in geometry:
-        x, y, z = atom_coords(entry)
-        atoms.append([atom_symbol(entry), (x, y, z)])
-    mol = gto.M(
-        atom=atoms,
-        unit="Bohr",
-        basis=pyscf_basis_dict(unique_elements(geometry), basis_dir),
-        charge=0,
-        spin=0,
-        verbose=0,
-        max_memory=max_memory_mb,
-        symmetry=False,
-    )
-    mf = scf.RHF(mol)
-    mf.direct_scf = True
-    mf.direct_scf_tol = 1e-14
-    mf.conv_tol = 1e-11
-    mf.conv_tol_grad = 1e-8
-    mf.max_cycle = 200
-    mf.init_guess = "hcore"
-    mf.kernel()
-    overlap = mf.get_ovlp()
     result: dict[str, Any] = {
-        "nao": int(mol.nao_nr()),
-        "scf_converged": bool(mf.converged),
-        "scf_energy_hartree": float(mf.e_tot),
-        "scf_cycles": int(mf.cycles),
+        "status": "ok",
+        "failure_reason": "",
+        "nao": None,
+        "scf_converged": False,
+        "scf_energy_hartree": None,
+        "scf_cycles": 0,
         "scf_guess": "hcore",
-        "overlap": overlap,
+        "overlap": None,
         "channels": {},
     }
+    try:
+        atoms = []
+        for entry in geometry:
+            x, y, z = atom_coords(entry)
+            atoms.append([atom_symbol(entry), (x, y, z)])
+        mol = gto.M(
+            atom=atoms,
+            unit="Bohr",
+            basis=pyscf_basis_dict(unique_elements(geometry), basis_dir),
+            charge=0,
+            spin=0,
+            verbose=0,
+            max_memory=max_memory_mb,
+            symmetry=False,
+        )
+        mf = scf.RHF(mol)
+        mf.direct_scf = True
+        mf.direct_scf_tol = 1e-14
+        mf.conv_tol = 1e-11
+        mf.conv_tol_grad = 1e-8
+        mf.max_cycle = 200
+        mf.init_guess = "hcore"
+        mf.kernel()
+        overlap = mf.get_ovlp()
+        result.update({
+            "nao": int(mol.nao_nr()),
+            "scf_converged": bool(mf.converged),
+            "scf_energy_hartree": float(mf.e_tot),
+            "scf_cycles": int(mf.cycles),
+            "overlap": overlap,
+        })
+    except Exception as error:  # noqa: BLE001 - recorded as a failed worker
+        reason = f"{type(error).__name__}: {error}"
+        failed = failed_pyscf_result(reason)
+        failed["nao"] = result.get("nao")
+        return failed
+
     for coupling in ("singlet", "triplet"):
         try:
             if not result["scf_converged"]:
@@ -833,6 +1181,110 @@ def run_pyscf_molecule(
     return result
 
 
+def write_pyscf_result(result: dict[str, Any], result_path: Path) -> None:
+    import numpy as np
+
+    meta: dict[str, Any] = {
+        "status": result.get("status", "ok"),
+        "failure_reason": result.get("failure_reason", ""),
+        "nao": result.get("nao"),
+        "scf_converged": result.get("scf_converged"),
+        "scf_energy_hartree": result.get("scf_energy_hartree"),
+        "scf_cycles": result.get("scf_cycles"),
+        "scf_guess": result.get("scf_guess"),
+        "overlap_stored": False,
+        "channels": {},
+    }
+    arrays: dict[str, Any] = {}
+    overlap = result.get("overlap")
+    if overlap is not None:
+        arrays["overlap"] = np.asarray(overlap, dtype=float)
+        meta["overlap_stored"] = True
+    for coupling, data in result.get("channels", {}).items():
+        channel = {key: value for key, value in data.items() if key != "transitions"}
+        keys: list[str | None] = []
+        for index, tensor in enumerate(data.get("transitions", [])):
+            if tensor is None:
+                keys.append(None)
+            else:
+                key = f"{coupling}_transition_{index}"
+                arrays[key] = np.asarray(tensor, dtype=float)
+                keys.append(key)
+        channel["transition_keys"] = keys
+        meta["channels"][coupling] = channel
+    np.savez(result_path.with_suffix(".npz"), **arrays)
+    result_path.write_text(json.dumps(meta, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+
+
+def load_pyscf_result(result_path: Path) -> dict[str, Any]:
+    import numpy as np
+
+    if not result_path.exists():
+        raise ValueError(f"PySCF worker result is missing: {result_path}")
+    meta = json.loads(result_path.read_text(encoding="utf-8"))
+    npz_path = result_path.with_suffix(".npz")
+    arrays = np.load(npz_path, allow_pickle=False) if npz_path.exists() else None
+    try:
+        result: dict[str, Any] = {
+            key: value for key, value in meta.items()
+            if key not in ("overlap_stored", "channels")
+        }
+        if meta.get("overlap_stored"):
+            if arrays is None or "overlap" not in arrays:
+                raise ValueError(f"PySCF worker array file lacks overlap: {npz_path}")
+            result["overlap"] = arrays["overlap"]
+        else:
+            result["overlap"] = None
+        result["channels"] = {}
+        for coupling, channel in meta.get("channels", {}).items():
+            restored = {
+                key: value for key, value in channel.items() if key != "transition_keys"
+            }
+            keys = channel.get("transition_keys", [])
+            if keys:
+                if arrays is None:
+                    raise ValueError(f"PySCF worker array file is missing: {npz_path}")
+                restored["transitions"] = [
+                    None if key is None else arrays[key] for key in keys
+                ]
+            else:
+                restored["transitions"] = []
+            result["channels"][coupling] = restored
+        return result
+    finally:
+        if arrays is not None:
+            arrays.close()
+
+
+def pyscf_worker_main(argv: list[str]) -> int:
+    if len(argv) != 1:
+        sys.stderr.write("usage: hf_cis_solver_verification.py --pyscf-worker REQUEST\n")
+        return 2
+    request_path = Path(argv[0])
+    request = json.loads(request_path.read_text(encoding="utf-8"))
+    result_path = Path(request["result_path"])
+    result_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        result = run_pyscf_molecule(
+            geometry=request["geometry"],
+            basis_dir=Path(request["basis_dir"]),
+            requested=int(request["requested"]),
+            extra=int(request["extra"]),
+            conv_tol=float(request["conv_tol"]),
+            degeneracy_tol=float(request["degeneracy_tol"]),
+            max_memory_mb=int(request["max_memory_mb"]),
+            full_eig_max_nov=int(request["full_eig_max_nov"]),
+        )
+    except Exception as error:  # noqa: BLE001 - recorded in the worker result
+        result = failed_pyscf_result(f"worker: {type(error).__name__}: {error}")
+    try:
+        write_pyscf_result(result, result_path)
+    except Exception as error:  # noqa: BLE001 - surface on exit
+        sys.stderr.write(f"pyscf worker result write failed: {type(error).__name__}: {error}\n")
+        return 1
+    return 0
+
+
 def pyscf_diagnostics(molecule: str, pyscf_result: dict[str, Any]) -> dict[str, Any]:
     channels: dict[str, Any] = {}
     for coupling, data in pyscf_result.get("channels", {}).items():
@@ -842,6 +1294,8 @@ def pyscf_diagnostics(molecule: str, pyscf_result: dict[str, Any]) -> dict[str, 
         }
     return {
         "molecule_id": molecule,
+        "status": pyscf_result.get("status"),
+        "failure_reason": pyscf_result.get("failure_reason"),
         "nao": pyscf_result.get("nao"),
         "scf_converged": pyscf_result.get("scf_converged"),
         "scf_energy_hartree": pyscf_result.get("scf_energy_hartree"),
@@ -849,7 +1303,6 @@ def pyscf_diagnostics(molecule: str, pyscf_result: dict[str, Any]) -> dict[str, 
         "scf_guess": pyscf_result.get("scf_guess"),
         "channels": channels,
     }
-
 
 def transition_inner_product(first: Any, second: Any, overlap: Any) -> float:
     import numpy as np
@@ -868,20 +1321,53 @@ def match_channel(
     import numpy as np
 
     failures: list[str] = []
+    try:
+        overlap_array = np.asarray(overlap, dtype=float)
+    except Exception as error:  # noqa: BLE001 - recorded as a failure
+        failures.append(f"ao_overlap_invalid({type(error).__name__}: {error})")
+        return [], failures
+    if overlap_array.ndim != 2 or overlap_array.shape[0] != overlap_array.shape[1]:
+        failures.append(f"ao_overlap_shape_invalid({overlap_array.shape})")
+        return [], failures
     q_states = qcx.get("states", [])
     p_energies = pyscf.get("energies", [])
     p_transitions = pyscf.get("transitions", [])
-    if qcx_overlap is not None and qcx_overlap.shape != overlap.shape:
+    if qcx_overlap is not None and np.asarray(qcx_overlap).shape != overlap_array.shape:
         failures.append("ao_nao_mismatch")
         return [], failures
     if qcx_overlap is not None:
-        diff = float(np.max(np.abs(np.asarray(qcx_overlap) - np.asarray(overlap))))
+        diff = float(np.max(np.abs(np.asarray(qcx_overlap) - overlap_array)))
         if diff > 1e-7:
             failures.append(f"ao_overlap_convention_mismatch({diff:.3e})")
             return [], failures
     if pyscf.get("status") != "ok":
         failures.append(str(pyscf.get("failure_reason", "pyscf_failed")))
         return [], failures
+    if len(p_transitions) < len(p_energies):
+        failures.append(
+            f"pyscf_transition_count_mismatch(energies={len(p_energies)}, "
+            f"transitions={len(p_transitions)})"
+        )
+        return [], failures
+    for index, state in enumerate(q_states):
+        tensor_error = state.get("_tensor_error")
+        if tensor_error:
+            failures.append(f"transition_density_load_failed(root {index}: {tensor_error})")
+            return [], failures
+        tensor = state.get("_tensor")
+        if tensor is not None and np.asarray(tensor).shape != overlap_array.shape:
+            failures.append(
+                f"qcx_transition_shape_mismatch(root {index}: "
+                f"{np.asarray(tensor).shape}, expected {overlap_array.shape})"
+            )
+            return [], failures
+    for index, tensor in enumerate(p_transitions):
+        if tensor is not None and np.asarray(tensor).shape != overlap_array.shape:
+            failures.append(
+                f"pyscf_transition_shape_mismatch(root {index}: "
+                f"{np.asarray(tensor).shape}, expected {overlap_array.shape})"
+            )
+            return [], failures
     energies_q = [float(state["energy_hartree"]) for state in q_states]
     groups_q = total_spread_groups(energies_q, degeneracy_tol)
     groups_p = total_spread_groups(p_energies, degeneracy_tol)
@@ -897,7 +1383,7 @@ def match_channel(
         energy_set_p = sorted(float(value) for value in p_group)
         delta_ev = max(abs(a - b) * HARTREE_TO_EV for a, b in zip(energy_set_q, energy_set_p))
         singular_min = None
-        overlap_matrix = np.asarray(overlap)
+        overlap_matrix = overlap_array
         if size == 1:
             tq_path = q_group[0].get("_tensor")
             tp = p_transitions[pa]
@@ -1006,7 +1492,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--pyscf-conv-tol", type=float, default=1e-10)
     parser.add_argument("--energy-tolerance-ev", type=float, default=1e-5)
     parser.add_argument("--overlap-min", type=float, default=0.9999)
-    parser.add_argument("--pyscf-max-memory-mb", type=int, default=32768)
+    parser.add_argument("--pyscf-max-memory-mb", type=int, default=16384)
     parser.add_argument(
         "--pyscf-full-eig-max-nov", type=int, default=6000,
         help="use full get_ab() eigvalsh for stability when nov <= this; else unfiltered Davidson",
@@ -1037,7 +1523,11 @@ def pyscf_stability_detail(channel: dict[str, Any]) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = parse_args(sys.argv[1:] if argv is None else argv)
+    arguments = sys.argv[1:] if argv is None else argv
+    if arguments and arguments[0] == "--pyscf-worker":
+        return pyscf_worker_main(arguments[1:])
+    args = parse_args(arguments)
+    run_started = time.monotonic()
     args.basis_dir = args.basis_dir.resolve()
     states_path = Path(args.states)
     geometries_path = Path(args.geometries)
@@ -1090,6 +1580,20 @@ def main(argv: list[str] | None = None) -> int:
         molecules = [name for name in input_order if name in molecules]
     if args.limit > 0:
         molecules = molecules[:args.limit]
+    if not molecules:
+        raise SystemExit("no molecules selected")
+
+    selected_elements = sorted({
+        atom_symbol(entry)
+        for name in molecules
+        for entry in geometries[name]
+    })
+    try:
+        basis_info = basis_metadata(selected_elements, args.basis_dir)
+    except Exception as error:  # noqa: BLE001 - refuse unverified basis metadata
+        raise SystemExit(f"basis metadata verification failed: {error}") from error
+    basis_name = basis_info["basis_name"]
+    basis_source = basis_info["basis_source"]
 
     protocol = {
         "schema": "qcx_hf_cis_solver_verification_v1",
@@ -1099,8 +1603,9 @@ def main(argv: list[str] | None = None) -> int:
         "eri_route": "exact_four_index_direct",
         "aux_basis": None,
         "grid": None,
-        "basis_name": DEFAULT_BASIS_NAME,
-        "basis_source": DEFAULT_BASIS_SOURCE,
+        "basis_name": basis_name,
+        "basis_source": basis_source,
+        "basis_manifest_sha256": basis_info["manifest_sha256"],
         "roots_requested_per_channel": args.roots,
         "spin_channels": ["singlet", "triplet"],
         "degenerate_tolerance_hartree": args.degeneracy,
@@ -1121,9 +1626,13 @@ def main(argv: list[str] | None = None) -> int:
         "screening": args.screen,
         "resource_limits": {
             "max_seconds_per_molecule": args.max_seconds,
-            "provisional_max_rss_mib_per_worker": args.max_rss_mib,
-            "memory_limit_enforced": False,
+            "max_rss_mib_per_worker": args.max_rss_mib,
+            "memory_limit_enforced": True,
+            "memory_limit_scope": "each qcx runner and PySCF worker process",
+            "memory_enforcement": "Windows job object ProcessMemoryLimit with psutil process-tree polling fallback",
+            "memory_measure": "Windows job PeakProcessMemoryUsed plus sampled process-tree RSS",
             "timeout_enforced": True,
+            "timeout_scope": "qcx runner and PySCF worker share one per-molecule wall-clock budget",
         },
         "matching": {
             "energy_tolerance_ev": args.energy_tolerance_ev,
@@ -1134,6 +1643,7 @@ def main(argv: list[str] | None = None) -> int:
             "degenerate_cluster_rule": "cross-density singular values",
             "ao_mapping": "metadata matching by atom coordinate, l, shell occurrence and component; qcx p order (y,z,x) -> PySCF (x,y,z), d order identical, all signs positive for l<=2, verified by S mapping",
             "reference_stability": "negative TDA roots are refused as response.reference-unstable, never returned as physical roots; PySCF TDA filters disabled and convergence required",
+            "symmetry_labels": "qcx records its own Abelian irrep labels; PySCF runs with symmetry=False, so labels are neither compared nor used for matching",
         },
         "protocol_amendments": {
             "carbon_dimer_hf_cis": "reference_unstable: symmetric RHF full TDA has negative roots singlet -1.203628 eV x2, triplet -2.339457 eV x2 and -1.236670 eV; the earlier 0.0804 eV triplet came from an unconverged PySCF Davidson probe (nstates=6, conv_tol=1e-8, td.converged=False, non-reproducible eigenvalues), not a physical probe",
@@ -1165,65 +1675,90 @@ def main(argv: list[str] | None = None) -> int:
             "require_all_roots_converged": True,
             "full_eig_max_nov": args.pyscf_full_eig_max_nov,
             "stability_check": "full get_ab() eigvalsh for nov <= threshold, otherwise unfiltered converged Davidson negative-root check",
+            "max_memory_mb": args.pyscf_max_memory_mb,
+            "symmetry": False,
+            "labels_used_for_matching": False,
+            "worker_subprocess": True,
         }
         protocol["matching"]["pyscf_energy_tolerance_ev"] = args.energy_tolerance_ev
 
     all_rows: list[dict[str, Any]] = []
     summary_rows: list[dict[str, Any]] = []
+    resource_usage: dict[str, Any] = {}
     run_id = f"qcx-{git_sha[:12] if git_sha else 'unknown'}"
+    terminal_statuses = {"failed", "unstable", "not_converged", "unsupported"}
 
     for molecule in molecules:
+        molecule_started = time.monotonic()
         geometry = geometries[molecule]
         elements = unique_elements(geometry)
-        hashes = basis_hashes(elements, args.basis_dir)
+        hashes = {element: basis_info["basis_hashes"][element] for element in elements}
         geometry_digest = geometry_hash(geometry)
         deck = out_dir / "inputs" / f"{molecule}.geom"
         write_geometry_deck(deck, molecule, geometry)
         output_path = out_dir / "qcx" / f"{molecule}.json"
         ao_dir = out_dir / "ao" / molecule if args.pyscf else None
-        returncode, elapsed, payload, stderr_tail = run_qcx_molecule(
-            runner=runner, geometry_deck=deck, output=output_path, ao_dir=ao_dir, args=args,
+        qcx_run = run_qcx_molecule(
+            runner=runner, geometry_deck=deck, output=output_path, ao_dir=ao_dir,
+            basis_name=basis_name, basis_source=basis_source, args=args,
         )
+        payload = qcx_run["payload"]
+        returncode = qcx_run["returncode"]
+        qcx_elapsed = qcx_run["elapsed_seconds"]
         molecule_rows: list[dict[str, Any]] = []
         scf_energy = None
-        if payload is not None and returncode == 0 and payload.get("status") == "ok":
-            scf_energy = payload.get("scf", {}).get("total_energy_hartree")
+        qcx_ok = payload is not None and returncode == 0 and payload.get("status") == "ok"
+        basis_mismatch = ""
+        if qcx_ok:
+            got_name = payload.get("basis_name")
+            got_source = payload.get("basis_source")
+            if got_name != basis_name or got_source != basis_source:
+                qcx_ok = False
+                basis_mismatch = (
+                    f"basis_metadata_mismatch(qcx={got_name!r}/{got_source!r}, "
+                    f"expected={basis_name!r}/{basis_source!r})"
+                )
+        if qcx_ok:
+            scf = payload.get("scf", {})
+            scf_energy = scf.get("total_energy_hartree")
+            scf_converged = fmt_bool(scf.get("converged"))
             for channel in ("singlet", "triplet"):
                 channel_data = payload.get("channels", {}).get(channel)
                 if channel_data is None:
                     molecule_rows.extend(failed_rows(
                         run_id=run_id, code_version="qcx-dev", git_sha=git_sha,
                         molecule=molecule, geometry_digest=geometry_digest,
-                        basis_name=DEFAULT_BASIS_NAME, basis_source=DEFAULT_BASIS_SOURCE,
+                        basis_name=basis_name, basis_source=basis_source,
                         basis_hashes_map=hashes, nao=payload.get("nao"),
                         failure=f"missing_{channel}_channel", requested=args.roots,
                     ))
                     continue
                 if channel_data.get("status") != "ok":
-                    for state_index in range(1):
-                        row = {column: "" for column in PER_STATE_COLUMNS}
-                        row.update({
-                            "run_id": run_id, "code": "qcx", "code_version": "qcx-dev",
-                            "git_sha": git_sha, "molecule_id": molecule,
-                            "geometry_sha256": geometry_digest, "charge": 0,
-                            "multiplicity": 1, "spin_channel": channel,
-                            "method": "hf-cis-tda", "functional": "HF", "omega": 0,
-                            "exchange_full": 1, "exchange_long": 0,
-                            "basis_name": DEFAULT_BASIS_NAME,
-                            "basis_source": DEFAULT_BASIS_SOURCE,
-                            "basis_file_sha256": json.dumps(hashes, sort_keys=True),
-                            "ao_convention": AO_CONVENTION,
-                            "nao": payload.get("nao", ""),
-                            "eri_route": "exact_four_index_direct",
-                            "scf_energy_hartree": fmt_float(scf_energy),
-                            "scf_converged": "true",
-                            "roots_requested": args.roots,
-                            "status": qcx_failure_status(channel_data.get("error_id", ""))
-                            if channel_data.get("error_id") else "unmatched",
-                            "failure_reason": channel_data.get("error_id", "") or channel_data.get(
-                                "failure_reason", ""),
-                        })
-                        molecule_rows.append(row)
+                    row = {column: "" for column in PER_STATE_COLUMNS}
+                    row.update({
+                        "run_id": run_id, "code": "qcx", "code_version": "qcx-dev",
+                        "git_sha": git_sha, "molecule_id": molecule,
+                        "geometry_sha256": geometry_digest, "charge": 0,
+                        "multiplicity": 1, "spin_channel": channel,
+                        "method": "hf-cis-tda", "functional": "HF", "omega": 0,
+                        "exchange_full": 1, "exchange_long": 0,
+                        "basis_name": basis_name,
+                        "basis_source": basis_source,
+                        "basis_file_sha256": json.dumps(hashes, sort_keys=True),
+                        "ao_convention": AO_CONVENTION,
+                        "nao": payload.get("nao", ""),
+                        "eri_route": "exact_four_index_direct",
+                        "scf_energy_hartree": fmt_float(scf_energy),
+                        "scf_converged": scf_converged,
+                        "roots_requested": args.roots,
+                        "roots_returned": channel_data.get("roots_returned", ""),
+                        "roots_completed": channel_data.get("roots_completed", ""),
+                        "status": qcx_failure_status(channel_data.get("error_id", ""))
+                        if channel_data.get("error_id") else "unmatched",
+                        "failure_reason": channel_data.get("error_id", "") or channel_data.get(
+                            "failure_reason", ""),
+                    })
+                    molecule_rows.append(row)
                     continue
                 groups = channel_data.get("degenerate_groups", [])
                 for state in channel_data.get("states", []):
@@ -1237,7 +1772,7 @@ def main(argv: list[str] | None = None) -> int:
                     row = qcx_row(
                         run_id=run_id, code_version="qcx-dev", git_sha=git_sha,
                         molecule=molecule, geometry_digest=geometry_digest,
-                        basis_name=DEFAULT_BASIS_NAME, basis_source=DEFAULT_BASIS_SOURCE,
+                        basis_name=basis_name, basis_source=basis_source,
                         basis_hashes_map=hashes, protocol=protocol, output=payload,
                         channel=channel, state=state, group_first=group_first,
                         group_size=group_size,
@@ -1246,28 +1781,106 @@ def main(argv: list[str] | None = None) -> int:
                         row["_qcx_tensor_path"] = str(ao_dir / state["ao_transition_file"])
                     molecule_rows.append(row)
         else:
-            failure = payload.get("error_message", stderr_tail) if isinstance(payload, dict) \
-                else (stderr_tail or f"runner exit {returncode}")
+            failure = qcx_run["failure"] or basis_mismatch
+            if not failure and isinstance(payload, dict):
+                failure = payload.get("error_message") or payload.get("failure_reason") or ""
+            if not failure:
+                failure = f"runner exit {returncode}"
             molecule_rows.extend(failed_rows(
                 run_id=run_id, code_version="qcx-dev", git_sha=git_sha,
                 molecule=molecule, geometry_digest=geometry_digest,
-                basis_name=DEFAULT_BASIS_NAME, basis_source=DEFAULT_BASIS_SOURCE,
-                basis_hashes_map=hashes, nao=payload.get("nao") if isinstance(payload, dict) else None,
-                failure=failure or f"runner_exit_{returncode}", requested=args.roots,
+                basis_name=basis_name, basis_source=basis_source,
+                basis_hashes_map=hashes,
+                nao=payload.get("nao") if isinstance(payload, dict) else None,
+                failure=failure, requested=args.roots,
             ))
 
-        if args.pyscf and payload is not None and returncode == 0 and payload.get("status") == "ok":
+        pyscf_resource: dict[str, Any] | None = None
+        if args.pyscf and qcx_ok:
             import numpy as np
 
-            pyscf_result = run_pyscf_molecule(
-                geometry=geometry, basis_dir=args.basis_dir, requested=args.roots,
-                extra=args.pyscf_extra_roots, conv_tol=args.pyscf_conv_tol,
-                degeneracy_tol=args.degeneracy, max_memory_mb=args.pyscf_max_memory_mb,
-                full_eig_max_nov=args.pyscf_full_eig_max_nov,
+            remaining = max(0.0, float(args.max_seconds) - qcx_elapsed)
+            request_path = out_dir / "inputs" / f"{molecule}.pyscf_request.json"
+            result_path = out_dir / "pyscf" / f"{molecule}.result.json"
+            request = {
+                "geometry": geometry,
+                "basis_dir": str(args.basis_dir),
+                "requested": args.roots,
+                "extra": args.pyscf_extra_roots,
+                "conv_tol": args.pyscf_conv_tol,
+                "degeneracy_tol": args.degeneracy,
+                "max_memory_mb": args.pyscf_max_memory_mb,
+                "full_eig_max_nov": args.pyscf_full_eig_max_nov,
+                "result_path": str(result_path),
+            }
+            request_path.write_text(
+                json.dumps(request, sort_keys=True, indent=2) + "\n", encoding="utf-8"
             )
+            if remaining <= 0.0:
+                pyscf_resource = {
+                    "elapsed_seconds": 0.0, "peak_rss_mib": None, "timed_out": True,
+                    "memory_exceeded": False, "memory_limit_enforced": False,
+                    "enforcement": "", "returncode": 124,
+                    "resource_error": "per-molecule wall-clock budget exhausted by qcx runner",
+                }
+                pyscf_result = failed_pyscf_result(
+                    f"timeout: per-molecule budget {args.max_seconds}s exhausted by qcx runner"
+                )
+            else:
+                worker = run_limited(
+                    [sys.executable, str(Path(__file__).resolve()), "--pyscf-worker",
+                     str(request_path)],
+                    timeout_seconds=remaining, max_rss_mib=args.max_rss_mib,
+                )
+                (out_dir / "pyscf" / f"{molecule}.stderr.log").write_text(
+                    worker["stderr"], encoding="utf-8"
+                )
+                worker_rc = int(worker["returncode"]) if worker["returncode"] is not None else 1
+                pyscf_resource = {
+                    "elapsed_seconds": round(float(worker["elapsed_seconds"]), 3),
+                    "peak_rss_mib": worker["peak_rss_mib"],
+                    "timed_out": bool(worker["timed_out"]),
+                    "memory_exceeded": bool(worker["memory_exceeded"]),
+                    "memory_limit_enforced": bool(worker["memory_limit_enforced"]),
+                    "enforcement": worker["enforcement"],
+                    "resource_error": worker["resource_error"],
+                    "returncode": worker_rc,
+                }
+                failure_reason = ""
+                if worker["timed_out"]:
+                    failure_reason = (
+                        f"timeout after remaining per-molecule budget {remaining:.3f}s"
+                    )
+                elif worker["memory_exceeded"]:
+                    failure_reason = (
+                        f"memory_limit_exceeded(max_rss_mib={args.max_rss_mib}, "
+                        f"peak_rss_mib={worker['peak_rss_mib']})"
+                    )
+                elif worker["resource_error"]:
+                    failure_reason = worker["resource_error"]
+                elif worker_rc != 0:
+                    failure_reason = (
+                        f"pyscf worker exit {worker_rc}: {worker['stderr'].strip()[-300:]}"
+                    )
+                if failure_reason:
+                    pyscf_resource["failure_reason"] = failure_reason
+                    pyscf_result = failed_pyscf_result(failure_reason)
+                else:
+                    try:
+                        pyscf_result = load_pyscf_result(result_path)
+                    except Exception as error:  # noqa: BLE001 - recorded as failure
+                        reason = (
+                            f"pyscf_worker_result_invalid: {type(error).__name__}: {error}"
+                        )
+                        pyscf_resource["failure_reason"] = reason
+                        pyscf_result = failed_pyscf_result(reason)
+
             diagnostics = pyscf_diagnostics(molecule, pyscf_result)
+            diagnostics["worker"] = pyscf_resource
             qcx_scf_energy = payload.get("scf", {}).get("total_energy_hartree")
             diagnostics["qcx_scf_energy_hartree"] = qcx_scf_energy
+            diagnostics["basis_name"] = basis_name
+            diagnostics["basis_source"] = basis_source
             mapped_inv = None
             mapping_error = ""
             metadata = payload.get("ao_metadata")
@@ -1275,6 +1888,11 @@ def main(argv: list[str] | None = None) -> int:
                 mapping_error = "qcx output carries no ao_metadata"
             else:
                 try:
+                    if payload.get("nao") != metadata.get("function_count"):
+                        raise ValueError(
+                            f"qcx nao {payload.get('nao')} differs from ao_metadata "
+                            f"function_count {metadata.get('function_count')}"
+                        )
                     mapped_inv, mapping_info = build_ao_mapping(
                         metadata, geometry, args.basis_dir
                     )
@@ -1283,24 +1901,40 @@ def main(argv: list[str] | None = None) -> int:
                     mapping_error = f"{type(error).__name__}: {error}"
             qcx_overlap = None
             overlap_diff = None
-            if mapped_inv is not None:
-                overlap_file = ao_dir / "overlap.bin" if ao_dir is not None else None
-                if overlap_file is not None and overlap_file.exists():
-                    qcx_overlap = map_qcx_to_pyscf(read_ao_binary(overlap_file), mapped_inv)
-                    if qcx_overlap.shape != pyscf_result["overlap"].shape:
-                        overlap_diff = float("inf")
-                        mapping_error = "mapped overlap shape differs from PySCF overlap"
+            overlap_error = ""
+            if mapped_inv is not None and ao_dir is not None:
+                overlap_file = ao_dir / "overlap.bin"
+                try:
+                    expected_nao = int(payload.get("nao"))
+                    raw_overlap = read_ao_binary(
+                        overlap_file, expected_shape=(expected_nao, expected_nao)
+                    )
+                    qcx_overlap = map_qcx_to_pyscf(raw_overlap, mapped_inv)
+                except Exception as error:  # noqa: BLE001 - recorded as failure
+                    overlap_error = f"{type(error).__name__}: {error}"
+                    diagnostics["ao_overlap_error"] = overlap_error
+                if qcx_overlap is not None:
+                    pyscf_overlap = pyscf_result.get("overlap")
+                    if pyscf_overlap is None:
+                        overlap_error = "PySCF overlap is unavailable"
+                        diagnostics["ao_overlap_error"] = overlap_error
+                        qcx_overlap = None
+                    elif qcx_overlap.shape != np.asarray(pyscf_overlap).shape:
+                        overlap_error = (
+                            f"mapped overlap shape {qcx_overlap.shape} differs from PySCF "
+                            f"overlap {np.asarray(pyscf_overlap).shape}"
+                        )
+                        diagnostics["ao_overlap_error"] = overlap_error
                     else:
                         overlap_diff = float(
-                            np.max(np.abs(qcx_overlap - pyscf_result["overlap"]))
+                            np.max(np.abs(qcx_overlap - np.asarray(pyscf_overlap)))
                             if qcx_overlap.size else 0.0
                         )
                         diagnostics["ao_overlap_max_abs_diff"] = overlap_diff
             reference_delta = None
-            if qcx_scf_energy is not None:
-                reference_delta = float(qcx_scf_energy) - float(
-                    pyscf_result["scf_energy_hartree"]
-                )
+            pyscf_scf_energy = pyscf_result.get("scf_energy_hartree")
+            if qcx_scf_energy is not None and pyscf_scf_energy is not None:
+                reference_delta = float(qcx_scf_energy) - float(pyscf_scf_energy)
                 diagnostics["reference_energy_delta_hartree"] = reference_delta
                 diagnostics["reference_energy_match"] = (
                     abs(reference_delta) <= args.reference_energy_tolerance_hartree
@@ -1310,22 +1944,32 @@ def main(argv: list[str] | None = None) -> int:
             )
 
             global_failure = ""
-            if pyscf_result["nao"] != payload.get("nao"):
-                global_failure = "ao_nao_mismatch"
-            elif mapped_inv is None:
-                global_failure = f"ao_metadata_mapping_failed({mapping_error})"
-            elif overlap_diff is None:
-                global_failure = "ao_overlap_file_missing"
-            elif overlap_diff > 1e-7:
-                global_failure = f"ao_overlap_convention_mismatch({overlap_diff:.3e})"
-            elif reference_delta is None or (
-                abs(reference_delta) > args.reference_energy_tolerance_hartree
-            ):
-                global_failure = f"reference_energy_mismatch({reference_delta:.6g})"
+            if pyscf_result.get("status") != "failed" and pyscf_result.get("scf_converged"):
+                if pyscf_result.get("nao") != payload.get("nao"):
+                    global_failure = "ao_nao_mismatch"
+                elif mapped_inv is None:
+                    global_failure = f"ao_metadata_mapping_failed({mapping_error})"
+                elif overlap_error:
+                    global_failure = f"ao_overlap_invalid({overlap_error})"
+                elif overlap_diff is None:
+                    global_failure = "ao_overlap_file_missing"
+                elif overlap_diff > 1e-7:
+                    global_failure = f"ao_overlap_convention_mismatch({overlap_diff:.3e})"
+                elif reference_delta is None or (
+                    abs(reference_delta) > args.reference_energy_tolerance_hartree
+                ):
+                    global_failure = f"reference_energy_mismatch({reference_delta})"
             if global_failure:
                 for row in molecule_rows:
-                    if row["status"] != "failed":
+                    if row["status"] in terminal_statuses:
+                        existing = row.get("failure_reason", "")
+                        row["failure_reason"] = (
+                            f"{existing}; {global_failure}" if existing else global_failure
+                        )
+                    elif row["status"] != "matched":
                         row["status"] = "unmatched"
+                        row["failure_reason"] = global_failure
+                    else:
                         row["failure_reason"] = global_failure
             else:
                 for channel in ("singlet", "triplet"):
@@ -1333,33 +1977,53 @@ def main(argv: list[str] | None = None) -> int:
                         row for row in molecule_rows if row["spin_channel"] == channel
                     ]
                     channel_output = payload.get("channels", {}).get(channel, {})
-                    pyscf_channel_data = pyscf_result["channels"].get(channel, {})
-                    qcx_ok = channel_output.get("status") == "ok"
+                    pyscf_channel_data = pyscf_result.get("channels", {}).get(channel, {})
+                    qcx_channel_ok = channel_output.get("status") == "ok"
                     pyscf_ok = pyscf_channel_data.get("status") == "ok"
-                    states = channel_output.get("states", []) if qcx_ok else []
-                    if qcx_ok and ao_dir is not None:
+                    states = channel_output.get("states", []) if qcx_channel_ok else []
+                    if qcx_channel_ok and ao_dir is not None:
+                        expected_nao = (
+                            int(payload.get("nao"))
+                            if isinstance(payload.get("nao"), int) else None
+                        )
                         for state in states:
                             file_name = state.get("ao_transition_file")
-                            if file_name:
-                                tensor_path = Path(ao_dir) / file_name
-                                if tensor_path.exists():
-                                    state["_tensor"] = map_qcx_to_pyscf(
-                                        read_ao_binary(tensor_path), mapped_inv
-                                    )
-                    if qcx_ok and pyscf_ok:
-                        matches, _ = match_channel(
+                            if not file_name:
+                                state["_tensor_error"] = "ao_transition_file is empty"
+                                continue
+                            tensor_path = Path(ao_dir) / file_name
+                            try:
+                                raw_tensor = read_ao_binary(
+                                    tensor_path,
+                                    expected_shape=(
+                                        (expected_nao, expected_nao)
+                                        if expected_nao is not None else None
+                                    ),
+                                )
+                                state["_tensor"] = map_qcx_to_pyscf(raw_tensor, mapped_inv)
+                            except Exception as error:  # noqa: BLE001 - recorded as failure
+                                state["_tensor_error"] = f"{type(error).__name__}: {error}"
+                    if qcx_channel_ok and pyscf_ok:
+                        matches, match_failures = match_channel(
                             qcx=channel_output,
                             pyscf=pyscf_channel_data,
-                            overlap=pyscf_result["overlap"],
+                            overlap=pyscf_result.get("overlap"),
                             qcx_overlap=qcx_overlap,
                             energy_tolerance_ev=args.energy_tolerance_ev,
                             overlap_min=args.overlap_min,
                             degeneracy_tol=args.degeneracy,
                         )
                         by_index = {item["index"]: item for item in matches}
+                        unique_failures = list(dict.fromkeys(match_failures))
+                        failure_summary = (
+                            "; ".join(unique_failures) if unique_failures else "match_failed"
+                        )
                         for row in subset:
-                            if str(row["root_index"]) == "":
-                                if row["status"] not in ("failed", "unmatched"):
+                            if str(row.get("root_index", "")) == "":
+                                if row["status"] in terminal_statuses:
+                                    if not row["failure_reason"]:
+                                        row["failure_reason"] = "channel_failed"
+                                else:
                                     row["status"] = "failed"
                                     row["failure_reason"] = (
                                         row.get("failure_reason") or "channel_failed"
@@ -1368,11 +2032,12 @@ def main(argv: list[str] | None = None) -> int:
                             index = int(row["root_index"])
                             match = by_index.get(index)
                             if match is None:
-                                if row["status"] not in ("failed", "unmatched"):
+                                if row["status"] in terminal_statuses:
+                                    if not row["failure_reason"]:
+                                        row["failure_reason"] = failure_summary
+                                else:
                                     row["status"] = "unmatched"
-                                    row["failure_reason"] = (
-                                        row.get("failure_reason") or "unmatched_root"
-                                    )
+                                    row["failure_reason"] = failure_summary
                                 continue
                             row["matched_root_id"] = match["matched_root_id"]
                             row["matched_cluster_id"] = match["matched_cluster_id"]
@@ -1383,15 +2048,11 @@ def main(argv: list[str] | None = None) -> int:
                             row["status"] = match["status"]
                             row["failure_reason"] = match["failure_reason"]
                     elif pyscf_ok:
-                        # qcx refused/failed the channel while PySCF produced a
-                        # converged positive spectrum; keep the qcx failure and
-                        # record PySCF's success in the diagnostics file.
                         for row in subset:
-                            if row["status"] not in ("failed", "unmatched"):
+                            if row["status"] == "pending":
                                 row["status"] = "failed"
-                                row["failure_reason"] = (
-                                    row.get("failure_reason") or "qcx_channel_failed"
-                                )
+                            if not row["failure_reason"]:
+                                row["failure_reason"] = "qcx_channel_failed"
                     else:
                         pyscf_status = pyscf_channel_data.get("status", "failed")
                         detail = pyscf_stability_detail(pyscf_channel_data)
@@ -1401,9 +2062,7 @@ def main(argv: list[str] | None = None) -> int:
                             else f"pyscf_{pyscf_status}({detail})"
                         )
                         for row in subset:
-                            if row["status"] in (
-                                "failed", "unstable", "not_converged", "unsupported"
-                            ):
+                            if row["status"] in terminal_statuses:
                                 existing = row.get("failure_reason", "")
                                 row["failure_reason"] = (
                                     f"{existing}; {label}" if existing else label
@@ -1411,6 +2070,7 @@ def main(argv: list[str] | None = None) -> int:
                             else:
                                 row["status"] = "unmatched"
                                 row["failure_reason"] = label
+
         for row in molecule_rows:
             row.pop("_qcx_tensor_path", None)
         all_rows.extend(molecule_rows)
@@ -1418,8 +2078,15 @@ def main(argv: list[str] | None = None) -> int:
         for summary in summaries:
             summary["code"] = "qcx"
             summary_rows.append(summary)
+        resource_usage[molecule] = {
+            "qcx": qcx_run["resource"],
+            "pyscf": pyscf_resource,
+            "total_elapsed_seconds": round(time.monotonic() - molecule_started, 3),
+            "max_seconds_per_molecule": args.max_seconds,
+        }
 
-    protocol["elapsed_seconds"] = None
+    protocol["elapsed_seconds"] = round(time.monotonic() - run_started, 3)
+    protocol["resource_usage"] = resource_usage
     protocol["molecules_attempted"] = len(molecules)
     protocol_path = out_dir / "protocol.json"
     protocol_path.write_text(json.dumps(protocol, sort_keys=True, indent=2) + "\n", encoding="utf-8")
