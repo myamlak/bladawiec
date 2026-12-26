@@ -410,6 +410,79 @@ struct RunTotalGradient {
     std::optional<std::size_t> numOccupiedBeta;
 };
 
+/// The counted work of one total-Hessian assembly (schema 57).
+/// \ingroup qcx-io
+struct RunTotalHessianCounts {
+    std::size_t oneElectronPairs = 0; ///< Canonical shell pairs differentiated.
+    std::size_t twoElectronQuartets = 0; ///< Quartets differentiated.
+    std::size_t responseBuilderCalls = 0; ///< Two-electron build calls in the response solve.
+    std::size_t responseQuartetPasses = 0; ///< Quartet passes in the response solve.
+    std::size_t responseDensities = 0; ///< Trial densities built.
+    std::size_t responseKernelCalls = 0; ///< XC kernel calls in the response solve.
+    std::size_t responseGridPasses = 0; ///< Grid passes of those kernel calls.
+};
+
+/// The analytic nuclear Hessian at a converged reference (schema 57),
+/// serialized as `total_hessian`.
+///
+/// The block is present only when the run requested
+/// `[properties] total_hessian`; an unrequested Hessian is absent, never a
+/// zero-filled matrix. The matrix is dense 3N x 3N, atom-major; `path` is
+/// "c1" or "irrep" and the SALC-basis matrix and irrep metadata are present
+/// only on the symmetry-adapted path.
+/// \ingroup qcx-io
+struct RunTotalHessian {
+    std::vector<std::vector<double>> hessian; ///< 3N x 3N, Hartree/Bohr^2, atom-major.
+    std::vector<std::vector<double>> responseContraction; ///< 1/2(T + T^T), same shape.
+    double responseAsymmetry = 0.0; ///< max|T - T^T| before symmetrisation.
+    std::string path = "c1"; ///< "c1" or "irrep".
+    bool gridSymmetric = false; ///< Whether the symmetry-adapted grid was invariant.
+    std::optional<std::vector<std::vector<double>>> hessianSalc; ///< SALC-basis Hessian.
+    std::vector<std::string> irrepLabels; ///< Computational-group irrep labels.
+    std::vector<std::size_t> irrepBlockSizes; ///< SALC rows per irrep block.
+    double stationarityResidual = 0.0; ///< max|2 F_ai| at the rebuilt reference Fock.
+    double rightHandSideSkeletonNorm = 0.0; ///< Largest skeleton RHS column norm.
+    double rightHandSideOrbitalNorm = 0.0; ///< Largest overlap-orbital RHS column norm.
+    double rightHandSideDensityNorm = 0.0; ///< Largest overlap-density RHS column norm.
+    std::vector<std::size_t> responseIterations; ///< Per-column CPHF iterations.
+    std::vector<double> responseResiduals; ///< Per-column CPHF residuals.
+    RunTotalHessianCounts counts; ///< Counted work.
+    std::optional<std::string> referenceKind; ///< Spin reference kind when spin-resolved.
+    std::optional<double> spinSquared; ///< Spin reference <S^2> when present.
+    std::optional<std::size_t> numOccupiedBeta; ///< Beta occupied count on a spin reference.
+};
+
+/// The static electric-dipole polarizability (schema 57), serialized as
+/// `static_polarizability`. Present only when
+/// `[properties] static_polarizability` was requested.
+/// \ingroup qcx-io
+struct RunStaticPolarizability {
+    std::vector<std::vector<double>> tensor; ///< 3 x 3, atomic units.
+    double responseAsymmetry = 0.0; ///< max|alpha_ij - alpha_ji|.
+    std::vector<std::size_t> responseIterations; ///< Per-field-component iterations.
+    std::vector<double> responseResiduals; ///< Per-field-component residuals.
+    std::size_t responseBuilderCalls = 0; ///< Two-electron build calls.
+    std::size_t responseDensities = 0; ///< Trial densities built.
+    std::size_t responseKernelCalls = 0; ///< XC kernel calls.
+    std::size_t responseGridPasses = 0; ///< Grid passes of those calls.
+    std::optional<std::string> referenceKind; ///< Spin reference kind when spin-resolved.
+};
+
+/// One stability channel (schema 57), an entry of `stability`.
+/// \ingroup qcx-io
+struct RunStabilityChannel {
+    std::string coupling; ///< "singlet", "triplet" or "unrestricted".
+    std::string symmetry; ///< "plus" or "minus".
+    double lowestEigenvalue = 0.0; ///< Lowest orbital-Hessian eigenvalue, Hartree.
+    std::vector<double> lowestEigenvector; ///< Normalized eigenvector in rotation-space layout.
+    double residual = 0.0; ///< Residual norm at convergence.
+    std::size_t iterations = 0; ///< Davidson iterations.
+    std::size_t builderCalls = 0; ///< Two-electron build calls.
+    std::size_t densities = 0; ///< Trial densities built.
+    std::size_t kernelCalls = 0; ///< XC kernel calls.
+    std::size_t gridPasses = 0; ///< Grid passes.
+};
+
 /// The properties of one run, plain data so io stays free of Eigen (the
 /// driver converts from the properties module's matrix types). The
 /// population/moment block is always computed; the charge blocks
@@ -429,6 +502,9 @@ struct RunProperties {
     std::optional<RunMolden> molden; ///< Molden export, opt-in.
     std::optional<RunXcGradient> xcGradient; ///< XC gradient contribution, opt-in.
     std::optional<RunTotalGradient> totalGradient; ///< Total analytic gradient, opt-in.
+    std::optional<RunTotalHessian> totalHessian; ///< Analytic Hessian, opt-in.
+    std::optional<RunStaticPolarizability> staticPolarizability; ///< Static polarizability, opt-in.
+    std::optional<std::vector<RunStabilityChannel>> stability; ///< Stability channels, opt-in.
 };
 
 /// One score row of the coefficients record: a candidate's MAD score
@@ -2331,7 +2407,13 @@ struct RunResult {
     /// force on the charges): present exactly when the run carried an
     /// electrostatic embedding. Keys added, so the number moved; nothing
     /// else changes.
-    static constexpr int kSchemaVersion = 56;
+    ///
+    /// Schema 57 adds the three property blocks: `total_hessian`
+    /// (RunTotalHessian), `static_polarizability` (RunStaticPolarizability)
+    /// and `stability` (an array of RunStabilityChannel records), requested
+    /// by `[properties] total_hessian`, `static_polarizability` and
+    /// `stability`. Each block is absent unless requested, never zero-filled.
+    static constexpr int kSchemaVersion = 57;
 
     bool converged = false; ///< True when a convergence criterion fired.
     int iterations = 0; ///< Iterations spent; the budget when not converged.

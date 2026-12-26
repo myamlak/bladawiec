@@ -2632,6 +2632,33 @@ qcx::Result<RunInput> ParseRunInput(std::string_view tomlText) {
 
         input.properties.totalGradient = totalGradient->value_or(false);
 
+        auto totalHessian = ReadBool(properties, "properties.total_hessian");
+
+        if (!totalHessian.has_value())
+        {
+            return std::unexpected(totalHessian.error());
+        }
+
+        input.properties.totalHessian = totalHessian->value_or(false);
+
+        auto staticPolarizability = ReadBool(properties, "properties.static_polarizability");
+
+        if (!staticPolarizability.has_value())
+        {
+            return std::unexpected(staticPolarizability.error());
+        }
+
+        input.properties.staticPolarizability = staticPolarizability->value_or(false);
+
+        auto stability = ReadBool(properties, "properties.stability");
+
+        if (!stability.has_value())
+        {
+            return std::unexpected(stability.error());
+        }
+
+        input.properties.stability = stability->value_or(false);
+
         auto espName = ReadString(properties, "properties.esp");
 
         if (!espName.has_value())

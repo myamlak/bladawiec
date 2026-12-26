@@ -531,6 +531,100 @@ std::string SerializeRunResultJson(const RunResult& result) {
 
             document["total_gradient"] = std::move(block);
         }
+
+        if (result.properties->totalHessian.has_value())
+        {
+            const auto& total = *result.properties->totalHessian;
+            nlohmann::json counts{{"one_electron_pairs", total.counts.oneElectronPairs},
+                                  {"two_electron_quartets", total.counts.twoElectronQuartets},
+                                  {"response_builder_calls", total.counts.responseBuilderCalls},
+                                  {"response_quartet_passes", total.counts.responseQuartetPasses},
+                                  {"response_densities", total.counts.responseDensities},
+                                  {"response_kernel_calls", total.counts.responseKernelCalls},
+                                  {"response_grid_passes", total.counts.responseGridPasses}};
+            nlohmann::json block{{"hessian", total.hessian},
+                                 {"response_contraction", total.responseContraction},
+                                 {"response_asymmetry", total.responseAsymmetry},
+                                 {"path", total.path},
+                                 {"grid_symmetric", total.gridSymmetric},
+                                 {"stationarity_residual", total.stationarityResidual},
+                                 {"right_hand_side_skeleton_norm", total.rightHandSideSkeletonNorm},
+                                 {"right_hand_side_orbital_norm", total.rightHandSideOrbitalNorm},
+                                 {"right_hand_side_density_norm", total.rightHandSideDensityNorm},
+                                 {"response_iterations", total.responseIterations},
+                                 {"response_residuals", total.responseResiduals},
+                                 {"counts", std::move(counts)}};
+
+            if (total.hessianSalc.has_value())
+            {
+                block["hessian_salc"] = *total.hessianSalc;
+            }
+
+            if (!total.irrepLabels.empty())
+            {
+                block["irrep_labels"] = total.irrepLabels;
+                block["irrep_block_sizes"] = total.irrepBlockSizes;
+            }
+
+            if (total.referenceKind.has_value())
+            {
+                block["reference_kind"] = *total.referenceKind;
+            }
+
+            if (total.spinSquared.has_value())
+            {
+                block["spin_squared"] = *total.spinSquared;
+            }
+
+            if (total.numOccupiedBeta.has_value())
+            {
+                block["num_occupied_beta"] = *total.numOccupiedBeta;
+            }
+
+            document["total_hessian"] = std::move(block);
+        }
+
+        if (result.properties->staticPolarizability.has_value())
+        {
+            const auto& polar = *result.properties->staticPolarizability;
+            nlohmann::json block{{"tensor", polar.tensor},
+                                 {"response_asymmetry", polar.responseAsymmetry},
+                                 {"response_iterations", polar.responseIterations},
+                                 {"response_residuals", polar.responseResiduals},
+                                 {"response_builder_calls", polar.responseBuilderCalls},
+                                 {"response_densities", polar.responseDensities},
+                                 {"response_kernel_calls", polar.responseKernelCalls},
+                                 {"response_grid_passes", polar.responseGridPasses}};
+
+            if (polar.referenceKind.has_value())
+            {
+                block["reference_kind"] = *polar.referenceKind;
+            }
+
+            document["static_polarizability"] = std::move(block);
+        }
+
+        if (result.properties->stability.has_value())
+        {
+            std::vector<nlohmann::json> channels;
+            channels.reserve(result.properties->stability->size());
+
+            for (const auto& channel : *result.properties->stability)
+            {
+                channels.push_back(nlohmann::json{{"coupling", channel.coupling},
+                                                  {"symmetry", channel.symmetry},
+                                                  {"lowest_eigenvalue", channel.lowestEigenvalue},
+                                                  {"lowest_eigenvector", channel.lowestEigenvector},
+                                                  {"residual", channel.residual},
+                                                  {"iterations", channel.iterations},
+                                                  {"builder_calls", channel.builderCalls},
+                                                  {"densities", channel.densities},
+                                                  {"kernel_calls", channel.kernelCalls},
+                                                  {"grid_passes", channel.gridPasses}});
+            }
+
+            document["stability"] = std::move(channels);
+        }
     } else
     {
         // Same honesty policy as spin_squared: null means "not computed",

@@ -580,5 +580,91 @@ TEST(XcKernelManyTest, TheEntryNamesItsRefusals) {
     }
 }
 
+TEST(XcKernelManyTest,
+     TheUnrestrictedKernelMatchesTheDisplacedSpinPotentialsOnAnAsymmetricReference) {
+    // K5 (item 2.3 cross-spin oracle): a spin-polarised UKS reference has
+    // four independent kernel blocks (alpha-alpha, alpha-beta, beta-alpha,
+    // beta-beta). Perturbing only alpha and reading BOTH displaced potentials
+    // pins the cross-spin block; an implementation that drops it returns a
+    // zero beta potential against a nonzero displaced derivative.
+    const auto fixture = MakeKernelFixture("pbe");
+    ASSERT_TRUE(fixture.has_value());
+    const Eigen::MatrixXd alpha = fixture->spinDensity;
+    const Eigen::MatrixXd beta = 0.65 * fixture->spinDensity;
+    auto many =
+        XcKernelMany::Create(fixture->engine, alpha, beta, XcKernelSettings{kScreeningTolerance});
+    ASSERT_TRUE(many.has_value()) << many.error().message;
+
+    const auto aoCount = static_cast<Eigen::Index>(fixture->engine.Evaluator().AOCount());
+    const Eigen::MatrixXd alphaTrial = TrialDensity(*fixture, 0, 0);
+    const Eigen::MatrixXd betaTrial = TrialDensity(*fixture, 1, fixture->numVirtual - 1);
+    const Eigen::MatrixXd zero = Eigen::MatrixXd::Zero(aoCount, aoCount);
+    ASSERT_GT((alphaTrial - betaTrial).cwiseAbs().maxCoeff(), 1e-2);
+
+    const auto derivativeAt =
+        [&](const Eigen::MatrixXd& deltaAlpha,
+            const Eigen::MatrixXd& deltaBeta,
+            double step) -> std::optional<std::pair<Eigen::MatrixXd, Eigen::MatrixXd>> {
+        auto plus = fixture->engine.Evaluate(alpha + step * deltaAlpha, beta + step * deltaBeta);
+        auto minus = fixture->engine.Evaluate(alpha - step * deltaAlpha, beta - step * deltaBeta);
+
+        if (!plus.has_value() || !minus.has_value())
+        {
+            return std::nullopt;
+        }
+
+        return std::make_pair((plus->potentialAlpha - minus->potentialAlpha) / (2.0 * step),
+                              (plus->potentialBeta - minus->potentialBeta) / (2.0 * step));
+    };
+    const auto richardson = [&](const Eigen::MatrixXd& deltaAlpha, const Eigen::MatrixXd& deltaBeta)
+        -> std::optional<std::pair<Eigen::MatrixXd, Eigen::MatrixXd>> {
+        const auto coarse = derivativeAt(deltaAlpha, deltaBeta, kFiniteDifferenceStep);
+        const auto fine = derivativeAt(deltaAlpha, deltaBeta, 0.5 * kFiniteDifferenceStep);
+
+        if (!coarse.has_value() || !fine.has_value())
+        {
+            return std::nullopt;
+        }
+
+        return std::make_pair((4.0 * fine->first - coarse->first) / 3.0,
+                              (4.0 * fine->second - coarse->second) / 3.0);
+    };
+
+    const std::array<KernelTrial, 2> trials = {KernelTrial{&alphaTrial, &zero},
+                                               KernelTrial{&zero, &betaTrial}};
+    std::vector<Eigen::MatrixXd> fockAlpha(2, Eigen::MatrixXd::Zero(aoCount, aoCount));
+    std::vector<Eigen::MatrixXd> fockBeta(2, Eigen::MatrixXd::Zero(aoCount, aoCount));
+    auto stats = many->ApplyMany(KernelSpinPattern::kUnrestricted, trials, fockAlpha, fockBeta);
+    ASSERT_TRUE(stats.has_value()) << stats.error().message;
+
+    const auto alphaResponse = richardson(alphaTrial, zero);
+    const auto betaResponse = richardson(zero, betaTrial);
+    ASSERT_TRUE(alphaResponse.has_value());
+    ASSERT_TRUE(betaResponse.has_value());
+
+    const double alphaAlphaDeviation = (fockAlpha[0] - alphaResponse->first).cwiseAbs().maxCoeff();
+    const double betaAlphaDeviation = (fockBeta[0] - alphaResponse->second).cwiseAbs().maxCoeff();
+    const double alphaBetaDeviation = (fockAlpha[1] - betaResponse->first).cwiseAbs().maxCoeff();
+    const double betaBetaDeviation = (fockBeta[1] - betaResponse->second).cwiseAbs().maxCoeff();
+    RecordProperty("alpha_alpha_deviation", Scientific(alphaAlphaDeviation));
+    RecordProperty("beta_alpha_deviation", Scientific(betaAlphaDeviation));
+    RecordProperty("alpha_beta_deviation", Scientific(alphaBetaDeviation));
+    RecordProperty("beta_beta_deviation", Scientific(betaBetaDeviation));
+    EXPECT_LT(alphaAlphaDeviation, kFiniteDifferenceTolerance);
+    EXPECT_LT(betaAlphaDeviation, kFiniteDifferenceTolerance);
+    EXPECT_LT(alphaBetaDeviation, kFiniteDifferenceTolerance);
+    EXPECT_LT(betaBetaDeviation, kFiniteDifferenceTolerance);
+
+    // Both cross-spin blocks are nonzero on this spin-polarised reference:
+    // the oracle actually exercises the terms a dropped cross-spin kernel
+    // would omit.
+    const double crossAlphaOnBeta = alphaResponse->second.cwiseAbs().maxCoeff();
+    const double crossBetaOnAlpha = betaResponse->first.cwiseAbs().maxCoeff();
+    RecordProperty("cross_alpha_on_beta", Scientific(crossAlphaOnBeta));
+    RecordProperty("cross_beta_on_alpha", Scientific(crossBetaOnAlpha));
+    EXPECT_GT(crossAlphaOnBeta, 1e-4);
+    EXPECT_GT(crossBetaOnAlpha, 1e-4);
+}
+
 } // namespace
 } // namespace qcx::grid

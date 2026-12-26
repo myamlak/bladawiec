@@ -370,6 +370,9 @@ not requested is **absent** from the result rather than present as a block of ze
 | `molden` | string | `""` | path; the Molden file to write |
 | `xc_gradient` | bool | `false` | the exchange-correlation part of the nuclear gradient |
 | `total_gradient` | bool | `false` | the total analytic nuclear gradient at a converged reference |
+| `total_hessian` | bool | `false` | the analytic nuclear Hessian at a converged reference |
+| `static_polarizability` | bool | `false` | the static electric-dipole polarizability |
+| `stability` | bool | `false` | the orbital-Hessian stability channels |
 | `nocv_fragments` | array | — | atom-index arrays; the ETS-NOCV decomposition |
 
 Several of these cost more than the SCF they follow, because they run SCFs of their own:
@@ -393,6 +396,8 @@ must be disjoint and must cover every atom exactly once. The decomposition runs 
 two spin channels. It is refused on the restricted open-shell pair (`rohf`, `roks`), whose
 restricted reference needs a transition-state Fock built from the ROHF effective operators and a
 channel pairing rule for a spectrum that is not `+-nu` paired, and neither exists.
+
+`total_hessian`, `static_polarizability` and `stability` run on the closed-shell and unrestricted methods (`rhf`, `rks`, `uhf`, `uks`); they are refused on the restricted open-shell pair (`rohf`, `roks`). They serve the exact direct four-index route only: a run whose resolved `fock_builder` is fitted, multipole or device is refused by name before any assembly runs. `total_hessian` assembles the analytic nuclear Hessian (including any requested `[dispersion]` correction); `static_polarizability` solves the three static field responses; `stability` reports the supported singlet and triplet channels on `rhf`/`rks` and both `plus` and `minus` unrestricted channels on `uhf`/`uks`.
 
 `xc_gradient` is a Kohn-Sham key and is **refused** on `rhf`, `uhf` and `rohf`, like the
 `functional` key and the `[grid]` block: there is no functional on those methods to differentiate. It reports the derivative

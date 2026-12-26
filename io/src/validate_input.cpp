@@ -467,6 +467,25 @@ ValidationReport ValidateInput(const RunInput& input) {
     // non-converged or non-stationary reference is refused there, by name,
     // with the record never silently dropping a requested gradient.
 
+    // The closed-shell and unrestricted property entries (`total_hessian`, `static_polarizability`
+    // and `stability`) serve the closed-shell and unrestricted lanes only.
+    // A restricted open-shell reference has a different orbital-rotation
+    // constraint and is refused before any property assembly runs. The
+    // builder route is checked at runtime by the driver, where the resolved
+    // builder (auto-selection included) is known, so a fitted, multipole or
+    // device SCF is refused by name before these exact-direct assemblies are
+    // called.
+    if ((input.method.method == MethodType::kRohf || input.method.method == MethodType::kRoks) &&
+        (input.properties.totalHessian || input.properties.staticPolarizability ||
+         input.properties.stability))
+    {
+        report.issues.push_back(
+            "properties.total_hessian/static_polarizability/stability: " +
+            std::string(MethodWord(input.method.method)) +
+            " restricted open-shell references are not served (the only served methods are "
+            "rhf, rks, uhf and uks)");
+    }
+
     // `[symmetry] full_group` is refused on the restricted open-shell lanes,
     // by name. The labeling stage symmetrizes the occupied space it is handed,
     // and the closed/open split the Roothaan effective Fock is assembled from

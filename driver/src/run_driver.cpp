@@ -50,12 +50,15 @@
 #include "qcx/properties/esp.hpp"
 #include "qcx/properties/fukui.hpp"
 #include "qcx/properties/gradient.hpp"
+#include "qcx/properties/hessian.hpp"
 #include "qcx/properties/multipoles.hpp"
 #include "qcx/properties/nalewajski.hpp"
 #include "qcx/properties/nocv.hpp"
+#include "qcx/properties/polarizability.hpp"
 #include "qcx/properties/populations.hpp"
 #include "qcx/properties/qtaim.hpp"
 #include "qcx/properties/refusals.hpp"
+#include "qcx/properties/stability.hpp"
 #include "qcx/scf/gradient_reference.hpp"
 #include "qcx/scf/rhf.hpp"
 #include "qcx/scf/rohf.hpp"
@@ -962,6 +965,51 @@ qcx::Result<std::optional<qcx::io::RunTotalGradient>> BuildTotalGradientBlock(
     qcx::io::BuilderKind builderKind,
     const std::optional<std::string>& auxBasisName,
     const std::filesystem::path& root);
+qcx::Result<std::optional<qcx::io::RunTotalHessian>> BuildRestrictedTotalHessianBlock(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basis,
+    const qcx::scf::HfResult& scf,
+    const qcx::io::RunInput& input,
+    qcx::io::BuilderKind builderKind);
+qcx::Result<std::optional<qcx::io::RunStaticPolarizability>>
+BuildRestrictedStaticPolarizabilityBlock(const qcx::molecule::Molecule& molecule,
+                                         const qcx::basisset::BasisSet& basis,
+                                         const qcx::scf::HfResult& scf,
+                                         const qcx::io::RunInput& input,
+                                         qcx::io::BuilderKind builderKind);
+qcx::Result<std::optional<std::vector<qcx::io::RunStabilityChannel>>> BuildRestrictedStabilityBlock(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basis,
+    const qcx::scf::HfResult& scf,
+    const qcx::io::RunInput& input,
+    qcx::io::BuilderKind builderKind);
+qcx::Result<std::optional<qcx::io::RunTotalHessian>> BuildSpinTotalHessianBlock(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basis,
+    const qcx::scf::UhfResult& scf,
+    qcx::scf::SpinReferenceKind kind,
+    std::size_t numAlpha,
+    std::size_t numBeta,
+    const qcx::io::RunInput& input,
+    qcx::io::BuilderKind builderKind);
+qcx::Result<std::optional<qcx::io::RunStaticPolarizability>> BuildSpinStaticPolarizabilityBlock(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basis,
+    const qcx::scf::UhfResult& scf,
+    qcx::scf::SpinReferenceKind kind,
+    std::size_t numAlpha,
+    std::size_t numBeta,
+    const qcx::io::RunInput& input,
+    qcx::io::BuilderKind builderKind);
+qcx::Result<std::optional<std::vector<qcx::io::RunStabilityChannel>>> BuildSpinStabilityBlock(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basis,
+    const qcx::scf::UhfResult& scf,
+    qcx::scf::SpinReferenceKind kind,
+    std::size_t numAlpha,
+    std::size_t numBeta,
+    const qcx::io::RunInput& input,
+    qcx::io::BuilderKind builderKind);
 
 // The Molden export: writes the [Molden Format]
 // [Atoms] (AU) [5D] [7F] [GTO] [MO] file of the converged or
@@ -7463,6 +7511,563 @@ qcx::Result<std::optional<qcx::io::RunTotalGradient>> BuildSpinTotalGradientBloc
     return block;
 }
 
+namespace {
+
+qcx::Result<void> RequireExactDirectPropertyBuilder(qcx::io::BuilderKind kind,
+                                                    std::string_view key) {
+    if (kind == qcx::io::BuilderKind::kDirect)
+    {
+        return {};
+    }
+
+    return std::unexpected(qcx::Refuse(
+        qcx::properties::refusal::kResponseReferenceRouteUnserved,
+        std::string(key) +
+            " [properties.response-reference-route-unserved]: the SCF ran "
+            "fock_builder = \"" +
+            std::string(qcx::io::ToString(kind)) +
+            "\"; these property assemblies serve the exact direct four-index route only. "
+            "Run with fock_builder = \"direct\""));
+}
+
+qcx::Result<std::optional<qcx::properties::TotalGradientXcOptions>> ResolvePropertyXcOptions(
+    const qcx::io::RunInput& input) {
+    const auto method = input.method.method;
+
+    if (method != qcx::io::MethodType::kRks && method != qcx::io::MethodType::kUks)
+    {
+        return std::optional<qcx::properties::TotalGradientXcOptions>{};
+    }
+
+    if (!input.method.functional.has_value())
+    {
+        return std::unexpected(Err(qcx::ErrorCode::kInvalidArgument,
+                                   "properties: no method.functional to differentiate"));
+    }
+
+    auto functional = qcx::driver::internal::ResolveKsFunctional(*input.method.functional);
+
+    if (!functional.has_value())
+    {
+        return std::unexpected(functional.error());
+    }
+
+    qcx::properties::TotalGradientXcOptions xc;
+    xc.functional = functional->name;
+    xc.grid = ResolveXcGridSettings(input.grid.value_or(qcx::io::RunGridInput{}));
+    xc.screeningTolerance =
+        input.method.screeningTolerance.value_or(qcx::io::kDefaultScreeningTolerance);
+    return std::optional<qcx::properties::TotalGradientXcOptions>{std::move(xc)};
+}
+
+qcx::Result<std::optional<qcx::dispersion::ResolvedDispersion>> ResolvePropertyDispersion(
+    const qcx::io::RunInput& input) {
+    if (!input.dispersion.has_value())
+    {
+        return std::optional<qcx::dispersion::ResolvedDispersion>{};
+    }
+
+    auto resolved = qcx::dispersion::ResolveDispersion(
+        *input.dispersion, qcx::driver::internal::DispersionMethodFamily(input));
+
+    if (!resolved.has_value())
+    {
+        return std::unexpected(resolved.error());
+    }
+
+    return std::optional<qcx::dispersion::ResolvedDispersion>{std::move(*resolved)};
+}
+
+std::string PropertyCouplingName(qcx::response::SpinCoupling coupling) {
+    switch (coupling)
+    {
+    case qcx::response::SpinCoupling::kSinglet:
+        return "singlet";
+    case qcx::response::SpinCoupling::kTriplet:
+        return "triplet";
+    case qcx::response::SpinCoupling::kUnrestricted:
+        return "unrestricted";
+    case qcx::response::SpinCoupling::kSpinFlip:
+        return "spin_flip";
+    }
+
+    return "unknown";
+}
+
+std::string PropertySymmetryName(qcx::response::ResponseSymmetry symmetry) {
+    switch (symmetry)
+    {
+    case qcx::response::ResponseSymmetry::kPlus:
+        return "plus";
+    case qcx::response::ResponseSymmetry::kMinus:
+        return "minus";
+    case qcx::response::ResponseSymmetry::kTamm:
+        return "tamm";
+    }
+
+    return "unknown";
+}
+
+qcx::io::RunTotalHessian ToRunTotalHessian(const qcx::properties::TotalHessian& total,
+                                           std::optional<std::string> referenceKind,
+                                           std::optional<double> spinSquared,
+                                           std::optional<std::size_t> numOccupiedBeta) {
+    qcx::io::RunTotalHessian block;
+    block.hessian = ToStdMatrix(total.hessian);
+    block.responseContraction = ToStdMatrix(total.responseContraction);
+    block.responseAsymmetry = total.responseAsymmetry;
+    block.path = total.path;
+    block.gridSymmetric = total.gridSymmetric;
+
+    if (total.hessianSalc.size() > 0)
+    {
+        block.hessianSalc = ToStdMatrix(total.hessianSalc);
+    }
+
+    block.irrepLabels = total.irrepLabels;
+    block.irrepBlockSizes = total.irrepBlockSizes;
+    block.stationarityResidual = total.stationarityResidual;
+    block.rightHandSideSkeletonNorm = total.rightHandSideSkeletonNorm;
+    block.rightHandSideOrbitalNorm = total.rightHandSideOrbitalNorm;
+    block.rightHandSideDensityNorm = total.rightHandSideDensityNorm;
+    block.responseIterations = total.responseIterations;
+    block.responseResiduals = total.responseResiduals;
+    block.counts.oneElectronPairs = total.counts.oneElectronPairs;
+    block.counts.twoElectronQuartets = total.counts.twoElectronQuartets;
+    block.counts.responseBuilderCalls = total.counts.responseBuilderCalls;
+    block.counts.responseQuartetPasses = total.counts.responseQuartetPasses;
+    block.counts.responseDensities = total.counts.responseDensities;
+    block.counts.responseKernelCalls = total.counts.responseKernelCalls;
+    block.counts.responseGridPasses = total.counts.responseGridPasses;
+    block.referenceKind = std::move(referenceKind);
+    block.spinSquared = spinSquared;
+    block.numOccupiedBeta = numOccupiedBeta;
+    return block;
+}
+
+qcx::io::RunStaticPolarizability ToRunStaticPolarizability(
+    const qcx::properties::StaticPolarizability& polar, std::optional<std::string> referenceKind) {
+    qcx::io::RunStaticPolarizability block;
+    const Eigen::MatrixXd tensor = polar.tensor;
+    block.tensor = ToStdMatrix(tensor);
+    block.responseAsymmetry = polar.responseAsymmetry;
+    block.responseIterations = polar.responseIterations;
+    block.responseResiduals = polar.responseResiduals;
+    block.responseBuilderCalls = polar.responseBuilderCalls;
+    block.responseDensities = polar.responseDensities;
+    block.responseKernelCalls = polar.responseKernelCalls;
+    block.responseGridPasses = polar.responseGridPasses;
+    block.referenceKind = std::move(referenceKind);
+    return block;
+}
+
+qcx::io::RunStabilityChannel ToRunStabilityChannel(const qcx::properties::StabilityResult& result) {
+    qcx::io::RunStabilityChannel channel;
+    channel.coupling = PropertyCouplingName(result.coupling);
+    channel.symmetry = PropertySymmetryName(result.symmetry);
+    channel.lowestEigenvalue = result.lowestEigenvalue;
+    channel.lowestEigenvector = ToStdVector(result.lowestEigenvector);
+    channel.residual = result.residual;
+    channel.iterations = result.iterations;
+    channel.builderCalls = result.builderCalls;
+    channel.densities = result.densities;
+    channel.kernelCalls = result.kernelCalls;
+    channel.gridPasses = result.gridPasses;
+    return channel;
+}
+
+} // namespace
+
+qcx::Result<std::optional<qcx::io::RunTotalHessian>> BuildRestrictedTotalHessianBlock(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basis,
+    const qcx::scf::HfResult& scf,
+    const qcx::io::RunInput& input,
+    qcx::io::BuilderKind builderKind) {
+    if (!input.properties.totalHessian)
+    {
+        return std::nullopt;
+    }
+
+    if (input.method.method != qcx::io::MethodType::kRhf &&
+        input.method.method != qcx::io::MethodType::kRks)
+    {
+        return std::unexpected(Err(qcx::ErrorCode::kInvalidArgument,
+                                   "properties.total_hessian: only the rhf and rks lanes have a "
+                                   "closed-shell Hessian assembly"));
+    }
+
+    auto builderChecked =
+        RequireExactDirectPropertyBuilder(builderKind, "properties.total_hessian");
+
+    if (!builderChecked.has_value())
+    {
+        return std::unexpected(builderChecked.error());
+    }
+
+    const std::size_t numOccupied = static_cast<std::size_t>(molecule.ElectronCount()) / 2;
+    auto reference = qcx::scf::ExtractGradientReference(scf, numOccupied);
+
+    if (!reference.has_value())
+    {
+        return std::unexpected(qcx::WithContext(reference.error(), "properties.total_hessian: "));
+    }
+
+    qcx::properties::TotalHessianOptions options;
+    options.eri.accuracy = input.method.accuracy;
+    auto xc = ResolvePropertyXcOptions(input);
+
+    if (!xc.has_value())
+    {
+        return std::unexpected(qcx::WithContext(xc.error(), "properties.total_hessian: "));
+    }
+
+    options.xc = *xc;
+    auto dispersion = ResolvePropertyDispersion(input);
+
+    if (!dispersion.has_value())
+    {
+        return std::unexpected(qcx::WithContext(dispersion.error(), "properties.total_hessian: "));
+    }
+
+    options.dispersion = *dispersion;
+    auto total = qcx::properties::ComputeTotalHessian(molecule, basis, *reference, options);
+
+    if (!total.has_value())
+    {
+        return std::unexpected(qcx::WithContext(total.error(), "properties.total_hessian: "));
+    }
+
+    return ToRunTotalHessian(*total, std::nullopt, std::nullopt, std::nullopt);
+}
+
+qcx::Result<std::optional<qcx::io::RunStaticPolarizability>>
+BuildRestrictedStaticPolarizabilityBlock(const qcx::molecule::Molecule& molecule,
+                                         const qcx::basisset::BasisSet& basis,
+                                         const qcx::scf::HfResult& scf,
+                                         const qcx::io::RunInput& input,
+                                         qcx::io::BuilderKind builderKind) {
+    if (!input.properties.staticPolarizability)
+    {
+        return std::nullopt;
+    }
+
+    if (input.method.method != qcx::io::MethodType::kRhf &&
+        input.method.method != qcx::io::MethodType::kRks)
+    {
+        return std::unexpected(
+            Err(qcx::ErrorCode::kInvalidArgument,
+                "properties.static_polarizability: only the rhf and rks lanes have a "
+                "closed-shell polarizability assembly"));
+    }
+
+    auto builderChecked =
+        RequireExactDirectPropertyBuilder(builderKind, "properties.static_polarizability");
+
+    if (!builderChecked.has_value())
+    {
+        return std::unexpected(builderChecked.error());
+    }
+
+    const std::size_t numOccupied = static_cast<std::size_t>(molecule.ElectronCount()) / 2;
+    auto reference = qcx::scf::ExtractGradientReference(scf, numOccupied);
+
+    if (!reference.has_value())
+    {
+        return std::unexpected(
+            qcx::WithContext(reference.error(), "properties.static_polarizability: "));
+    }
+
+    qcx::properties::StaticPolarizabilityOptions options;
+    options.eri.accuracy = input.method.accuracy;
+    auto xc = ResolvePropertyXcOptions(input);
+
+    if (!xc.has_value())
+    {
+        return std::unexpected(qcx::WithContext(xc.error(), "properties.static_polarizability: "));
+    }
+
+    options.xc = *xc;
+    auto polar = qcx::properties::ComputeStaticPolarizability(molecule, basis, *reference, options);
+
+    if (!polar.has_value())
+    {
+        return std::unexpected(
+            qcx::WithContext(polar.error(), "properties.static_polarizability: "));
+    }
+
+    return ToRunStaticPolarizability(*polar, std::nullopt);
+}
+
+qcx::Result<std::optional<std::vector<qcx::io::RunStabilityChannel>>> BuildRestrictedStabilityBlock(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basis,
+    const qcx::scf::HfResult& scf,
+    const qcx::io::RunInput& input,
+    qcx::io::BuilderKind builderKind) {
+    if (!input.properties.stability)
+    {
+        return std::nullopt;
+    }
+
+    if (input.method.method != qcx::io::MethodType::kRhf &&
+        input.method.method != qcx::io::MethodType::kRks)
+    {
+        return std::unexpected(
+            Err(qcx::ErrorCode::kInvalidArgument,
+                "properties.stability: only the rhf and rks lanes have a closed-shell "
+                "stability assembly"));
+    }
+
+    auto builderChecked = RequireExactDirectPropertyBuilder(builderKind, "properties.stability");
+
+    if (!builderChecked.has_value())
+    {
+        return std::unexpected(builderChecked.error());
+    }
+
+    const std::size_t numOccupied = static_cast<std::size_t>(molecule.ElectronCount()) / 2;
+    auto reference = qcx::scf::ExtractGradientReference(scf, numOccupied);
+
+    if (!reference.has_value())
+    {
+        return std::unexpected(qcx::WithContext(reference.error(), "properties.stability: "));
+    }
+
+    qcx::properties::StabilityOptions options;
+    options.eri.accuracy = input.method.accuracy;
+    auto xc = ResolvePropertyXcOptions(input);
+
+    if (!xc.has_value())
+    {
+        return std::unexpected(qcx::WithContext(xc.error(), "properties.stability: "));
+    }
+
+    options.xc = *xc;
+
+    std::vector<qcx::io::RunStabilityChannel> channels;
+    const std::array<qcx::response::SpinCoupling, 2> couplings{
+        qcx::response::SpinCoupling::kSinglet, qcx::response::SpinCoupling::kTriplet};
+    const std::array<qcx::response::ResponseSymmetry, 2> symmetries{
+        qcx::response::ResponseSymmetry::kPlus, qcx::response::ResponseSymmetry::kMinus};
+
+    for (const auto coupling : couplings)
+    {
+        for (const auto symmetry : symmetries)
+        {
+            auto result = qcx::properties::AnalyzeStability(
+                molecule, basis, *reference, coupling, symmetry, options);
+
+            if (!result.has_value())
+            {
+                return std::unexpected(qcx::WithContext(result.error(), "properties.stability: "));
+            }
+
+            channels.push_back(ToRunStabilityChannel(*result));
+        }
+    }
+
+    return std::optional<std::vector<qcx::io::RunStabilityChannel>>{std::move(channels)};
+}
+
+qcx::Result<std::optional<qcx::io::RunTotalHessian>> BuildSpinTotalHessianBlock(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basis,
+    const qcx::scf::UhfResult& scf,
+    qcx::scf::SpinReferenceKind kind,
+    std::size_t numAlpha,
+    std::size_t numBeta,
+    const qcx::io::RunInput& input,
+    qcx::io::BuilderKind builderKind) {
+    if (!input.properties.totalHessian)
+    {
+        return std::nullopt;
+    }
+
+    if (input.method.method != qcx::io::MethodType::kUhf &&
+        input.method.method != qcx::io::MethodType::kUks)
+    {
+        return std::unexpected(Err(qcx::ErrorCode::kInvalidArgument,
+                                   "properties.total_hessian: the spin-resolved Hessian serves "
+                                   "uhf and uks references"));
+    }
+
+    auto builderChecked =
+        RequireExactDirectPropertyBuilder(builderKind, "properties.total_hessian");
+
+    if (!builderChecked.has_value())
+    {
+        return std::unexpected(builderChecked.error());
+    }
+
+    auto reference = qcx::scf::ExtractSpinGradientReference(scf, kind, numAlpha, numBeta);
+
+    if (!reference.has_value())
+    {
+        return std::unexpected(qcx::WithContext(reference.error(), "properties.total_hessian: "));
+    }
+
+    qcx::properties::TotalHessianOptions options;
+    options.eri.accuracy = input.method.accuracy;
+    auto xc = ResolvePropertyXcOptions(input);
+
+    if (!xc.has_value())
+    {
+        return std::unexpected(qcx::WithContext(xc.error(), "properties.total_hessian: "));
+    }
+
+    options.xc = *xc;
+    auto dispersion = ResolvePropertyDispersion(input);
+
+    if (!dispersion.has_value())
+    {
+        return std::unexpected(qcx::WithContext(dispersion.error(), "properties.total_hessian: "));
+    }
+
+    options.dispersion = *dispersion;
+    auto total = qcx::properties::ComputeTotalHessian(molecule, basis, *reference, options);
+
+    if (!total.has_value())
+    {
+        return std::unexpected(qcx::WithContext(total.error(), "properties.total_hessian: "));
+    }
+
+    return ToRunTotalHessian(*total,
+                             std::string(qcx::scf::SpinReferenceKindName(kind)),
+                             reference->spinSquared,
+                             numBeta);
+}
+
+qcx::Result<std::optional<qcx::io::RunStaticPolarizability>> BuildSpinStaticPolarizabilityBlock(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basis,
+    const qcx::scf::UhfResult& scf,
+    qcx::scf::SpinReferenceKind kind,
+    std::size_t numAlpha,
+    std::size_t numBeta,
+    const qcx::io::RunInput& input,
+    qcx::io::BuilderKind builderKind) {
+    if (!input.properties.staticPolarizability)
+    {
+        return std::nullopt;
+    }
+
+    if (input.method.method != qcx::io::MethodType::kUhf &&
+        input.method.method != qcx::io::MethodType::kUks)
+    {
+        return std::unexpected(Err(qcx::ErrorCode::kInvalidArgument,
+                                   "properties.static_polarizability: the spin-resolved entry "
+                                   "serves uhf and uks references"));
+    }
+
+    auto builderChecked =
+        RequireExactDirectPropertyBuilder(builderKind, "properties.static_polarizability");
+
+    if (!builderChecked.has_value())
+    {
+        return std::unexpected(builderChecked.error());
+    }
+
+    auto reference = qcx::scf::ExtractSpinGradientReference(scf, kind, numAlpha, numBeta);
+
+    if (!reference.has_value())
+    {
+        return std::unexpected(
+            qcx::WithContext(reference.error(), "properties.static_polarizability: "));
+    }
+
+    qcx::properties::StaticPolarizabilityOptions options;
+    options.eri.accuracy = input.method.accuracy;
+    auto xc = ResolvePropertyXcOptions(input);
+
+    if (!xc.has_value())
+    {
+        return std::unexpected(qcx::WithContext(xc.error(), "properties.static_polarizability: "));
+    }
+
+    options.xc = *xc;
+    auto polar = qcx::properties::ComputeStaticPolarizability(molecule, basis, *reference, options);
+
+    if (!polar.has_value())
+    {
+        return std::unexpected(
+            qcx::WithContext(polar.error(), "properties.static_polarizability: "));
+    }
+
+    return ToRunStaticPolarizability(*polar, std::string(qcx::scf::SpinReferenceKindName(kind)));
+}
+
+qcx::Result<std::optional<std::vector<qcx::io::RunStabilityChannel>>> BuildSpinStabilityBlock(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basis,
+    const qcx::scf::UhfResult& scf,
+    qcx::scf::SpinReferenceKind kind,
+    std::size_t numAlpha,
+    std::size_t numBeta,
+    const qcx::io::RunInput& input,
+    qcx::io::BuilderKind builderKind) {
+    if (!input.properties.stability)
+    {
+        return std::nullopt;
+    }
+
+    if (input.method.method != qcx::io::MethodType::kUhf &&
+        input.method.method != qcx::io::MethodType::kUks)
+    {
+        return std::unexpected(Err(qcx::ErrorCode::kInvalidArgument,
+                                   "properties.stability: the spin-resolved entry serves uhf and "
+                                   "uks references"));
+    }
+
+    auto builderChecked = RequireExactDirectPropertyBuilder(builderKind, "properties.stability");
+
+    if (!builderChecked.has_value())
+    {
+        return std::unexpected(builderChecked.error());
+    }
+
+    auto reference = qcx::scf::ExtractSpinGradientReference(scf, kind, numAlpha, numBeta);
+
+    if (!reference.has_value())
+    {
+        return std::unexpected(qcx::WithContext(reference.error(), "properties.stability: "));
+    }
+
+    qcx::properties::StabilityOptions options;
+    options.eri.accuracy = input.method.accuracy;
+    auto xc = ResolvePropertyXcOptions(input);
+
+    if (!xc.has_value())
+    {
+        return std::unexpected(qcx::WithContext(xc.error(), "properties.stability: "));
+    }
+
+    options.xc = *xc;
+
+    std::vector<qcx::io::RunStabilityChannel> channels;
+    const std::array<qcx::response::ResponseSymmetry, 2> symmetries{
+        qcx::response::ResponseSymmetry::kPlus, qcx::response::ResponseSymmetry::kMinus};
+
+    for (const auto symmetry : symmetries)
+    {
+        auto result = qcx::properties::AnalyzeStability(molecule,
+                                                        basis,
+                                                        *reference,
+                                                        qcx::response::SpinCoupling::kUnrestricted,
+                                                        symmetry,
+                                                        options);
+
+        if (!result.has_value())
+        {
+            return std::unexpected(qcx::WithContext(result.error(), "properties.stability: "));
+        }
+
+        channels.push_back(ToRunStabilityChannel(*result));
+    }
+
+    return std::optional<std::vector<qcx::io::RunStabilityChannel>>{std::move(channels)};
+}
+
 // The opt-in Bader QTAIM block (second increment): the (3,-1)
 // bond critical points of the spin-summed density with their bond paths,
 // plus the reported non-bond and unconverged critical points (the failed-
@@ -11175,6 +11780,85 @@ qcx::Result<void> FillUhfRunOutcome(
         }
     }
 
+    if (input.properties.totalHessian || input.properties.staticPolarizability ||
+        input.properties.stability)
+    {
+        const auto method = input.method.method;
+        const auto kind =
+            (method == qcx::io::MethodType::kRohf || method == qcx::io::MethodType::kRoks)
+                ? qcx::scf::SpinReferenceKind::kRestrictedOpenShell
+                : qcx::scf::SpinReferenceKind::kUnrestricted;
+        const int spinElectrons = molecule.ElectronCount();
+        const int spinAlpha = (spinElectrons + molecule.Multiplicity() - 1) / 2;
+        const int spinBeta = spinElectrons - spinAlpha;
+
+        if (input.properties.totalHessian)
+        {
+            auto block = BuildSpinTotalHessianBlock(molecule,
+                                                    basis,
+                                                    scf,
+                                                    kind,
+                                                    static_cast<std::size_t>(spinAlpha),
+                                                    static_cast<std::size_t>(spinBeta),
+                                                    input,
+                                                    builderKind);
+
+            if (!block.has_value())
+            {
+                return std::unexpected(block.error());
+            }
+
+            if (result.properties.has_value())
+            {
+                result.properties->totalHessian = std::move(*block);
+            }
+        }
+
+        if (input.properties.staticPolarizability)
+        {
+            auto block = BuildSpinStaticPolarizabilityBlock(molecule,
+                                                            basis,
+                                                            scf,
+                                                            kind,
+                                                            static_cast<std::size_t>(spinAlpha),
+                                                            static_cast<std::size_t>(spinBeta),
+                                                            input,
+                                                            builderKind);
+
+            if (!block.has_value())
+            {
+                return std::unexpected(block.error());
+            }
+
+            if (result.properties.has_value())
+            {
+                result.properties->staticPolarizability = std::move(*block);
+            }
+        }
+
+        if (input.properties.stability)
+        {
+            auto block = BuildSpinStabilityBlock(molecule,
+                                                 basis,
+                                                 scf,
+                                                 kind,
+                                                 static_cast<std::size_t>(spinAlpha),
+                                                 static_cast<std::size_t>(spinBeta),
+                                                 input,
+                                                 builderKind);
+
+            if (!block.has_value())
+            {
+                return std::unexpected(block.error());
+            }
+
+            if (result.properties.has_value())
+            {
+                result.properties->stability = std::move(*block);
+            }
+        }
+    }
+
     // The Molden export of the converged or
     // last-iterate result; the aufbau occupations of the two spin
     // channels, alpha first. The occupation vectors are materialized
@@ -13337,6 +14021,45 @@ qcx::Result<RunOutcome> RunDriverOutcome(const qcx::io::RunInput& input,
         }
 
         result.properties->totalGradient = std::move(*totalGradient);
+
+        if (input.properties.totalHessian)
+        {
+            auto totalHessian =
+                BuildRestrictedTotalHessianBlock(*molecule, *basis, *scf, input, selection->kind);
+
+            if (!totalHessian.has_value())
+            {
+                return refuse(totalHessian.error());
+            }
+
+            result.properties->totalHessian = std::move(*totalHessian);
+        }
+
+        if (input.properties.staticPolarizability)
+        {
+            auto polarizability = BuildRestrictedStaticPolarizabilityBlock(
+                *molecule, *basis, *scf, input, selection->kind);
+
+            if (!polarizability.has_value())
+            {
+                return refuse(polarizability.error());
+            }
+
+            result.properties->staticPolarizability = std::move(*polarizability);
+        }
+
+        if (input.properties.stability)
+        {
+            auto stability =
+                BuildRestrictedStabilityBlock(*molecule, *basis, *scf, input, selection->kind);
+
+            if (!stability.has_value())
+            {
+                return refuse(stability.error());
+            }
+
+            result.properties->stability = std::move(*stability);
+        }
 
         // The Molden export of the converged or
         // last-iterate result; one closed-shell channel with aufbau
