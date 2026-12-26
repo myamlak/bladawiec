@@ -1075,6 +1075,7 @@ void BuildSnkPanelBatch(const SnkDensityPanel& panel,
                         const std::vector<SnkShellData>& meta,
                         double densityThreshold,
                         bool needF,
+                        bool retainAllF,
                         SnkPanelBatchData& out) {
     const std::size_t nShells = meta.size();
     out.active.assign(nShells, 0);
@@ -1131,9 +1132,18 @@ void BuildSnkPanelBatch(const SnkDensityPanel& panel,
             if (fBound[s] > densityThreshold)
             {
                 selectedShells.push_back(s);
-            } else
+            } else if (!retainAllF)
+            { ++out.densitySkippedShells; }
+        }
+
+        if (retainAllF)
+        {
+            selectedShells.clear();
+            selectedShells.reserve(nShells);
+
+            for (std::size_t s = 0; s < nShells; ++s)
             {
-                ++out.densitySkippedShells;
+                selectedShells.push_back(s);
             }
         }
     } else
@@ -1212,6 +1222,11 @@ void BuildSnkPanelBatch(const SnkDensityPanel& panel,
             {
                 ++out.densitySkippedShells;
             }
+        }
+
+        if (densityThreshold > 0.0 && !(maximum > densityThreshold))
+        {
+            out.fShellUpper[s] = fBound[s];
         }
 
         if (densityThreshold <= 0.0 || maximum > densityThreshold)
@@ -2218,6 +2233,103 @@ void SnkContractKernelPair(const SnkKernelPair& pair,
     }
 }
 
+// Contracts the positive potential block against the full F rows into the
+// active-destination rows of G_full = V F (the M * G_full term of the
+// density-screen derivative), over the retained pair slots only.
+void SnkContractKernelPairFullG(const SnkKernelPair& pair,
+                                const std::vector<SnkShellData>& meta,
+                                const std::vector<SnkPanelBatchData>& panels,
+                                const double* V,
+                                int np,
+                                std::vector<SnkRowMatrix>& gFullActive) {
+    const std::size_t nA = pair.nFuncsA;
+    const std::size_t nB = pair.nFuncsB;
+    const std::size_t stride = static_cast<std::size_t>(np);
+
+    for (std::size_t p = 0; p < panels.size(); ++p)
+    {
+        const SnkPanelBatchData& panel = panels[p];
+        const bool activeA = panel.active[pair.shellA] != 0;
+        const bool activeB = panel.active[pair.shellB] != 0;
+
+        if (pair.shellA == pair.shellB)
+        {
+            if (!activeA || panel.fRowStart[pair.shellA] < 0)
+            {
+                continue;
+            }
+
+            const double* fBlock =
+                panel.f.data() + static_cast<std::size_t>(panel.fRowStart[pair.shellA]) * stride;
+            double* gBlock = gFullActive[p].data() + meta[pair.shellA].offset * stride;
+
+            for (std::size_t fa = 0; fa < nA; ++fa)
+            {
+                double* gRow = gBlock + fa * stride;
+
+                for (std::size_t fb = 0; fb < nB; ++fb)
+                {
+                    const double* v = V + (fa * nB + fb) * stride;
+                    const double* fRow = fBlock + fb * stride;
+
+                    for (int g = 0; g < np; ++g)
+                    {
+                        gRow[g] += v[g] * fRow[g];
+                    }
+                }
+            }
+
+            continue;
+        }
+
+        if (activeA && panel.fRowStart[pair.shellB] >= 0)
+        {
+            const double* fBlock =
+                panel.f.data() + static_cast<std::size_t>(panel.fRowStart[pair.shellB]) * stride;
+            double* gBlock = gFullActive[p].data() + meta[pair.shellA].offset * stride;
+
+            for (std::size_t fa = 0; fa < nA; ++fa)
+            {
+                double* gRow = gBlock + fa * stride;
+
+                for (std::size_t fb = 0; fb < nB; ++fb)
+                {
+                    const double* v = V + (fa * nB + fb) * stride;
+                    const double* fRow = fBlock + fb * stride;
+
+                    for (int g = 0; g < np; ++g)
+                    {
+                        gRow[g] += v[g] * fRow[g];
+                    }
+                }
+            }
+        }
+
+        if (activeB && panel.fRowStart[pair.shellA] >= 0)
+        {
+            const double* fBlock =
+                panel.f.data() + static_cast<std::size_t>(panel.fRowStart[pair.shellA]) * stride;
+            double* gBlock = gFullActive[p].data() + meta[pair.shellB].offset * stride;
+
+            for (std::size_t fa = 0; fa < nA; ++fa)
+            {
+                const double* fRow = fBlock + fa * stride;
+
+                for (std::size_t fb = 0; fb < nB; ++fb)
+                {
+                    const double* v = V + (fa * nB + fb) * stride;
+                    double* gRow = gBlock + fb * stride;
+
+                    for (int g = 0; g < np; ++g)
+                    {
+                        gRow[g] += v[g] * fRow[g];
+                    }
+                }
+            }
+        }
+    }
+}
+
 // Contracts the positive potential derivative blocks into batch-local direct
 // gradient accumulators: atomGradients stores the direct potential derivative
 // contribution to the atom coordinates (per density panel), pointGradients
@@ -2497,6 +2609,13 @@ struct SnkCoreGradientOutput {
     /// One entry per density panel, keptPoints * 3 direct AO point-motion
     /// gradient accumulators from B Q_s^T contracted with the AO gradients.
     std::vector<std::vector<double>> aoPointGradient;
+    /// Raw X^T W (M * G_full) per density panel when the density screen is
+    /// active, where G_full = V F over the retained pairs and M is the active
+    /// destination-shell mask; empty when the density screen is off.
+    std::vector<SnkRowMatrix> rawTFull;
+    /// Per kept point and shell, whether the AO screen kept that shell at the
+    /// point; empty when the AO screen is off.
+    std::vector<unsigned char> keptAoShellActive;
 };
 
 struct SnkCoreOutput {
@@ -2665,6 +2784,18 @@ qcx::Result<SnkCoreOutput> RunSnkCore(const qcx::molecule::Molecule& molecule,
             densities.size(), Eigen::VectorXd::Zero(static_cast<Eigen::Index>(coordinateCount)));
         gradientOut->aoPointGradient.assign(densities.size(),
                                             std::vector<double>(keptPoints.size() * 3, 0.0));
+
+        if (options.densityThreshold > 0.0)
+        {
+            gradientOut->rawTFull.assign(
+                densities.size(),
+                SnkRowMatrix::Zero(static_cast<Eigen::Index>(n), static_cast<Eigen::Index>(n)));
+        }
+
+        if (options.aoThreshold > 0.0)
+        {
+            gradientOut->keptAoShellActive.assign(keptPoints.size() * meta.size(), 0);
+        }
     }
 
     const std::vector<SnkBatch> batches = BuildSnkBatches(keptPoints, options.pointBatch);
@@ -2826,6 +2957,7 @@ qcx::Result<SnkCoreOutput> RunSnkCore(const qcx::molecule::Molecule& molecule,
     std::optional<qcx::Error> firstError;
     const bool needPairList = needKernel || options.kThreshold > 0.0;
     const bool needF = needKernel || options.kThreshold > 0.0;
+    const bool retainAllF = gradientOut != nullptr && options.densityThreshold > 0.0;
 
     if (needF && (options.pairThreshold > 0.0 || options.kThreshold > 0.0))
     {
@@ -2864,17 +2996,26 @@ qcx::Result<SnkCoreOutput> RunSnkCore(const qcx::molecule::Molecule& molecule,
         std::vector<double> dBBuffer(3 * kSnkKernelMaxPairFunctions * kSnkKernelPoints, 0.0);
         std::vector<double> dGBuffer(3 * kSnkKernelMaxPairFunctions * kSnkKernelPoints, 0.0);
         std::vector<SnkRowMatrix> localT;
+        std::vector<SnkRowMatrix> localTFull;
         std::vector<Eigen::VectorXd> localAtomGradient;
         std::vector<Eigen::VectorXd> localAoAtomGradient;
         std::vector<double> aoValueBuffer(n, 0.0);
         std::vector<double> aoGradBuffer(3 * n, 0.0);
         std::vector<double> weightedG(n, 0.0);
+        std::vector<double> weightedGFull(n, 0.0);
         Eigen::VectorXd adjVector(static_cast<Eigen::Index>(n));
         double localOmittedEnergyBound = 0.0;
 
         if (needKernel)
         {
             localT.assign(
+                densities.size(),
+                SnkRowMatrix::Zero(static_cast<Eigen::Index>(n), static_cast<Eigen::Index>(n)));
+        }
+
+        if (retainAllF)
+        {
+            localTFull.assign(
                 densities.size(),
                 SnkRowMatrix::Zero(static_cast<Eigen::Index>(n), static_cast<Eigen::Index>(n)));
         }
@@ -2925,10 +3066,63 @@ qcx::Result<SnkCoreOutput> RunSnkCore(const qcx::molecule::Molecule& molecule,
 
             for (std::size_t p = 0; p < panels.size(); ++p)
             {
-                BuildSnkPanelBatch(
-                    panels[p], *batchX, meta, options.densityThreshold, needF, panelData[p]);
+                BuildSnkPanelBatch(panels[p],
+                                   *batchX,
+                                   meta,
+                                   options.densityThreshold,
+                                   needF,
+                                   retainAllF,
+                                   panelData[p]);
                 localStats.densitySkippedShells += panelData[p].densitySkippedShells;
                 SnkCombineMargin(localStats.minDensityScreenMargin, panelData[p].minDensityMargin);
+            }
+
+            std::vector<unsigned char> activeGlobal;
+            std::vector<SnkRowMatrix> gFullActive;
+            std::vector<SnkRowMatrix> weightedFull;
+
+            if (gradientOut != nullptr && options.aoThreshold > 0.0)
+            {
+                activeGlobal.assign(n * np, 0);
+
+                for (const SnkShellRowBlock& block : batchX->blocks)
+                {
+                    for (std::size_t f = 0; f < block.functions; ++f)
+                    {
+                        const std::size_t globalAo = meta[block.shell].offset + f;
+                        const std::size_t row = block.rowStart + f;
+
+                        for (std::size_t g = 0; g < np; ++g)
+                        {
+                            activeGlobal[globalAo * np + g] = batchX->active[row * np + g];
+                        }
+                    }
+                }
+
+                const std::size_t shellCount = meta.size();
+
+                for (std::size_t s = 0; s < shellCount; ++s)
+                {
+                    if (meta[s].functions == 0)
+                    {
+                        continue;
+                    }
+
+                    const std::size_t firstGlobal = meta[s].offset;
+
+                    for (std::size_t g = 0; g < np; ++g)
+                    {
+                        const std::size_t keptPoint = batchX->pointIndices[g];
+                        gradientOut->keptAoShellActive[keptPoint * shellCount + s] =
+                            activeGlobal[firstGlobal * np + g];
+                    }
+                }
+            }
+
+            if (retainAllF)
+            {
+                gFullActive.assign(panels.size(), SnkRowMatrix::Zero(n, np));
+                weightedFull.assign(panels.size(), SnkRowMatrix::Zero(n, np));
             }
 
             SnkBatchPlan plan;
@@ -3125,6 +3319,12 @@ qcx::Result<SnkCoreOutput> RunSnkCore(const qcx::molecule::Molecule& molecule,
 
                 SnkContractKernelPair(pair, panelData, vBuffer.data(), static_cast<int>(np));
 
+                if (retainAllF)
+                {
+                    SnkContractKernelPairFullG(
+                        pair, meta, panelData, vBuffer.data(), static_cast<int>(np), gFullActive);
+                }
+
                 if (gradientOut != nullptr)
                 {
                     localStats.potentialDerivativeBlocks += np;
@@ -3188,6 +3388,41 @@ qcx::Result<SnkCoreOutput> RunSnkCore(const qcx::molecule::Molecule& molecule,
                 }
             }
 
+            if (retainAllF)
+            {
+                for (std::size_t p = 0; p < panels.size(); ++p)
+                {
+                    SnkRowMatrix& weighted = weightedFull[p];
+
+                    for (std::size_t m = 0; m < n; ++m)
+                    {
+                        for (std::size_t g = 0; g < np; ++g)
+                        {
+                            weighted(static_cast<Eigen::Index>(m), static_cast<Eigen::Index>(g)) =
+                                gFullActive[p](static_cast<Eigen::Index>(m),
+                                               static_cast<Eigen::Index>(g)) *
+                                batchX->weights[g];
+                        }
+                    }
+
+                    SnkRowMatrix tSubFull = batchX->x * weighted.transpose();
+                    const std::size_t mRows = batchX->aoGlobal.size();
+
+                    for (std::size_t i = 0; i < mRows; ++i)
+                    {
+                        const std::size_t rowGlobal = batchX->aoGlobal[i];
+
+                        for (std::size_t col = 0; col < n; ++col)
+                        {
+                            localTFull[p](static_cast<Eigen::Index>(rowGlobal),
+                                          static_cast<Eigen::Index>(col)) +=
+                                tSubFull(static_cast<Eigen::Index>(i),
+                                         static_cast<Eigen::Index>(col));
+                        }
+                    }
+                }
+            }
+
             if (gradientOut != nullptr)
             {
                 for (std::size_t g = 0; g < np; ++g)
@@ -3213,12 +3448,33 @@ qcx::Result<SnkCoreOutput> RunSnkCore(const qcx::molecule::Molecule& molecule,
                             weightedG[data.gAoGlobal[row]] = data.g.data()[row * np + g];
                         }
 
+                        if (retainAllF)
+                        {
+                            for (std::size_t m = 0; m < n; ++m)
+                            {
+                                weightedG[m] += weightedFull[p](static_cast<Eigen::Index>(m),
+                                                                static_cast<Eigen::Index>(g));
+                            }
+                        }
+
                         Eigen::Map<const Eigen::VectorXd> weightedGMap(
                             weightedG.data(), static_cast<Eigen::Index>(n));
-                        adjVector.noalias() = -0.5 * (panels[p].pPrime * weightedGMap);
+
+                        if (retainAllF)
+                        {
+                            adjVector.noalias() = -0.25 * (panels[p].pPrime * weightedGMap);
+                        } else
+                        {
+                            adjVector.noalias() = -0.5 * (panels[p].pPrime * weightedGMap);
+                        }
 
                         for (std::size_t m = 0; m < n; ++m)
                         {
+                            if (!activeGlobal.empty() && activeGlobal[m * np + g] == 0)
+                            {
+                                continue;
+                            }
+
                             const double bx = adjVector(static_cast<Eigen::Index>(m));
 
                             if (bx == 0.0)
@@ -3259,6 +3515,11 @@ qcx::Result<SnkCoreOutput> RunSnkCore(const qcx::molecule::Molecule& molecule,
                 {
                     gradientOut->atomPotentialGradient[p] += localAtomGradient[p];
                     gradientOut->aoAtomGradient[p] += localAoAtomGradient[p];
+
+                    if (retainAllF)
+                    {
+                        gradientOut->rawTFull[p] += localTFull[p];
+                    }
                 }
             }
 
@@ -3452,16 +3713,6 @@ qcx::Result<SnkExchangeGradient> ComputeSnkExchangeGradientImpl(
                                           "sn-K options: pointBatch must be positive"});
     }
 
-    if (options.aoThreshold > 0.0 || options.densityThreshold > 0.0 ||
-        options.pairThreshold > 0.0 || options.kThreshold > 0.0)
-    {
-        return std::unexpected(qcx::Refuse(
-            refusal::kSnkGradientScreenUnserved,
-            "the sn-K gradient does not compose with active AO, density, pair-list or "
-            "K-contribution screens yet; set aoThreshold, densityThreshold, pairThreshold "
-            "and kThreshold to zero"));
-    }
-
     auto pairList = BuildShellPairs(molecule, basisSet);
 
     if (!pairList.has_value())
@@ -3607,7 +3858,14 @@ qcx::Result<SnkExchangeGradient> ComputeSnkExchangeGradientImpl(
             2.0 * core->qs -
             Eigen::MatrixXd::Identity(static_cast<Eigen::Index>(n), static_cast<Eigen::Index>(n));
         const Eigen::MatrixXd rawT = core->rawT[0];
-        const Eigen::MatrixXd barQs = -0.5 * rawT * dense->transpose();
+        Eigen::MatrixXd rawTFull = rawT;
+
+        if (options.densityThreshold > 0.0 && !coreGradient.rawTFull.empty())
+        {
+            rawTFull = coreGradient.rawTFull[0];
+        }
+
+        const Eigen::MatrixXd barQs = -0.25 * (rawT + rawTFull) * dense->transpose();
         const Eigen::LLT<Eigen::MatrixXd> factor(core->sNum);
 
         if (factor.info() != Eigen::Success)
@@ -3724,14 +3982,17 @@ qcx::Result<SnkExchangeGradient> ComputeSnkExchangeGradientImpl(
     {
         result.stats.fitAdjointAoRows += keptCount * n;
         std::vector<std::size_t> atomOfFunction(n, 0);
+        std::vector<std::size_t> shellOfFunction(n, 0);
 
-        for (const ShellInfo& shell : pairList->shells)
+        for (std::size_t s = 0; s < pairList->shells.size(); ++s)
         {
+            const ShellInfo& shell = pairList->shells[s];
             const std::size_t count = ShellFunctionCount(shell);
 
             for (std::size_t f = 0; f < count; ++f)
             {
                 atomOfFunction[shell.functionOffset + f] = shell.atomIndex;
+                shellOfFunction[shell.functionOffset + f] = s;
             }
         }
 
@@ -3742,6 +4003,7 @@ qcx::Result<SnkExchangeGradient> ComputeSnkExchangeGradientImpl(
             return std::unexpected(evaluator.error());
         }
 
+        const std::size_t shellCount = pairList->shells.size();
         std::vector<double> row(n, 0.0);
         std::vector<double> gradRow(3 * n, 0.0);
 
@@ -3749,8 +4011,26 @@ qcx::Result<SnkExchangeGradient> ComputeSnkExchangeGradientImpl(
         {
             const std::size_t source = core->keptSourceIndices[kept];
             evaluator->EvaluateGradients(grid.points[source], row, gradRow);
-            const Eigen::Map<const Eigen::RowVectorXd> xRow(row.data(),
-                                                            static_cast<Eigen::Index>(n));
+
+            const unsigned char* activeShells =
+                coreGradient.keptAoShellActive.empty()
+                    ? nullptr
+                    : coreGradient.keptAoShellActive.data() + kept * shellCount;
+            Eigen::RowVectorXd xRow(n);
+
+            if (activeShells != nullptr)
+            {
+                for (std::size_t m = 0; m < n; ++m)
+                {
+                    xRow(static_cast<Eigen::Index>(m)) =
+                        activeShells[shellOfFunction[m]] != 0 ? row[m] : 0.0;
+                }
+            } else
+            {
+                xRow =
+                    Eigen::Map<const Eigen::RowVectorXd>(row.data(), static_cast<Eigen::Index>(n));
+            }
+
             const Eigen::RowVectorXd xBarSnum = xRow * barSnum;
             const double weight = grid.weights[source];
             const Eigen::RowVectorXd barXfit = (2.0 * weight) * xBarSnum;
@@ -3758,6 +4038,11 @@ qcx::Result<SnkExchangeGradient> ComputeSnkExchangeGradientImpl(
 
             for (std::size_t m = 0; m < n; ++m)
             {
+                if (activeShells != nullptr && activeShells[shellOfFunction[m]] == 0)
+                {
+                    continue;
+                }
+
                 const double bx = barXfit(static_cast<Eigen::Index>(m));
 
                 if (bx == 0.0)
