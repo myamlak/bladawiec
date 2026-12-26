@@ -993,8 +993,13 @@ Correctness details that decide the item:
 - **Guesses:** `max(2n, n+8)` unit vectors on the lowest diagonal entries, symmetry-adapted when an
   irrep is set, completed over every degenerate diagonal shell; dynamic diagonal unit expansions
   continue past the initial guess when the lookahead set needs more vectors. A plain `n`-vector
-  unit guess silently skipped the 7.87 eV triplet pair of benzene/6-31G*. No dense probe seeds:
-  the lookahead converges `max(1, guardRoots)` roots above the boundary shell instead.
+  unit guess silently skipped the 7.87 eV triplet pair of benzene/6-31G*. No blind global
+  probes: `RotationSpace::blockLabels` names symmetry blocks, the solver seeds deterministic
+  directions in every declared block not fully covered by the diagonal units (all uncovered
+  coordinate units for small blocks, otherwise one dense probe), tracks each declared block's
+  lowest Ritz root in the convergence/correction set, and without declared blocks seeds the full
+  unguessed complement when it is no larger than the diagonal guess set. The lookahead converges
+  `max(1, guardRoots)` roots above the boundary shell.
 - **Preconditioner:** `(D − ω)⁻¹` with a floor of 1e-4 on `|D − ω|`.
 - **Orthogonalisation:** two passes of modified Gram–Schmidt against the current basis and the
   pending batch; a vector is rejected when its post-projection norm is ≤1e-12 or ≤1e-10 times its

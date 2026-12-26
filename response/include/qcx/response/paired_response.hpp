@@ -114,6 +114,16 @@ struct RotationSpace {
     /// in this order and the dimension is the list's size. An irrep-restricted
     /// space without the list is refused by the operator.
     std::vector<std::size_t> activeIndices;
+    /// Optional symmetry block label for each trial-vector component, in the
+    /// same active layout and of length Dimension(); components with different
+    /// labels are decoupled blocks of the operator. Empty when the block
+    /// partition is unknown. The excitation solver seeds deterministic
+    /// directions in every declared block that the diagonal guesses do not
+    /// fully cover (all uncovered coordinate units for small blocks, otherwise
+    /// a dense probe) and keeps each declared block's lowest Ritz root in the
+    /// convergence and correction set, so a symmetry-blocked low root cannot
+    /// hide behind the diagonal guess count.
+    std::vector<int> blockLabels;
 
     /// \returns The flattened vector dimension of the space.
     [[nodiscard]] std::size_t Dimension() const noexcept {

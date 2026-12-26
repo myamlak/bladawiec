@@ -34,11 +34,13 @@ namespace {
 
 class DenseTammOperator final : public PairedResponseOperator {
 public:
-    DenseTammOperator(std::size_t dimension, Eigen::MatrixXd matrix) :
-        _space(), _matrix(std::move(matrix)) {
+    DenseTammOperator(std::size_t dimension,
+                      Eigen::MatrixXd matrix,
+                      std::vector<int> blockLabels = {}) : _space(), _matrix(std::move(matrix)) {
         _space.occupiedAlpha = 1;
         _space.virtualAlpha = dimension;
         _space.coupling = SpinCoupling::kSinglet;
+        _space.blockLabels = std::move(blockLabels);
     }
 
     const RotationSpace& Space() const noexcept override {
@@ -245,13 +247,45 @@ TEST(ExcitationSolverTest, TheDegenerateGuessShellIsCompleted) {
     EXPECT_NEAR(solved->states[4].energy, 0.303, 1e-10);
 }
 
+TEST(ExcitationSolverTest, AHiddenBlockBelowTheDiagonalGuessIsStillFound) {
+    // The first ten diagonal entries (0.40..0.409) fill the diagonal guess
+    // (roots = 2 -> max(4, 10)).  A decoupled two-state block beyond them has
+    // diagonal 0.45 but a coupled eigenstate at 0.25, below every guess.
+    constexpr std::size_t kDimension = 12;
+    Eigen::MatrixXd matrix = Eigen::MatrixXd::Zero(kDimension, kDimension);
+
+    for (std::size_t entry = 0; entry < 10; ++entry)
+    {
+        matrix(static_cast<Eigen::Index>(entry), static_cast<Eigen::Index>(entry)) =
+            0.40 + 0.001 * static_cast<double>(entry);
+    }
+
+    matrix(10, 10) = 0.45;
+    matrix(11, 11) = 0.45;
+    matrix(10, 11) = -0.20;
+    matrix(11, 10) = -0.20;
+
+    DenseTammOperator op(kDimension, matrix);
+    ExcitationOptions options;
+    options.roots = 2;
+    options.guardRoots = 2;
+    options.residualTolerance = 1e-11;
+    options.energyTolerance = 1e-10;
+    auto solved = SolveExcitations(op, ExcitationMethod::kTda, options);
+    ASSERT_TRUE(solved.has_value()) << solved.error().message;
+    ASSERT_EQ(solved->states.size(), 2u);
+    EXPECT_NEAR(solved->states[0].energy, 0.25, 1e-10);
+    EXPECT_NEAR(solved->states[1].energy, 0.40, 1e-10);
+    EXPECT_EQ(solved->guesses, 12u);
+}
+
 TEST(ExcitationSolverTest, TheLookaheadConvergesAGuardRootOutsideTheDiagonalGuess) {
     // Ten diagonal units (0.10..0.19) fill the initial guess (roots = 2 ->
     // max(4, 10)).  Coordinate 3 couples to unguessed coordinate 10, so the
     // coupled eigenstate lies below every diagonal entry.  That coupling sits
     // in the fourth Ritz root, beyond the first lookahead root: only
     // convergence of the whole guard set exposes it and adds coordinate 10.
-    constexpr std::size_t kDimension = 12;
+    constexpr std::size_t kDimension = 22;
     Eigen::MatrixXd matrix = Eigen::MatrixXd::Zero(kDimension, kDimension);
 
     for (std::size_t entry = 0; entry < 10; ++entry)
@@ -261,7 +295,13 @@ TEST(ExcitationSolverTest, TheLookaheadConvergesAGuardRootOutsideTheDiagonalGues
     }
 
     matrix(10, 10) = 0.30;
-    matrix(11, 11) = 0.31;
+
+    for (std::size_t entry = 11; entry < kDimension; ++entry)
+    {
+        matrix(static_cast<Eigen::Index>(entry), static_cast<Eigen::Index>(entry)) =
+            0.31 + 0.01 * static_cast<double>(entry - 11);
+    }
+
     matrix(3, 10) = -0.10;
     matrix(10, 3) = -0.10;
     DenseTammOperator op(kDimension, matrix);
@@ -278,6 +318,45 @@ TEST(ExcitationSolverTest, TheLookaheadConvergesAGuardRootOutsideTheDiagonalGues
     EXPECT_NEAR(solved->states[0].energy, lowest, 1e-10);
     EXPECT_NEAR(solved->states[1].energy, 0.10, 1e-10);
     EXPECT_EQ(solved->guesses, 10u);
+}
+
+TEST(ExcitationSolverTest, TheSymmetryBlockProbeSeedsADecoupledHiddenBlock) {
+    constexpr std::size_t kDimension = 24;
+    Eigen::MatrixXd matrix = Eigen::MatrixXd::Zero(kDimension, kDimension);
+    std::vector<int> blocks(kDimension, 0);
+
+    for (std::size_t entry = 0; entry < 10; ++entry)
+    {
+        matrix(static_cast<Eigen::Index>(entry), static_cast<Eigen::Index>(entry)) =
+            0.40 + 0.001 * static_cast<double>(entry);
+    }
+
+    matrix(10, 10) = 0.45;
+    matrix(11, 11) = 0.45;
+    matrix(10, 11) = -0.20;
+    matrix(11, 10) = -0.20;
+    blocks[10] = 1;
+    blocks[11] = 1;
+
+    for (std::size_t entry = 12; entry < kDimension; ++entry)
+    {
+        matrix(static_cast<Eigen::Index>(entry), static_cast<Eigen::Index>(entry)) =
+            0.80 + 0.01 * static_cast<double>(entry - 12);
+        blocks[entry] = 2;
+    }
+
+    DenseTammOperator op(kDimension, matrix, blocks);
+    ExcitationOptions options;
+    options.roots = 2;
+    options.guardRoots = 2;
+    options.residualTolerance = 1e-11;
+    options.energyTolerance = 1e-10;
+    auto solved = SolveExcitations(op, ExcitationMethod::kTda, options);
+    ASSERT_TRUE(solved.has_value()) << solved.error().message;
+    ASSERT_EQ(solved->states.size(), 2u);
+    EXPECT_NEAR(solved->states[0].energy, 0.25, 1e-10);
+    EXPECT_NEAR(solved->states[1].energy, 0.40, 1e-10);
+    EXPECT_EQ(solved->guesses, 13u);
 }
 
 TEST(ExcitationSolverTest, ADegeneratePairCutByTheRequestedCountIsReturnedWhole) {
@@ -955,7 +1034,7 @@ TEST(ExcitationSolverTest, TheRpaRestartKeepsPlusAndMinusBasesPaired) {
 }
 
 TEST(ExcitationSolverTest, TheRpaRawFallbackKeepsBothCorrectionSides) {
-    constexpr std::size_t kDimension = 12;
+    constexpr std::size_t kDimension = 20;
     Eigen::MatrixXd a = Eigen::MatrixXd::Zero(kDimension, kDimension);
 
     for (std::size_t entry = 0; entry < 9; ++entry)
@@ -964,9 +1043,11 @@ TEST(ExcitationSolverTest, TheRpaRawFallbackKeepsBothCorrectionSides) {
             0.10 + 0.01 * static_cast<double>(entry);
     }
 
-    a(9, 9) = 1.0e3;
-    a(10, 10) = 1.0e3;
-    a(11, 11) = 1.0e3;
+    for (std::size_t entry = 9; entry < kDimension; ++entry)
+    {
+        a(static_cast<Eigen::Index>(entry), static_cast<Eigen::Index>(entry)) = 1.0e3;
+    }
+
     a(0, 9) = 1.0e-10;
     a(9, 0) = 1.0e-10;
     const Eigen::MatrixXd b = Eigen::MatrixXd::Zero(kDimension, kDimension);
@@ -986,6 +1067,84 @@ TEST(ExcitationSolverTest, TheRpaRawFallbackKeepsBothCorrectionSides) {
     EXPECT_NEAR(solved->states[0].energy, 0.10, 1e-10);
     EXPECT_LE(solved->states[0].residual, options.residualTolerance);
     EXPECT_GT(op.pairCalls, 0u);
+}
+
+TEST(ExcitationSolverTest, AHiddenRpaBlockBelowTheDiagonalGuessIsStillFound) {
+    constexpr std::size_t kDimension = 12;
+    Eigen::MatrixXd a = Eigen::MatrixXd::Zero(kDimension, kDimension);
+
+    for (std::size_t entry = 0; entry < 10; ++entry)
+    {
+        a(static_cast<Eigen::Index>(entry), static_cast<Eigen::Index>(entry)) =
+            0.40 + 0.001 * static_cast<double>(entry);
+    }
+
+    a(10, 10) = 0.45;
+    a(11, 11) = 0.45;
+    a(10, 11) = -0.20;
+    a(11, 10) = -0.20;
+    const Eigen::MatrixXd b = Eigen::MatrixXd::Zero(kDimension, kDimension);
+    RotationSpace space;
+    space.occupiedAlpha = 1;
+    space.virtualAlpha = kDimension;
+    space.coupling = SpinCoupling::kSinglet;
+    DenseRpaOperator op(space, a, b);
+    ExcitationOptions options;
+    options.roots = 2;
+    options.guardRoots = 2;
+    options.residualTolerance = 1e-11;
+    options.energyTolerance = 1e-10;
+    auto solved = SolveExcitations(op, ExcitationMethod::kRpa, options);
+    ASSERT_TRUE(solved.has_value()) << solved.error().message;
+    ASSERT_EQ(solved->states.size(), 2u);
+    EXPECT_NEAR(solved->states[0].energy, 0.25, 1e-10);
+    EXPECT_NEAR(solved->states[1].energy, 0.40, 1e-10);
+    EXPECT_EQ(solved->guesses, 12u);
+}
+
+TEST(ExcitationSolverTest, TheRpaSymmetryBlockProbeSeedsADecoupledHiddenBlock) {
+    constexpr std::size_t kDimension = 24;
+    Eigen::MatrixXd a = Eigen::MatrixXd::Zero(kDimension, kDimension);
+    std::vector<int> blocks(kDimension, 0);
+
+    for (std::size_t entry = 0; entry < 10; ++entry)
+    {
+        a(static_cast<Eigen::Index>(entry), static_cast<Eigen::Index>(entry)) =
+            0.40 + 0.001 * static_cast<double>(entry);
+    }
+
+    a(10, 10) = 0.45;
+    a(11, 11) = 0.45;
+    a(10, 11) = -0.20;
+    a(11, 10) = -0.20;
+    blocks[10] = 1;
+    blocks[11] = 1;
+
+    for (std::size_t entry = 12; entry < kDimension; ++entry)
+    {
+        a(static_cast<Eigen::Index>(entry), static_cast<Eigen::Index>(entry)) =
+            0.80 + 0.01 * static_cast<double>(entry - 12);
+        blocks[entry] = 2;
+    }
+
+    const Eigen::MatrixXd b = Eigen::MatrixXd::Zero(kDimension, kDimension);
+    RotationSpace space;
+    space.occupiedAlpha = 1;
+    space.virtualAlpha = kDimension;
+    space.coupling = SpinCoupling::kSinglet;
+    space.blockLabels = blocks;
+    DenseRpaOperator op(space, a, b);
+    ExcitationOptions options;
+    options.roots = 2;
+    options.guardRoots = 2;
+    options.residualTolerance = 1e-11;
+    options.energyTolerance = 1e-10;
+    auto solved = SolveExcitations(op, ExcitationMethod::kRpa, options);
+    ASSERT_TRUE(solved.has_value()) << solved.error().message;
+    ASSERT_EQ(solved->states.size(), 2u);
+    EXPECT_NEAR(solved->states[0].energy, 0.25, 1e-10);
+    EXPECT_NEAR(solved->states[1].energy, 0.40, 1e-10);
+    EXPECT_EQ(solved->guesses, 13u);
 }
 
 TEST(ExcitationSolverTest, ADegenerateRpaPairCutByTheRequestedCountIsReturnedWhole) {
@@ -1357,7 +1516,7 @@ TEST(ExcitationSolverTest, TheRpaLookaheadConvergesAndCompletesAShellBeyondGuard
 }
 
 TEST(ExcitationSolverTest, TheRpaLookaheadConvergesAGuardRootOutsideTheDiagonalGuess) {
-    constexpr std::size_t kDimension = 12;
+    constexpr std::size_t kDimension = 22;
     Eigen::MatrixXd a = Eigen::MatrixXd::Zero(kDimension, kDimension);
 
     for (std::size_t entry = 0; entry < 10; ++entry)
@@ -1367,7 +1526,13 @@ TEST(ExcitationSolverTest, TheRpaLookaheadConvergesAGuardRootOutsideTheDiagonalG
     }
 
     a(10, 10) = 0.30;
-    a(11, 11) = 0.31;
+
+    for (std::size_t entry = 11; entry < kDimension; ++entry)
+    {
+        a(static_cast<Eigen::Index>(entry), static_cast<Eigen::Index>(entry)) =
+            0.31 + 0.01 * static_cast<double>(entry - 11);
+    }
+
     a(3, 10) = -0.10;
     a(10, 3) = -0.10;
     const Eigen::MatrixXd b = Eigen::MatrixXd::Zero(kDimension, kDimension);

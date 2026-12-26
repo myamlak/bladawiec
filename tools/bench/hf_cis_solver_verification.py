@@ -36,6 +36,8 @@ rows.
 
 Run order defaults to largest molecules first because the full exact direct
 lane is expensive; --only/--limit make small development runs deterministic.
+`--self-test` runs the pure validation and NaN-negative-control checks without
+a runner or PySCF.
 """
 
 from __future__ import annotations
@@ -390,11 +392,15 @@ def run_qcx_molecule(
     )
     (output.with_suffix(".stderr.log")).write_text(result["stderr"], encoding="utf-8")
     payload: dict[str, Any] | None = None
+    invalid_output = ""
     if output.exists():
         try:
-            payload = json.loads(output.read_text(encoding="utf-8"))
-        except json.JSONDecodeError:
+            payload = parse_json_finite(
+                output.read_text(encoding="utf-8"), f"runner output for {output.name}"
+            )
+        except (json.JSONDecodeError, ValueError) as error:
             payload = None
+            invalid_output = f"runner output JSON is invalid: {error}"
     failure = ""
     returncode = int(result["returncode"]) if result["returncode"] is not None else 1
     if result["timed_out"]:
@@ -409,6 +415,9 @@ def run_qcx_molecule(
     elif result["resource_error"]:
         returncode = 1
         failure = result["resource_error"]
+    elif invalid_output:
+        returncode = 1
+        failure = invalid_output
     elif returncode != 0:
         failure = result["stderr"].strip()[-500:]
     resource = {
@@ -510,6 +519,34 @@ def fmt_bool(value: Any) -> str:
     return "true" if bool(value) else "false"
 
 
+def _reject_json_constant(token: str) -> None:
+    raise ValueError(f"non-finite JSON constant {token}")
+
+
+def validate_json_finite(value: Any, path: str = "json") -> None:
+    if value is None or isinstance(value, (bool, str)):
+        return
+    if isinstance(value, (int, float)):
+        if not math.isfinite(float(value)):
+            raise ValueError(f"{path} contains a non-finite number: {value!r}")
+        return
+    if isinstance(value, list):
+        for index, item in enumerate(value):
+            validate_json_finite(item, f"{path}[{index}]")
+        return
+    if isinstance(value, dict):
+        for key, item in value.items():
+            validate_json_finite(item, f"{path}.{key}")
+        return
+    raise ValueError(f"{path} contains an unsupported JSON value type: {type(value).__name__}")
+
+
+def parse_json_finite(text: str, path: str = "json") -> Any:
+    value = json.loads(text, parse_constant=_reject_json_constant)
+    validate_json_finite(value, path)
+    return value
+
+
 def basis_metadata(elements: list[str], basis_dir: Path) -> dict[str, Any]:
     """Verify the BSE manifest and NWChem headers for the selected elements."""
     manifest_path = basis_dir.parent / "manifest.json"
@@ -581,7 +618,10 @@ def read_ao_binary(path: Path, expected_shape: tuple[int, int] | None = None) ->
         raise ValueError(
             f"AO binary shape mismatch for {path}: expected {expected_shape}, got {(rows, columns)}"
         )
-    return np.frombuffer(raw[16:], dtype="<f8").reshape(rows, columns)
+    data = np.frombuffer(raw[16:], dtype="<f8").reshape(rows, columns)
+    if not bool(np.all(np.isfinite(data))):
+        raise ValueError(f"AO binary contains non-finite values: {path}")
+    return data
 
 
 def _load_memory_gate() -> Any:
@@ -1212,6 +1252,10 @@ def write_pyscf_result(result: dict[str, Any], result_path: Path) -> None:
                 keys.append(key)
         channel["transition_keys"] = keys
         meta["channels"][coupling] = channel
+    validate_json_finite(meta, "PySCF worker result metadata")
+    for key, array in arrays.items():
+        if not bool(np.all(np.isfinite(array))):
+            raise ValueError(f"PySCF worker result array {key} contains non-finite values")
     np.savez(result_path.with_suffix(".npz"), **arrays)
     result_path.write_text(json.dumps(meta, sort_keys=True, indent=2) + "\n", encoding="utf-8")
 
@@ -1221,10 +1265,18 @@ def load_pyscf_result(result_path: Path) -> dict[str, Any]:
 
     if not result_path.exists():
         raise ValueError(f"PySCF worker result is missing: {result_path}")
-    meta = json.loads(result_path.read_text(encoding="utf-8"))
+    meta = parse_json_finite(
+        result_path.read_text(encoding="utf-8"), f"PySCF worker result metadata {result_path.name}"
+    )
     npz_path = result_path.with_suffix(".npz")
     arrays = np.load(npz_path, allow_pickle=False) if npz_path.exists() else None
     try:
+        if arrays is not None:
+            for key in arrays.files:
+                if not bool(np.all(np.isfinite(arrays[key]))):
+                    raise ValueError(
+                        f"PySCF worker result array {key} contains non-finite values"
+                    )
         result: dict[str, Any] = {
             key: value for key, value in meta.items()
             if key not in ("overlap_stored", "channels")
@@ -1261,7 +1313,9 @@ def pyscf_worker_main(argv: list[str]) -> int:
         sys.stderr.write("usage: hf_cis_solver_verification.py --pyscf-worker REQUEST\n")
         return 2
     request_path = Path(argv[0])
-    request = json.loads(request_path.read_text(encoding="utf-8"))
+    request = parse_json_finite(
+        request_path.read_text(encoding="utf-8"), f"PySCF worker request {request_path.name}"
+    )
     result_path = Path(request["result_path"])
     result_path.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -1329,15 +1383,27 @@ def match_channel(
     if overlap_array.ndim != 2 or overlap_array.shape[0] != overlap_array.shape[1]:
         failures.append(f"ao_overlap_shape_invalid({overlap_array.shape})")
         return [], failures
+    if not bool(np.all(np.isfinite(overlap_array))):
+        failures.append("ao_overlap_non_finite")
+        return [], failures
     q_states = qcx.get("states", [])
     p_energies = pyscf.get("energies", [])
     p_transitions = pyscf.get("transitions", [])
-    if qcx_overlap is not None and np.asarray(qcx_overlap).shape != overlap_array.shape:
-        failures.append("ao_nao_mismatch")
-        return [], failures
+    qcx_overlap_array = None
     if qcx_overlap is not None:
-        diff = float(np.max(np.abs(np.asarray(qcx_overlap) - overlap_array)))
-        if diff > 1e-7:
+        try:
+            qcx_overlap_array = np.asarray(qcx_overlap, dtype=float)
+        except Exception as error:  # noqa: BLE001 - recorded as a failure
+            failures.append(f"ao_overlap_invalid({type(error).__name__}: {error})")
+            return [], failures
+        if qcx_overlap_array.shape != overlap_array.shape:
+            failures.append("ao_nao_mismatch")
+            return [], failures
+        if not bool(np.all(np.isfinite(qcx_overlap_array))):
+            failures.append("ao_overlap_non_finite")
+            return [], failures
+        diff = float(np.max(np.abs(qcx_overlap_array - overlap_array)))
+        if not math.isfinite(diff) or diff > 1e-7:
             failures.append(f"ao_overlap_convention_mismatch({diff:.3e})")
             return [], failures
     if pyscf.get("status") != "ok":
@@ -1355,20 +1421,52 @@ def match_channel(
             failures.append(f"transition_density_load_failed(root {index}: {tensor_error})")
             return [], failures
         tensor = state.get("_tensor")
-        if tensor is not None and np.asarray(tensor).shape != overlap_array.shape:
-            failures.append(
-                f"qcx_transition_shape_mismatch(root {index}: "
-                f"{np.asarray(tensor).shape}, expected {overlap_array.shape})"
-            )
-            return [], failures
+        if tensor is not None:
+            tensor_array = np.asarray(tensor, dtype=float)
+            if tensor_array.shape != overlap_array.shape:
+                failures.append(
+                    f"qcx_transition_shape_mismatch(root {index}: "
+                    f"{tensor_array.shape}, expected {overlap_array.shape})"
+                )
+                return [], failures
+            if not bool(np.all(np.isfinite(tensor_array))):
+                failures.append(f"qcx_transition_non_finite(root {index})")
+                return [], failures
     for index, tensor in enumerate(p_transitions):
-        if tensor is not None and np.asarray(tensor).shape != overlap_array.shape:
-            failures.append(
-                f"pyscf_transition_shape_mismatch(root {index}: "
-                f"{np.asarray(tensor).shape}, expected {overlap_array.shape})"
-            )
+        if tensor is not None:
+            tensor_array = np.asarray(tensor, dtype=float)
+            if tensor_array.shape != overlap_array.shape:
+                failures.append(
+                    f"pyscf_transition_shape_mismatch(root {index}: "
+                    f"{tensor_array.shape}, expected {overlap_array.shape})"
+                )
+                return [], failures
+            if not bool(np.all(np.isfinite(tensor_array))):
+                failures.append(f"pyscf_transition_non_finite(root {index})")
+                return [], failures
+    energies_q: list[float] = []
+    for index, state in enumerate(q_states):
+        try:
+            value = float(state["energy_hartree"])
+        except (KeyError, TypeError, ValueError) as error:
+            failures.append(f"qcx_energy_invalid(root {index}: {type(error).__name__}: {error})")
             return [], failures
-    energies_q = [float(state["energy_hartree"]) for state in q_states]
+        if not math.isfinite(value):
+            failures.append(f"qcx_energy_non_finite(root {index})")
+            return [], failures
+        energies_q.append(value)
+    energies_p: list[float] = []
+    for index, value in enumerate(p_energies):
+        try:
+            energy = float(value)
+        except (TypeError, ValueError) as error:
+            failures.append(f"pyscf_energy_invalid(root {index}: {type(error).__name__}: {error})")
+            return [], failures
+        if not math.isfinite(energy):
+            failures.append(f"pyscf_energy_non_finite(root {index})")
+            return [], failures
+        energies_p.append(energy)
+    p_energies = energies_p
     groups_q = total_spread_groups(energies_q, degeneracy_tol)
     groups_p = total_spread_groups(p_energies, degeneracy_tol)
     if [b - a for a, b in groups_q] != [b - a for a, b in groups_p]:
@@ -1427,10 +1525,16 @@ def match_channel(
         if singular_min is None:
             status = "unmatched"
             reason = "missing_transition_density"
+        elif not math.isfinite(delta_ev):
+            status = "unmatched"
+            reason = "non_finite_energy_delta"
+        elif not math.isfinite(singular_min):
+            status = "unmatched"
+            reason = "non_finite_overlap"
         elif delta_ev > energy_tolerance_ev:
             status = "unmatched"
             reason = f"energy_delta_exceeds_tolerance({delta_ev:.6g})"
-        elif singular_min < overlap_min:
+        elif not math.isfinite(overlap_min) or singular_min < overlap_min:
             status = "unmatched"
             reason = f"overlap_below_minimum({singular_min:.6g})"
         else:
@@ -1522,8 +1626,190 @@ def pyscf_stability_detail(channel: dict[str, Any]) -> str:
     return str(channel.get("failure_reason", channel.get("status", "failed")))
 
 
+def self_test() -> int:
+    import tempfile
+    import numpy as np
+
+    failures: list[str] = []
+
+    def check(condition: bool, label: str) -> None:
+        if not condition:
+            failures.append(label)
+
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "ao.bin"
+        raw = bytearray()
+        raw += (2).to_bytes(8, "little") + (2).to_bytes(8, "little")
+        raw += np.eye(2, dtype="<f8").tobytes()
+        path.write_bytes(raw)
+        try:
+            matrix = read_ao_binary(path, expected_shape=(2, 2))
+            check(matrix.shape == (2, 2), "valid AO binary did not load")
+        except ValueError as error:
+            failures.append(f"valid AO binary rejected: {error}")
+        bad = bytearray()
+        bad += (2).to_bytes(8, "little") + (2).to_bytes(8, "little")
+        bad += np.array([[1.0, np.nan], [0.0, 1.0]], dtype="<f8").tobytes()
+        path.write_bytes(bad)
+        try:
+            read_ao_binary(path)
+            failures.append("NaN AO binary accepted")
+        except ValueError:
+            pass
+
+    for text in ('{"x": NaN}', '{"x": Infinity}', '{"x": 1e309}'):
+        try:
+            parse_json_finite(text)
+            failures.append(f"non-finite JSON accepted: {text}")
+        except ValueError:
+            pass
+
+    with tempfile.TemporaryDirectory() as directory:
+        result_path = Path(directory) / "bad_result.json"
+        bad_result = {
+            "status": "ok",
+            "failure_reason": "",
+            "nao": 2,
+            "scf_converged": True,
+            "scf_energy_hartree": 1.0,
+            "scf_cycles": 1,
+            "scf_guess": "hcore",
+            "overlap": np.eye(2),
+            "channels": {
+                "singlet": {
+                    "status": "ok", "failure_reason": "", "energies": [float("nan")],
+                    "transitions": [np.eye(2)], "converged": True,
+                },
+                "triplet": {
+                    "status": "failed", "failure_reason": "", "energies": [],
+                    "transitions": [], "converged": False,
+                },
+            },
+        }
+        try:
+            write_pyscf_result(bad_result, result_path)
+            failures.append("NaN PySCF worker result metadata was written")
+        except ValueError:
+            pass
+
+        meta = {
+            "status": "ok", "failure_reason": "", "nao": 2, "scf_converged": True,
+            "scf_energy_hartree": 1.0, "scf_cycles": 1, "scf_guess": "hcore",
+            "overlap_stored": True,
+            "channels": {
+                "singlet": {
+                    "status": "ok", "failure_reason": "", "energies": [1.0],
+                    "converged": True, "transition_keys": ["singlet_transition_0"],
+                },
+                "triplet": {
+                    "status": "failed", "failure_reason": "", "energies": [],
+                    "converged": False, "transition_keys": [],
+                },
+            },
+        }
+        result_path.write_text(json.dumps(meta), encoding="utf-8")
+        np.savez(
+            result_path.with_suffix(".npz"),
+            overlap=np.eye(2),
+            singlet_transition_0=np.array([[1.0, 0.0], [0.0, np.nan]]),
+        )
+        try:
+            load_pyscf_result(result_path)
+            failures.append("NaN PySCF worker result array was loaded")
+        except ValueError:
+            pass
+
+    overlap = np.eye(2)
+    qcx = {"status": "ok", "states": [{"_tensor": np.eye(2), "energy_hartree": 1.0}]}
+    pyscf = {"status": "ok", "energies": [1.0], "transitions": [np.eye(2)]}
+    matches, match_failures = match_channel(
+        qcx, pyscf, overlap, None, 1e-5, 0.9999, 1e-8
+    )
+    check(
+        len(matches) == 1 and matches[0]["status"] == "matched" and not match_failures,
+        "finite match_channel baseline did not match",
+    )
+
+    nan_qcx = {
+        "status": "ok",
+        "states": [{"_tensor": np.eye(2), "energy_hartree": float("nan")}],
+    }
+    nan_matches, nan_failures = match_channel(
+        nan_qcx, pyscf, overlap, None, 1e-5, 0.9999, 1e-8
+    )
+    check(
+        not any(item["status"] == "matched" for item in nan_matches)
+        and any("non_finite" in reason for reason in nan_failures),
+        "NaN qcx energy was not rejected fail-closed",
+    )
+
+    nan_pyscf = {"status": "ok", "energies": [float("nan")], "transitions": [np.eye(2)]}
+    nan_matches, nan_failures = match_channel(
+        qcx, nan_pyscf, overlap, None, 1e-5, 0.9999, 1e-8
+    )
+    check(
+        not any(item["status"] == "matched" for item in nan_matches)
+        and any("non_finite" in reason for reason in nan_failures),
+        "NaN PySCF energy was not rejected fail-closed",
+    )
+
+    nan_overlap = np.array([[1.0, np.nan], [np.nan, 1.0]])
+    nan_matches, nan_failures = match_channel(
+        qcx, pyscf, nan_overlap, None, 1e-5, 0.9999, 1e-8
+    )
+    check(
+        not any(item["status"] == "matched" for item in nan_matches)
+        and any("non_finite" in reason for reason in nan_failures),
+        "NaN overlap was not rejected fail-closed",
+    )
+
+    nan_transition = {"status": "ok", "energies": [1.0],
+                      "transitions": [np.array([[1.0, 0.0], [0.0, np.nan]])]}
+    nan_matches, nan_failures = match_channel(
+        qcx, nan_transition, overlap, None, 1e-5, 0.9999, 1e-8
+    )
+    check(
+        not any(item["status"] == "matched" for item in nan_matches)
+        and any("non_finite" in reason for reason in nan_failures),
+        "NaN transition density was not rejected fail-closed",
+    )
+
+    nan_qcx_transition = {
+        "status": "ok",
+        "states": [{"_tensor": np.array([[1.0, 0.0], [0.0, np.nan]]),
+                    "energy_hartree": 1.0}],
+    }
+    nan_matches, nan_failures = match_channel(
+        nan_qcx_transition, pyscf, overlap, None, 1e-5, 0.9999, 1e-8
+    )
+    check(
+        not any(item["status"] == "matched" for item in nan_matches)
+        and any("non_finite" in reason for reason in nan_failures),
+        "NaN qcx transition density was not rejected fail-closed",
+    )
+
+    nan_qcx_overlap = np.array([[1.0, np.nan], [np.nan, 1.0]])
+    nan_matches, nan_failures = match_channel(
+        qcx, pyscf, overlap, nan_qcx_overlap, 1e-5, 0.9999, 1e-8
+    )
+    check(
+        not any(item["status"] == "matched" for item in nan_matches)
+        and any("non_finite" in reason for reason in nan_failures),
+        "NaN mapped qcx overlap was not rejected fail-closed",
+    )
+
+    if failures:
+        for failure in failures:
+            print(f"self-test failure: {failure}", file=sys.stderr)
+        return 1
+    print("self-test passed")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     arguments = sys.argv[1:] if argv is None else argv
+    if arguments == ["--self-test"]:
+        return self_test()
     if arguments and arguments[0] == "--pyscf-worker":
         return pyscf_worker_main(arguments[1:])
     args = parse_args(arguments)
@@ -1919,26 +2205,61 @@ def main(argv: list[str] | None = None) -> int:
                         overlap_error = "PySCF overlap is unavailable"
                         diagnostics["ao_overlap_error"] = overlap_error
                         qcx_overlap = None
-                    elif qcx_overlap.shape != np.asarray(pyscf_overlap).shape:
-                        overlap_error = (
-                            f"mapped overlap shape {qcx_overlap.shape} differs from PySCF "
-                            f"overlap {np.asarray(pyscf_overlap).shape}"
-                        )
-                        diagnostics["ao_overlap_error"] = overlap_error
                     else:
-                        overlap_diff = float(
-                            np.max(np.abs(qcx_overlap - np.asarray(pyscf_overlap)))
-                            if qcx_overlap.size else 0.0
-                        )
-                        diagnostics["ao_overlap_max_abs_diff"] = overlap_diff
+                        pyscf_overlap_array = np.asarray(pyscf_overlap, dtype=float)
+                        if qcx_overlap.shape != pyscf_overlap_array.shape:
+                            overlap_error = (
+                                f"mapped overlap shape {qcx_overlap.shape} differs from PySCF "
+                                f"overlap {pyscf_overlap_array.shape}"
+                            )
+                            diagnostics["ao_overlap_error"] = overlap_error
+                        elif not bool(np.all(np.isfinite(pyscf_overlap_array))) or not bool(
+                            np.all(np.isfinite(np.asarray(qcx_overlap, dtype=float)))
+                        ):
+                            overlap_error = "overlap matrix contains non-finite values"
+                            diagnostics["ao_overlap_error"] = overlap_error
+                            qcx_overlap = None
+                        else:
+                            overlap_diff = float(
+                                np.max(np.abs(qcx_overlap - pyscf_overlap_array))
+                                if qcx_overlap.size else 0.0
+                            )
+                            if not math.isfinite(overlap_diff):
+                                overlap_error = "overlap difference is non-finite"
+                                diagnostics["ao_overlap_error"] = overlap_error
+                                overlap_diff = None
+                            else:
+                                diagnostics["ao_overlap_max_abs_diff"] = overlap_diff
             reference_delta = None
             pyscf_scf_energy = pyscf_result.get("scf_energy_hartree")
             if qcx_scf_energy is not None and pyscf_scf_energy is not None:
-                reference_delta = float(qcx_scf_energy) - float(pyscf_scf_energy)
-                diagnostics["reference_energy_delta_hartree"] = reference_delta
-                diagnostics["reference_energy_match"] = (
-                    abs(reference_delta) <= args.reference_energy_tolerance_hartree
-                )
+                try:
+                    qcx_energy_value = float(qcx_scf_energy)
+                    pyscf_energy_value = float(pyscf_scf_energy)
+                except (TypeError, ValueError) as error:
+                    diagnostics["reference_energy_error"] = (
+                        f"invalid SCF energy ({type(error).__name__}: {error})"
+                    )
+                else:
+                    if not math.isfinite(qcx_energy_value) or not math.isfinite(
+                        pyscf_energy_value
+                    ):
+                        diagnostics["reference_energy_error"] = (
+                            "SCF energy contains a non-finite value"
+                        )
+                    else:
+                        delta = qcx_energy_value - pyscf_energy_value
+                        if not math.isfinite(delta):
+                            diagnostics["reference_energy_error"] = (
+                                "SCF energy difference is non-finite"
+                            )
+                        else:
+                            reference_delta = delta
+                            diagnostics["reference_energy_delta_hartree"] = reference_delta
+                            diagnostics["reference_energy_match"] = (
+                                abs(reference_delta)
+                                <= args.reference_energy_tolerance_hartree
+                            )
             (out_dir / "pyscf" / f"{molecule}.json").write_text(
                 json.dumps(diagnostics, sort_keys=True, indent=2) + "\n", encoding="utf-8"
             )
@@ -1953,11 +2274,13 @@ def main(argv: list[str] | None = None) -> int:
                     global_failure = f"ao_overlap_invalid({overlap_error})"
                 elif overlap_diff is None:
                     global_failure = "ao_overlap_file_missing"
+                elif not math.isfinite(overlap_diff):
+                    global_failure = "ao_overlap_non_finite"
                 elif overlap_diff > 1e-7:
                     global_failure = f"ao_overlap_convention_mismatch({overlap_diff:.3e})"
-                elif reference_delta is None or (
-                    abs(reference_delta) > args.reference_energy_tolerance_hartree
-                ):
+                elif reference_delta is None or not math.isfinite(reference_delta):
+                    global_failure = "reference_energy_non_finite"
+                elif abs(reference_delta) > args.reference_energy_tolerance_hartree:
                     global_failure = f"reference_energy_mismatch({reference_delta})"
             if global_failure:
                 for row in molecule_rows:

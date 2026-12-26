@@ -158,6 +158,78 @@ IrrepLabeler BuildLabeler(const qcx::molecule::Molecule& molecule,
     return labeler;
 }
 
+bool FillBlockLabels(const IrrepLabeler& labeler, qcx::response::RotationSpace& space) {
+    if (!labeler.available || labeler.table == nullptr)
+    {
+        return false;
+    }
+
+    std::vector<int> labels;
+    labels.reserve(space.Dimension());
+    const auto appendSpin = [&](const std::vector<int>& orbitalRows,
+                                std::size_t occupiedTotal,
+                                std::size_t virtualCount) -> bool {
+        if (orbitalRows.size() < occupiedTotal + virtualCount || occupiedTotal < space.frozenCore)
+        {
+            return false;
+        }
+
+        const std::size_t activeOccupied = occupiedTotal - space.frozenCore;
+
+        for (std::size_t occupied = 0; occupied < activeOccupied; ++occupied)
+        {
+            const int left = orbitalRows[space.frozenCore + occupied];
+
+            if (left < 0)
+            {
+                return false;
+            }
+
+            for (std::size_t virtualIndex = 0; virtualIndex < virtualCount; ++virtualIndex)
+            {
+                const int right = orbitalRows[occupiedTotal + virtualIndex];
+
+                if (right < 0)
+                {
+                    return false;
+                }
+
+                const int product =
+                    labeler
+                        .product[static_cast<std::size_t>(left)][static_cast<std::size_t>(right)];
+
+                if (product < 0)
+                {
+                    return false;
+                }
+
+                labels.push_back(product);
+            }
+        }
+
+        return true;
+    };
+
+    if (space.coupling == qcx::response::SpinCoupling::kUnrestricted)
+    {
+        if (!labeler.hasBeta || labeler.beta.empty() ||
+            !appendSpin(labeler.alpha, space.occupiedAlpha, space.virtualAlpha) ||
+            !appendSpin(labeler.beta, space.occupiedBeta, space.virtualBeta))
+        {
+            return false;
+        }
+    } else if (!appendSpin(labeler.alpha, space.occupiedAlpha, space.virtualAlpha))
+    { return false; }
+
+    if (labels.size() != space.Dimension())
+    {
+        return false;
+    }
+
+    space.blockLabels = std::move(labels);
+    return true;
+}
+
 void DecorateStateIrrep(const IrrepLabeler& labeler,
                         const qcx::scf::SpinGradientReference& reference,
                         ExcitedStateRecord& record) {
@@ -280,6 +352,7 @@ qcx::Result<ExcitedStatesResult> ComputeExcitedStatesSpin(
     const std::size_t virtualBeta = numBasis - occupiedBeta;
 
     qcx::response::ResponseReference responseReference = data->response;
+    IrrepLabeler labeler = BuildLabeler(molecule, basisSet, reference);
     qcx::response::RotationSpace space;
     space.occupiedAlpha = occupiedAlpha;
     space.virtualAlpha = virtualAlpha;
@@ -293,6 +366,8 @@ qcx::Result<ExcitedStatesResult> ComputeExcitedStatesSpin(
     {
         responseReference.beta.reset();
     }
+
+    FillBlockLabels(labeler, space);
 
     qcx::response::DirectPairedResponseOptions operatorOptions;
     operatorOptions.accuracy = options.eri.accuracy;
@@ -344,13 +419,6 @@ qcx::Result<ExcitedStatesResult> ComputeExcitedStatesSpin(
     result.kernelCalls = solved->work.kernelCalls;
     result.gridPasses = solved->work.gridPasses;
     result.states.reserve(solved->states.size());
-
-    IrrepLabeler labeler;
-
-    if (options.transitionProperties)
-    {
-        labeler = BuildLabeler(molecule, basisSet, reference);
-    }
 
     for (const qcx::response::ExcitedState& state : solved->states)
     {

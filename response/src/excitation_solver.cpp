@@ -8,8 +8,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <iomanip>
 #include <limits>
+#include <map>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -26,6 +28,223 @@ using internal::kOrthogonalizationFloor;
 using internal::kOrthogonalizationRelativeFloor;
 using internal::Norm;
 using internal::Orthonormalize;
+
+// Builds the initial seed basis. Diagonal unit guesses cover the lowest
+// diagonal shell. When the rotation space declares symmetry blocks, every
+// declared block not already fully covered by those units receives
+// deterministic seeds: all uncovered coordinate units for a block of at most
+// eight entries, otherwise one deterministic dense probe. Without declared
+// blocks the unguessed coordinate complement is seeded exactly when it is no
+// larger than the initial guess set (bounded extra work); a caller with larger
+// decoupled blocks supplies RotationSpace::blockLabels.
+struct InitialSeeds {
+    std::vector<std::vector<double>> vectors;
+    std::vector<int> blocks;
+};
+
+InitialSeeds InitialBasisSeeds(const RotationSpace& space,
+                               const std::vector<std::size_t>& order,
+                               std::size_t guessCount) {
+    const std::size_t dimension = space.Dimension();
+    const bool blockAware = !space.blockLabels.empty();
+    InitialSeeds seeds;
+    seeds.vectors.reserve(dimension);
+    seeds.blocks.reserve(dimension);
+    constexpr std::size_t kBlockExhaustiveSeedLimit = 8;
+
+    for (std::size_t guess = 0; guess < guessCount; ++guess)
+    {
+        const std::size_t coordinate = order[guess];
+        std::vector<double> unit(dimension, 0.0);
+        unit[coordinate] = 1.0;
+        seeds.vectors.push_back(std::move(unit));
+        seeds.blocks.push_back(blockAware ? space.blockLabels[coordinate] : -1);
+    }
+
+    if (blockAware)
+    {
+        std::map<int, std::vector<std::size_t>> blocks;
+
+        for (std::size_t index = 0; index < dimension; ++index)
+        {
+            blocks[space.blockLabels[index]].push_back(index);
+        }
+
+        for (const auto& [label, coordinates] : blocks)
+        {
+            std::size_t covered = 0;
+
+            for (std::size_t guess = 0; guess < guessCount; ++guess)
+            {
+                if (space.blockLabels[order[guess]] == label)
+                {
+                    ++covered;
+                }
+            }
+
+            if (covered >= coordinates.size())
+            {
+                continue;
+            }
+
+            if (coordinates.size() <= kBlockExhaustiveSeedLimit)
+            {
+                for (const std::size_t coordinate : coordinates)
+                {
+                    std::vector<double> unit(dimension, 0.0);
+                    unit[coordinate] = 1.0;
+
+                    if (Orthonormalize(unit, seeds.vectors))
+                    {
+                        seeds.vectors.push_back(std::move(unit));
+                        seeds.blocks.push_back(label);
+                    }
+                }
+
+                continue;
+            }
+
+            std::vector<double> probe(dimension, 0.0);
+            std::uint64_t state =
+                0x9E3779B97F4A7C15ULL ^
+                (static_cast<std::uint64_t>(static_cast<std::uint32_t>(label)) + 1ULL);
+
+            for (const std::size_t coordinate : coordinates)
+            {
+                state = state * 6364136223846793005ULL + 1442695040888963407ULL;
+                const std::uint64_t bits = state >> 11;
+                double value =
+                    static_cast<double>(bits & 0x1FFFFFFFFFFFFFULL) / 4503599627370496.0 - 1.0;
+
+                if (value == 0.0)
+                {
+                    value = 1.0e-3;
+                }
+
+                probe[coordinate] = value;
+            }
+
+            if (Orthonormalize(probe, seeds.vectors))
+            {
+                seeds.vectors.push_back(std::move(probe));
+                seeds.blocks.push_back(label);
+            }
+        }
+    } else if (dimension - guessCount <= guessCount)
+    {
+        for (std::size_t position = guessCount; position < dimension; ++position)
+        {
+            std::vector<double> unit(dimension, 0.0);
+            unit[order[position]] = 1.0;
+
+            if (Orthonormalize(unit, seeds.vectors))
+            {
+                seeds.vectors.push_back(std::move(unit));
+                seeds.blocks.push_back(-1);
+            }
+        }
+    }
+
+    return seeds;
+}
+
+struct ProjectedRoot {
+    double value = 0.0;
+    int block = -1;
+    std::vector<double> coefficients;
+};
+
+qcx::Result<std::vector<ProjectedRoot>> DiagonalizeTammSubspace(const Eigen::MatrixXd& projected,
+                                                                const std::vector<int>& basisBlocks,
+                                                                bool blockAware) {
+    const std::size_t subspace = basisBlocks.size();
+    std::vector<ProjectedRoot> roots;
+    roots.reserve(subspace);
+
+    if (!blockAware)
+    {
+        Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> solver(projected);
+
+        if (solver.info() != Eigen::Success)
+        {
+            return std::unexpected(
+                qcx::Error{qcx::ErrorCode::kInternalError,
+                           "excitation solver: the projected eigenproblem did not diagonalize"});
+        }
+
+        for (std::size_t index = 0; index < subspace; ++index)
+        {
+            ProjectedRoot root;
+            root.value = solver.eigenvalues()(static_cast<Eigen::Index>(index));
+            root.block = -1;
+            root.coefficients.assign(subspace, 0.0);
+
+            for (std::size_t column = 0; column < subspace; ++column)
+            {
+                root.coefficients[column] = solver.eigenvectors()(static_cast<Eigen::Index>(column),
+                                                                  static_cast<Eigen::Index>(index));
+            }
+
+            roots.push_back(std::move(root));
+        }
+
+        return roots;
+    }
+
+    std::map<int, std::vector<std::size_t>> blocks;
+
+    for (std::size_t index = 0; index < subspace; ++index)
+    {
+        blocks[basisBlocks[index]].push_back(index);
+    }
+
+    for (const auto& [block, indices] : blocks)
+    {
+        const std::size_t size = indices.size();
+        Eigen::MatrixXd submatrix(static_cast<Eigen::Index>(size), static_cast<Eigen::Index>(size));
+
+        for (std::size_t row = 0; row < size; ++row)
+        {
+            for (std::size_t column = 0; column < size; ++column)
+            {
+                submatrix(static_cast<Eigen::Index>(row), static_cast<Eigen::Index>(column)) =
+                    projected(static_cast<Eigen::Index>(indices[row]),
+                              static_cast<Eigen::Index>(indices[column]));
+            }
+        }
+
+        Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> solver(submatrix);
+
+        if (solver.info() != Eigen::Success)
+        {
+            return std::unexpected(
+                qcx::Error{qcx::ErrorCode::kInternalError,
+                           "excitation solver: the projected eigenproblem did not diagonalize"});
+        }
+
+        for (std::size_t local = 0; local < size; ++local)
+        {
+            ProjectedRoot root;
+            root.value = solver.eigenvalues()(static_cast<Eigen::Index>(local));
+            root.block = block;
+            root.coefficients.assign(subspace, 0.0);
+
+            for (std::size_t row = 0; row < size; ++row)
+            {
+                root.coefficients[indices[row]] = solver.eigenvectors()(
+                    static_cast<Eigen::Index>(row), static_cast<Eigen::Index>(local));
+            }
+
+            roots.push_back(std::move(root));
+        }
+    }
+
+    std::stable_sort(
+        roots.begin(), roots.end(), [](const ProjectedRoot& left, const ProjectedRoot& right) {
+            return left.value < right.value;
+        });
+    return roots;
+}
 
 // The boundary shell of the requested root count under the total-spread rule:
 // a group runs from its first root through every following root whose energy
@@ -196,12 +415,21 @@ qcx::Result<ExcitationResult> SolveExcitations(const PairedResponseOperator& op,
                                           "excitation solver: at least one root is required"});
     }
 
-    const std::size_t dimension = op.Space().Dimension();
+    const RotationSpace& rotationSpace = op.Space();
+    const std::size_t dimension = rotationSpace.Dimension();
 
     if (dimension == 0)
     {
         return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
                                           "excitation solver: the rotation space is empty"});
+    }
+
+    if (!rotationSpace.blockLabels.empty() && rotationSpace.blockLabels.size() != dimension)
+    {
+        return std::unexpected(
+            qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                       "excitation solver: the rotation-space block labels do not match its "
+                       "dimension"});
     }
 
     if (options.roots > dimension)
@@ -255,19 +483,14 @@ qcx::Result<ExcitationResult> SolveExcitations(const PairedResponseOperator& op,
     }
 
     std::size_t nextGuess = guessCount;
-    std::vector<std::vector<double>> basis;
-    basis.reserve(dimension);
-
-    for (std::size_t guess = 0; guess < guessCount; ++guess)
-    {
-        std::vector<double> unit(dimension, 0.0);
-        unit[order[guess]] = 1.0;
-        basis.push_back(std::move(unit));
-    }
+    InitialSeeds seeds = InitialBasisSeeds(rotationSpace, order, guessCount);
+    std::vector<std::vector<double>> basis = std::move(seeds.vectors);
+    std::vector<int> basisBlocks = std::move(seeds.blocks);
+    const bool blockAware = !rotationSpace.blockLabels.empty();
 
     std::vector<std::vector<double>> images(basis.size(), std::vector<double>(dimension, 0.0));
     ExcitationResult result;
-    result.guesses = guessCount;
+    result.guesses = basis.size();
     {
         auto applied = op.ApplyMany(kSymmetry, basis, images);
 
@@ -281,12 +504,14 @@ qcx::Result<ExcitationResult> SolveExcitations(const PairedResponseOperator& op,
 
     const auto expandBasis = [&](std::size_t target) -> qcx::Result<bool> {
         std::vector<std::vector<double>> newUnits;
+        std::vector<int> newUnitBlocks;
 
         while (basis.size() + newUnits.size() < target && nextGuess < dimension)
         {
-            std::vector<double> unit(dimension, 0.0);
-            unit[order[nextGuess]] = 1.0;
+            const std::size_t coordinate = order[nextGuess];
             ++nextGuess;
+            std::vector<double> unit(dimension, 0.0);
+            unit[coordinate] = 1.0;
 
             if (!Orthonormalize(unit, basis, &newUnits))
             {
@@ -294,6 +519,7 @@ qcx::Result<ExcitationResult> SolveExcitations(const PairedResponseOperator& op,
             }
 
             newUnits.push_back(std::move(unit));
+            newUnitBlocks.push_back(blockAware ? rotationSpace.blockLabels[coordinate] : -1);
         }
 
         if (newUnits.empty())
@@ -316,6 +542,7 @@ qcx::Result<ExcitationResult> SolveExcitations(const PairedResponseOperator& op,
         {
             basis.push_back(std::move(newUnits[index]));
             images.push_back(std::move(newImages[index]));
+            basisBlocks.push_back(newUnitBlocks[index]);
         }
 
         result.guesses += newUnits.size();
@@ -348,19 +575,19 @@ qcx::Result<ExcitationResult> SolveExcitations(const PairedResponseOperator& op,
             }
         }
 
-        Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> solver(projected);
+        auto projectedRoots = DiagonalizeTammSubspace(projected, basisBlocks, blockAware);
 
-        if (solver.info() != Eigen::Success)
+        if (!projectedRoots.has_value())
         {
-            return std::unexpected(
-                qcx::Error{qcx::ErrorCode::kInternalError,
-                           "excitation solver: the projected eigenproblem did not diagonalize"});
+            return std::unexpected(projectedRoots.error());
         }
 
-        if (solver.eigenvalues()(0) < 0.0)
+        const std::vector<ProjectedRoot>& ritzRoots = *projectedRoots;
+
+        if (!ritzRoots.empty() && ritzRoots.front().value < 0.0)
         {
             std::ostringstream value;
-            value << std::scientific << solver.eigenvalues()(0);
+            value << std::scientific << ritzRoots.front().value;
             return std::unexpected(qcx::Refuse(
                 refusal::kReferenceUnstable,
                 "excitation solver: the Tamm-Dancoff operator has a negative Ritz value " +
@@ -373,7 +600,7 @@ qcx::Result<ExcitationResult> SolveExcitations(const PairedResponseOperator& op,
 
         for (std::size_t index = 0; index < subspace; ++index)
         {
-            values[index] = solver.eigenvalues()(static_cast<Eigen::Index>(index));
+            values[index] = ritzRoots[index].value;
         }
 
         const std::size_t requiredRoots =
@@ -406,19 +633,57 @@ qcx::Result<ExcitationResult> SolveExcitations(const PairedResponseOperator& op,
         }
 
         const std::size_t convergenceCount = needed;
-        const std::size_t keepCount = std::min(
-            subspace,
-            std::max(options.roots + options.guardRoots, convergenceCount + options.guardRoots));
+        std::vector<std::size_t> activeRoots;
+
+        for (std::size_t root = 0; root < convergenceCount; ++root)
+        {
+            activeRoots.push_back(root);
+        }
+
+        if (blockAware)
+        {
+            std::map<int, std::size_t> lowestByBlock;
+
+            for (std::size_t root = 0; root < subspace; ++root)
+            {
+                lowestByBlock.emplace(ritzRoots[root].block, root);
+            }
+
+            for (const auto& entry : lowestByBlock)
+            {
+                if (entry.second >= convergenceCount)
+                {
+                    activeRoots.push_back(entry.second);
+                }
+            }
+
+            std::sort(activeRoots.begin(), activeRoots.end());
+            activeRoots.erase(std::unique(activeRoots.begin(), activeRoots.end()),
+                              activeRoots.end());
+        }
+
+        const std::size_t maxActiveRoot = activeRoots.back();
+        const std::size_t keepCount = std::min(subspace,
+                                               std::max({options.roots + options.guardRoots,
+                                                         convergenceCount + options.guardRoots,
+                                                         maxActiveRoot + 1}));
         std::vector<std::vector<double>> ritzVectors(keepCount,
                                                      std::vector<double>(dimension, 0.0));
         std::vector<std::vector<double>> ritzImages(keepCount, std::vector<double>(dimension, 0.0));
+        std::vector<int> rootBlocks(keepCount, -1);
 
-        for (std::size_t column = 0; column < subspace; ++column)
+        for (std::size_t ritz = 0; ritz < keepCount; ++ritz)
         {
-            for (std::size_t ritz = 0; ritz < keepCount; ++ritz)
+            rootBlocks[ritz] = ritzRoots[ritz].block;
+
+            for (std::size_t column = 0; column < subspace; ++column)
             {
-                const double coefficient = solver.eigenvectors()(static_cast<Eigen::Index>(column),
-                                                                 static_cast<Eigen::Index>(ritz));
+                const double coefficient = ritzRoots[ritz].coefficients[column];
+
+                if (coefficient == 0.0)
+                {
+                    continue;
+                }
 
                 for (std::size_t entry = 0; entry < dimension; ++entry)
                 {
@@ -428,9 +693,9 @@ qcx::Result<ExcitationResult> SolveExcitations(const PairedResponseOperator& op,
             }
         }
 
-        std::vector<double> residuals(convergenceCount, 0.0);
+        std::vector<double> residuals(keepCount, 0.0);
 
-        for (std::size_t root = 0; root < convergenceCount; ++root)
+        for (std::size_t root = 0; root < keepCount; ++root)
         {
             double residualSquared = 0.0;
 
@@ -445,20 +710,21 @@ qcx::Result<ExcitationResult> SolveExcitations(const PairedResponseOperator& op,
         }
 
         bool residualConverged = true;
-        bool energyConverged = havePrevious && previousValues.size() >= convergenceCount;
+        bool energyConverged = havePrevious;
 
-        for (std::size_t root = 0; root < convergenceCount; ++root)
+        for (const std::size_t root : activeRoots)
         {
             if (!(residuals[root] <= options.residualTolerance))
             {
                 residualConverged = false;
             }
 
-            if (energyConverged &&
-                std::abs(values[root] - previousValues[root]) > options.energyTolerance)
+            if (root >= previousValues.size())
             {
                 energyConverged = false;
-            }
+            } else if (energyConverged &&
+                       std::abs(values[root] - previousValues[root]) > options.energyTolerance)
+            { energyConverged = false; }
         }
 
         result.iterations = iteration;
@@ -485,14 +751,15 @@ qcx::Result<ExcitationResult> SolveExcitations(const PairedResponseOperator& op,
             return result;
         }
 
-        previousValues.assign(values.begin(),
-                              values.begin() + static_cast<std::ptrdiff_t>(convergenceCount));
+        previousValues.assign(values.begin(), values.end());
         havePrevious = true;
 
         std::vector<std::vector<double>> corrections;
-        corrections.reserve(convergenceCount);
+        std::vector<int> correctionBlocks;
+        corrections.reserve(activeRoots.size());
+        correctionBlocks.reserve(activeRoots.size());
 
-        for (std::size_t root = 0; root < convergenceCount; ++root)
+        for (const std::size_t root : activeRoots)
         {
             if (residuals[root] <= options.residualTolerance)
             {
@@ -532,10 +799,12 @@ qcx::Result<ExcitationResult> SolveExcitations(const PairedResponseOperator& op,
                 }
 
                 corrections.push_back(std::move(residualVector));
+                correctionBlocks.push_back(rootBlocks[root]);
                 continue;
             }
 
             corrections.push_back(std::move(correction));
+            correctionBlocks.push_back(rootBlocks[root]);
         }
 
         if (corrections.empty())
@@ -554,33 +823,42 @@ qcx::Result<ExcitationResult> SolveExcitations(const PairedResponseOperator& op,
         }
 
         const std::size_t effectiveCap = std::min(
-            dimension, std::max(options.maxSubspace, convergenceCount + options.guardRoots));
+            dimension,
+            std::max(
+                {options.maxSubspace, convergenceCount + options.guardRoots, maxActiveRoot + 1}));
 
         if (basis.size() + corrections.size() > effectiveCap)
         {
             const std::size_t keep = std::min(subspace,
-                                              std::max(options.roots + options.guardRoots,
-                                                       convergenceCount + options.guardRoots));
+                                              std::max({options.roots + options.guardRoots,
+                                                        convergenceCount + options.guardRoots,
+                                                        maxActiveRoot + 1}));
             basis.assign(ritzVectors.begin(),
                          ritzVectors.begin() + static_cast<std::ptrdiff_t>(keep));
             images.assign(ritzImages.begin(),
                           ritzImages.begin() + static_cast<std::ptrdiff_t>(keep));
+            basisBlocks.assign(rootBlocks.begin(),
+                               rootBlocks.begin() + static_cast<std::ptrdiff_t>(keep));
 
             std::vector<std::vector<double>> filtered;
+            std::vector<int> filteredBlocks;
             filtered.reserve(corrections.size());
+            filteredBlocks.reserve(corrections.size());
 
-            for (std::vector<double>& correction : corrections)
+            for (std::size_t index = 0; index < corrections.size(); ++index)
             {
-                if (!Orthonormalize(correction, basis, &filtered))
+                if (!Orthonormalize(corrections[index], basis, &filtered))
                 {
                     ++result.droppedVectors;
                     continue;
                 }
 
-                filtered.push_back(std::move(correction));
+                filtered.push_back(std::move(corrections[index]));
+                filteredBlocks.push_back(correctionBlocks[index]);
             }
 
             corrections = std::move(filtered);
+            correctionBlocks = std::move(filteredBlocks);
 
             if (corrections.empty())
             {
@@ -598,6 +876,7 @@ qcx::Result<ExcitationResult> SolveExcitations(const PairedResponseOperator& op,
             const std::size_t allowed = dimension - basis.size();
             result.droppedVectors += corrections.size() - allowed;
             corrections.resize(allowed);
+            correctionBlocks.resize(allowed);
 
             if (corrections.empty())
             {
@@ -630,6 +909,7 @@ qcx::Result<ExcitationResult> SolveExcitations(const PairedResponseOperator& op,
         {
             basis.push_back(std::move(corrections[index]));
             images.push_back(std::move(newImages[index]));
+            basisBlocks.push_back(correctionBlocks[index]);
         }
     }
 
@@ -694,6 +974,145 @@ qcx::Result<Eigen::MatrixXd> InverseSquareRoot(const Eigen::MatrixXd& matrix, co
     return inverseSquareRoot;
 }
 
+struct RpaProjectedRoot {
+    double value = 0.0;
+    int block = -1;
+    std::vector<double> pCoefficients;
+    std::vector<double> mCoefficients;
+};
+
+qcx::Result<std::vector<RpaProjectedRoot>> DiagonalizeRpaSubspace(
+    const Eigen::MatrixXd& gPlus,
+    const Eigen::MatrixXd& gMinus,
+    const Eigen::MatrixXd& overlap,
+    const std::vector<int>& basisBlocks,
+    bool blockAware) {
+    const std::size_t pSize = basisBlocks.size();
+    std::vector<RpaProjectedRoot> roots;
+    roots.reserve(pSize);
+
+    const auto appendBlock = [&](const Eigen::MatrixXd& plusBlock,
+                                 const Eigen::MatrixXd& minusBlock,
+                                 const Eigen::MatrixXd& overlapBlock,
+                                 const std::vector<std::size_t>& indices,
+                                 int block) -> qcx::Result<int> {
+        auto invSqrtPlus = InverseSquareRoot(plusBlock, "(A + B)");
+
+        if (!invSqrtPlus.has_value())
+        {
+            return std::unexpected(invSqrtPlus.error());
+        }
+
+        auto invSqrtMinus = InverseSquareRoot(minusBlock, "(A - B)");
+
+        if (!invSqrtMinus.has_value())
+        {
+            return std::unexpected(invSqrtMinus.error());
+        }
+
+        const Eigen::MatrixXd projected = *invSqrtPlus * overlapBlock * *invSqrtMinus;
+        Eigen::JacobiSVD<Eigen::MatrixXd> svd(projected, Eigen::ComputeFullU | Eigen::ComputeFullV);
+        const Eigen::VectorXd singular = svd.singularValues();
+
+        for (Eigen::Index source = 0; source < singular.size(); ++source)
+        {
+            const double sigma = singular(source);
+
+            if (!(sigma > 0.0))
+            {
+                return std::unexpected(qcx::Refuse(
+                    refusal::kExcitationNotConverged,
+                    "excitation solver: the projected RPA matrix has a zero singular value"));
+            }
+
+            RpaProjectedRoot root;
+            root.value = 1.0 / sigma;
+            root.block = block;
+            root.pCoefficients.assign(pSize, 0.0);
+            root.mCoefficients.assign(pSize, 0.0);
+            const Eigen::VectorXd aLocal = *invSqrtPlus * svd.matrixU().col(source);
+            const Eigen::VectorXd bLocal = *invSqrtMinus * svd.matrixV().col(source);
+
+            for (std::size_t row = 0; row < indices.size(); ++row)
+            {
+                root.pCoefficients[indices[row]] = aLocal(static_cast<Eigen::Index>(row));
+                root.mCoefficients[indices[row]] = bLocal(static_cast<Eigen::Index>(row));
+            }
+
+            roots.push_back(std::move(root));
+        }
+
+        return 0;
+    };
+
+    if (!blockAware)
+    {
+        std::vector<std::size_t> all(pSize);
+
+        for (std::size_t index = 0; index < pSize; ++index)
+        {
+            all[index] = index;
+        }
+
+        auto added = appendBlock(gPlus, gMinus, overlap, all, -1);
+
+        if (!added.has_value())
+        {
+            return std::unexpected(added.error());
+        }
+    } else
+    {
+        std::map<int, std::vector<std::size_t>> blocks;
+
+        for (std::size_t index = 0; index < pSize; ++index)
+        {
+            blocks[basisBlocks[index]].push_back(index);
+        }
+
+        for (const auto& [block, indices] : blocks)
+        {
+            const std::size_t size = indices.size();
+            Eigen::MatrixXd plusBlock(static_cast<Eigen::Index>(size),
+                                      static_cast<Eigen::Index>(size));
+            Eigen::MatrixXd minusBlock(static_cast<Eigen::Index>(size),
+                                       static_cast<Eigen::Index>(size));
+            Eigen::MatrixXd overlapBlock(static_cast<Eigen::Index>(size),
+                                         static_cast<Eigen::Index>(size));
+
+            for (std::size_t row = 0; row < size; ++row)
+            {
+                for (std::size_t column = 0; column < size; ++column)
+                {
+                    plusBlock(static_cast<Eigen::Index>(row), static_cast<Eigen::Index>(column)) =
+                        gPlus(static_cast<Eigen::Index>(indices[row]),
+                              static_cast<Eigen::Index>(indices[column]));
+                    minusBlock(static_cast<Eigen::Index>(row), static_cast<Eigen::Index>(column)) =
+                        gMinus(static_cast<Eigen::Index>(indices[row]),
+                               static_cast<Eigen::Index>(indices[column]));
+                    overlapBlock(static_cast<Eigen::Index>(row),
+                                 static_cast<Eigen::Index>(column)) =
+                        overlap(static_cast<Eigen::Index>(indices[row]),
+                                static_cast<Eigen::Index>(indices[column]));
+                }
+            }
+
+            auto added = appendBlock(plusBlock, minusBlock, overlapBlock, indices, block);
+
+            if (!added.has_value())
+            {
+                return std::unexpected(added.error());
+            }
+        }
+    }
+
+    std::stable_sort(roots.begin(),
+                     roots.end(),
+                     [](const RpaProjectedRoot& left, const RpaProjectedRoot& right) {
+                         return left.value < right.value;
+                     });
+    return roots;
+}
+
 qcx::Result<ExcitationResult> SolveRpa(const PairedResponseOperator& op,
                                        const ExcitationOptions& options) {
     if (!(options.residualTolerance > 0.0) || !(options.energyTolerance >= 0.0) ||
@@ -713,12 +1132,21 @@ qcx::Result<ExcitationResult> SolveRpa(const PairedResponseOperator& op,
                                           "excitation solver: at least one root is required"});
     }
 
-    const std::size_t dimension = op.Space().Dimension();
+    const RotationSpace& rotationSpace = op.Space();
+    const std::size_t dimension = rotationSpace.Dimension();
 
     if (dimension == 0)
     {
         return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
                                           "excitation solver: the rotation space is empty"});
+    }
+
+    if (!rotationSpace.blockLabels.empty() && rotationSpace.blockLabels.size() != dimension)
+    {
+        return std::unexpected(
+            qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                       "excitation solver: the rotation-space block labels do not match its "
+                       "dimension"});
     }
 
     if (options.roots > dimension)
@@ -767,23 +1195,16 @@ qcx::Result<ExcitationResult> SolveRpa(const PairedResponseOperator& op,
     }
 
     std::size_t nextGuess = guessCount;
-    std::vector<std::vector<double>> pBasis;
-    std::vector<std::vector<double>> mBasis;
-    pBasis.reserve(dimension);
-    mBasis.reserve(dimension);
+    InitialSeeds seeds = InitialBasisSeeds(rotationSpace, order, guessCount);
+    std::vector<std::vector<double>> pBasis = std::move(seeds.vectors);
+    std::vector<std::vector<double>> mBasis = pBasis;
+    std::vector<int> basisBlocks = std::move(seeds.blocks);
+    const bool blockAware = !rotationSpace.blockLabels.empty();
 
-    for (std::size_t guess = 0; guess < guessCount; ++guess)
-    {
-        std::vector<double> unit(dimension, 0.0);
-        unit[order[guess]] = 1.0;
-        pBasis.push_back(unit);
-        mBasis.push_back(std::move(unit));
-    }
-
-    std::vector<std::vector<double>> pImages(guessCount, std::vector<double>(dimension, 0.0));
-    std::vector<std::vector<double>> mImages(guessCount, std::vector<double>(dimension, 0.0));
+    std::vector<std::vector<double>> pImages(pBasis.size(), std::vector<double>(dimension, 0.0));
+    std::vector<std::vector<double>> mImages(mBasis.size(), std::vector<double>(dimension, 0.0));
     ExcitationResult result;
-    result.guesses = guessCount;
+    result.guesses = pBasis.size();
     {
         auto applied = op.ApplyPairMany(pBasis, pImages, mBasis, mImages);
 
@@ -798,15 +1219,17 @@ qcx::Result<ExcitationResult> SolveRpa(const PairedResponseOperator& op,
     const auto expandBases = [&](std::size_t target) -> qcx::Result<bool> {
         std::vector<std::vector<double>> newP;
         std::vector<std::vector<double>> newM;
+        std::vector<int> newBlocks;
 
         while (std::min(pBasis.size() + newP.size(), mBasis.size() + newM.size()) < target &&
                nextGuess < dimension)
         {
+            const std::size_t coordinate = order[nextGuess];
+            ++nextGuess;
             std::vector<double> candidateP(dimension, 0.0);
             std::vector<double> candidateM(dimension, 0.0);
-            candidateP[order[nextGuess]] = 1.0;
-            candidateM[order[nextGuess]] = 1.0;
-            ++nextGuess;
+            candidateP[coordinate] = 1.0;
+            candidateM[coordinate] = 1.0;
 
             if (!Orthonormalize(candidateP, pBasis, &newP))
             {
@@ -820,6 +1243,7 @@ qcx::Result<ExcitationResult> SolveRpa(const PairedResponseOperator& op,
 
             newP.push_back(std::move(candidateP));
             newM.push_back(std::move(candidateM));
+            newBlocks.push_back(blockAware ? rotationSpace.blockLabels[coordinate] : -1);
         }
 
         if (newP.empty() && newM.empty())
@@ -844,6 +1268,7 @@ qcx::Result<ExcitationResult> SolveRpa(const PairedResponseOperator& op,
         {
             pBasis.push_back(std::move(newP[index]));
             pImages.push_back(std::move(newPImages[index]));
+            basisBlocks.push_back(newBlocks[index]);
         }
 
         for (std::size_t index = 0; index < newM.size(); ++index)
@@ -869,7 +1294,8 @@ qcx::Result<ExcitationResult> SolveRpa(const PairedResponseOperator& op,
         const std::size_t pSize = pBasis.size();
         const std::size_t mSize = mBasis.size();
 
-        if (pSize != mSize || pImages.size() != pSize || mImages.size() != mSize)
+        if (pSize != mSize || pImages.size() != pSize || mImages.size() != mSize ||
+            basisBlocks.size() != pSize)
         {
             return std::unexpected(
                 qcx::Error{qcx::ErrorCode::kInternalError,
@@ -910,45 +1336,21 @@ qcx::Result<ExcitationResult> SolveRpa(const PairedResponseOperator& op,
         gPlus = 0.5 * (gPlus + gPlus.transpose());
         gMinus = 0.5 * (gMinus + gMinus.transpose());
 
-        auto invSqrtPlus = InverseSquareRoot(gPlus, "(A + B)");
+        auto projectedRoots =
+            DiagonalizeRpaSubspace(gPlus, gMinus, overlap, basisBlocks, blockAware);
 
-        if (!invSqrtPlus.has_value())
+        if (!projectedRoots.has_value())
         {
-            return std::unexpected(invSqrtPlus.error());
+            return std::unexpected(projectedRoots.error());
         }
 
-        auto invSqrtMinus = InverseSquareRoot(gMinus, "(A - B)");
-
-        if (!invSqrtMinus.has_value())
-        {
-            return std::unexpected(invSqrtMinus.error());
-        }
-
-        const Eigen::MatrixXd projected = *invSqrtPlus * overlap * *invSqrtMinus;
-        Eigen::JacobiSVD<Eigen::MatrixXd> svd(projected, Eigen::ComputeFullU | Eigen::ComputeFullV);
-        const Eigen::VectorXd singular = svd.singularValues();
-        std::vector<std::size_t> singularOrder(static_cast<std::size_t>(singular.size()), 0);
-
-        for (std::size_t entry = 0; entry < singularOrder.size(); ++entry)
-        {
-            singularOrder[entry] = entry;
-        }
-
-        std::stable_sort(singularOrder.begin(),
-                         singularOrder.end(),
-                         [&singular](std::size_t left, std::size_t right) {
-                             return singular(static_cast<Eigen::Index>(left)) >
-                                    singular(static_cast<Eigen::Index>(right));
-                         });
-
-        const std::size_t available = std::min(pSize, singularOrder.size());
+        const std::vector<RpaProjectedRoot>& ritzRoots = *projectedRoots;
+        const std::size_t available = ritzRoots.size();
         std::vector<double> projectedValues(available, 0.0);
 
         for (std::size_t ritz = 0; ritz < available; ++ritz)
         {
-            const double sigma = singular(static_cast<Eigen::Index>(singularOrder[ritz]));
-            projectedValues[ritz] =
-                sigma > 0.0 ? 1.0 / sigma : std::numeric_limits<double>::infinity();
+            projectedValues[ritz] = ritzRoots[ritz].value;
         }
 
         const std::size_t requiredRoots = std::max(
@@ -981,45 +1383,86 @@ qcx::Result<ExcitationResult> SolveRpa(const PairedResponseOperator& op,
         }
 
         const std::size_t convergenceCount = needed;
-        const std::size_t keepCount = std::min(
-            available,
-            std::max(options.roots + options.guardRoots, convergenceCount + options.guardRoots));
-        std::vector<std::vector<double>> ritzP(keepCount);
-        std::vector<std::vector<double>> ritzM(keepCount);
-        std::vector<std::vector<double>> ritzPImages(keepCount);
-        std::vector<std::vector<double>> ritzMImages(keepCount);
+        std::vector<std::size_t> activeRoots;
+
+        for (std::size_t root = 0; root < convergenceCount; ++root)
+        {
+            activeRoots.push_back(root);
+        }
+
+        if (blockAware)
+        {
+            std::map<int, std::size_t> lowestByBlock;
+
+            for (std::size_t root = 0; root < available; ++root)
+            {
+                lowestByBlock.emplace(ritzRoots[root].block, root);
+            }
+
+            for (const auto& entry : lowestByBlock)
+            {
+                if (entry.second >= convergenceCount)
+                {
+                    activeRoots.push_back(entry.second);
+                }
+            }
+
+            std::sort(activeRoots.begin(), activeRoots.end());
+            activeRoots.erase(std::unique(activeRoots.begin(), activeRoots.end()),
+                              activeRoots.end());
+        }
+
+        const std::size_t maxActiveRoot = activeRoots.back();
+        const std::size_t keepCount = std::min(available,
+                                               std::max({options.roots + options.guardRoots,
+                                                         convergenceCount + options.guardRoots,
+                                                         maxActiveRoot + 1}));
+        std::vector<std::vector<double>> ritzP(keepCount, std::vector<double>(dimension, 0.0));
+        std::vector<std::vector<double>> ritzM(keepCount, std::vector<double>(dimension, 0.0));
+        std::vector<std::vector<double>> ritzPImages(keepCount,
+                                                     std::vector<double>(dimension, 0.0));
+        std::vector<std::vector<double>> ritzMImages(keepCount,
+                                                     std::vector<double>(dimension, 0.0));
         std::vector<double> ritzValues(keepCount, 0.0);
+        std::vector<int> rootBlocks(keepCount, -1);
 
         for (std::size_t ritz = 0; ritz < keepCount; ++ritz)
         {
-            const std::size_t source = singularOrder[ritz];
-            const double sigma = singular(static_cast<Eigen::Index>(source));
+            ritzValues[ritz] = ritzRoots[ritz].value;
+            rootBlocks[ritz] = ritzRoots[ritz].block;
 
-            if (!(sigma > 0.0))
+            for (std::size_t column = 0; column < pSize; ++column)
             {
-                return std::unexpected(qcx::Refuse(
-                    refusal::kExcitationNotConverged,
-                    "excitation solver: the projected RPA matrix has a zero singular value"));
-            }
+                const double pCoefficient = ritzRoots[ritz].pCoefficients[column];
+                const double mCoefficient = ritzRoots[ritz].mCoefficients[column];
 
-            ritzValues[ritz] = 1.0 / sigma;
-            const Eigen::VectorXd aCoefficients =
-                *invSqrtPlus * svd.matrixU().col(static_cast<Eigen::Index>(source));
-            const Eigen::VectorXd bCoefficients =
-                *invSqrtMinus * svd.matrixV().col(static_cast<Eigen::Index>(source));
-            ritzP[ritz] = CombineVectors(pBasis, aCoefficients, dimension);
-            ritzPImages[ritz] = CombineVectors(pImages, aCoefficients, dimension);
-            ritzM[ritz] = CombineVectors(mBasis, bCoefficients, dimension);
-            ritzMImages[ritz] = CombineVectors(mImages, bCoefficients, dimension);
+                if (pCoefficient == 0.0 && mCoefficient == 0.0)
+                {
+                    continue;
+                }
+
+                for (std::size_t entry = 0; entry < dimension; ++entry)
+                {
+                    if (pCoefficient != 0.0)
+                    {
+                        ritzP[ritz][entry] += pCoefficient * pBasis[column][entry];
+                        ritzPImages[ritz][entry] += pCoefficient * pImages[column][entry];
+                    }
+
+                    if (mCoefficient != 0.0)
+                    {
+                        ritzM[ritz][entry] += mCoefficient * mBasis[column][entry];
+                        ritzMImages[ritz][entry] += mCoefficient * mImages[column][entry];
+                    }
+                }
+            }
         }
 
-        std::vector<std::vector<double>> residualP(convergenceCount);
-        std::vector<std::vector<double>> residualM(convergenceCount);
-        std::vector<double> residuals(convergenceCount, 0.0);
-        bool residualConverged = true;
-        bool energyConverged = havePrevious && previousValues.size() >= convergenceCount;
+        std::vector<std::vector<double>> residualP(keepCount);
+        std::vector<std::vector<double>> residualM(keepCount);
+        std::vector<double> residuals(keepCount, 0.0);
 
-        for (std::size_t root = 0; root < convergenceCount; ++root)
+        for (std::size_t root = 0; root < keepCount; ++root)
         {
             residualP[root].resize(dimension, 0.0);
             residualM[root].resize(dimension, 0.0);
@@ -1038,16 +1481,24 @@ qcx::Result<ExcitationResult> SolveRpa(const PairedResponseOperator& op,
             }
 
             residuals[root] = std::sqrt(0.5 * omega * (squaredP + squaredM));
+        }
 
+        bool residualConverged = true;
+        bool energyConverged = havePrevious;
+
+        for (const std::size_t root : activeRoots)
+        {
             if (!(residuals[root] <= options.residualTolerance))
             {
                 residualConverged = false;
             }
 
-            if (energyConverged && std::abs(omega - previousValues[root]) > options.energyTolerance)
+            if (root >= previousValues.size())
             {
                 energyConverged = false;
-            }
+            } else if (energyConverged &&
+                       std::abs(ritzValues[root] - previousValues[root]) > options.energyTolerance)
+            { energyConverged = false; }
         }
 
         result.iterations = iteration;
@@ -1083,16 +1534,17 @@ qcx::Result<ExcitationResult> SolveRpa(const PairedResponseOperator& op,
             return result;
         }
 
-        previousValues.assign(ritzValues.begin(),
-                              ritzValues.begin() + static_cast<std::ptrdiff_t>(convergenceCount));
+        previousValues.assign(ritzValues.begin(), ritzValues.end());
         havePrevious = true;
 
         std::vector<std::vector<double>> correctionsP;
         std::vector<std::vector<double>> correctionsM;
-        correctionsP.reserve(convergenceCount);
-        correctionsM.reserve(convergenceCount);
+        std::vector<int> correctionBlocks;
+        correctionsP.reserve(activeRoots.size());
+        correctionsM.reserve(activeRoots.size());
+        correctionBlocks.reserve(activeRoots.size());
 
-        for (std::size_t root = 0; root < convergenceCount; ++root)
+        for (const std::size_t root : activeRoots)
         {
             if (residuals[root] <= options.residualTolerance)
             {
@@ -1122,6 +1574,7 @@ qcx::Result<ExcitationResult> SolveRpa(const PairedResponseOperator& op,
             {
                 correctionsP.push_back(std::move(correctionP));
                 correctionsM.push_back(std::move(correctionM));
+                correctionBlocks.push_back(rootBlocks[root]);
                 continue;
             }
 
@@ -1134,6 +1587,7 @@ qcx::Result<ExcitationResult> SolveRpa(const PairedResponseOperator& op,
             {
                 correctionsP.push_back(std::move(fallbackP));
                 correctionsM.push_back(std::move(fallbackM));
+                correctionBlocks.push_back(rootBlocks[root]);
             } else
             {
                 result.droppedVectors += 2;
@@ -1156,7 +1610,9 @@ qcx::Result<ExcitationResult> SolveRpa(const PairedResponseOperator& op,
         }
 
         const std::size_t effectiveCap = std::min(
-            dimension, std::max(options.maxSubspace, convergenceCount + options.guardRoots));
+            dimension,
+            std::max(
+                {options.maxSubspace, convergenceCount + options.guardRoots, maxActiveRoot + 1}));
 
         if (pBasis.size() + correctionsP.size() > effectiveCap)
         {
@@ -1164,6 +1620,7 @@ qcx::Result<ExcitationResult> SolveRpa(const PairedResponseOperator& op,
             std::vector<std::vector<double>> restartedPImages;
             std::vector<std::vector<double>> restartedM;
             std::vector<std::vector<double>> restartedMImages;
+            std::vector<int> restartedBlocks;
             const auto orthonormalizePair = [](std::vector<double>& vector,
                                                std::vector<double>& image,
                                                const std::vector<std::vector<double>>& basis,
@@ -1227,15 +1684,18 @@ qcx::Result<ExcitationResult> SolveRpa(const PairedResponseOperator& op,
                 restartedPImages.push_back(std::move(pImage));
                 restartedM.push_back(std::move(mVector));
                 restartedMImages.push_back(std::move(mImage));
+                restartedBlocks.push_back(rootBlocks[index]);
             }
 
             pBasis = std::move(restartedP);
             pImages = std::move(restartedPImages);
             mBasis = std::move(restartedM);
             mImages = std::move(restartedMImages);
+            basisBlocks = std::move(restartedBlocks);
 
             std::vector<std::vector<double>> filteredP;
             std::vector<std::vector<double>> filteredM;
+            std::vector<int> filteredBlocks;
 
             for (std::size_t index = 0; index < correctionsP.size(); ++index)
             {
@@ -1248,6 +1708,7 @@ qcx::Result<ExcitationResult> SolveRpa(const PairedResponseOperator& op,
                 {
                     filteredP.push_back(std::move(pVector));
                     filteredM.push_back(std::move(mVector));
+                    filteredBlocks.push_back(correctionBlocks[index]);
                 } else
                 {
                     result.droppedVectors += 2;
@@ -1256,6 +1717,7 @@ qcx::Result<ExcitationResult> SolveRpa(const PairedResponseOperator& op,
 
             correctionsP = std::move(filteredP);
             correctionsM = std::move(filteredM);
+            correctionBlocks = std::move(filteredBlocks);
 
             if (correctionsP.empty())
             {
@@ -1280,6 +1742,7 @@ qcx::Result<ExcitationResult> SolveRpa(const PairedResponseOperator& op,
             result.droppedVectors += 2 * (correctionsP.size() - allowed);
             correctionsP.resize(allowed);
             correctionsM.resize(allowed);
+            correctionBlocks.resize(allowed);
         }
 
         if (correctionsP.empty())
@@ -1297,7 +1760,8 @@ qcx::Result<ExcitationResult> SolveRpa(const PairedResponseOperator& op,
                     ")"));
         }
 
-        if (correctionsP.size() != correctionsM.size())
+        if (correctionsP.size() != correctionsM.size() ||
+            correctionBlocks.size() != correctionsP.size())
         {
             return std::unexpected(
                 qcx::Error{qcx::ErrorCode::kInternalError,
@@ -1321,6 +1785,7 @@ qcx::Result<ExcitationResult> SolveRpa(const PairedResponseOperator& op,
         {
             pBasis.push_back(std::move(correctionsP[index]));
             pImages.push_back(std::move(newPImages[index]));
+            basisBlocks.push_back(correctionBlocks[index]);
         }
 
         for (std::size_t index = 0; index < correctionsM.size(); ++index)

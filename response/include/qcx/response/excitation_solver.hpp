@@ -110,9 +110,10 @@ struct ExcitationResult {
     /// Counted operator work summed over the initial guess batch and every
     /// correction batch.
     PairedApplyStats work;
-    /// The number of diagonal unit initial guesses, including the completed
-    /// degenerate diagonal shell and the diagonal unit vectors added by the
-    /// dynamic subspace expansion.
+    /// The number of initial seed vectors (diagonal unit guesses including
+    /// the completed degenerate diagonal shell, plus symmetry-block or
+    /// complement probes) and diagonal unit vectors added by the dynamic
+    /// subspace expansion.
     std::size_t guesses = 0;
     /// The number of correction vectors dropped by orthogonalisation (zero or
     /// near-dependent direction: below the absolute floor or the relative
@@ -143,7 +144,15 @@ struct ExcitationResult {
 /// diagonal shell of the last selected entry (entries within 1e-10 Hartree of
 /// it), capped by the rotation-space dimension; the guess and the subspace can
 /// grow dynamically up to the rotation-space dimension when the final shell or
-/// its lookahead needs more vectors. The iteration is a block Davidson with
+/// its lookahead needs more vectors. When the rotation space declares symmetry
+/// blocks through `RotationSpace::blockLabels`, deterministic seeds (all
+/// uncovered coordinate units for small blocks, otherwise one dense probe) are
+/// added for every declared block not fully covered by the diagonal units and
+/// each declared block's lowest Ritz root is tracked in the convergence and
+/// correction set until converged; without declared blocks, when the unguessed
+/// coordinate complement is no larger than the diagonal guess set, every
+/// remaining coordinate unit is added so an unlabeled decoupled block cannot
+/// hide a lower root. The iteration is a block Davidson with
 /// `(D - w)^-1` preconditioning (the denominator floored at 1e-4 in
 /// magnitude), two-pass modified Gram-Schmidt orthogonalisation with an
 /// absolute 1e-12 floor and a 1e-10 relative near-dependence floor (a vector

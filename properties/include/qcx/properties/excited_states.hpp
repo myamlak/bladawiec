@@ -61,7 +61,10 @@ struct ExcitedStatesOptions {
     response::ExcitationMethod method = response::ExcitationMethod::kTda;
     /// Number of roots wanted.
     std::size_t roots = 5;
-    /// Extra roots carried in the subspace to protect the wanted ones.
+    /// Extra roots carried in the subspace at a restart to protect the wanted
+    /// ones from root flipping, and the number of lookahead roots converged
+    /// above the boundary shell under the same tolerances (at least one is
+    /// always converged).
     std::size_t guardRoots = 3;
     /// The excitation solver's residual and energy-change tolerances
     /// (Hartree), its iteration budget and its subspace cap.
