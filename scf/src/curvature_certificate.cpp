@@ -311,8 +311,8 @@ qcx::Result<CurvatureCertificate> CertifyCurvature(const Eigen::MatrixXd& symmet
     {
         return std::unexpected(qcx::Refuse(
             refusal::kCurvatureCertificateUnavailable,
-            "scf curvature certificate: the explicit symmetrisation or its error bound is not "
-            "finite"));
+            "scf curvature certificate: the explicit average 0.5 (H + H^T) or its error bound is "
+            "not finite"));
     }
 
     CurvatureCertificate certificate;
