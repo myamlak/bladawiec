@@ -505,7 +505,7 @@ inline void BuildEriKernel(int lMax,
     if (hasCoulomb)
     {
         seeds.assign(static_cast<std::size_t>(lMax) + 1, 0.0);
-        MdBoysBatch<double>(lMax, mu * r2, seeds.data());
+        BoysOrders<double>(lMax, mu * r2, seeds.data());
 
         for (int m = 0; m <= lMax; ++m)
         {
@@ -521,7 +521,7 @@ inline void BuildEriKernel(int lMax,
     const double kappa = StableKappa(mu, kernel.omega);
     const double alphaOmega = mu * kappa;
     seedsErf.assign(static_cast<std::size_t>(lMax) + 1, 0.0);
-    MdBoysBatch<double>(lMax, alphaOmega * r2, seedsErf.data());
+    BoysOrders<double>(lMax, alphaOmega * r2, seedsErf.data());
     const double erfScale = kernel.erfCoefficient * std::sqrt(kappa);
 
     for (int m = 0; m <= lMax; ++m)
@@ -577,8 +577,8 @@ inline void BuildEriKernelSingleRecurrence(int lMax,
     const double kappa = StableKappa(mu, kernel.omega);
     seeds.assign(static_cast<std::size_t>(lMax) + 1, 0.0);
     seedsErf.assign(static_cast<std::size_t>(lMax) + 1, 0.0);
-    MdBoysBatch<double>(lMax, mu * r2, seeds.data());
-    MdBoysBatch<double>(lMax, mu * kappa * r2, seedsErf.data());
+    BoysOrders<double>(lMax, mu * r2, seeds.data());
+    BoysOrders<double>(lMax, mu * kappa * r2, seedsErf.data());
     double erfScale = kernel.erfCoefficient * std::sqrt(kappa);
 
     for (int m = 0; m <= lMax; ++m)

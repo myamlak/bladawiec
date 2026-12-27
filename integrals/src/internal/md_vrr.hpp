@@ -501,7 +501,7 @@ void RunVrrQuadrupleAttenuated(const MdPrimPair& braPrim,
     if (coulombCoefficient != 0.0)
     {
         std::array<T, L + 1> seeds{};
-        MdBoysBatch<T>(L, rho * r2, seeds.data());
+        BoysOrders<T>(L, rho * r2, seeds.data());
         const double scale = prefactor * coulombCoefficient;
 
         for (int m = 0; m <= L; ++m)
@@ -522,7 +522,7 @@ void RunVrrQuadrupleAttenuated(const MdPrimPair& braPrim,
     if (erfCoefficient != 0.0)
     {
         std::array<T, L + 1> seeds{};
-        MdBoysBatch<T>(L, alphaOmega * r2, seeds.data());
+        BoysOrders<T>(L, alphaOmega * r2, seeds.data());
         const double scale = prefactor * std::sqrt(kappa) * erfCoefficient;
 
         for (int m = 0; m <= L; ++m)
