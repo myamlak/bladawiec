@@ -135,6 +135,9 @@ struct F1PointRadii {
     double y1Grad = 0.0; ///< First-order gradient radius y1 (equals b).
     double y2Rho = 0.0; ///< Second-order density radius, 2 sqrt(2) L^2 ||psi||^2.
     double y2Grad = 0.0; ///< Second-order gradient radius, 4 sqrt(2) L^2 ||psi|| ||grad psi||_F.
+    double sourcePsiNormUpper =
+        -1.0; ///< Outward ||psi||_2 from MakeF1PointRadii; negative if absent.
+    double sourceGradPsiNormUpper = -1.0; ///< Outward ||grad psi||_F from MakeF1PointRadii.
 };
 
 /// The AO-basis point quantities from which the radius envelope and the

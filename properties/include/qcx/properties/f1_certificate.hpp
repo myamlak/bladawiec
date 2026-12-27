@@ -261,7 +261,8 @@ struct F1XcProvenance {
 /// rho_width_max, sigma_width_max, xc_potential_error_norm,
 /// xc_action_error_norm, one_electron_error_norm, contraction_rounding_norm,
 /// hessian_input_error_norm, eri_exact_gaussian_error_bound and
-/// eri_reference_values.
+/// eri_reference_values. Fields that are not reached before a refusal stay
+/// zero; inputEnclosureCertified is false whenever any term is unpopulated.
 /// Public aggregate: the fields are the API (aggregate-struct exemption).
 /// \ingroup qcx-properties
 struct F1InputEnclosureLedger {
@@ -271,8 +272,9 @@ struct F1InputEnclosureLedger {
     double projectorErrorUpper = 0.0; ///< projector_error_upper.
     double aoValueRadiusMax = 0.0; ///< ao_value_radius_max.
     double aoGradientRadiusMax = 0.0; ///< ao_gradient_radius_max.
-    double eriE0Max = 0.0; ///< eri_e0_max.
-    double eriWeightedE0 = 0.0; ///< eri_weighted_e0.
+    double eriE0Max = 0.0; ///< eri_e0_max; not claimed for Model B (zero until populated).
+    double eriWeightedE0 =
+        0.0; ///< eri_weighted_e0; not claimed for Model B (zero until populated).
     double rhoWidthMax = 0.0; ///< rho_width_max.
     double sigmaWidthMax = 0.0; ///< sigma_width_max.
     double xcPotentialErrorNorm = 0.0; ///< xc_potential_error_norm.
@@ -298,7 +300,7 @@ struct F1CertificateRecord {
     std::string intervalTierVersion; ///< Runtime excgrid interval tier string.
     std::string basisName; ///< The basis name from the provenance.
     std::string gridFingerprint; ///< Canonical content digest of the certificate grid.
-    std::vector<std::string> inputDigests; ///< Label=fnv1a64:digest component strings.
+    std::vector<std::string> inputDigests; ///< Label=sha256:digest component strings.
 
     double muLower = 0.0; ///< Certified lower bound on the exact midpoint Hessian curvature.
     double gammaUpper = 0.0; ///< Upper bound on the two-electron + XC curvature norm.

@@ -126,6 +126,13 @@ TEST(F1HessianBuildErrorTest, MatrixErrorsValidateShapesAndNonFiniteEntries) {
     MatrixError sum = AddError(ZeroError(2, 2), ZeroError(2, 2));
     EXPECT_TRUE(MatrixErrorValid(sum));
     EXPECT_EQ(FrobeniusUpper(sum), 0.0);
+
+    MatrixError huge = ZeroError(1, 1);
+    huge.component(0, 0) = 1e308;
+    MatrixError overflowAdd = AddError(huge, huge);
+    EXPECT_FALSE(overflowAdd.valid);
+    EXPECT_FALSE(MatrixErrorValid(overflowAdd));
+    EXPECT_TRUE(std::isinf(FrobeniusUpper(overflowAdd)));
 }
 
 TEST(F1HessianBuildErrorTest, ProductErrorCoversPlantedErrorsAndUnderflow) {
@@ -180,6 +187,16 @@ TEST(F1HessianBuildErrorTest, ProductErrorCoversPlantedErrorsAndUnderflow) {
     auto invalidVector = ProductErrorVector(underA, underZeroA, Eigen::VectorXd::Zero(2), dx, 2);
     EXPECT_FALSE(invalidVector.valid);
     EXPECT_EQ(invalidVector.component.size(), 0);
+
+    const Eigen::MatrixXd hugeA = Eigen::MatrixXd::Constant(1, 2, 1e308);
+    const Eigen::MatrixXd hugeB = Eigen::MatrixXd::Constant(2, 1, 10.0);
+    MatrixError overflowProduct = ProductError(hugeA, ZeroError(1, 2), hugeB, ZeroError(2, 1), 2);
+    EXPECT_FALSE(overflowProduct.valid);
+    EXPECT_TRUE(std::isinf(FrobeniusUpper(overflowProduct)));
+    auto overflowVector = ProductErrorVector(
+        hugeA, ZeroError(1, 2), Eigen::VectorXd::Constant(2, 10.0), Eigen::VectorXd::Zero(2), 2);
+    EXPECT_FALSE(overflowVector.valid);
+    EXPECT_EQ(overflowVector.component.size(), 0);
 }
 
 TEST(F1HessianBuildErrorTest, EnvelopeAssemblyAndWeylRejectUntrustedValues) {
@@ -244,6 +261,8 @@ TEST(F1HessianBuildErrorTest, EnvelopeAssemblyAndWeylRejectUntrustedValues) {
 
     EXPECT_FALSE(ApplyHessianBuildWeyl(
         std::numeric_limits<double>::quiet_NaN(), assembled.envelope, muLower, refusal));
+    EXPECT_FALSE(ApplyHessianBuildWeyl(0.0, assembled.envelope, muLower, refusal));
+    EXPECT_FALSE(ApplyHessianBuildWeyl(-1.0, assembled.envelope, muLower, refusal));
 }
 
 } // namespace

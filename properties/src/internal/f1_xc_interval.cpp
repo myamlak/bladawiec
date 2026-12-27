@@ -1,17 +1,19 @@
 #include "internal/f1_xc_interval.hpp"
 
+#include "internal/f1_hessian_build_error.hpp"
 #include "qcx/properties/refusals.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <string>
 
 namespace qcx::properties::internal {
 
 double F1Up(double value) noexcept {
-    if (!std::isfinite(value))
+    if (!std::isfinite(value) || value < 0.0)
     {
         return value;
     }
@@ -102,6 +104,96 @@ double IntervalSlotError(const excgrid::numeric::Interval& interval) noexcept {
     return F1Up(interval.hi - interval.lo);
 }
 
+// Outward bound on the rounding error of one dot product of length count,
+// given the non-negative upward sum of products of exact operand magnitudes.
+double DotRoundingUpper(std::size_t count, double absoluteProductSum) noexcept {
+    if (count == 0)
+    {
+        return 0.0;
+    }
+
+    if (count > (std::numeric_limits<std::uint64_t>::max() - 1ULL) / 2ULL ||
+        !std::isfinite(absoluteProductSum) || absoluteProductSum < 0.0)
+    {
+        return std::numeric_limits<double>::infinity();
+    }
+
+    const double gamma = internal::HessianBuildGammaUp(2ULL * count - 1ULL);
+    const double rounding = internal::HessianBuildMulUp(gamma, absoluteProductSum);
+    const double underflow =
+        internal::HessianBuildMulUp(static_cast<double>(2ULL * count + 1ULL),
+                                    std::nextafter(0.0, std::numeric_limits<double>::infinity()));
+    return internal::HessianBuildAddUp(rounding, underflow);
+}
+
+// Upper bound on ||x v||_2 including the matrix-vector product rounding error.
+double VectorProductNormUpper(const Eigen::MatrixXd& x, const Eigen::VectorXd& v) {
+    if (x.cols() != v.size() || x.rows() < 0)
+    {
+        return std::numeric_limits<double>::infinity();
+    }
+
+    const Eigen::VectorXd product = x * v;
+    double sumSquares = 0.0;
+
+    for (Eigen::Index row = 0; row < x.rows(); ++row)
+    {
+        double absoluteProductSum = 0.0;
+
+        for (Eigen::Index col = 0; col < x.cols(); ++col)
+        {
+            absoluteProductSum = internal::HessianBuildAddUp(
+                absoluteProductSum,
+                internal::HessianBuildMulUp(std::abs(x(row, col)), std::abs(v(col))));
+        }
+
+        const double error =
+            DotRoundingUpper(static_cast<std::size_t>(x.cols()), absoluteProductSum);
+        const double magnitude = internal::HessianBuildAddUp(F1Up(std::abs(product(row))), error);
+        sumSquares = internal::HessianBuildAddUp(sumSquares,
+                                                 internal::HessianBuildMulUp(magnitude, magnitude));
+    }
+
+    return internal::HessianBuildSqrtUp(sumSquares);
+}
+
+// Upper bound on ||gradPhi x^T||_F including the product rounding error.
+double GradientProductNormUpper(const Eigen::Matrix<double, 3, Eigen::Dynamic>& gradPhi,
+                                const Eigen::MatrixXd& x) {
+    if (x.cols() != gradPhi.cols() || x.rows() < 0)
+    {
+        return std::numeric_limits<double>::infinity();
+    }
+
+    const Eigen::Matrix<double, 3, Eigen::Dynamic> product = gradPhi * x.transpose();
+    double sumSquares = 0.0;
+
+    for (Eigen::Index axis = 0; axis < 3; ++axis)
+    {
+        for (Eigen::Index row = 0; row < x.rows(); ++row)
+        {
+            double absoluteProductSum = 0.0;
+
+            for (Eigen::Index col = 0; col < gradPhi.cols(); ++col)
+            {
+                absoluteProductSum = internal::HessianBuildAddUp(
+                    absoluteProductSum,
+                    internal::HessianBuildMulUp(std::abs(gradPhi(axis, col)),
+                                                std::abs(x(row, col))));
+            }
+
+            const double error =
+                DotRoundingUpper(static_cast<std::size_t>(gradPhi.cols()), absoluteProductSum);
+            const double magnitude =
+                internal::HessianBuildAddUp(F1Up(std::abs(product(axis, row))), error);
+            sumSquares = internal::HessianBuildAddUp(
+                sumSquares, internal::HessianBuildMulUp(magnitude, magnitude));
+        }
+    }
+
+    return internal::HessianBuildSqrtUp(sumSquares);
+}
+
 bool AllIntervalsFinite(const excgrid::XcEvaluationBounds& bounds) noexcept {
     return bounds.energyDensity.IsFinite() && bounds.vRho.IsFinite() && bounds.vSigma.IsFinite() &&
            bounds.fRhoRho.IsFinite() && bounds.fRhoSigma.IsFinite() &&
@@ -134,15 +226,31 @@ qcx::Result<void> AccumulateErrorEnvelopes(double weight,
     // those terms and the AO/input-point enclosures are still missing, so
     // this block is recorded as an audit component and allTermsCertified
     // remains false. Only the density/gradient-derivative block is carried
-    // here, with a_r = 4 u_r and b_r = 16 grad(rho_s) . g_r.
-    const double aNorm = kFour * errorTerms.occupiedValueNorm * errorTerms.virtualValueNorm;
-    const double gradientNormF = std::sqrt(std::max(0.0, errorTerms.orbitalDerivativeNormF2));
-    const double bNorm = 8.0 * point.gradNorm * gradientNormF;
-    const double derivativeError = errRhoRho * aNorm * aNorm + 2.0 * errRhoSigma * aNorm * bNorm +
-                                   errSigmaSigma * bNorm * bNorm;
-    const double derivativeMagnitude = bounds.fRhoRho.Magnitude() * aNorm * aNorm +
-                                       2.0 * bounds.fRhoSigma.Magnitude() * aNorm * bNorm +
-                                       bounds.fSigmaSigma.Magnitude() * bNorm * bNorm;
+    // here, with a_r = 4 u_r and b_r = 16 grad(rho_s) . g_r. Every step is
+    // rounded outward so the recorded audit envelope is itself an upper
+    // bound, not a point estimate.
+    using internal::HessianBuildAddUp;
+    using internal::HessianBuildMulUp;
+    using internal::HessianBuildSqrtUp;
+    const double aNorm = HessianBuildMulUp(HessianBuildMulUp(kFour, errorTerms.occupiedValueNorm),
+                                           errorTerms.virtualValueNorm);
+    const double gradientNormF =
+        HessianBuildSqrtUp(std::max(0.0, errorTerms.orbitalDerivativeNormF2));
+    const double bNorm = HessianBuildMulUp(HessianBuildMulUp(8.0, point.gradNorm), gradientNormF);
+    const double rhoRhoTerm = HessianBuildMulUp(HessianBuildMulUp(errRhoRho, aNorm), aNorm);
+    const double rhoSigmaTerm =
+        HessianBuildMulUp(HessianBuildMulUp(HessianBuildMulUp(2.0, errRhoSigma), aNorm), bNorm);
+    const double sigmaSigmaTerm = HessianBuildMulUp(HessianBuildMulUp(errSigmaSigma, bNorm), bNorm);
+    const double derivativeError =
+        HessianBuildAddUp(HessianBuildAddUp(rhoRhoTerm, rhoSigmaTerm), sigmaSigmaTerm);
+    const double magRhoRho =
+        HessianBuildMulUp(HessianBuildMulUp(bounds.fRhoRho.Magnitude(), aNorm), aNorm);
+    const double magRhoSigma = HessianBuildMulUp(
+        HessianBuildMulUp(HessianBuildMulUp(2.0, bounds.fRhoSigma.Magnitude()), aNorm), bNorm);
+    const double magSigmaSigma =
+        HessianBuildMulUp(HessianBuildMulUp(bounds.fSigmaSigma.Magnitude(), bNorm), bNorm);
+    const double derivativeMagnitude =
+        HessianBuildAddUp(HessianBuildAddUp(magRhoRho, magRhoSigma), magSigmaSigma);
 
     if (!FiniteAndNonNegative(derivativeError) || !FiniteAndNonNegative(derivativeMagnitude))
     {
@@ -152,18 +260,28 @@ qcx::Result<void> AccumulateErrorEnvelopes(double weight,
     }
 
     const double absWeight = std::abs(weight);
-    sums.derivativeErrorUpper += absWeight * derivativeError;
-    sums.derivativeMagnitudeUpper += absWeight * derivativeMagnitude;
+    sums.derivativeErrorUpper =
+        HessianBuildAddUp(sums.derivativeErrorUpper, HessianBuildMulUp(absWeight, derivativeError));
+    sums.derivativeMagnitudeUpper = HessianBuildAddUp(
+        sums.derivativeMagnitudeUpper, HessianBuildMulUp(absWeight, derivativeMagnitude));
 
     // The restricted XC potential at the point is
     //   w [ f_r phi phi^T + 2 f_s ((grad rho . grad phi) phi^T + ...) ].
-    const double phiNorm = std::sqrt(std::max(0.0, errorTerms.aoValueNorm2));
-    const double potentialError = errRho * errorTerms.aoValueNorm2 + 4.0 * errSigma *
-                                                                         point.gradNorm * phiNorm *
-                                                                         errorTerms.aoGradientNormF;
-    const double potentialMagnitude =
-        bounds.vRho.Magnitude() * errorTerms.aoValueNorm2 +
-        4.0 * bounds.vSigma.Magnitude() * point.gradNorm * phiNorm * errorTerms.aoGradientNormF;
+    const double phiNorm = HessianBuildSqrtUp(std::max(0.0, errorTerms.aoValueNorm2));
+    const double potentialRho = HessianBuildMulUp(errRho, errorTerms.aoValueNorm2);
+    const double potentialSigma = HessianBuildMulUp(
+        HessianBuildMulUp(HessianBuildMulUp(HessianBuildMulUp(4.0, errSigma), point.gradNorm),
+                          phiNorm),
+        errorTerms.aoGradientNormF);
+    const double potentialError = HessianBuildAddUp(potentialRho, potentialSigma);
+    const double potentialMagRho =
+        HessianBuildMulUp(bounds.vRho.Magnitude(), errorTerms.aoValueNorm2);
+    const double potentialMagSigma = HessianBuildMulUp(
+        HessianBuildMulUp(
+            HessianBuildMulUp(HessianBuildMulUp(4.0, bounds.vSigma.Magnitude()), point.gradNorm),
+            phiNorm),
+        errorTerms.aoGradientNormF);
+    const double potentialMagnitude = HessianBuildAddUp(potentialMagRho, potentialMagSigma);
 
     if (!FiniteAndNonNegative(potentialError) || !FiniteAndNonNegative(potentialMagnitude))
     {
@@ -172,8 +290,10 @@ qcx::Result<void> AccumulateErrorEnvelopes(double weight,
                         "F1 XC interval: the potential evaluation envelope is non-finite"));
     }
 
-    sums.potentialErrorAoUpper += absWeight * potentialError;
-    sums.potentialMagnitudeAoUpper += absWeight * potentialMagnitude;
+    sums.potentialErrorAoUpper =
+        HessianBuildAddUp(sums.potentialErrorAoUpper, HessianBuildMulUp(absWeight, potentialError));
+    sums.potentialMagnitudeAoUpper = HessianBuildAddUp(
+        sums.potentialMagnitudeAoUpper, HessianBuildMulUp(absWeight, potentialMagnitude));
     return {};
 }
 
@@ -208,9 +328,18 @@ F1PointRadii MakeF1PointRadii(const Eigen::VectorXd& phi,
     out.sigma = gradRho.squaredNorm();
     out.gradNorm = std::sqrt(out.sigma);
 
-    const double psiNorm = F1UpSqrt(psi.squaredNorm());
-    const double gradPsiNorm = F1UpSqrt(gradPsi.squaredNorm());
-    const double psiNorm2 = F1Up(psi.squaredNorm());
+    // The orthonormal-basis norms include the matrix-product rounding error,
+    // so every downstream S-metric radius is an upper bound on the exact
+    // represented-input norm.
+    const double psiNorm = VectorProductNormUpper(inverseSqrtOverlap, phi);
+    const double gradPsiNorm = GradientProductNormUpper(gradPhi, inverseSqrtOverlap);
+    const double psiNorm2 = internal::HessianBuildMulUp(psiNorm, psiNorm);
+
+    if (!FiniteAndNonNegative(psiNorm) || !FiniteAndNonNegative(gradPsiNorm) ||
+        !FiniteAndNonNegative(psiNorm2))
+    {
+        return out;
+    }
 
     // The S-metric projector-path bounds use the geodesic length
     // L <= asin(sChordUpper), not the chord radius:
@@ -226,8 +355,10 @@ F1PointRadii MakeF1PointRadii(const Eigen::VectorXd& phi,
     out.b = F1UpMul(F1UpMul(fourSqrtTwo, L), F1UpMul(psiNorm, gradPsiNorm));
     out.y1Rho = out.a;
     out.y1Grad = out.b;
-    out.y2Rho = F1UpMul(L, out.a);
-    out.y2Grad = F1UpMul(L, out.b);
+    out.y2Rho = F1UpMul(L, out.y1Rho);
+    out.y2Grad = F1UpMul(L, out.y1Grad);
+    out.sourcePsiNormUpper = psiNorm;
+    out.sourceGradPsiNormUpper = gradPsiNorm;
     return out;
 }
 
@@ -299,7 +430,8 @@ bool F1RadiusEnvelopeCertified(const F1PointRadii& point, const F1GeodesicScale&
         !FiniteAndNonNegative(point.b) || !FiniteAndNonNegative(point.gradNorm) ||
         !FiniteAndNonNegative(point.sigma) || !FiniteAndNonNegative(point.y1Rho) ||
         !FiniteAndNonNegative(point.y1Grad) || !FiniteAndNonNegative(point.y2Rho) ||
-        !FiniteAndNonNegative(point.y2Grad))
+        !FiniteAndNonNegative(point.y2Grad) || !FiniteAndNonNegative(point.sourcePsiNormUpper) ||
+        !FiniteAndNonNegative(point.sourceGradPsiNormUpper))
     {
         return false;
     }
@@ -320,12 +452,40 @@ bool F1RadiusEnvelopeCertified(const F1PointRadii& point, const F1GeodesicScale&
         return false;
     }
 
+    // Re-derive the S-metric radii from the stored source norms and the
+    // geodesic length. A caller-crafted zero radius with a nonzero density
+    // cannot pass the lower bounds below.
+    using internal::HessianBuildMulUp;
+    const double twoSqrtTwo = F1Up(2.0 * kSqrtTwo);
+    const double fourSqrtTwo = F1Up(kFour * kSqrtTwo);
+    const double psiNorm2 = HessianBuildMulUp(point.sourcePsiNormUpper, point.sourcePsiNormUpper);
+    const double expectedA = HessianBuildMulUp(HessianBuildMulUp(twoSqrtTwo, length), psiNorm2);
+    const double expectedB = HessianBuildMulUp(
+        HessianBuildMulUp(fourSqrtTwo, length),
+        HessianBuildMulUp(point.sourcePsiNormUpper, point.sourceGradPsiNormUpper));
+
+    if (!FiniteAndNonNegative(expectedA) || !FiniteAndNonNegative(expectedB) ||
+        !(point.a >= expectedA) || !(point.b >= expectedB))
+    {
+        return false;
+    }
+
     // The first-order radii are the S-metric envelope a and b themselves, and
-    // the second-order radii are L times the first-order radii for the same
-    // projector perturbation.
+    // the second-order radii must cover L times the first-order radii for the
+    // same projector perturbation.
     if (!(point.y1Rho >= point.a) || !(point.y1Grad >= point.b) ||
-        !(point.y2Rho <= F1UpMul(length, point.y1Rho)) ||
-        !(point.y2Grad <= F1UpMul(length, point.y1Grad)))
+        !(point.y2Rho >= F1UpMul(length, point.y1Rho)) ||
+        !(point.y2Grad >= F1UpMul(length, point.y1Grad)))
+    {
+        return false;
+    }
+
+    if (length > 0.0 && point.rho > 0.0 && !(point.a > 0.0))
+    {
+        return false;
+    }
+
+    if (length > 0.0 && point.sigma > 0.0 && !(point.b > 0.0))
     {
         return false;
     }
@@ -341,20 +501,20 @@ qcx::Result<void> AccumulateF1XcPoint(std::string_view functionalName,
                                       const excgrid::RemainderBoundOptions& remainderOptions,
                                       const F1PointErrorTerms* errorTerms,
                                       F1XcSums& sums) {
-    if (!F1RadiusEnvelopeCertified(point, scale))
-    {
-        return std::unexpected(qcx::Refuse(
-            refusal::kF1XcCurvatureRadiusUnverified,
-            "F1 XC interval: the S-metric projector-path radius envelope is non-finite, "
-            "negative or inconsistent with the box radius"));
-    }
-
     if (!std::isfinite(point.rho) || !std::isfinite(point.sigma) || !std::isfinite(weight) ||
         point.rho <= 0.0 || point.sigma < 0.0)
     {
         return std::unexpected(qcx::Refuse(
             refusal::kF1XcPointNonfinite,
             "F1 XC interval: a grid point has non-finite values or non-positive density"));
+    }
+
+    if (!F1RadiusEnvelopeCertified(point, scale))
+    {
+        return std::unexpected(qcx::Refuse(
+            refusal::kF1XcCurvatureRadiusUnverified,
+            "F1 XC interval: the S-metric projector-path radius envelope is non-finite, "
+            "negative or inconsistent with the box radius"));
     }
 
     if (weight != 0.0)
@@ -466,11 +626,16 @@ qcx::Result<void> AccumulateF1XcPoint(std::string_view functionalName,
     }
 
     const double absWeight = std::abs(weight);
-    sums.c3Numerator += absWeight * remainderAbsUpper;
-    sums.c2Numerator += absWeight * remainder->c2;
-    sums.pointEnergyEvaluationUpper += absWeight * pointError;
-    sums.energyMagnitudeSum += absWeight * evaluationBounds->energyDensity.Magnitude();
-    sums.absoluteWeightSum += absWeight;
+    sums.c3Numerator = internal::HessianBuildAddUp(
+        sums.c3Numerator, internal::HessianBuildMulUp(absWeight, remainderAbsUpper));
+    sums.c2Numerator = internal::HessianBuildAddUp(
+        sums.c2Numerator, internal::HessianBuildMulUp(absWeight, remainder->c2));
+    sums.pointEnergyEvaluationUpper = internal::HessianBuildAddUp(
+        sums.pointEnergyEvaluationUpper, internal::HessianBuildMulUp(absWeight, pointError));
+    sums.energyMagnitudeSum = internal::HessianBuildAddUp(
+        sums.energyMagnitudeSum,
+        internal::HessianBuildMulUp(absWeight, evaluationBounds->energyDensity.Magnitude()));
+    sums.absoluteWeightSum = internal::HessianBuildAddUp(sums.absoluteWeightSum, F1Up(absWeight));
 
     if (errorTerms != nullptr)
     {

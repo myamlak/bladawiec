@@ -430,7 +430,37 @@ TEST(F1CertificateTest, PublicHfRefusesUntilTheReferenceScopeIsSettled) {
                             "xc_action_error_norm",
                             "one_electron_error_norm",
                             "contraction_rounding_norm",
-                            "hessian_input_error_norm"})
+                            "hessian_input_error_norm",
+                            "mu_lower",
+                            "gamma_upper",
+                            "xc_c3_upper",
+                            "xc_c2_upper",
+                            "xc_curvature_upper",
+                            "s1",
+                            "s_box",
+                            "density_error_upper",
+                            "energy_error_upper",
+                            "path_jet_points",
+                            "fallback_points",
+                            "refused_points",
+                            "mu_certificate_kind",
+                            "gamma_jk_upper",
+                            "hessian_build_error_upper",
+                            "fp64_evaluation_error_upper",
+                            "relaxation_error_upper",
+                            "jk_fock_assembly_error_upper",
+                            "xc_fock_assembly_error_upper",
+                            "jk_energy_assembly_error_upper",
+                            "xc_energy_assembly_error_upper",
+                            "xc_to_mu_ratio",
+                            "production_margin_passed",
+                            "xc_interval_program_version",
+                            "xc_transcendental_backend",
+                            "xc_transcendental_library_version",
+                            "xc_transcendental_precision_bits",
+                            "xc_correctly_rounded_transcendentals",
+                            "xc_ieee_arithmetic_contract_verified",
+                            "xc_certificate_capable"})
     {
         const std::string needle = std::string("\"") + key + "\":";
         EXPECT_NE(json.find(needle), std::string::npos) << key;
@@ -809,7 +839,7 @@ TEST(F1CertificateTest, IntervalRouteC2AndAbsoluteWeightAccumulation) {
     options.method = excgrid::kRemainderMethodPathJet;
 
     const qcx::properties::internal::F1PointRadii point{
-        0.7, 0.0, 1e-3, 0.0, 0.0, 1e-3, 0.0, 2e-5, 0.0};
+        0.7, 0.0, 1e-3, 0.0, 0.0, 1e-3, 0.0, 1e-4, 0.0, 0.05, 0.0};
     const double sChord = 0.05;
     auto scale = qcx::properties::internal::MakeF1GeodesicScale(sChord);
     ASSERT_TRUE(scale.has_value()) << scale.error().message;
@@ -846,9 +876,12 @@ TEST(F1CertificateTest, IntervalRouteC2AndAbsoluteWeightAccumulation) {
     ASSERT_TRUE(qcx::properties::internal::AccumulateF1XcPoint(
                     "slater", *slater, -1.0, point, *scale, options, nullptr, weighted)
                     .has_value());
-    // Signed weights must not cancel: both sums use |w|.
-    EXPECT_DOUBLE_EQ(weighted.c3Numerator, 2.0 * positive.c3Numerator);
-    EXPECT_DOUBLE_EQ(weighted.c2Numerator, 2.0 * positive.c2Numerator);
+    // Signed weights must not cancel: both sums use |w| and accumulate
+    // outward, so two equal contributions are at least twice one.
+    EXPECT_GE(weighted.c3Numerator, 2.0 * positive.c3Numerator);
+    EXPECT_LE(weighted.c3Numerator, 2.0 * positive.c3Numerator * (1.0 + 1e-13));
+    EXPECT_GE(weighted.c2Numerator, 2.0 * positive.c2Numerator);
+    EXPECT_LE(weighted.c2Numerator, 2.0 * positive.c2Numerator * (1.0 + 1e-13));
     EXPECT_EQ(weighted.livePoints, 2U);
     EXPECT_EQ(weighted.negativeWeightPoints, 1U);
 
@@ -866,7 +899,7 @@ TEST(F1CertificateTest, IntervalRouteC2AndAbsoluteWeightAccumulation) {
     // A box reaching the density boundary takes route 2 and refuses the
     // certificate; the refused-point count is preserved.
     const qcx::properties::internal::F1PointRadii boundary{
-        1e-12, 0.0, 0.02, 0.0, 0.0, 0.02, 0.0, 1e-4, 0.0};
+        1e-12, 0.0, 0.02, 0.0, 0.0, 0.02, 0.0, 1e-3, 0.0, 0.05, 0.0};
     auto boundaryScale = qcx::properties::internal::MakeF1GeodesicScale(0.01);
     ASSERT_TRUE(boundaryScale.has_value());
     qcx::properties::internal::F1XcSums refused;
@@ -883,6 +916,62 @@ TEST(F1CertificateTest, IntervalRouteC2AndAbsoluteWeightAccumulation) {
         "slater", *slater, 1.0, zeroDensity, *scale, options, nullptr, refused);
     ASSERT_FALSE(zeroResult.has_value());
     EXPECT_EQ(zeroResult.error().id, qcx::properties::refusal::kF1XcPointNonfinite.id);
+
+    // A crafted zero-radius envelope with nonzero density, a mismatched
+    // source norm, or a down-rounded second-order radius is refused instead
+    // of asking excgrid for a zero-direction remainder.
+    const qcx::properties::internal::F1PointRadii craftedZero{
+        0.7, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+    auto craftedResult = qcx::properties::internal::AccumulateF1XcPoint(
+        "slater", *slater, 1.0, craftedZero, *scale, options, nullptr, refused);
+    ASSERT_FALSE(craftedResult.has_value());
+    EXPECT_EQ(craftedResult.error().id,
+              qcx::properties::refusal::kF1XcCurvatureRadiusUnverified.id);
+
+    const qcx::properties::internal::F1PointRadii underSource{
+        0.7, 0.0, 1e-3, 0.0, 0.0, 1e-3, 0.0, 1e-4, 0.0, 0.2, 0.0};
+    auto underSourceResult = qcx::properties::internal::AccumulateF1XcPoint(
+        "slater", *slater, 1.0, underSource, *scale, options, nullptr, refused);
+    ASSERT_FALSE(underSourceResult.has_value());
+    EXPECT_EQ(underSourceResult.error().id,
+              qcx::properties::refusal::kF1XcCurvatureRadiusUnverified.id);
+
+    const qcx::properties::internal::F1PointRadii downRoundedSecondOrder{
+        0.7, 0.0, 1e-3, 0.0, 0.0, 1e-3, 0.0, 2e-5, 0.0, 0.05, 0.0};
+    auto downResult = qcx::properties::internal::AccumulateF1XcPoint(
+        "slater", *slater, 1.0, downRoundedSecondOrder, *scale, options, nullptr, refused);
+    ASSERT_FALSE(downResult.has_value());
+    EXPECT_EQ(downResult.error().id, qcx::properties::refusal::kF1XcCurvatureRadiusUnverified.id);
+}
+
+TEST(F1CertificateTest, OutwardPrimitiveContractsAndUnderflow) {
+    using qcx::properties::internal::F1Up;
+    using qcx::properties::internal::F1UpAdd;
+    using qcx::properties::internal::F1UpMul;
+    using qcx::properties::internal::F1UpSqrt;
+
+    EXPECT_EQ(F1Up(0.0), 0.0);
+    EXPECT_GT(F1Up(1.0), 1.0);
+    EXPECT_EQ(F1Up(-2.5), -2.5);
+    EXPECT_TRUE(std::isnan(F1Up(std::numeric_limits<double>::quiet_NaN())));
+    EXPECT_TRUE(std::isinf(F1Up(std::numeric_limits<double>::infinity())));
+
+    const double denorm = std::nextafter(0.0, std::numeric_limits<double>::infinity());
+    EXPECT_EQ(F1UpMul(1e-200, 1e-200), denorm);
+    EXPECT_GT(F1UpMul(1.0, 1.0), 1.0);
+    EXPECT_GT(F1UpAdd(1.0, 2.0), 3.0);
+    EXPECT_GT(F1UpSqrt(2.0), std::sqrt(2.0));
+
+    // Exact gamma_k comparison: outward F1GammaRounding must dominate the
+    // exact rational k u / (1 - k u).
+    for (const std::size_t k : {1U, 2U, 3U, 5U, 17U, 100U, 1000U})
+    {
+        const double u = 1.0 / 9007199254740992.0;
+        const long double exact =
+            static_cast<long double>(k) * static_cast<long double>(u) /
+            (1.0L - static_cast<long double>(k) * static_cast<long double>(u));
+        EXPECT_GE(static_cast<long double>(qcx::properties::internal::F1GammaRounding(k)), exact);
+    }
 }
 
 TEST(F1CertificateTest, GeodesicScaleAndRadiiUseAsinOfChord) {
@@ -1165,6 +1254,11 @@ TEST(F1CertificateTest, ReferenceModelProvenanceAndJsonControls) {
     EXPECT_EQ(missing->status, F1CertificateStatus::kRefused);
     EXPECT_EQ(missing->refusalId, qcx::properties::refusal::kF1ReferenceModelMissing.id);
     EXPECT_EQ(missing->claimString, "");
+    EXPECT_EQ(missing->gridFingerprint.rfind("sha256:", 0), 0U);
+    EXPECT_FALSE(missing->inputDigests.empty());
+    EXPECT_EQ(missing->inputProvenance.geometryDigest.rfind("sha256:", 0), 0U);
+    EXPECT_FALSE(missing->inputProvenance.basisDigest.empty());
+    EXPECT_FALSE(missing->semantics.numericalEnvironment.empty());
 
     options = HfOptions();
     options.referenceModel = F1ReferenceModel::kExactGaussianFiniteBasis;
@@ -1179,6 +1273,8 @@ TEST(F1CertificateTest, ReferenceModelProvenanceAndJsonControls) {
     EXPECT_EQ(exact->refusalId, qcx::properties::refusal::kF1AoEnclosureUnavailable.id);
     EXPECT_EQ(exact->referenceModel, F1ReferenceModel::kExactGaussianFiniteBasis);
     EXPECT_EQ(exact->claimString, "exact_finite_basis_gaussian");
+    EXPECT_EQ(exact->inputProvenance.referenceModel, F1ReferenceModel::kExactGaussianFiniteBasis);
+    EXPECT_EQ(exact->gridFingerprint.rfind("sha256:", 0), 0U);
 
     options = HfOptions();
     options.provenance.qcxRevision.clear();

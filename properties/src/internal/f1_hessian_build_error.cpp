@@ -253,8 +253,15 @@ MatrixError AddError(const MatrixError& left, const MatrixError& right) {
     {
         for (Eigen::Index col = 0; col < left.component.cols(); ++col)
         {
-            result.component(row, col) =
+            const double entry =
                 HessianBuildAddUp(left.component(row, col), right.component(row, col));
+
+            if (!FiniteNonnegative(entry))
+            {
+                return MatrixError{};
+            }
+
+            result.component(row, col) = entry;
         }
     }
 
@@ -360,6 +367,12 @@ MatrixError ProductError(const Eigen::MatrixXd& a,
             total = HessianBuildAddUp(total, operandA);
             total = HessianBuildAddUp(total, operandB);
             total = HessianBuildAddUp(total, operandBoth);
+
+            if (!FiniteNonnegative(total))
+            {
+                return MatrixError{};
+            }
+
             result.component(row, col) = total;
         }
     }
@@ -432,6 +445,12 @@ VectorError ProductErrorVector(const Eigen::MatrixXd& a,
         total = HessianBuildAddUp(total, operandA);
         total = HessianBuildAddUp(total, operandX);
         total = HessianBuildAddUp(total, operandBoth);
+
+        if (!FiniteNonnegative(total))
+        {
+            return VectorError{};
+        }
+
         result.component(row) = total;
     }
 
@@ -540,9 +559,9 @@ bool ApplyHessianBuildWeyl(double muLowerForRepresentedMatrix,
     muLower = 0.0;
     refusal.clear();
 
-    if (!std::isfinite(muLowerForRepresentedMatrix))
+    if (!std::isfinite(muLowerForRepresentedMatrix) || !(muLowerForRepresentedMatrix > 0.0))
     {
-        refusal = "the represented curvature lower bound is not finite";
+        refusal = "the represented curvature lower bound is not finite and positive";
         return false;
     }
 

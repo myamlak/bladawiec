@@ -59,6 +59,69 @@ double FiniteOrInfinity(double value) noexcept {
     return std::isfinite(value) ? value : std::numeric_limits<double>::infinity();
 }
 
+// Outward Frobenius norm of a represented matrix: every square and addition
+// is rounded upward and non-finite entries fail the bound closed.
+double MatrixFrobeniusUp(const Eigen::MatrixXd& matrix) {
+    double sumSquares = 0.0;
+
+    for (Eigen::Index row = 0; row < matrix.rows(); ++row)
+    {
+        for (Eigen::Index col = 0; col < matrix.cols(); ++col)
+        {
+            const double magnitude = std::abs(matrix(row, col));
+            sumSquares = internal::HessianBuildAddUp(
+                sumSquares, internal::HessianBuildMulUp(magnitude, magnitude));
+        }
+    }
+
+    return internal::HessianBuildSqrtUp(sumSquares);
+}
+
+// Outward Euclidean norm of a represented vector.
+double VectorNormUp(const Eigen::VectorXd& vector) {
+    double sumSquares = 0.0;
+
+    for (Eigen::Index index = 0; index < vector.size(); ++index)
+    {
+        const double magnitude = std::abs(vector(index));
+        sumSquares = internal::HessianBuildAddUp(sumSquares,
+                                                 internal::HessianBuildMulUp(magnitude, magnitude));
+    }
+
+    return internal::HessianBuildSqrtUp(sumSquares);
+}
+
+// Outward Gershgorin upper bound on the largest eigenvalue of a symmetric
+// matrix: the maximum absolute row sum.
+double SymmetricSpectralUpper(const Eigen::MatrixXd& matrix) {
+    if (matrix.rows() != matrix.cols() || matrix.rows() < 0)
+    {
+        return std::numeric_limits<double>::infinity();
+    }
+
+    double maximum = 0.0;
+
+    for (Eigen::Index row = 0; row < matrix.rows(); ++row)
+    {
+        double sum = 0.0;
+
+        for (Eigen::Index col = 0; col < matrix.cols(); ++col)
+        {
+            const double magnitude = std::abs(matrix(row, col));
+            sum = internal::HessianBuildAddUp(sum, magnitude);
+        }
+
+        if (!std::isfinite(sum))
+        {
+            return std::numeric_limits<double>::infinity();
+        }
+
+        maximum = std::max(maximum, sum);
+    }
+
+    return maximum;
+}
+
 struct F1Midpoint {
     std::size_t n = 0;
     std::size_t o = 0;
@@ -446,7 +509,7 @@ qcx::Result<qcx::memory::Tensor<double, 4, qcx::backend::CpuTag>> TransformEriTo
     // Step 1: out1(i, q, r, s) = sum_p X(p, i) eri(p, q, r, s).
     Eigen::MatrixXd packed(static_cast<Eigen::Index>(n), n3);
 
-    double frobenius2 = 0.0;
+    double frobeniusSquaresUpper = 0.0;
 
     for (std::size_t p = 0; p < n; ++p)
     {
@@ -457,7 +520,9 @@ qcx::Result<qcx::memory::Tensor<double, 4, qcx::backend::CpuTag>> TransformEriTo
                 for (std::size_t s = 0; s < n; ++s)
                 {
                     const double value = eri(p, q, r, s);
-                    frobenius2 += value * value;
+                    const double magnitude = std::abs(value);
+                    frobeniusSquaresUpper = internal::HessianBuildAddUp(
+                        frobeniusSquaresUpper, internal::HessianBuildMulUp(magnitude, magnitude));
                     packed(static_cast<Eigen::Index>(p),
                            static_cast<Eigen::Index>((q * n + r) * n + s)) = value;
                 }
@@ -465,7 +530,7 @@ qcx::Result<qcx::memory::Tensor<double, 4, qcx::backend::CpuTag>> TransformEriTo
         }
     }
 
-    inputFrobenius = std::sqrt(frobenius2);
+    inputFrobenius = internal::HessianBuildSqrtUp(frobeniusSquaresUpper);
 
     auto t1 = qcx::linalg::DenseMultiply(transpose, packed);
 
@@ -729,7 +794,7 @@ JkSupermatrices BuildJkSupermatrices(
     const Eigen::Index eigenN2 = static_cast<Eigen::Index>(n * n);
     Eigen::MatrixXd coulomb = Eigen::MatrixXd::Zero(eigenN2, eigenN2);
     Eigen::MatrixXd exchange = Eigen::MatrixXd::Zero(eigenN2, eigenN2);
-    double frobenius2 = 0.0;
+    double frobeniusSquaresUpper = 0.0;
 
     for (std::size_t mu = 0; mu < n; ++mu)
     {
@@ -743,7 +808,9 @@ JkSupermatrices BuildJkSupermatrices(
                 {
                     const Eigen::Index col = static_cast<Eigen::Index>(l * n + s);
                     const double value = eri(mu, nu, l, s);
-                    frobenius2 += value * value;
+                    const double magnitude = std::abs(value);
+                    frobeniusSquaresUpper = internal::HessianBuildAddUp(
+                        frobeniusSquaresUpper, internal::HessianBuildMulUp(magnitude, magnitude));
                     coulomb(row, col) = value;
                     exchange(row, col) = eri(mu, l, s, nu);
                 }
@@ -751,7 +818,9 @@ JkSupermatrices BuildJkSupermatrices(
         }
     }
 
-    return {std::move(coulomb), std::move(exchange), std::sqrt(frobenius2)};
+    return {std::move(coulomb),
+            std::move(exchange),
+            internal::HessianBuildSqrtUp(frobeniusSquaresUpper)};
 }
 
 struct F1OrbitalHessian {
@@ -1102,7 +1171,7 @@ qcx::Result<F1Midpoint> BuildF1Midpoint(const qcx::molecule::Molecule& molecule,
     midpoint.eriOrthError = std::move(eriOrthError);
     midpoint.hfEriTransformUpper = hfEriTransformUpper;
 
-    midpoint.hcoreFrobenius = coreHamiltonian.norm();
+    midpoint.hcoreFrobenius = MatrixFrobeniusUp(coreHamiltonian);
     const Eigen::MatrixXd hx = x * coreHamiltonian;
     midpoint.coreOrth = hx * x;
     auto hxError =
@@ -1327,7 +1396,7 @@ qcx::Result<F1Midpoint> BuildF1Midpoint(const qcx::molecule::Molecule& molecule,
     midpoint.fockOcc = midpoint.occupiedBasis.transpose() * fock * midpoint.occupiedBasis;
     midpoint.fockVir = midpoint.virtualBasis.transpose() * fock * midpoint.virtualBasis;
     midpoint.orbitalGradient = midpoint.occupiedBasis.transpose() * fock * midpoint.virtualBasis;
-    midpoint.gradientNorm = midpoint.orbitalGradient.norm();
+    midpoint.gradientNorm = VectorNormUp(Vectorise(midpoint.orbitalGradient));
 
     if (!midpoint.fockOcc.allFinite() || !midpoint.fockVir.allFinite() ||
         !midpoint.orbitalGradient.allFinite())
@@ -1349,21 +1418,16 @@ qcx::Result<F1Midpoint> BuildF1Midpoint(const qcx::molecule::Molecule& molecule,
                 FormatNumber(options.stationarityTolerance)));
     }
 
-    const Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> coulombSolver(midpoint.superCoulomb,
-                                                                       Eigen::EigenvaluesOnly);
-    const Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> exchangeSolver(midpoint.superExchange,
-                                                                        Eigen::EigenvaluesOnly);
-
-    if (coulombSolver.info() != Eigen::Success || exchangeSolver.info() != Eigen::Success)
-    {
-        return std::unexpected(
-            qcx::Error{qcx::ErrorCode::kInternalError,
-                       "F1 certificate: the two-electron supermatrix eigendecomposition failed"});
-    }
-
-    midpoint.lambdaMaxCoulomb = coulombSolver.eigenvalues()(static_cast<Eigen::Index>(n * n - 1));
-    midpoint.lambdaMaxExchange = exchangeSolver.eigenvalues()(static_cast<Eigen::Index>(n * n - 1));
-    midpoint.gammaJkUpper = std::max(2.0 * midpoint.lambdaMaxCoulomb, midpoint.lambdaMaxExchange);
+    // Gershgorin upper bounds on the two supermatrix spectral norms, composed
+    // by the triangle inequality for 2 J - c K. This removes the unverified
+    // Eigen eigenvalue read from the curvature operator norm and covers the
+    // exchange-fraction coefficient instead of taking max(2 lambda_max(J),
+    // lambda_max(K)).
+    midpoint.lambdaMaxCoulomb = SymmetricSpectralUpper(midpoint.superCoulomb);
+    midpoint.lambdaMaxExchange = SymmetricSpectralUpper(midpoint.superExchange);
+    midpoint.gammaJkUpper = internal::HessianBuildAddUp(
+        internal::HessianBuildMulUp(2.0, midpoint.lambdaMaxCoulomb),
+        internal::HessianBuildMulUp(midpoint.exchangeFraction, midpoint.lambdaMaxExchange));
     midpoint.nuclearRepulsion = qcx::molecule::NuclearRepulsionEnergy(molecule);
 
     if (midpoint.hasXc)
@@ -2085,7 +2149,14 @@ qcx::Result<F1OrbitalHessian> BuildF1OrbitalHessian(
     F1OrbitalHessian result;
     result.symmetricHessian = std::move(symmetricHessian);
     result.gradientVector = Vectorise(midpoint.orbitalGradient);
-    result.gradientNorm = midpoint.gradientNorm;
+    const double gradientVectorUpper = VectorNormUp(result.gradientVector);
+    result.gradientNorm = (terms.hfOrbitalGradient.certified && terms.xcOrbitalGradient.certified &&
+                           std::isfinite(gradientVectorUpper))
+                              ? internal::HessianBuildAddUp(
+                                    gradientVectorUpper,
+                                    internal::HessianBuildAddUp(terms.hfOrbitalGradient.upper,
+                                                                terms.xcOrbitalGradient.upper))
+                              : std::numeric_limits<double>::infinity();
     result.gammaJkUpper = midpoint.gammaJkUpper;
     result.hessianBuildErrorUpper = hessianBuildErrorUpper;
     result.hessianBuildMissingTerm = assembled.missingTerm;
@@ -2101,15 +2172,72 @@ double RadiusBracket(double s, double gradientNorm, double mu, double gamma) {
 }
 
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
-double BasicIntegrand(double s, double gradientNorm, double mu, double gamma) {
-    const double s2 = s * s;
-    return 4.0 * gradientNorm * s - mu * s2 + 4.0 * gamma * s2 * s + 6.0 * gamma * s2 * s2;
-}
-
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 double BasicIntegrandDerivative(double s, double gradientNorm, double mu, double gamma) {
     const double s2 = s * s;
     return 4.0 * gradientNorm - 2.0 * mu * s + 12.0 * gamma * s2 + 24.0 * gamma * s2 * s;
+}
+
+// Lower-rounded product of finite non-negative operands (zero is a valid
+// lower bound when a positive exact product underflows).
+double DownMul(double left, double right) noexcept {
+    if (!std::isfinite(left) || !std::isfinite(right) || left < 0.0 || right < 0.0)
+    {
+        return -std::numeric_limits<double>::infinity();
+    }
+
+    if (left == 0.0 || right == 0.0)
+    {
+        return 0.0;
+    }
+
+    const double product = left * right;
+
+    if (!(product > 0.0))
+    {
+        return 0.0;
+    }
+
+    return std::nextafter(product, -std::numeric_limits<double>::infinity());
+}
+
+// Upper-rounded subtraction of finite quantities.
+double UpSub(double left, double right) noexcept {
+    const double difference = left - right;
+
+    if (!std::isfinite(difference))
+    {
+        return difference;
+    }
+
+    return std::nextafter(difference, std::numeric_limits<double>::infinity());
+}
+
+// Outward upper bound on h(s) = 4 |g| s - mu s^2 + 4 Gamma s^3 + 6 Gamma s^4
+// at the represented abscissa s.
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
+double BasicIntegrandUpper(double s, double gradientNorm, double mu, double gamma) {
+    if (!std::isfinite(s) || !std::isfinite(gradientNorm) || !std::isfinite(mu) ||
+        !std::isfinite(gamma) || s < 0.0 || gradientNorm < 0.0 || mu < 0.0 || gamma < 0.0)
+    {
+        return std::numeric_limits<double>::infinity();
+    }
+
+    const double s2Upper = internal::F1UpMul(s, s);
+    double positive = internal::F1UpMul(internal::F1UpMul(4.0, gradientNorm), s);
+    positive = internal::HessianBuildAddUp(
+        positive, internal::F1UpMul(internal::F1UpMul(internal::F1UpMul(4.0, gamma), s2Upper), s));
+    positive = internal::HessianBuildAddUp(
+        positive,
+        internal::F1UpMul(internal::F1UpMul(internal::F1UpMul(6.0, gamma), s2Upper), s2Upper));
+    const double negative = DownMul(mu, DownMul(s, s));
+
+    if (!std::isfinite(positive) || !std::isfinite(negative))
+    {
+        return std::numeric_limits<double>::infinity();
+    }
+
+    const double upper = UpSub(positive, negative);
+    return upper > 0.0 ? upper : 0.0;
 }
 
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
@@ -2202,7 +2330,7 @@ qcx::Result<double> ComputeF1RelaxationEnergyUpper(const Eigen::MatrixXd& hessia
     if (gamma <= 0.0)
     {
         const double sStar = 2.0 * gradientNorm / mu;
-        basicBound = std::max(0.0, BasicIntegrand(sStar, gradientNorm, mu, gamma));
+        basicBound = BasicIntegrandUpper(sStar, gradientNorm, mu, gamma);
     } else
     {
         const double sMin = (std::sqrt(gamma * gamma + gamma * mu) - gamma) / (6.0 * gamma);
@@ -2212,17 +2340,43 @@ qcx::Result<double> ComputeF1RelaxationEnergyUpper(const Eigen::MatrixXd& hessia
             0.0,
             upper,
             false);
-        basicBound = std::max(0.0, BasicIntegrand(maximumPoint, gradientNorm, mu, gamma));
+        basicBound = BasicIntegrandUpper(maximumPoint, gradientNorm, mu, gamma);
     }
 
     const Eigen::PartialPivLU<Eigen::MatrixXd> lu(hessian);
     const Eigen::VectorXd z = lu.solve(gradientVector);
     const Eigen::VectorXd residual = hessian * z - gradientVector;
-    const double quadratic =
-        4.0 * (z.dot(hessian * z) - 2.0 * z.dot(residual) + residual.squaredNorm() / mu);
-    const double radius2 = radius * radius;
-    const double refinedBound = quadratic + (4.0 * gradientNorm + 4.0 * gamma) * radius2 * radius +
-                                6.0 * gamma * radius2 * radius2;
+    const Eigen::VectorXd hessianZ = hessian * z;
+    double zHzUpper = 0.0;
+    double zResidualUpper = 0.0;
+    double residualSquaresUpper = 0.0;
+
+    for (Eigen::Index index = 0; index < z.size(); ++index)
+    {
+        const double zMagnitude = std::abs(z(index));
+        zHzUpper = internal::HessianBuildAddUp(
+            zHzUpper, internal::HessianBuildMulUp(zMagnitude, std::abs(hessianZ(index))));
+        zResidualUpper = internal::HessianBuildAddUp(
+            zResidualUpper, internal::HessianBuildMulUp(zMagnitude, std::abs(residual(index))));
+        residualSquaresUpper = internal::HessianBuildAddUp(
+            residualSquaresUpper,
+            internal::HessianBuildMulUp(std::abs(residual(index)), std::abs(residual(index))));
+    }
+
+    const double quadraticInner = internal::HessianBuildAddUp(
+        internal::HessianBuildAddUp(zHzUpper, internal::HessianBuildMulUp(2.0, zResidualUpper)),
+        internal::HessianBuildDivUp(residualSquaresUpper, mu));
+    const double quadratic = internal::HessianBuildMulUp(4.0, quadraticInner);
+    const double radius2Upper = internal::F1UpMul(radius, radius);
+    const double radius3Upper = internal::F1UpMul(radius2Upper, radius);
+    const double radius4Upper = internal::F1UpMul(radius2Upper, radius2Upper);
+    const double gradientPlusGamma = internal::HessianBuildAddUp(
+        internal::HessianBuildMulUp(4.0, gradientNorm), internal::HessianBuildMulUp(4.0, gamma));
+    double refinedBound = internal::HessianBuildAddUp(
+        quadratic, internal::HessianBuildMulUp(gradientPlusGamma, radius3Upper));
+    refinedBound = internal::HessianBuildAddUp(
+        refinedBound,
+        internal::HessianBuildMulUp(internal::HessianBuildMulUp(6.0, gamma), radius4Upper));
 
     if (!std::isfinite(basicBound) || !std::isfinite(refinedBound))
     {
@@ -2237,21 +2391,44 @@ double ComputeF1EnergyRoundingBound(const F1Midpoint& midpoint) {
     const std::size_t n = midpoint.n;
     const Eigen::VectorXd densityVector = Vectorise(midpoint.densityOrth);
     const Eigen::VectorXd absoluteDensity = densityVector.cwiseAbs();
-    const Eigen::VectorXd absJ = midpoint.superCoulomb.cwiseAbs() * absoluteDensity;
-    const Eigen::VectorXd absK = midpoint.superExchange.cwiseAbs() * absoluteDensity;
-    double termSum = std::abs(midpoint.nuclearRepulsion);
-    const double exchangeWeight = 0.5 * std::abs(midpoint.exchangeFraction);
     const Eigen::Index nSigned = static_cast<Eigen::Index>(n);
+    const Eigen::Index n2 = nSigned * nSigned;
+    double termSum = internal::F1Up(std::abs(midpoint.nuclearRepulsion));
+    const double exchangeWeight =
+        internal::HessianBuildMulUp(0.5, std::abs(midpoint.exchangeFraction));
 
     for (std::size_t element = 0; element < n * n; ++element)
     {
         const auto index = static_cast<Eigen::Index>(element);
-        termSum += 0.5 * absoluteDensity(index) *
-                   (2.0 * std::abs(midpoint.coreOrth(index / nSigned, index % nSigned)) +
-                    absJ(index) + exchangeWeight * absK(index));
+        const auto row = static_cast<Eigen::Index>(index / nSigned);
+        const auto col = static_cast<Eigen::Index>(index % nSigned);
+        double absJ = 0.0;
+        double absK = 0.0;
+
+        for (Eigen::Index inner = 0; inner < n2; ++inner)
+        {
+            const double densityMagnitude = std::abs(absoluteDensity(inner));
+            absJ = internal::HessianBuildAddUp(
+                absJ,
+                internal::HessianBuildMulUp(std::abs(midpoint.superCoulomb(row, inner)),
+                                            densityMagnitude));
+            absK = internal::HessianBuildAddUp(
+                absK,
+                internal::HessianBuildMulUp(std::abs(midpoint.superExchange(row, inner)),
+                                            densityMagnitude));
+        }
+
+        const double coreTerm =
+            internal::HessianBuildMulUp(2.0, std::abs(midpoint.coreOrth(row, col)));
+        const double inner =
+            internal::HessianBuildAddUp(internal::HessianBuildAddUp(coreTerm, absJ),
+                                        internal::HessianBuildMulUp(exchangeWeight, absK));
+        const double term = internal::HessianBuildMulUp(
+            internal::HessianBuildMulUp(0.5, std::abs(absoluteDensity(index))), inner);
+        termSum = internal::HessianBuildAddUp(termSum, term);
     }
 
-    return internal::F1GammaRounding(3 * n * n + 16) * termSum;
+    return internal::HessianBuildMulUp(internal::F1GammaRounding(3 * n * n + 16), termSum);
 }
 
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
@@ -2388,35 +2565,12 @@ qcx::Result<F1CertificateRecord> CertifyXcCurvature(const qcx::molecule::Molecul
         return std::unexpected(error);
     };
 
-    if (!options.referenceModel.has_value())
-    {
-        return fail(qcx::Refuse(refusal::kF1ReferenceModelMissing,
-                                "F1 certificate: the options do not declare a reference model"));
-    }
-
-    out.referenceModel = *options.referenceModel;
-    out.claimString = F1ClaimString(out.referenceModel);
-
-    if (out.referenceModel == F1ReferenceModel::kExactGaussianFiniteBasis)
-    {
-        return fail(qcx::Refuse(
-            refusal::kF1AoEnclosureUnavailable,
-            "F1 certificate: the exact finite-basis Gaussian reference requires interval AO, "
-            "overlap, one-electron and ERI enclosures that are not implemented"));
-    }
-
+    // Common metadata available before any model, provenance or reference
+    // validation: semantic declarations, the supplied run provenance strings
+    // and every digest that can be formed from the represented inputs. Early
+    // refusals therefore still carry the canonical common fields instead of
+    // empty strings and an empty digest list.
     const F1RunProvenance& runProvenance = options.provenance;
-
-    if (runProvenance.qcxRevision.empty() || runProvenance.excgridRevision.empty() ||
-        runProvenance.boysRevision.empty() || runProvenance.compilerAndVersion.empty() ||
-        runProvenance.libmAndVersion.empty() || runProvenance.floatingPointMode.empty() ||
-        runProvenance.integralFamilyAndScreen.empty() || runProvenance.xcMathBackend.empty())
-    {
-        return fail(
-            qcx::Refuse(refusal::kF1InputDigestMissing,
-                        "F1 certificate: the represented input provenance metadata is incomplete"));
-    }
-
     out.semantics.basisConvention =
         "stored_post_parser_contractions; spherical_renormalized; solid_harmonic_schlegel; "
         "cartesian_plain_2zeta_over_pi_3over4";
@@ -2430,6 +2584,65 @@ qcx::Result<F1CertificateRecord> CertifyXcCurvature(const qcx::molecule::Molecul
         "excgrid_interval_tier_2; closed_shell_spin_summed; path_jet_top_order_6";
     out.semantics.numericalEnvironment =
         "binary64_rn; no_fast_math; no_reassociation; " + runProvenance.floatingPointMode;
+    out.inputProvenance.qcxRevision = runProvenance.qcxRevision;
+    out.inputProvenance.excgridRevision = runProvenance.excgridRevision;
+    out.inputProvenance.boysRevision = runProvenance.boysRevision;
+    out.inputProvenance.compilerAndVersion = runProvenance.compilerAndVersion;
+    out.inputProvenance.libmAndVersion = runProvenance.libmAndVersion;
+    out.inputProvenance.floatingPointMode = runProvenance.floatingPointMode;
+    out.inputProvenance.integralFamilyAndScreen = runProvenance.integralFamilyAndScreen;
+    out.inputProvenance.xcMathBackend = runProvenance.xcMathBackend;
+    out.inputProvenance.basisDigest = DigestBasis(basisSet);
+    out.inputProvenance.geometryDigest = DigestGeometry(molecule);
+    out.inputProvenance.overlapDigest = DigestMatrix(overlap);
+    out.inputProvenance.densityOrProjectorDigest = DigestMatrix(reference.density);
+    const F1Midpoint noGrid;
+    out.inputProvenance.gridDigest = DigestGrid(noGrid, options);
+    out.inputProvenance.aoValueGradientStreamDigest.clear();
+    out.inputProvenance.eriStreamDigest.clear();
+    out.gridFingerprint = out.inputProvenance.gridDigest;
+    const auto appendDigest = [&out](const char* name, const std::string& value) {
+        if (!value.empty())
+        {
+            out.inputDigests.push_back(std::string(name) + "=" + value);
+        }
+    };
+    appendDigest("geometry", out.inputProvenance.geometryDigest);
+    appendDigest("basis", out.inputProvenance.basisDigest);
+    appendDigest("overlap", out.inputProvenance.overlapDigest);
+    appendDigest("core_hamiltonian", DigestMatrix(coreHamiltonian));
+    appendDigest("coefficients", DigestMatrix(reference.coefficients));
+    appendDigest("density", out.inputProvenance.densityOrProjectorDigest);
+    appendDigest("grid", out.inputProvenance.gridDigest);
+    appendDigest("builder", DigestBuilder(options));
+
+    if (!options.referenceModel.has_value())
+    {
+        return fail(qcx::Refuse(refusal::kF1ReferenceModelMissing,
+                                "F1 certificate: the options do not declare a reference model"));
+    }
+
+    out.referenceModel = *options.referenceModel;
+    out.claimString = F1ClaimString(out.referenceModel);
+    out.inputProvenance.referenceModel = out.referenceModel;
+
+    if (out.referenceModel == F1ReferenceModel::kExactGaussianFiniteBasis)
+    {
+        return fail(qcx::Refuse(
+            refusal::kF1AoEnclosureUnavailable,
+            "F1 certificate: the exact finite-basis Gaussian reference requires interval AO, "
+            "overlap, one-electron and ERI enclosures that are not implemented"));
+    }
+
+    if (runProvenance.qcxRevision.empty() || runProvenance.excgridRevision.empty() ||
+        runProvenance.boysRevision.empty() || runProvenance.compilerAndVersion.empty() ||
+        runProvenance.libmAndVersion.empty() || runProvenance.floatingPointMode.empty() ||
+        runProvenance.integralFamilyAndScreen.empty() || runProvenance.xcMathBackend.empty())
+    {
+        return fail(
+            qcx::Refuse(refusal::kF1InputDigestMissing,
+                        "F1 certificate: the represented input provenance metadata is incomplete"));
+    }
 
     if (out.intervalTierVersion.empty())
     {
@@ -2603,7 +2816,8 @@ qcx::Result<F1CertificateRecord> CertifyXcCurvature(const qcx::molecule::Molecul
         return fail(curvature.error());
     }
 
-    out.muLower = curvature->muLowerForRepresentedMatrix - out.hessianBuildErrorUpper;
+    out.muLower = internal::HessianBuildSubDown(curvature->muLowerForRepresentedMatrix,
+                                                out.hessianBuildErrorUpper);
 
     if (curvature->kind == qcx::scf::CurvatureCertificateKind::kConditionalDavidson)
     {
@@ -2661,20 +2875,25 @@ qcx::Result<F1CertificateRecord> CertifyXcCurvature(const qcx::molecule::Molecul
             out.pathJetPoints = xcSums.pathJetPoints;
             out.fallbackPoints = xcSums.fallbackPoints;
             out.refusedPoints = xcSums.refusedPoints;
-            out.fp64EvaluationErrorUpper += xcSums.pointEnergyEvaluationUpper;
+            out.fp64EvaluationErrorUpper = internal::HessianBuildAddUp(
+                out.fp64EvaluationErrorUpper, xcSums.pointEnergyEvaluationUpper);
             return fail(accumulated.error());
         }
 
-        const double sBox2 = out.sBox * out.sBox;
-        out.xcC3Upper = xcSums.c3Numerator / sBox2;
-        out.xcC2Upper = xcSums.c2Numerator / sBox2;
-        out.xcCurvatureUpper = out.xcC3Upper + out.xcC2Upper;
+        out.xcC3Upper = internal::HessianBuildDivUp(
+            internal::HessianBuildDivUp(xcSums.c3Numerator, out.sBox), out.sBox);
+        out.xcC2Upper = internal::HessianBuildDivUp(
+            internal::HessianBuildDivUp(xcSums.c2Numerator, out.sBox), out.sBox);
+        out.xcCurvatureUpper = internal::HessianBuildAddUp(out.xcC3Upper, out.xcC2Upper);
         out.pathJetPoints = xcSums.pathJetPoints;
         out.fallbackPoints = xcSums.fallbackPoints;
         out.refusedPoints = xcSums.refusedPoints;
-        out.fp64EvaluationErrorUpper += xcSums.pointEnergyEvaluationUpper;
-        out.fp64EvaluationErrorUpper +=
-            internal::F1GammaRounding(4 * xcSums.livePoints + 16) * xcSums.energyMagnitudeSum;
+        out.fp64EvaluationErrorUpper = internal::HessianBuildAddUp(
+            out.fp64EvaluationErrorUpper, xcSums.pointEnergyEvaluationUpper);
+        out.fp64EvaluationErrorUpper = internal::HessianBuildAddUp(
+            out.fp64EvaluationErrorUpper,
+            internal::HessianBuildMulUp(internal::F1GammaRounding(4 * xcSums.livePoints + 16),
+                                        xcSums.energyMagnitudeSum));
 
         if (!std::isfinite(out.xcC3Upper) || !std::isfinite(out.xcC2Upper) ||
             !std::isfinite(out.xcCurvatureUpper) || out.xcC3Upper < 0.0 || out.xcC2Upper < 0.0)
@@ -2692,8 +2911,9 @@ qcx::Result<F1CertificateRecord> CertifyXcCurvature(const qcx::molecule::Molecul
             "F1 certificate: the XC curvature remainder is not strictly below muLower"));
     }
 
-    out.xcToMuRatio = out.xcCurvatureUpper / out.muLower;
-    out.productionMarginPassed = out.xcCurvatureUpper <= 0.5 * out.muLower;
+    out.xcToMuRatio = internal::HessianBuildDivUp(out.xcCurvatureUpper, out.muLower);
+    out.productionMarginPassed =
+        internal::HessianBuildMulUp(2.0, out.xcCurvatureUpper) <= out.muLower;
 
     if (options.requireProductionMargin && !out.productionMarginPassed)
     {
@@ -2702,7 +2922,7 @@ qcx::Result<F1CertificateRecord> CertifyXcCurvature(const qcx::molecule::Molecul
             "F1 certificate: C_xc is below mu but exceeds the required mu/2 production margin"));
     }
 
-    out.gammaUpper = out.gammaJkUpper + out.xcCurvatureUpper;
+    out.gammaUpper = internal::HessianBuildAddUp(out.gammaJkUpper, out.xcCurvatureUpper);
     auto finalRadius = F1Radius(out.muLower, orbital.gradientNorm, out.gammaUpper);
 
     if (!finalRadius.has_value())
@@ -2719,7 +2939,8 @@ qcx::Result<F1CertificateRecord> CertifyXcCurvature(const qcx::molecule::Molecul
             "F1 certificate: the final radius exceeds the radius used to evaluate the XC box"));
     }
 
-    out.fp64EvaluationErrorUpper += ComputeF1EnergyRoundingBound(midpoint);
+    out.fp64EvaluationErrorUpper = internal::HessianBuildAddUp(
+        out.fp64EvaluationErrorUpper, ComputeF1EnergyRoundingBound(midpoint));
 
     if (!std::isfinite(out.fp64EvaluationErrorUpper) || out.fp64EvaluationErrorUpper < 0.0)
     {
@@ -2741,8 +2962,9 @@ qcx::Result<F1CertificateRecord> CertifyXcCurvature(const qcx::molecule::Molecul
     }
 
     out.relaxationErrorUpper = *energy;
-    out.densityErrorUpper = 2.0 * kSqrtTwo * out.s1;
-    out.energyErrorUpper = out.relaxationErrorUpper + out.fp64EvaluationErrorUpper;
+    out.densityErrorUpper = internal::HessianBuildMulUp(internal::F1Up(2.0 * kSqrtTwo), out.s1);
+    out.energyErrorUpper =
+        internal::HessianBuildAddUp(out.relaxationErrorUpper, out.fp64EvaluationErrorUpper);
 
     out.status = options.scope == F1CertificateScope::kDeclaredTables
                      ? F1CertificateStatus::kPrototype
