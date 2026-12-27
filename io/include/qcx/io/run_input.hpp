@@ -798,6 +798,25 @@ struct RunPropertiesInput {
     /// extracted, no dense tensor is built, and the record carries no
     /// `total_gradient` block - absent, never null and never zero-filled.
     bool totalGradient = false;
+    /// The `total_hessian` request (schema 57): true assembles the analytic
+    /// nuclear Hessian at the converged reference on the rhf, rks, uhf and
+    /// uks lanes (rohf/roks are refused). The first accepted slice is the
+    /// exact direct four-index route only; the driver refuses a fitted,
+    /// multipole or device builder by name before calling the properties API.
+    /// Absent/false emits no `total_hessian` block.
+    bool totalHessian = false;
+    /// The `static_polarizability` request (schema 57): true computes the
+    /// static dipole polarizability on the rhf, rks, uhf and uks lanes
+    /// (rohf/roks are refused). Absent/false emits no
+    /// `static_polarizability` block.
+    bool staticPolarizability = false;
+    /// The `stability` request (schema 57): true computes the orbital-
+    /// Hessian stability channels at the converged reference on the rhf,
+    /// rks, uhf and uks lanes (rohf/roks are refused). Closed-shell lanes
+    /// report the supported singlet and triplet channels; unrestricted lanes
+    /// report both kPlus and kMinus in the unrestricted coupling. Absent/false
+    /// emits no `stability` block.
+    bool stability = false;
 };
 
 /// The initial-guess selection. kGwh serves RHF and UHF (the RHF gwh

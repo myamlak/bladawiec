@@ -1045,6 +1045,125 @@ full_group = false
     EXPECT_TRUE(roks.IsValid()) << (roks.issues.empty() ? "" : roks.issues[0]);
 }
 
+TEST(RunInputValidationTest, ItemTwoPointThreePropertiesAreAdmittedOnClosedAndUnrestricted) {
+    // total_hessian, static_polarizability and stability serve rhf, rks, uhf
+    // and uks; the exact-direct builder check and the reference gates live in
+    // the driver and the property assemblies.
+    const auto rhf = Validate(R"(
+[molecule]
+atoms = [["H", 0.0, 0.0, 0.0], ["H", 0.0, 0.0, 0.74]]
+[basis]
+orbital = "sto-3g"
+[method]
+type = "rhf"
+accuracy = "kNormal"
+[properties]
+total_hessian = true
+static_polarizability = true
+stability = true
+)");
+    EXPECT_TRUE(rhf.IsValid()) << (rhf.issues.empty() ? "" : rhf.issues[0]);
+
+    const auto rks = Validate(R"(
+[molecule]
+atoms = [["H", 0.0, 0.0, 0.0], ["H", 0.0, 0.0, 0.74]]
+[basis]
+orbital = "sto-3g"
+[method]
+type = "rks"
+accuracy = "kNormal"
+functional = "pbe"
+[properties]
+total_hessian = true
+static_polarizability = true
+stability = true
+)");
+    EXPECT_TRUE(rks.IsValid()) << (rks.issues.empty() ? "" : rks.issues[0]);
+
+    const auto uhf = Validate(R"(
+[molecule]
+atoms = [["H", 0.0, 0.0, 0.0], ["H", 0.0, 0.0, 0.74]]
+[basis]
+orbital = "sto-3g"
+[method]
+type = "uhf"
+accuracy = "kNormal"
+[properties]
+total_hessian = true
+static_polarizability = true
+stability = true
+)");
+    EXPECT_TRUE(uhf.IsValid()) << (uhf.issues.empty() ? "" : uhf.issues[0]);
+
+    const auto uks = Validate(R"(
+[molecule]
+atoms = [["O", 0.0, 0.0, 0.0], ["O", 0.0, 0.0, 1.2075]]
+[basis]
+orbital = "sto-3g"
+[method]
+type = "uks"
+accuracy = "kNormal"
+functional = "pbe"
+[properties]
+total_hessian = true
+static_polarizability = true
+stability = true
+)");
+    EXPECT_TRUE(uks.IsValid()) << (uks.issues.empty() ? "" : uks.issues[0]);
+}
+
+TEST(RunInputValidationTest, ItemTwoPointThreePropertiesRefuseRestrictedOpenShellReferences) {
+    // ROHF/ROKS are refused before any property assembly runs; one issue is
+    // reported for the requested family.
+    const auto rohf = Validate(R"(
+[molecule]
+multiplicity = 2
+atoms = [["O", 0.0, 0.0, 0.0], ["H", 0.0, 0.0, 1.8326]]
+[basis]
+orbital = "sto-3g"
+[method]
+type = "rohf"
+fock_builder = "direct"
+accuracy = "kNormal"
+[properties]
+total_hessian = true
+[symmetry]
+full_group = false
+)");
+    EXPECT_FALSE(rohf.IsValid());
+    ASSERT_FALSE(rohf.issues.empty());
+    EXPECT_NE(rohf.issues[0].find("restricted open-shell references are not served"),
+              std::string::npos)
+        << rohf.issues[0];
+
+    const auto roks = Validate(R"(
+[molecule]
+multiplicity = 2
+atoms = [["O", 0.0, 0.0, 0.0], ["H", 0.0, 0.0, 1.8326]]
+[basis]
+orbital = "sto-3g"
+[method]
+type = "roks"
+fock_builder = "direct"
+accuracy = "kNormal"
+functional = "pbe"
+screening_tolerance = 1e-10
+[grid]
+radial_points = 40
+angular_points = 50
+[properties]
+static_polarizability = true
+stability = true
+[symmetry]
+full_group = false
+)");
+    EXPECT_FALSE(roks.IsValid());
+    ASSERT_FALSE(roks.issues.empty());
+    EXPECT_NE(roks.issues[0].find("restricted open-shell references are not served"),
+              std::string::npos)
+        << roks.issues[0];
+}
+
 TEST(RunInputValidationTest, DispersionIsMethodIndependent) {
     // Dispersion is geometry, not electronic structure: both forms carry an
     // "hf" parameter set, so an rhf run with a correction is a supported

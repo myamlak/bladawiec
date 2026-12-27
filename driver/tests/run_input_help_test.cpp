@@ -802,6 +802,20 @@ const DefaultClaim kDefaultClaims[] = {
          return documents.written.properties.totalGradient ==
                 documents.omitted.properties.totalGradient;
      }},
+    {"properties.total_hessian",
+     [](const DefaultPair& documents) {
+         return documents.written.properties.totalHessian ==
+                documents.omitted.properties.totalHessian;
+     }},
+    {"properties.static_polarizability",
+     [](const DefaultPair& documents) {
+         return documents.written.properties.staticPolarizability ==
+                documents.omitted.properties.staticPolarizability;
+     }},
+    {"properties.stability",
+     [](const DefaultPair& documents) {
+         return documents.written.properties.stability == documents.omitted.properties.stability;
+     }},
     // The [grid] keys' defaults live in RunGridInput (mirrored field for field
     // by the engine's own settings), so they are compared against a
     // default-constructed one rather than against RunInput - whose `grid` is an

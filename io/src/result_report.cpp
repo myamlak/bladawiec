@@ -355,6 +355,58 @@ void AppendMullikenSection(std::string& report,
     }
 }
 
+// The optional property summaries: one header row per requested property block
+// with the diagnostics a reader needs to judge it without parsing the full
+// matrix from the JSON record.
+void AppendPropertySections(std::string& report, const RunResult& result) {
+    if (!result.properties.has_value())
+    {
+        return;
+    }
+
+    if (result.properties->totalHessian.has_value())
+    {
+        const auto& hessian = *result.properties->totalHessian;
+        report += "\n";
+        report += HeaderRow("total_hessian",
+                            "path " + hessian.path + "   asymmetry " +
+                                Scientific(hessian.responseAsymmetry, 2) + "   stationarity " +
+                                Scientific(hessian.stationarityResidual, 2));
+    }
+
+    if (result.properties->staticPolarizability.has_value())
+    {
+        const auto& polar = *result.properties->staticPolarizability;
+        std::string fields;
+
+        for (std::size_t row = 0; row < polar.tensor.size(); ++row)
+        {
+            for (std::size_t column = 0; column < polar.tensor[row].size(); ++column)
+            {
+                if (!fields.empty())
+                {
+                    fields += " ";
+                }
+
+                fields += Fixed(polar.tensor[row][column], 6);
+            }
+        }
+
+        report += HeaderRow("polarizability", fields);
+    }
+
+    if (result.properties->stability.has_value())
+    {
+        for (const auto& channel : *result.properties->stability)
+        {
+            report += HeaderRow("stability",
+                                channel.coupling + "/" + channel.symmetry + "   lowest " +
+                                    Scientific(channel.lowestEigenvalue, 3) + "   residual " +
+                                    Scientific(channel.residual, 2));
+        }
+    }
+}
+
 // The wall-time row: the whole run and the SCF loop inside it. The result
 // carries no finer breakdown, so none is stated.
 void AppendTimings(std::string& report, const RunResult& result) {
@@ -373,6 +425,7 @@ std::string FormatRunReport(const RunInput& input,
     AppendHeader(report, input, result, facts);
     AppendScfSection(report, result);
     AppendMullikenSection(report, input, result, facts);
+    AppendPropertySections(report, result);
     AppendTimings(report, result);
 
     return report;

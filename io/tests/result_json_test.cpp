@@ -258,7 +258,9 @@ TEST(ResultJsonTest, SchemaVersionIsFiftyOne) {
     // from a spin reference (UHF/UKS/ROHF/ROKS).
     // v55 -> v56: `total_gradient` gains `terms.one_body` and `embedding`,
     // present exactly when the run carried an electrostatic embedding.
-    EXPECT_EQ(qcx::io::RunResult::kSchemaVersion, 56);
+    // v56 -> v57: `total_hessian`, `static_polarizability` and `stability`
+    // are added, each present only when its `[properties]` key was requested.
+    EXPECT_EQ(qcx::io::RunResult::kSchemaVersion, 57);
 }
 
 TEST(ResultJsonTest, TheBuildBlockStatesTheImagesIsaIdentity) {
@@ -2319,6 +2321,169 @@ TEST(ResultJsonTest, ComputeProfileCreateAcceptsBothArmsAndRewritesNothing) {
     EXPECT_EQ(deviceOk->source, "device");
     EXPECT_DOUBLE_EQ(deviceOk->ratio, 1.0);
     EXPECT_FALSE(deviceOk->measured);
+}
+
+TEST(ResultJsonTest, ItemTwoPointThreePropertyBlocksAreAbsentWhenNotRequested) {
+    // Each block is opt-in: an unrequested total_hessian,
+    // static_polarizability or stability is absent, never a zero-filled
+    // block.
+    qcx::io::RunResult result;
+    const std::string json = qcx::io::SerializeRunResultJson(result);
+    EXPECT_EQ(json.find("total_hessian"), std::string::npos);
+    EXPECT_EQ(json.find("static_polarizability"), std::string::npos);
+    EXPECT_EQ(json.find("\"stability\""), std::string::npos);
+    EXPECT_EQ(json.find("lowest_eigenvalue"), std::string::npos);
+}
+
+TEST(ResultJsonTest, TotalHessianBlockEmittedWithEveryReportedMember) {
+    qcx::io::RunResult result;
+    qcx::io::RunProperties properties;
+
+    qcx::io::RunTotalHessian total;
+    total.hessian = {{1.5, -0.25}, {0.125, 2.5}};
+    total.responseContraction = {{0.5, -0.125}, {0.0625, 0.75}};
+    total.responseAsymmetry = 3e-9;
+    total.path = "irrep";
+    total.gridSymmetric = true;
+    total.hessianSalc = std::vector<std::vector<double>>{{0.75, 0.0}, {0.0, 2.0}};
+    total.irrepLabels = {"A1", "B2"};
+    total.irrepBlockSizes = {1, 1};
+    total.stationarityResidual = 1e-10;
+    total.rightHandSideSkeletonNorm = 0.125;
+    total.rightHandSideOrbitalNorm = 0.25;
+    total.rightHandSideDensityNorm = 0.5;
+    total.responseIterations = {4, 5};
+    total.responseResiduals = {1e-11, 2e-11};
+    total.counts.oneElectronPairs = 12;
+    total.counts.twoElectronQuartets = 34;
+    total.counts.responseBuilderCalls = 6;
+    total.counts.responseQuartetPasses = 7;
+    total.counts.responseDensities = 8;
+    total.counts.responseKernelCalls = 9;
+    total.counts.responseGridPasses = 10;
+    total.referenceKind = "unrestricted";
+    total.spinSquared = 0.7553;
+    total.numOccupiedBeta = 4;
+    properties.totalHessian = total;
+    result.properties = std::move(properties);
+
+    const std::string json = qcx::io::SerializeRunResultJson(result);
+    EXPECT_EQ(CountOccurrences(json, "\"total_hessian\""), 1);
+    EXPECT_EQ(CountOccurrences(json, "\"hessian\": ["), 1);
+    EXPECT_EQ(CountOccurrences(json, "\"response_contraction\": ["), 1);
+    EXPECT_EQ(CountOccurrences(json, "\"response_asymmetry\": 3e-09"), 1);
+    EXPECT_EQ(CountOccurrences(json, "\"path\": \"irrep\""), 1);
+    EXPECT_EQ(CountOccurrences(json, "\"grid_symmetric\": true"), 1);
+    EXPECT_EQ(CountOccurrences(json, "\"hessian_salc\": ["), 1);
+    EXPECT_EQ(CountOccurrences(json, "\"irrep_labels\": ["), 1);
+    EXPECT_EQ(CountOccurrences(json, "\"irrep_block_sizes\": ["), 1);
+    EXPECT_EQ(CountOccurrences(json, "\"stationarity_residual\": 1e-10"), 1);
+    EXPECT_EQ(CountOccurrences(json, "\"right_hand_side_skeleton_norm\": 0.125"), 1);
+    EXPECT_EQ(CountOccurrences(json, "\"right_hand_side_orbital_norm\": 0.25"), 1);
+    EXPECT_EQ(CountOccurrences(json, "\"right_hand_side_density_norm\": 0.5"), 1);
+    EXPECT_EQ(CountOccurrences(json, "\"one_electron_pairs\": 12"), 1);
+    EXPECT_EQ(CountOccurrences(json, "\"two_electron_quartets\": 34"), 1);
+    EXPECT_EQ(CountOccurrences(json, "\"response_builder_calls\": 6"), 1);
+    EXPECT_EQ(CountOccurrences(json, "\"response_quartet_passes\": 7"), 1);
+    EXPECT_EQ(CountOccurrences(json, "\"response_densities\": 8"), 1);
+    EXPECT_EQ(CountOccurrences(json, "\"response_kernel_calls\": 9"), 1);
+    EXPECT_EQ(CountOccurrences(json, "\"response_grid_passes\": 10"), 1);
+    EXPECT_EQ(CountOccurrences(json, "\"reference_kind\": \"unrestricted\""), 1);
+    EXPECT_EQ(CountOccurrences(json, "\"num_occupied_beta\": 4"), 1);
+
+    // The closed-shell shape omits the SALC and spin members rather than
+    // writing empty arrays or placeholder zeros.
+    qcx::io::RunResult closed;
+    qcx::io::RunProperties closedProperties;
+    qcx::io::RunTotalHessian closedHessian;
+    closedHessian.hessian = {{1.0, 0.0}, {0.0, 1.0}};
+    closedHessian.responseContraction = {{0.5, 0.0}, {0.0, 0.5}};
+    closedProperties.totalHessian = closedHessian;
+    closed.properties = std::move(closedProperties);
+    const std::string closedJson = qcx::io::SerializeRunResultJson(closed);
+    const std::size_t closedStart = closedJson.find("\"total_hessian\"");
+    ASSERT_NE(closedStart, std::string::npos);
+    const std::string closedBlock = closedJson.substr(closedStart);
+    EXPECT_EQ(closedBlock.find("hessian_salc"), std::string::npos);
+    EXPECT_EQ(closedBlock.find("irrep_labels"), std::string::npos);
+    EXPECT_EQ(closedBlock.find("reference_kind"), std::string::npos);
+    EXPECT_EQ(closedBlock.find("spin_squared"), std::string::npos);
+    EXPECT_EQ(closedBlock.find("num_occupied_beta"), std::string::npos);
+}
+
+TEST(ResultJsonTest, StaticPolarizabilityBlockEmittedWithEveryReportedMember) {
+    qcx::io::RunResult result;
+    qcx::io::RunProperties properties;
+
+    qcx::io::RunStaticPolarizability polar;
+    polar.tensor = {{10.5, 0.125, 0.0}, {0.125, 9.75, -0.25}, {0.0, -0.25, 8.5}};
+    polar.responseAsymmetry = 2e-10;
+    polar.responseIterations = {5, 6, 7};
+    polar.responseResiduals = {1e-12, 2e-12, 3e-12};
+    polar.responseBuilderCalls = 11;
+    polar.responseDensities = 12;
+    polar.responseKernelCalls = 13;
+    polar.responseGridPasses = 14;
+    polar.referenceKind = "unrestricted";
+    properties.staticPolarizability = polar;
+    result.properties = std::move(properties);
+
+    const std::string json = qcx::io::SerializeRunResultJson(result);
+    EXPECT_EQ(CountOccurrences(json, "\"static_polarizability\""), 1);
+    EXPECT_EQ(CountOccurrences(json, "\"tensor\": ["), 1);
+    EXPECT_EQ(CountOccurrences(json, "\"response_asymmetry\": 2e-10"), 1);
+    EXPECT_EQ(CountOccurrences(json, "\"response_builder_calls\": 11"), 1);
+    EXPECT_EQ(CountOccurrences(json, "\"response_densities\": 12"), 1);
+    EXPECT_EQ(CountOccurrences(json, "\"response_kernel_calls\": 13"), 1);
+    EXPECT_EQ(CountOccurrences(json, "\"response_grid_passes\": 14"), 1);
+    EXPECT_EQ(CountOccurrences(json, "\"reference_kind\": \"unrestricted\""), 1);
+    EXPECT_NE(json.find("10.5"), std::string::npos);
+    EXPECT_NE(json.find("8.5"), std::string::npos);
+}
+
+TEST(ResultJsonTest, StabilityBlockEmittedAsChannelArray) {
+    qcx::io::RunResult result;
+    qcx::io::RunProperties properties;
+
+    qcx::io::RunStabilityChannel singletPlus;
+    singletPlus.coupling = "singlet";
+    singletPlus.symmetry = "plus";
+    singletPlus.lowestEigenvalue = 0.25;
+    singletPlus.lowestEigenvector = {0.5, -0.5};
+    singletPlus.residual = 1e-9;
+    singletPlus.iterations = 4;
+    singletPlus.builderCalls = 5;
+    singletPlus.densities = 6;
+    singletPlus.kernelCalls = 7;
+    singletPlus.gridPasses = 8;
+
+    qcx::io::RunStabilityChannel tripletMinus;
+    tripletMinus.coupling = "triplet";
+    tripletMinus.symmetry = "minus";
+    tripletMinus.lowestEigenvalue = -0.125;
+    tripletMinus.lowestEigenvector = {0.25, 0.75};
+    tripletMinus.residual = 2e-8;
+    tripletMinus.iterations = 9;
+    tripletMinus.builderCalls = 10;
+    tripletMinus.densities = 11;
+    tripletMinus.kernelCalls = 12;
+    tripletMinus.gridPasses = 13;
+
+    properties.stability = std::vector<qcx::io::RunStabilityChannel>{singletPlus, tripletMinus};
+    result.properties = std::move(properties);
+
+    const std::string json = qcx::io::SerializeRunResultJson(result);
+    EXPECT_EQ(CountOccurrences(json, "\"stability\": ["), 1);
+    EXPECT_EQ(CountOccurrences(json, "\"coupling\": \"singlet\""), 1);
+    EXPECT_EQ(CountOccurrences(json, "\"coupling\": \"triplet\""), 1);
+    EXPECT_EQ(CountOccurrences(json, "\"symmetry\": \"plus\""), 1);
+    EXPECT_EQ(CountOccurrences(json, "\"symmetry\": \"minus\""), 1);
+    EXPECT_EQ(CountOccurrences(json, "\"lowest_eigenvalue\": 0.25"), 1);
+    EXPECT_EQ(CountOccurrences(json, "\"lowest_eigenvalue\": -0.125"), 1);
+    EXPECT_EQ(CountOccurrences(json, "\"lowest_eigenvector\": ["), 2);
+    EXPECT_EQ(CountOccurrences(json, "\"residual\": 1e-09"), 1);
+    EXPECT_EQ(CountOccurrences(json, "\"grid_passes\": 8"), 1);
+    EXPECT_EQ(CountOccurrences(json, "\"grid_passes\": 13"), 1);
 }
 
 } // namespace

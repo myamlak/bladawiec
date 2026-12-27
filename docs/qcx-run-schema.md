@@ -263,6 +263,9 @@ type is a parse error). The population/moment block has no switch
 | `[properties] molden` | string; the path of the Molden-format F-file written from the SCF result: the [Molden Format] [Atoms] (AU) [5D] [7F] [GTO] [MO] sections, RHF one spin block, UHF alpha then beta; an empty string counts as absent, and a file that cannot be written fails the run |
 | `[properties] xc_gradient` | bool; the fixed-density exchange-correlation contribution to the nuclear gradient, differentiated at the converged density on the grid the run integrated. A Kohn-Sham key: refused on `rhf`/`uhf`/`rohf` with the `functional` key and the `[grid]` block (see §2.3); on `roks` it consumes the converged per-spin density pair, the same call `uks` makes |
 | `[properties] total_gradient` | bool. The total analytic nuclear gradient at the converged reference: the electronic terms, the nuclear repulsion and any `[dispersion]` correction, kept apart in the `total_gradient` record block (§3.4). Admitted on all six SCF methods: the closed-shell lanes `rhf` and `rks` take the closed-shell assembly, and `uhf`, `uks`, `rohf` and `roks` take the spin assembly, which differentiates the same converged reference through its per-spin densities. Refused by name when the SCF did not converge, when the reference is not stationary, and when a `[dispersion]` block of form `d4` names an element its table does not cover. A `d4` gradient takes the dispersion module's charge-relaxed analytic tier: the C6 and C8 coefficients are differentiated through the coordination numbers and the EEQ charges, and the record names that tier as `total_gradient.dispersion_tier = "charge_relaxed"` (§3.4) |
+| `[properties] total_hessian` | bool; the analytic nuclear Hessian at the converged reference on `rhf`, `rks`, `uhf` and `uks` (refused on `rohf`/`roks`). Exact direct four-index route only: a fitted, multipole or device `fock_builder` is refused by name. Emits `total_hessian` (§3.4); a requested `[dispersion]` block adds its second derivative |
+| `[properties] static_polarizability` | bool; the static electric-dipole polarizability on `rhf`, `rks`, `uhf` and `uks` (refused on `rohf`/`roks`), exact direct route only. Emits `static_polarizability` (§3.4) |
+| `[properties] stability` | bool; the orbital-Hessian stability channels on `rhf`, `rks`, `uhf` and `uks` (refused on `rohf`/`roks`), exact direct route only. Closed-shell lanes report the singlet and triplet `plus`/`minus` channels; unrestricted lanes report the unrestricted `plus`/`minus` channels. Emits `stability` (§3.4) |
 | `[properties] nocv_fragments` | array of non-empty arrays of non-negative atom indices (0-based, file row order); ETS-NOCV on `rhf`, `uhf`, `rks` and `uks` (a Kohn-Sham run decomposes with the run's own functional); refused on the restricted open-shell pair `rohf`/`roks` (see §5) |
 
 `total_gradient` is the one key in this block that differentiates the run's
@@ -488,7 +491,7 @@ bumped whenever a consumer must notice a change (§7).
 
 | Key | Type | Meaning |
 |---|---|---|
-| `schema_version` | int | The schema version; currently 56 (`RunResult::kSchemaVersion`) |
+| `schema_version` | int | The schema version; currently 57 (`RunResult::kSchemaVersion`) |
 | `build` | object | The image's instruction-set identity: `isa_tiers_carried` — the tiers the binary carries, baseline first (`["baseline"]`, `["avx2"]`, or both in a dispatch image) — and `isa_selected` — the tier this host selected (`"avx2"` or `"baseline"`). **Always present**: every run is produced by an image that can answer both, so a consumer never has to tell an absent block from a baseline one. It is the record's own evidence of which instruction-set lane produced the numbers, which is what the cross-tier claim is checked against |
 | `molecule_units` | string | The unit the run's geometry was **read under** — the RESOLVED `[molecule] units` value, `"angstrom"` or `"bohr"`, never a request left for a consumer to apply. **Always present**, and `"angstrom"` is the value an absent key resolves to (the parser's default is a judgement, and the disclosure rule makes a judgement stateable). It exists so a record is self-describing on the one convention that is easy to misread (Ångström versus Bohr): a reader holding the JSON alone can tell at what scale the geometry was read without consulting the input file. It describes the INPUT, not the numbers — the internal geometry is Bohr under either value |
 | `converged` | bool | True when a convergence criterion fired |
@@ -575,6 +578,19 @@ which are always present and use null.
 | `molden` | `file` — the path of the written Molden-format F-file | path |
 | `xc_gradient` | `gradient` — dE_xc/dR at the converged density, 3 per atom in the molecule's canonical atom order; `energy_hartree` — the exchange-correlation energy the walk integrated. **Fixed density**: this is the exchange-correlation contribution to the nuclear gradient and never a total gradient | hartree/bohr; hartree |
 | `total_gradient` | The total analytic nuclear gradient at a converged reference (`rhf` and `rks` closed-shell; `uhf`, `uks`, `rohf` and `roks` through the spin assembly): `gradient` (the terms summed, in the documented order), `terms`, `energies`, `sizes`, `counts`, `stationarity_residual`, `energy_residual_hartree`, and the spin reference's `reference_kind`, `spin_squared`, `num_occupied_beta` — the key table below | hartree/bohr for every gradient vector; hartree for the energies and residuals |
+| `total_hessian` | The analytic nuclear Hessian at a converged reference: `hessian` (3N x 3N, atom-major), `response_contraction`, `response_asymmetry`, `path` (`"c1"` or `"irrep"`), `grid_symmetric`, `stationarity_residual`, `right_hand_side_skeleton_norm`, `right_hand_side_orbital_norm`, `right_hand_side_density_norm`, `response_iterations`, `response_residuals`, `counts` (`one_electron_pairs`, `two_electron_quartets`, `response_builder_calls`, `response_quartet_passes`, `response_densities`, `response_kernel_calls`, `response_grid_passes`), optional `hessian_salc`, `irrep_labels`, `irrep_block_sizes`, `reference_kind`, `spin_squared`, `num_occupied_beta` | hartree/bohr^2 for the matrices; hartree for residuals |
+| `static_polarizability` | The static electric-dipole polarizability: `tensor` (3 x 3, atomic units), `response_asymmetry`, `response_iterations`, `response_residuals`, `response_builder_calls`, `response_densities`, `response_kernel_calls`, `response_grid_passes`, optional `reference_kind` | dipole^2/energy (atomic units); hartree for residuals |
+| `stability` | Array of channel records, each with `coupling` (`"singlet"`, `"triplet"` or `"unrestricted"`), `symmetry` (`"plus"` or `"minus"`), `lowest_eigenvalue`, `lowest_eigenvector`, `residual`, `iterations`, `builder_calls`, `densities`, `kernel_calls`, `grid_passes` | hartree for the eigenvalue; hartree for the residual |
+
+The three property blocks (`total_hessian`, `static_polarizability`,
+`stability`) are opt-in: each is present exactly when its `[properties]` key
+was requested and is absent otherwise. In particular, the spin-reference
+members `reference_kind`, `spin_squared` and `num_occupied_beta` on a
+`total_hessian` block are present only for a spin-resolved reference, and
+`hessian_salc`, `irrep_labels` and `irrep_block_sizes` only on the
+symmetry-adapted path. The `total_hessian` block also lists the response
+contraction and the asymmetry before symmetrisation, so a reader can see the
+exact numeric Hessian the run reports.
 | `dispersion` | `form` (`"d3"` \| `"d4"`), `parameter_source` (`"method"` \| `"preset"` \| `"explicit"`), `parameter_set` (the preset name for `"preset"`, the method family for `"method"`; **absent** for `"explicit"`), `parameters` (the form's own key names: `s6, s8, rs6, alpha6, rs8, alpha8` for d3; `s6, s8, a1, a2, s9, alp` for d4 — the last two state the Axilrod-Teller-Muto term the evaluation sums), `energy_hartree` (the correction's own contribution to `total_energy_hartree`) | hartree; parameters are the form's published values |
 `dispersion` is present exactly when the input wrote a `[dispersion]` block,
 and absent otherwise — never a zero-filled block standing in for a correction
@@ -644,7 +660,8 @@ A JSON consumer must distinguish three cases:
    requested). The key exists; the value is null.
 3. **Key absent** — applies to the opt-in analysis blocks (`charges`, `esp`,
    `eddb`, `fukui`, `nalewajski`, `nocv`, `density_at_nuclei`, `qtaim`,
-   `molden`, `xc_gradient`, `total_gradient`) when the run did not request the
+   `molden`, `xc_gradient`, `total_gradient`, `total_hessian`,
+   `static_polarizability`, `stability`) when the run did not request the
    analysis, to the inner `terms.xc` member of a present `total_gradient`
    block on `rhf` (the reference integrates no functional), to the inner
    `terms.dispersion`/`energies.dispersion_hartree` members of a present
@@ -1526,7 +1543,7 @@ use_diis = true
       ]
     }
   },
-  "schema_version": 56,
+  "schema_version": 57,
   "spin_squared": null,
   "timings_ms": {
     "scf_loop": 0.839,
@@ -1567,7 +1584,7 @@ it and ignore keys they do not use: fields may be added in later versions. The
 number increments when a JSON consumer must notice a change: a key added or
 removed, a unit changed, or a nullability rule changed. An input alias that
 resolves to an existing canonical value does not change the record and does not
-increment it. This build writes `schema_version` **56**.
+increment it. This build writes `schema_version` **57**.
 
 ## 8. Builder selection
 

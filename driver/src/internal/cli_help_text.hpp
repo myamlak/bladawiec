@@ -340,6 +340,21 @@ input file keys (a key marked required must be written):
                                     converge, when the reference is not
                                     stationary, and for a d4 dispersion
                                     gradient
+    total_hessian = false           bool; the analytic nuclear Hessian of the
+                                    converged reference at the Cartesian
+                                    geometry (exact direct fock_builder only;
+                                    serves rhf, rks, uhf and uks, refused on
+                                    rohf/roks)
+    static_polarizability = false   bool; the static electric-dipole
+                                    polarizability of the converged reference
+                                    (exact direct fock_builder only; serves
+                                    rhf, rks, uhf and uks, refused on
+                                    rohf/roks)
+    stability = false               bool; the orbital-Hessian stability
+                                    channels at the converged reference
+                                    (exact direct fock_builder only; serves
+                                    rhf, rks, uhf and uks, refused on
+                                    rohf/roks)
     nocv_fragments = [[0, 1]]       optional; one atom-index array per fragment
                                     (the indices count the atom rows as
                                     written). ETS-NOCV; not served on the

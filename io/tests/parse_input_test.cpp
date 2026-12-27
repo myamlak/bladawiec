@@ -585,6 +585,9 @@ density_at_nuclei = true
 qtaim = true
 xc_gradient = true
 total_gradient = true
+total_hessian = true
+static_polarizability = true
+stability = true
 )");
     ASSERT_TRUE(input.has_value());
 
@@ -592,6 +595,9 @@ total_gradient = true
     EXPECT_TRUE(input->properties.qtaim);
     EXPECT_TRUE(input->properties.xcGradient);
     EXPECT_TRUE(input->properties.totalGradient);
+    EXPECT_TRUE(input->properties.totalHessian);
+    EXPECT_TRUE(input->properties.staticPolarizability);
+    EXPECT_TRUE(input->properties.stability);
     EXPECT_FALSE(input->properties.hirshfeld);
     EXPECT_FALSE(input->properties.voronoi);
     EXPECT_FALSE(input->properties.eddb);
@@ -1660,6 +1666,18 @@ TEST(RunInputParseTest, RejectsWrongTypedScalarsInsteadOfSilentDefaults) {
          "[method]\ntype = \"rhf\"\nfock_builder = \"direct\"\naccuracy = \"kNormal\"\n"
          "[properties]\ntotal_gradient = \"yes\"\n",
          "properties.total_gradient"},
+        {"[molecule]\natoms = [[\"H\", 0.0, 0.0, 0.0]]\n[basis]\norbital = \"sto-3g\"\n"
+         "[method]\ntype = \"rhf\"\nfock_builder = \"direct\"\naccuracy = \"kNormal\"\n"
+         "[properties]\ntotal_hessian = \"yes\"\n",
+         "properties.total_hessian"},
+        {"[molecule]\natoms = [[\"H\", 0.0, 0.0, 0.0]]\n[basis]\norbital = \"sto-3g\"\n"
+         "[method]\ntype = \"rhf\"\nfock_builder = \"direct\"\naccuracy = \"kNormal\"\n"
+         "[properties]\nstatic_polarizability = 1\n",
+         "properties.static_polarizability"},
+        {"[molecule]\natoms = [[\"H\", 0.0, 0.0, 0.0]]\n[basis]\norbital = \"sto-3g\"\n"
+         "[method]\ntype = \"rhf\"\nfock_builder = \"direct\"\naccuracy = \"kNormal\"\n"
+         "[properties]\nstability = \"yes\"\n",
+         "properties.stability"},
         // guess.type is a string; the wrong type must not fall back to core.
         {"[molecule]\natoms = [[\"H\", 0.0, 0.0, 0.0]]\n[basis]\norbital = \"sto-3g\"\n"
          "[method]\ntype = \"rhf\"\nfock_builder = \"direct\"\naccuracy = \"kNormal\"\n"
