@@ -44,14 +44,18 @@ namespace qcx::properties {
 /// Public aggregate: the fields are the API (aggregate-struct exemption).
 /// \ingroup qcx-properties
 struct StaticPolarizabilityOptions {
+    /// The two-electron settings for the reference Fock rebuild and the
+    /// response operator.
     integrals::EriDenseOptions eri;
     /// Exchange-correlation settings; empty is Hartree-Fock.
     std::optional<TotalGradientXcOptions> xc;
     /// Stationarity gate on the rebuilt reference Fock residual.
     double stationarityTolerance = 1e-7;
-    /// The response solver's residual tolerance, iteration cap and batch cap.
+    /// The response solver's residual tolerance.
     double responseTolerance = 1e-8;
+    /// The response solver's iteration budget.
     std::size_t responseMaxIterations = 64;
+    /// The response solver's batch cap (right-hand sides per batch).
     std::size_t responseBatchSize = 16;
 };
 
@@ -65,12 +69,17 @@ struct StaticPolarizability {
     /// max|alpha_ij - alpha_ji| before any symmetrisation (a free convergence
     /// diagnostic of the three response solves).
     double responseAsymmetry = 0.0;
-    /// The response solver's per-field-component iterations and residuals.
+    /// The response solver's per-field-component iterations.
     std::vector<std::size_t> responseIterations;
+    /// The response solver's per-field-component residuals.
     std::vector<double> responseResiduals;
+    /// Two-electron builder calls counted in the response solves.
     std::size_t responseBuilderCalls = 0;
+    /// Trial densities built in the response solves.
     std::size_t responseDensities = 0;
+    /// XC kernel calls counted in the response solves.
     std::size_t responseKernelCalls = 0;
+    /// Grid passes made by the kernel calls.
     std::size_t responseGridPasses = 0;
 };
 

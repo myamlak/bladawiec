@@ -39,15 +39,21 @@ namespace qcx::properties {
 /// Public aggregate: the fields are the API (aggregate-struct exemption).
 /// \ingroup qcx-properties
 struct StabilityOptions {
+    /// The two-electron settings for the reference Fock rebuild and the
+    /// response operator.
     integrals::EriDenseOptions eri;
     /// Exchange-correlation settings; empty is Hartree-Fock.
     std::optional<TotalGradientXcOptions> xc;
     /// Stationarity gate on the rebuilt reference Fock residual.
     double stationarityTolerance = 1e-7;
-    /// Eigenpair residual tolerance and Davidson iteration cap.
+    /// Eigenpair residual tolerance.
     double eigenvalueTolerance = 1e-8;
+    /// Davidson iteration budget.
     std::size_t maxIterations = 100;
+    /// Davidson subspace dimension cap before a restart keeps the lowest Ritz
+    /// vectors.
     std::size_t maxSubspace = 64;
+    /// Initial unit guesses on the lowest diagonal entries.
     std::size_t initialGuessCount = 8;
 };
 
@@ -55,7 +61,9 @@ struct StabilityOptions {
 /// Public aggregate: the fields are the API (aggregate-struct exemption).
 /// \ingroup qcx-properties
 struct StabilityResult {
+    /// The analyzed spin coupling.
     qcx::response::SpinCoupling coupling = qcx::response::SpinCoupling::kSinglet;
+    /// The analyzed Hessian combination (`kPlus` or `kMinus`).
     qcx::response::ResponseSymmetry symmetry = qcx::response::ResponseSymmetry::kPlus;
     /// The lowest eigenvalue of the channel's orbital Hessian, Hartree.
     double lowestEigenvalue = 0.0;
@@ -63,10 +71,15 @@ struct StabilityResult {
     Eigen::VectorXd lowestEigenvector;
     /// Residual norm `||A v - lambda v||` at convergence.
     double residual = 0.0;
+    /// Davidson iterations taken.
     std::size_t iterations = 0;
+    /// Two-electron builder calls counted in the solve.
     std::size_t builderCalls = 0;
+    /// Trial densities built in the solve.
     std::size_t densities = 0;
+    /// XC kernel calls counted in the solve.
     std::size_t kernelCalls = 0;
+    /// Grid passes made by the kernel calls.
     std::size_t gridPasses = 0;
 
     /// \returns True when the lowest eigenvalue is non-negative.
