@@ -34,3 +34,6 @@
 [submodule "external/excgrid"]
 	path = external/excgrid
 	url = https://github.com/myamlak/excgrid.git
+[submodule "external/procrustics"]
+	path = external/procrustics
+	url = https://github.com/myamlak/procrustics.git

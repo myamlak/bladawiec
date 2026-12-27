@@ -758,6 +758,13 @@ set(BOYS_BUILD_CUDA OFF CACHE BOOL "" FORCE)
 set(BOYS_OWN_DEFAULTS "${QCX_BOYS_DEFAULTS}" CACHE FILEPATH "" FORCE)
 add_subdirectory(external/boys EXCLUDE_FROM_ALL)
 
+# procrustics: geometry optimisation, harmonic analysis, VPT2 and
+# thermochemistry. The gitlink pins the v0.15.0 release tag's peeled commit.
+# Its tests are forced OFF: when the suite is enabled the subproject fetches
+# its own GoogleTest instead of using third_party/googletest.
+set(PROCRUSTICS_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+add_subdirectory(external/procrustics EXCLUDE_FROM_ALL)
+
 # THE VENDORED TREES END HERE: every add_subdirectory() below this line is
 # first-party.
 
