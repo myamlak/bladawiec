@@ -260,7 +260,9 @@ TEST(ResultJsonTest, SchemaVersionIsFiftyOne) {
     // present exactly when the run carried an electrostatic embedding.
     // v56 -> v57: `total_hessian`, `static_polarizability` and `stability`
     // are added, each present only when its `[properties]` key was requested.
-    EXPECT_EQ(qcx::io::RunResult::kSchemaVersion, 57);
+    // v57 -> v58: the top-level `optimization` block is added, present exactly
+    // when the run performed a geometry optimisation.
+    EXPECT_EQ(qcx::io::RunResult::kSchemaVersion, 58);
 }
 
 TEST(ResultJsonTest, TheBuildBlockStatesTheImagesIsaIdentity) {
@@ -2484,6 +2486,40 @@ TEST(ResultJsonTest, StabilityBlockEmittedAsChannelArray) {
     EXPECT_EQ(CountOccurrences(json, "\"residual\": 1e-09"), 1);
     EXPECT_EQ(CountOccurrences(json, "\"grid_passes\": 8"), 1);
     EXPECT_EQ(CountOccurrences(json, "\"grid_passes\": 13"), 1);
+}
+
+TEST(ResultJsonTest, OptimizationBlockIsEmittedOnlyWhenRequested) {
+    qcx::io::RunResult plain;
+    const std::string plainJson = qcx::io::SerializeRunResultJson(plain);
+    EXPECT_EQ(plainJson.find("\"optimization\""), std::string::npos);
+
+    qcx::io::RunResult result;
+    qcx::io::RunOptimization optimization;
+    optimization.target = "minimum";
+    optimization.status = "converged";
+    optimization.energyHartree = -1.0;
+    optimization.finalCoordinatesBohr = {0.0, 0.0, 0.0, 0.0, 0.0, 1.4};
+    optimization.finalGradientEhPerBohr = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+    optimization.surfaceCalls = 3;
+    optimization.scfRuns = 3;
+    optimization.coldStartScfRuns = 3;
+    qcx::io::RunOptimizationStep step;
+    step.energyHartree = -1.0;
+    step.fingerprint = 2;
+    optimization.trajectory.push_back(step);
+    qcx::io::RunOptimizationSymmetry symmetry;
+    symmetry.detectedPointGroup = "Dinfh";
+    symmetry.operationsUsed = 8;
+    symmetry.operationsClosed = true;
+    optimization.symmetry = symmetry;
+    result.optimization = optimization;
+
+    const std::string json = qcx::io::SerializeRunResultJson(result);
+    EXPECT_NE(json.find("\"optimization\": {"), std::string::npos);
+    EXPECT_NE(json.find("\"final_coordinates_bohr\""), std::string::npos);
+    EXPECT_NE(json.find("\"trajectory\""), std::string::npos);
+    EXPECT_NE(json.find("\"detected_point_group\": \"Dinfh\""), std::string::npos);
+    EXPECT_NE(json.find("\"warm_start_scf_runs\": 0"), std::string::npos);
 }
 
 } // namespace

@@ -1208,6 +1208,71 @@ std::string SerializeRunResultJson(const RunResult& result) {
         document["fock_plan"] = std::move(planBlock);
     }
 
+    if (result.optimization.has_value())
+    {
+        const auto& opt = *result.optimization;
+        nlohmann::json trajectory = nlohmann::json::array();
+
+        for (const auto& step : opt.trajectory)
+        {
+            trajectory.push_back(
+                {{"energy_hartree", step.energyHartree},
+                 {"max_force_hartree_per_bohr", step.maxForceEhPerBohr},
+                 {"rms_force_hartree_per_bohr", step.rmsForceEhPerBohr},
+                 {"max_step_bohr", step.maxStepBohr},
+                 {"rms_step_bohr", step.rmsStepBohr},
+                 {"trust_radius", step.trustRadius},
+                 {"predicted_energy_change_hartree", step.predictedEnergyChangeHartree},
+                 {"actual_energy_change_hartree", step.actualEnergyChangeHartree},
+                 {"rejected", step.rejected},
+                 {"update_skipped", step.updateSkipped},
+                 {"gradient_only", step.gradientOnly},
+                 {"negative_eigenvalues", step.negativeEigenvalues},
+                 {"followed_mode", step.followedMode},
+                 {"fingerprint", step.fingerprint}});
+        }
+
+        nlohmann::json block{
+            {"target", opt.target},
+            {"status", opt.status},
+            {"reason_id", opt.reasonId},
+            {"message", opt.message},
+            {"energy_hartree", opt.energyHartree},
+            {"final_coordinates_bohr", opt.finalCoordinatesBohr},
+            {"final_gradient_hartree_per_bohr", opt.finalGradientEhPerBohr},
+            {"surface_calls", opt.surfaceCalls},
+            {"scf_runs", opt.scfRuns},
+            {"warm_start_scf_runs", opt.warmStartScfRuns},
+            {"cold_start_scf_runs", opt.coldStartScfRuns},
+            {"notes",
+             {{"back_transform_fallbacks", opt.notes.backTransformFallbacks},
+              {"rejected_steps", opt.notes.rejectedSteps},
+              {"skipped_updates", opt.notes.skippedUpdates},
+              {"gradient_only_steps", opt.notes.gradientOnlySteps},
+              {"hessian_refusals", opt.notes.hessianRefusals},
+              {"coordinate_rebuilds", opt.notes.coordinateRebuilds},
+              {"symmetry_corrections_above_1e6", opt.notes.symmetryCorrectionsAbove1e6}}},
+            {"trajectory", std::move(trajectory)}};
+
+        if (opt.symmetry.has_value())
+        {
+            const auto& sym = *opt.symmetry;
+            block["symmetry"] = {
+                {"detected_point_group", sym.detectedPointGroup},
+                {"computational_point_group", sym.computationalPointGroup},
+                {"detected_element_count", sym.detectedElementCount},
+                {"operations_used", sym.operationsUsed},
+                {"group_order", sym.groupOrder},
+                {"operations_closed", sym.operationsClosed},
+                {"projection_applied", sym.projectionApplied},
+                {"start_projection_max_displacement_bohr", sym.startProjectionMaxDisplacementBohr},
+                {"start_gradient_asymmetry", sym.startGradientAsymmetry},
+                {"maximum_step_correction_bohr", sym.maximumStepCorrectionBohr}};
+        }
+
+        document["optimization"] = std::move(block);
+    }
+
     MarkNonFiniteNumbers(document);
     return document.dump(2);
 }

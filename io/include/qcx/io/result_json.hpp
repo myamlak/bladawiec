@@ -2126,6 +2126,75 @@ struct RunBuild {
     std::string isaSelected;
 };
 
+/// One row of the geometry-optimisation trajectory, serialized as
+/// `optimization.trajectory[]`.
+/// \ingroup qcx-io
+struct RunOptimizationStep {
+    double energyHartree = 0.0; ///< Energy at the point, Hartree.
+    double maxForceEhPerBohr = 0.0; ///< Largest projected Cartesian gradient component.
+    double rmsForceEhPerBohr = 0.0; ///< RMS projected Cartesian gradient.
+    double maxStepBohr = 0.0; ///< Largest Cartesian step component of the last accepted step.
+    double rmsStepBohr = 0.0; ///< RMS Cartesian step of the last accepted step.
+    double trustRadius = 0.0; ///< Trust radius at the point, in the step coordinate's norm.
+    double predictedEnergyChangeHartree = 0.0; ///< Model-predicted change for the step.
+    double actualEnergyChangeHartree = 0.0; ///< Actual energy change the step produced.
+    bool rejected = false; ///< The step taken from this point was rejected and retaken.
+    bool updateSkipped = false; ///< The Hessian update was skipped.
+    bool gradientOnly = false; ///< The ratio test was skipped below the energy-noise floor.
+    std::size_t negativeEigenvalues = 0; ///< Negative eigenvalues of the model Hessian.
+    std::size_t followedMode = 0; ///< Transition-state searches: the mode climbed.
+    std::uint64_t fingerprint = 0; ///< The surface's own identifier for the point.
+};
+
+/// The non-fatal event counters of a geometry optimisation, serialized as
+/// `optimization.notes`.
+/// \ingroup qcx-io
+struct RunOptimizationNotes {
+    std::uint32_t backTransformFallbacks = 0; ///< Steps that fell back to first order.
+    std::uint32_t rejectedSteps = 0; ///< Trial points rejected by the ratio test.
+    std::uint32_t skippedUpdates = 0; ///< Hessian updates skipped by the curvature test.
+    std::uint32_t gradientOnlySteps = 0; ///< Steps judged below the energy-noise floor.
+    std::uint32_t hessianRefusals = 0; ///< Hessian requests the surface refused by name.
+    std::uint32_t coordinateRebuilds = 0; ///< Coordinate-set rebuilds.
+    std::uint32_t symmetryCorrectionsAbove1e6 =
+        0; ///< Steps a symmetry projection moved above 1e-6.
+};
+
+/// The symmetry record of a geometry optimisation, serialized as
+/// `optimization.symmetry`.
+/// \ingroup qcx-io
+struct RunOptimizationSymmetry {
+    std::string detectedPointGroup; ///< Point group qcx detected at the start.
+    std::string computationalPointGroup; ///< Computational point group used for the operations.
+    std::size_t detectedElementCount = 0; ///< Representative elements qcx returned.
+    std::size_t operationsUsed = 0; ///< Operations passed to the optimiser.
+    std::size_t groupOrder = 0; ///< Operation group order the optimiser reported.
+    bool operationsClosed = false; ///< Whether the supplied operations closed.
+    bool projectionApplied = false; ///< Whether the optimiser projected onto the operations.
+    double startProjectionMaxDisplacementBohr = 0.0; ///< Largest start-symmetrisation move.
+    double startGradientAsymmetry = 0.0; ///< ||g - P g|| at the start gradient.
+    double maximumStepCorrectionBohr = 0.0; ///< Largest step correction the projection made.
+};
+
+/// The geometry-optimisation record, serialized as `optimization`.
+/// \ingroup qcx-io
+struct RunOptimization {
+    std::string target; ///< minimum | transition_state.
+    std::string status; ///< The mapped outcome status.
+    std::string reasonId; ///< The Procrustics reason id, when one was reported.
+    std::string message; ///< The Procrustics message, when non-empty.
+    double energyHartree = 0.0; ///< Energy at the final point, Hartree.
+    std::vector<double> finalCoordinatesBohr; ///< Flat 3N, input atom order.
+    std::vector<double> finalGradientEhPerBohr; ///< Flat 3N, input atom order.
+    std::vector<RunOptimizationStep> trajectory; ///< Every step, accepted and rejected.
+    std::size_t surfaceCalls = 0; ///< Surface evaluations the optimiser made.
+    std::size_t scfRuns = 0; ///< Driver SCF runs over the optimisation.
+    std::size_t warmStartScfRuns = 0; ///< Runs seeded by a projected previous density.
+    std::size_t coldStartScfRuns = 0; ///< Runs seeded cold.
+    RunOptimizationNotes notes; ///< The non-fatal event counters.
+    std::optional<RunOptimizationSymmetry> symmetry; ///< Present when operations were used.
+};
+
 /// The machine-readable result of one run.
 /// \ingroup qcx-io
 
@@ -2413,7 +2482,11 @@ struct RunResult {
     /// and `stability` (an array of RunStabilityChannel records), requested
     /// by `[properties] total_hessian`, `static_polarizability` and
     /// `stability`. Each block is absent unless requested, never zero-filled.
-    static constexpr int kSchemaVersion = 57;
+    ///
+    /// Schema 58 adds the top-level `optimization` block (RunOptimization):
+    /// present exactly when the run performed a geometry optimisation. Keys
+    /// added, so the number moved; nothing else changes.
+    static constexpr int kSchemaVersion = 58;
 
     bool converged = false; ///< True when a convergence criterion fired.
     int iterations = 0; ///< Iterations spent; the budget when not converged.
@@ -2707,6 +2780,11 @@ struct RunResult {
     /// than a model. Appended last so the aggregate's earlier fields keep
     /// their positions.
     std::optional<RunXcScreening> xcScreening;
+
+    /// The geometry-optimisation record (schema 58, RunOptimization).
+    /// Present exactly when the run performed a geometry optimisation.
+    /// Appended last so the aggregate's earlier fields keep their positions.
+    std::optional<RunOptimization> optimization;
 };
 
 /// Serializes a run result to the JSON schema (see the header note).

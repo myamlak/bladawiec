@@ -220,6 +220,7 @@ TEST(RefusalSeamTest, TheCalculationRefusalsCarryTheirPinnedPhases) {
 // ---------------------------------------------------------------------------
 
 static_assert(std::is_base_of_v<qcx::molecule::HarmonicInterface, qcx::driver::CalculationSurface>);
+static_assert(std::is_base_of_v<procrustics::Surface, qcx::driver::CalculationSurface>);
 static_assert(std::is_final_v<qcx::driver::CalculationSurface>);
 static_assert(static_cast<int>(qcx::molecule::HarmonicRequest::kGradient) == 2);
 static_assert(std::is_same_v<decltype(&qcx::driver::CalculationSurface::Create),

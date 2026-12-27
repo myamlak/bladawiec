@@ -22,8 +22,9 @@ or of a binary.
 | Boost.Graph | system or vcpkg package | molecular connectivity graphs (molecule) | BSL-1.0 | ships with the Boost package |
 | boys | 6.0.1 (pinned submodule; first-party) | the Boys function library, compiled into the integrals library | BSD-3-Clause | `external/boys/LICENSE` |
 | excgrid | pinned submodule (first-party) | molecular block grids and exchange-correlation kernels (grid) | BSD-3-Clause | `external/excgrid/LICENSE` |
+| procrustics | v0.15.0 (pinned submodule; first-party) | geometry optimisation and transition-state search (driver) | BSD-3-Clause | `external/procrustics/LICENSE` |
 
-`boys` and `excgrid` are this project's own libraries, distributed under the
+`boys`, `excgrid` and `procrustics` are this project's own libraries, distributed under the
 same BSD-3-Clause terms as qcx itself, and pinned as submodules so that the
 exact kernel revision a build used is recorded. Every other row above is
 third-party work.

@@ -79,6 +79,7 @@
 // The Kohn-Sham composition (driver-internal, the
 // internal/footprint.hpp precedent in integrals/src).
 #include "internal/dispersion.hpp"
+#include "internal/geometry_optimization.hpp"
 #include "internal/ks_composition.hpp"
 // The Kohn-Sham grid: the engine, its derivative provider's geometry and
 // parameters, and the thresholds both walks read.
@@ -11968,6 +11969,11 @@ qcx::Result<RunOutcome> RunDriverOutcome(const qcx::io::RunInput& input) {
 
 qcx::Result<RunOutcome> RunDriverOutcome(const qcx::io::RunInput& input,
                                          const qcx::backend::ExecutionContext* executionContext) {
+    if (input.optimization.run)
+    {
+        return internal::RunGeometryOptimization(input, executionContext);
+    }
+
     // The run's distribution (internal/run_distribution.hpp): a context with
     // more than one rank is installed for the run's whole duration (the
     // writer-rank rule and the outcome shares) and the Fock seams read it

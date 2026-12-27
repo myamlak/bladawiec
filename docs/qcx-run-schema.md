@@ -480,6 +480,43 @@ form = "d3"
 preset = "b3lyp"
 ```
 
+### 2.5 The `[optimization]` block
+
+The optional `[optimization]` block requests a geometry optimisation on the
+run's analytic-gradient surface (minimum or first-order transition state).
+Absent, or `run = false`, leaves the single-point run unchanged. The
+optimiser is the pinned Procrustics library; qcx supplies the energy and
+analytic gradient at each geometry, one SCF per evaluated point.
+
+| Key | Type | Meaning |
+|---|---|---|
+| `[optimization] run` | bool; default false | Run a geometry optimisation instead of one single point |
+| `[optimization] target` | string; default `"minimum"` | `"minimum"` \| `"transition_state"` |
+| `[optimization] coordinates` | string; default `"tric"` | `"tric"` \| `"redundant_internal"` \| `"cartesian"` \| `"cartesian_lbfgs"` |
+| `[optimization] profile` | string; default `"tight"` | Convergence profile: `"loose"` \| `"default"` \| `"tight"` \| `"verytight"` |
+| `[optimization] model_hessian` | string; default `"lindh"` | Initial model Hessian: `"lindh"` \| `"unit"` |
+| `[optimization] max_iterations` | int; default 200 | Step budget; must be at least 1 |
+| `[optimization] trust_radius` | number; default 0.3 | Initial trust radius, in the step coordinate's norm |
+| `[optimization] min_trust_radius` | number; default 0.001 | Smallest trust radius; positive |
+| `[optimization] max_trust_radius` | number; default 1.0 | Largest trust radius; at least the initial radius |
+
+The trust radii must satisfy `0 < min <= initial <= max`; a non-finite value
+or an unknown word is refused while parsing the input. `target =
+"transition_state"` with `coordinates = "cartesian_lbfgs"` is refused before
+any SCF (`driver.geometry-opt.ts-lbfgs-unserved`): that coordinate route is
+the library's minimum-only path. A distributed run refuses geometry
+optimisation (`driver.geometry-opt.distributed.unserved`).
+
+The start geometry is centred at its mass-weighted centre of mass for the
+optimiser and the returned coordinates are restored to the input frame.
+Point-group detection supplies a closed operation list (including the
+identity) to the optimiser; linear groups use their finite computational
+subgroup and record the detected group beside the operation count. A failed
+search returns a named refusal (`driver.geometry-opt.not-converged`,
+`driver.geometry-opt.surface-failed`, `driver.geometry-opt.symmetry.inconsistent`,
+`driver.geometry-opt.ts-start-invalid`) and never a successful single-point
+record at the last iterate.
+
 ## 3. Output schema (JSON)
 
 One JSON document per run, pretty-printed with two-space indent (nlohmann's
@@ -491,7 +528,7 @@ bumped whenever a consumer must notice a change (§7).
 
 | Key | Type | Meaning |
 |---|---|---|
-| `schema_version` | int | The schema version; currently 57 (`RunResult::kSchemaVersion`) |
+| `schema_version` | int | The schema version; currently 58 (`RunResult::kSchemaVersion`) |
 | `build` | object | The image's instruction-set identity: `isa_tiers_carried` — the tiers the binary carries, baseline first (`["baseline"]`, `["avx2"]`, or both in a dispatch image) — and `isa_selected` — the tier this host selected (`"avx2"` or `"baseline"`). **Always present**: every run is produced by an image that can answer both, so a consumer never has to tell an absent block from a baseline one. It is the record's own evidence of which instruction-set lane produced the numbers, which is what the cross-tier claim is checked against |
 | `molecule_units` | string | The unit the run's geometry was **read under** — the RESOLVED `[molecule] units` value, `"angstrom"` or `"bohr"`, never a request left for a consumer to apply. **Always present**, and `"angstrom"` is the value an absent key resolves to (the parser's default is a judgement, and the disclosure rule makes a judgement stateable). It exists so a record is self-describing on the one convention that is easy to misread (Ångström versus Bohr): a reader holding the JSON alone can tell at what scale the geometry was read without consulting the input file. It describes the INPUT, not the numbers — the internal geometry is Bohr under either value |
 | `converged` | bool | True when a convergence criterion fired |
@@ -1293,6 +1330,35 @@ first-iterate integrations, the second a single iterate.
   because the screening's saving was measurable only in-process, and a record
   that named the grid it built could not say what that grid did.
 
+### 3.13 `optimization`
+
+The geometry-optimisation record, present exactly when the run performed an
+optimisation (`[optimization] run = true`) and converged. A failed search is a
+named error, not a JSON result at the last iterate.
+
+| Key | Type | Meaning |
+|---|---|---|
+| `target` | string | The requested target (`"minimum"` \| `"transition_state"`) |
+| `status` | string | `"converged"` on a successful record |
+| `reason_id` | string | The Procrustics reason id; empty on convergence |
+| `message` | string | The Procrustics message, if any |
+| `energy_hartree` | number | Final energy, Hartree |
+| `final_coordinates_bohr` | array of 3N numbers | Final coordinates, Bohr, input atom order, input frame |
+| `final_gradient_hartree_per_bohr` | array of 3N numbers | Final gradient, Eh/Bohr, input atom order |
+| `surface_calls` | int | Surface evaluations the optimiser and final verification made |
+| `scf_runs` | int | Driver SCF runs over the optimisation |
+| `warm_start_scf_runs` | int | Runs seeded by a projected previous density (zero until projected starts are served) |
+| `cold_start_scf_runs` | int | Runs seeded cold |
+| `notes` | object | Non-fatal counters: `back_transform_fallbacks`, `rejected_steps`, `skipped_updates`, `gradient_only_steps`, `hessian_refusals`, `coordinate_rebuilds`, `symmetry_corrections_above_1e6` |
+| `trajectory` | array | One row per evaluated/stepped point: `energy_hartree`, force and step maxima/RMS, `trust_radius`, predicted and actual energy changes, `rejected`, `update_skipped`, `gradient_only`, `negative_eigenvalues`, `followed_mode`, `fingerprint` |
+| `symmetry` | object, absent when no operations were supplied | `detected_point_group`, `computational_point_group`, `detected_element_count`, `operations_used`, `group_order`, `operations_closed`, `projection_applied`, `start_projection_max_displacement_bohr`, `start_gradient_asymmetry`, `maximum_step_correction_bohr` |
+
+`surface_calls` and `scf_runs` are different measurements: a cached
+same-generation read makes no new SCF, and a finite-difference Hessian makes
+several surface calls from gradients. `warm_start_scf_runs` stays zero until
+the projected previous-density start is implemented; a cold start is never
+relabelled warm.
+
 ## 4. Units
 
 | Quantity | Unit |
@@ -1543,7 +1609,7 @@ use_diis = true
       ]
     }
   },
-  "schema_version": 57,
+  "schema_version": 58,
   "spin_squared": null,
   "timings_ms": {
     "scf_loop": 0.839,
@@ -1584,7 +1650,7 @@ it and ignore keys they do not use: fields may be added in later versions. The
 number increments when a JSON consumer must notice a change: a key added or
 removed, a unit changed, or a nullability rule changed. An input alias that
 resolves to an existing canonical value does not change the record and does not
-increment it. This build writes `schema_version` **57**.
+increment it. This build writes `schema_version` **58**.
 
 ## 8. Builder selection
 

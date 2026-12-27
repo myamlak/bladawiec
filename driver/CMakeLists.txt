@@ -8,6 +8,8 @@ add_library(qcx-driver ${QCX_MODULE_LIBRARY_TYPE}
   src/run_driver.cpp
   src/calculation.cpp
   src/calculation_surface.cpp
+  src/geometry_optimization.cpp
+  src/procrustics_symmetry.cpp
   src/process_caps.cpp
   src/accuracy_class_report.cpp
   src/selection_heuristic.cpp
@@ -29,9 +31,12 @@ target_compile_features(qcx-driver PUBLIC cxx_std_23)
 # library name on a build that never added the module, and CMake resolves that
 # without error: no usage requirements travel, the include directory never
 # reaches the compile, and the driver fails to compile instead.
+# Procrustics is PUBLIC because CalculationSurface derives from procrustics::Surface
+# and exposes its types in the driver's public header.
 target_link_libraries(qcx-driver
   PUBLIC qcx-io qcx-scf qcx-integrals qcx-basisset qcx-molecule
-  PRIVATE qcx-properties qcx-response qcx-memory qcx-grid)
+         procrustics::procrustics
+  PRIVATE qcx-properties qcx-response qcx-memory qcx-grid qcx-symmetry)
 # The bundled basis directory is baked into the library (the same macro the
 # basisset tests define for themselves); callers never name the path.
 target_compile_definitions(qcx-driver PRIVATE
@@ -84,6 +89,8 @@ endif()
 if (QCX_BUILD_TESTS AND TARGET gtest)
     add_executable(qcx-driver-tests
         tests/run_driver_test.cpp
+        tests/calculation_surface_procrustics_test.cpp
+        tests/geometry_optimization_test.cpp
         tests/process_caps_test.cpp
         tests/accuracy_class_report_test.cpp
         tests/selection_heuristic_test.cpp

@@ -816,6 +816,48 @@ const DefaultClaim kDefaultClaims[] = {
      [](const DefaultPair& documents) {
          return documents.written.properties.stability == documents.omitted.properties.stability;
      }},
+    {"optimization.run",
+     [](const DefaultPair& documents) {
+         return documents.written.optimization.run == documents.omitted.optimization.run;
+     }},
+    {"optimization.target",
+     [](const DefaultPair& documents) {
+         return documents.written.optimization.target == documents.omitted.optimization.target;
+     }},
+    {"optimization.coordinates",
+     [](const DefaultPair& documents) {
+         return documents.written.optimization.coordinates ==
+                documents.omitted.optimization.coordinates;
+     }},
+    {"optimization.profile",
+     [](const DefaultPair& documents) {
+         return documents.written.optimization.profile == documents.omitted.optimization.profile;
+     }},
+    {"optimization.model_hessian",
+     [](const DefaultPair& documents) {
+         return documents.written.optimization.modelHessian ==
+                documents.omitted.optimization.modelHessian;
+     }},
+    {"optimization.max_iterations",
+     [](const DefaultPair& documents) {
+         return documents.written.optimization.maxIterations ==
+                documents.omitted.optimization.maxIterations;
+     }},
+    {"optimization.trust_radius",
+     [](const DefaultPair& documents) {
+         return documents.written.optimization.trustRadius ==
+                documents.omitted.optimization.trustRadius;
+     }},
+    {"optimization.min_trust_radius",
+     [](const DefaultPair& documents) {
+         return documents.written.optimization.minTrustRadius ==
+                documents.omitted.optimization.minTrustRadius;
+     }},
+    {"optimization.max_trust_radius",
+     [](const DefaultPair& documents) {
+         return documents.written.optimization.maxTrustRadius ==
+                documents.omitted.optimization.maxTrustRadius;
+     }},
     // The [grid] keys' defaults live in RunGridInput (mirrored field for field
     // by the engine's own settings), so they are compared against a
     // default-constructed one rather than against RunInput - whose `grid` is an
@@ -858,6 +900,8 @@ const DefaultClaim kDefaultClaims[] = {
 constexpr const char* kAlternativeValues[] = {"true",
                                               "false",
                                               "0",
+                                              "0.1",
+                                              "0.5",
                                               "1",
                                               "2",
                                               "1.5",
@@ -868,7 +912,11 @@ constexpr const char* kAlternativeValues[] = {"true",
                                               "\"kLoose\"",
                                               "\"gwh\"",
                                               "\"qfmm\"",
-                                              "\"disk\""};
+                                              "\"disk\"",
+                                              "\"transition_state\"",
+                                              "\"cartesian\"",
+                                              "\"loose\"",
+                                              "\"unit\""};
 
 // One passthrough key's default: the value the ENGINE's own option struct
 // holds, which is what an omitted key leaves in place. The schema cannot state

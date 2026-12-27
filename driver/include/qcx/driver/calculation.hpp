@@ -12,6 +12,7 @@
 
 #include "qcx/error.hpp"
 #include "qcx/io/result_json.hpp"
+#include "qcx/io/result_report.hpp"
 #include "qcx/io/run_input.hpp"
 
 #include <Eigen/Core>
@@ -187,6 +188,10 @@ public:
 
     /// \returns The run record of the last evaluation; empty before one.
     const std::optional<qcx::io::RunResult>& Record() const noexcept;
+
+    /// \returns The report facts (basis count and canonical atom order) of the
+    /// last evaluation; default when there has been no evaluation.
+    const qcx::io::RunReportFacts& ReportFacts() const noexcept;
 
 private:
     struct State;

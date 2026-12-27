@@ -103,3 +103,17 @@ QcxRefusal(CertifiedLaneTightPreset, "driver.certified-lane.k-tight-preset", kIn
            "force_certified_lane is refused at accuracy = kTight, whose mixed-precision gate admits no quartet")
 QcxRefusal(DistributedStorageRoute, "driver.distributed-storage-route", kUnimplemented, kPhase2,
            "a distributed run refuses the storage-backed routes whose store file every rank would write")
+QcxRefusal(GeometryOptimizationNotConverged, "driver.geometry-opt.not-converged", kConvergenceFailure, kPhase2,
+           "the geometry optimiser exhausted its step budget or trust region without meeting the requested criteria")
+QcxRefusal(GeometryOptimizationSurfaceFailed, "driver.geometry-opt.surface-failed", kConvergenceFailure, kPhase2,
+           "the electronic-structure surface failed or did not return a converged energy/gradient")
+QcxRefusal(GeometryOptimizationSymmetryInconsistent, "driver.geometry-opt.symmetry.inconsistent", kInvalidArgument, kPhase2,
+           "the detected symmetry operations, their atom permutations and the starting geometry are inconsistent")
+QcxRefusal(GeometryOptimizationConstraintsUnsupported, "driver.geometry-opt.constraints.unsupported", kUnimplemented, kPhase2,
+           "the requested constraint set is not served by this target/coordinate route")
+QcxRefusal(GeometryOptimizationDistributedUnserved, "driver.geometry-opt.distributed.unserved", kUnimplemented, kPhase2,
+           "geometry optimisation is not wired to the distributed Calculation surface in v1")
+QcxRefusal(GeometryOptimizationTsStartInvalid, "driver.geometry-opt.ts-start-invalid", kInvalidArgument, kPhase2,
+           "the transition-state start has no negative-curvature mode to follow")
+QcxRefusal(GeometryOptimizationTsLbfgsUnserved, "driver.geometry-opt.ts-lbfgs-unserved", kUnimplemented, kPhase2,
+           "Procrustics v1 routes cartesian_lbfgs through its minimum-only L-BFGS path; transition states require an RFO/P-RFO coordinate route")

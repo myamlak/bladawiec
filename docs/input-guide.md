@@ -419,6 +419,31 @@ SCFs, which stop at Z = 19. Beyond those, the analysis refuses by name.
 unrestricted parents, restricted open-shell on `rohf`), and on an `rks`, `uks` or `roks` parent they
 are Kohn-Sham species computed with the run's functional on its grid.
 
+### `[optimization]`
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `run` | bool | `false` | optimise the geometry instead of one single point |
+| `target` | string | `"minimum"` | `"minimum"` or `"transition_state"` |
+| `coordinates` | string | `"tric"` | `"tric"`, `"redundant_internal"`, `"cartesian"` or `"cartesian_lbfgs"` |
+| `profile` | string | `"tight"` | `"loose"`, `"default"`, `"tight"` or `"verytight"` |
+| `model_hessian` | string | `"lindh"` | initial model Hessian: `"lindh"` or `"unit"` |
+| `max_iterations` | integer | `200` | step budget, at least 1 |
+| `trust_radius` | number | `0.3` | initial trust radius |
+| `min_trust_radius` | number | `0.001` | smallest trust radius, positive |
+| `max_trust_radius` | number | `1.0` | largest trust radius, at least the initial one |
+
+A geometry optimisation evaluates the same energy and analytic gradient as a single-point
+`qcx run`, typically one SCF per new surface point; the inner single-point run requests the
+analytic total gradient, so a method or builder whose gradient route is refused stops with that
+named refusal. A minimum search uses the released RFO optimiser; a transition-state search
+follows one negative curvature mode and requires an RFO or P-RFO coordinate route.
+`target = "transition_state"` with `coordinates = "cartesian_lbfgs"` is refused before any SCF.
+The returned `optimization` result block records the final coordinates and gradient in the input
+atom order, the trajectory, the surface and SCF counts, and the symmetry operations used; a
+failed search stops with a named error rather than returning the last iterate as a converged
+result.
+
 ### `[memory_instrument]`
 
 | Key | Type | Default | Meaning |

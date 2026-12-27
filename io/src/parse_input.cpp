@@ -1435,6 +1435,134 @@ std::string FindMisplacedForceDiskKey(const toml::table& table, const std::strin
     return {};
 }
 
+qcx::Result<RunOptimizationInput> ParseOptimizationBlock(toml::table& document) {
+    RunOptimizationInput out;
+    const auto block = document["optimization"];
+
+    if (block.node() == nullptr)
+    {
+        return out;
+    }
+
+    if (!block.is_table())
+    {
+        return std::unexpected(
+            Err(qcx::ErrorCode::kInvalidArgument, "[optimization] must be a table"));
+    }
+
+    auto run = ReadBool(block, "optimization.run");
+    auto target = ReadString(block, "optimization.target");
+    auto coordinates = ReadString(block, "optimization.coordinates");
+    auto profile = ReadString(block, "optimization.profile");
+    auto model = ReadString(block, "optimization.model_hessian");
+    auto iterations = ReadInt(block, "optimization.max_iterations");
+    auto trust = ReadFiniteDouble(block, "optimization.trust_radius");
+    auto trustMin = ReadFiniteDouble(block, "optimization.min_trust_radius");
+    auto trustMax = ReadFiniteDouble(block, "optimization.max_trust_radius");
+
+    if (!run.has_value())
+    {
+        return std::unexpected(run.error());
+    }
+
+    if (!target.has_value())
+    {
+        return std::unexpected(target.error());
+    }
+
+    if (!coordinates.has_value())
+    {
+        return std::unexpected(coordinates.error());
+    }
+
+    if (!profile.has_value())
+    {
+        return std::unexpected(profile.error());
+    }
+
+    if (!model.has_value())
+    {
+        return std::unexpected(model.error());
+    }
+
+    if (!iterations.has_value())
+    {
+        return std::unexpected(iterations.error());
+    }
+
+    if (!trust.has_value())
+    {
+        return std::unexpected(trust.error());
+    }
+
+    if (!trustMin.has_value())
+    {
+        return std::unexpected(trustMin.error());
+    }
+
+    if (!trustMax.has_value())
+    {
+        return std::unexpected(trustMax.error());
+    }
+
+    out.run = run->value_or(false);
+    out.target = target->value_or("minimum");
+    out.coordinates = coordinates->value_or("tric");
+    out.profile = profile->value_or("tight");
+    out.modelHessian = model->value_or("lindh");
+    out.maxIterations = iterations->value_or(200);
+    out.trustRadius = trust->value_or(0.3);
+    out.minTrustRadius = trustMin->value_or(1e-3);
+    out.maxTrustRadius = trustMax->value_or(1.0);
+
+    if (out.target != "minimum" && out.target != "transition_state")
+    {
+        return std::unexpected(
+            Err(qcx::ErrorCode::kInvalidArgument,
+                "unknown optimization.target \"" + out.target + "\" (minimum | transition_state)"));
+    }
+
+    if (out.coordinates != "tric" && out.coordinates != "redundant_internal" &&
+        out.coordinates != "cartesian" && out.coordinates != "cartesian_lbfgs")
+    {
+        return std::unexpected(
+            Err(qcx::ErrorCode::kInvalidArgument,
+                "unknown optimization.coordinates \"" + out.coordinates +
+                    "\" (tric | redundant_internal | cartesian | cartesian_lbfgs)"));
+    }
+
+    if (out.profile != "loose" && out.profile != "default" && out.profile != "tight" &&
+        out.profile != "verytight")
+    {
+        return std::unexpected(Err(qcx::ErrorCode::kInvalidArgument,
+                                   "unknown optimization.profile \"" + out.profile +
+                                       "\" (loose | default | tight | verytight)"));
+    }
+
+    if (out.modelHessian != "lindh" && out.modelHessian != "unit")
+    {
+        return std::unexpected(
+            Err(qcx::ErrorCode::kInvalidArgument,
+                "unknown optimization.model_hessian \"" + out.modelHessian + "\" (lindh | unit)"));
+    }
+
+    if (out.maxIterations < 1)
+    {
+        return std::unexpected(
+            Err(qcx::ErrorCode::kInvalidArgument, "optimization.max_iterations must be >= 1"));
+    }
+
+    if (!(out.minTrustRadius > 0.0 && out.trustRadius >= out.minTrustRadius &&
+          out.maxTrustRadius >= out.trustRadius))
+    {
+        return std::unexpected(
+            Err(qcx::ErrorCode::kInvalidArgument,
+                "optimization trust radii must satisfy 0 < min <= initial <= max"));
+    }
+
+    return out;
+}
+
 qcx::Result<RunInput> ParseRunInput(std::string_view tomlText) {
     toml::table table;
 
@@ -2737,6 +2865,14 @@ qcx::Result<RunInput> ParseRunInput(std::string_view tomlText) {
         return std::unexpected(builderResolved.error());
     }
 
+    auto optimization = ParseOptimizationBlock(table);
+
+    if (!optimization.has_value())
+    {
+        return std::unexpected(optimization.error());
+    }
+
+    input.optimization = std::move(*optimization);
     return input;
 }
 

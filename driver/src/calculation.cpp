@@ -24,6 +24,7 @@ struct Calculation::State {
     std::size_t runCount = 0;
     std::shared_ptr<const CalculationSnapshot> current;
     std::optional<qcx::io::RunResult> record;
+    qcx::io::RunReportFacts reportFacts;
 };
 
 namespace {
@@ -209,6 +210,7 @@ qcx::Result<void> Calculation::MoveTo(std::span<const std::array<double, 3>> coo
     ++_state->generation;
     _state->current.reset();
     _state->record.reset();
+    _state->reportFacts = {};
     return {};
 }
 
@@ -254,6 +256,7 @@ qcx::Result<void> Calculation::Evaluate(bool withGradient) {
 
     _state->current = std::move(*snapshot);
     _state->record = std::move(outcome->result);
+    _state->reportFacts = std::move(outcome->reportFacts);
     return {};
 }
 
@@ -341,6 +344,10 @@ const qcx::io::RunInput& Calculation::Input() const noexcept {
 
 const std::optional<qcx::io::RunResult>& Calculation::Record() const noexcept {
     return _state->record;
+}
+
+const qcx::io::RunReportFacts& Calculation::ReportFacts() const noexcept {
+    return _state->reportFacts;
 }
 
 } // namespace qcx::driver

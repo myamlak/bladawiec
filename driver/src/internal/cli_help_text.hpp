@@ -359,6 +359,26 @@ input file keys (a key marked required must be written):
                                     (the indices count the atom rows as
                                     written). ETS-NOCV; not served on the
                                     restricted open-shell pair (rohf, roks)
+[optimization]
+    run = false                     bool; run a geometry optimisation instead of
+                                    one single point, using the analytic total
+                                    gradient at each geometry
+    target = "minimum"              minimum | transition_state; the stationary
+                                    point to find. An absent block runs no
+                                    optimisation
+    coordinates = "tric"            tric | redundant_internal | cartesian |
+                                    cartesian_lbfgs; the step coordinate set.
+                                    transition_state with cartesian_lbfgs is
+                                    refused before any SCF
+    profile = "tight"               loose | default | tight | verytight; the
+                                    convergence profile
+    model_hessian = "lindh"         lindh | unit; the initial model Hessian
+    max_iterations = 200            the step budget; at least 1
+    trust_radius = 0.3              initial trust radius, in the step
+                                    coordinate's norm
+    min_trust_radius = 0.001        smallest trust radius; positive
+    max_trust_radius = 1.0          largest trust radius; at least the initial
+                                    radius and finite
 )";
 
 } // namespace qcx::driver::internal

@@ -9,6 +9,7 @@
 #include "qcx/molecule/elements.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <filesystem>
 #include <optional>
 #include <span>
@@ -719,6 +720,47 @@ ValidationReport ValidateInput(const RunInput& input) {
                                         qcx::integrals::JkOptimizedAuxRefusal(*auxName));
             }
         }
+    }
+
+    const auto& optimization = input.optimization;
+
+    if (optimization.target != "minimum" && optimization.target != "transition_state")
+    {
+        report.issues.push_back("optimization.target: unknown value (minimum | transition_state)");
+    }
+
+    if (optimization.coordinates != "tric" && optimization.coordinates != "redundant_internal" &&
+        optimization.coordinates != "cartesian" && optimization.coordinates != "cartesian_lbfgs")
+    {
+        report.issues.push_back(
+            "optimization.coordinates: unknown value (tric | redundant_internal | cartesian | "
+            "cartesian_lbfgs)");
+    }
+
+    if (optimization.profile != "loose" && optimization.profile != "default" &&
+        optimization.profile != "tight" && optimization.profile != "verytight")
+    {
+        report.issues.push_back(
+            "optimization.profile: unknown value (loose | default | tight | verytight)");
+    }
+
+    if (optimization.modelHessian != "lindh" && optimization.modelHessian != "unit")
+    {
+        report.issues.push_back("optimization.model_hessian: unknown value (lindh | unit)");
+    }
+
+    if (optimization.maxIterations < 1)
+    {
+        report.issues.push_back("optimization.max_iterations: must be >= 1");
+    }
+
+    if (!std::isfinite(optimization.trustRadius) || !std::isfinite(optimization.minTrustRadius) ||
+        !std::isfinite(optimization.maxTrustRadius) ||
+        !(optimization.minTrustRadius > 0.0 &&
+          optimization.trustRadius >= optimization.minTrustRadius &&
+          optimization.maxTrustRadius >= optimization.trustRadius))
+    {
+        report.issues.push_back("optimization trust radii: must satisfy 0 < min <= initial <= max");
     }
 
     return report;

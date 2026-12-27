@@ -1198,6 +1198,26 @@ struct RunBuilderInput {
     std::optional<IntegralFamily> exchangeHalf;
 };
 
+/// The optional `[optimization]` block: the geometry-optimisation request.
+///
+/// The vocabulary stays in strings here, as the file wrote it; the driver
+/// resolves it once into the Procrustics option enums. Every key is optional
+/// when the block is present and defaults to the library's released defaults,
+/// so a file that writes only `run = true` requests the default minimisation.
+/// \ingroup qcx-io
+struct RunOptimizationInput {
+    bool run = false; ///< `run`; false leaves the single-point route unchanged.
+    std::string target = "minimum"; ///< `target`; minimum | transition_state.
+    /// `coordinates`; tric | redundant_internal | cartesian | cartesian_lbfgs.
+    std::string coordinates = "tric";
+    std::string profile = "tight"; ///< `profile`; loose | default | tight | verytight.
+    std::string modelHessian = "lindh"; ///< `model_hessian`; lindh | unit.
+    int maxIterations = 200; ///< `max_iterations`; at least 1.
+    double trustRadius = 0.3; ///< `trust_radius`, in the step coordinate's norm.
+    double minTrustRadius = 1e-3; ///< `min_trust_radius`; positive.
+    double maxTrustRadius = 1.0; ///< `max_trust_radius`; at least the initial radius.
+};
+
 /// The full run description, parsed from one TOML file.
 /// \ingroup qcx-io
 struct RunInput {
@@ -1254,6 +1274,9 @@ struct RunInput {
     /// one was written (the schema-19 null-honesty rule). Appended last so the
     /// aggregate's earlier fields keep their positions.
     bool guessExplicit = false;
+    /// The optional `[optimization]` block; appended last so the aggregate's
+    /// earlier fields keep their positions.
+    RunOptimizationInput optimization;
 };
 
 /// \}
