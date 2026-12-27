@@ -1,0 +1,2019 @@
+#include "qcx/properties/f1_certificate.hpp"
+
+#include "internal/f1_forward_error.hpp"
+#include "internal/f1_xc_interval.hpp"
+#include "internal/reference_validation.hpp"
+#include "qcx/basisset/basis_set.hpp"
+#include "qcx/grid/ao_evaluator.hpp"
+#include "qcx/grid/xc_grid_engine.hpp"
+#include "qcx/grid/xc_kernel_action.hpp"
+#include "qcx/integrals/eri_dense.hpp"
+#include "qcx/integrals/shell_pairs.hpp"
+#include "qcx/linalg/dense_ops.hpp"
+#include "qcx/molecule/mass_properties.hpp"
+#include "qcx/molecule/molecule.hpp"
+#include "qcx/properties/refusals.hpp"
+#include "qcx/scf/curvature_certificate.hpp"
+#include "qcx/scf/refusals.hpp"
+
+#include <Eigen/Dense>
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <excgrid/grid.hpp>
+#include <excgrid/kernel.hpp>
+#include <excgrid/xc_remainder.hpp>
+#include <limits>
+#include <memory>
+#include <sstream>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace qcx::properties {
+
+namespace {
+
+constexpr double kSqrtTwo = 1.4142135623730950488016887242096980785696718753769;
+constexpr double kDensityConsistencyTolerance = 1e-8;
+constexpr double kOrbitalOrthonormalityTolerance = 1e-6;
+constexpr double kMatrixSymmetryTolerance = 1e-10;
+constexpr double kOccupiedGramFloor = 1e-10;
+
+std::string FormatNumber(double value) {
+    std::ostringstream stream;
+    stream.precision(6);
+    stream << value;
+    return stream.str();
+}
+
+double FiniteOrInfinity(double value) noexcept {
+    return std::isfinite(value) ? value : std::numeric_limits<double>::infinity();
+}
+
+struct F1Midpoint {
+    std::size_t n = 0;
+    std::size_t o = 0;
+    std::size_t v = 0;
+    Eigen::MatrixXd inverseSquareRoot;
+    Eigen::MatrixXd occupiedBasis;
+    Eigen::MatrixXd virtualBasis;
+    Eigen::MatrixXd fullBasisOrth;
+    Eigen::MatrixXd fullBasisAo;
+    Eigen::MatrixXd occupiedAo;
+    Eigen::MatrixXd densityOrth;
+    Eigen::MatrixXd spinSummedDensityAo;
+    Eigen::MatrixXd coreOrth;
+    Eigen::MatrixXd superCoulomb;
+    Eigen::MatrixXd superExchange;
+    Eigen::MatrixXd fockOrth;
+    Eigen::MatrixXd fockOcc;
+    Eigen::MatrixXd fockVir;
+    Eigen::MatrixXd orbitalGradient;
+    double exchangeFraction = 1.0;
+    double gradientNorm = 0.0;
+    double gammaJkUpper = 0.0;
+    double lambdaMaxCoulomb = 0.0;
+    double lambdaMaxExchange = 0.0;
+    double nuclearRepulsion = 0.0;
+    double eriFrobenius = 0.0;
+    double eriAoFrobenius = 0.0;
+    double hcoreFrobenius = 0.0;
+    double overlapTransformDefect = 0.0;
+    double basisOrthonormalityDefect = 0.0;
+    std::unique_ptr<qcx::grid::XcGridEngine> engine;
+    bool hasXc = false;
+};
+
+// A stable 64-bit FNV-1a content digest over canonical bytes. Doubles are
+// hashed by their IEEE-754 bit patterns in little-endian order; shapes and
+// lengths precede their contents so no two different objects share a stream.
+class Fnv1a64 {
+public:
+    void Bytes(const void* data, std::size_t size) noexcept {
+        const auto* bytes = static_cast<const std::uint8_t*>(data);
+
+        for (std::size_t index = 0; index < size; ++index)
+        {
+            _state ^= bytes[index];
+            _state *= 1099511628211ULL;
+        }
+    }
+
+    void U64(std::uint64_t value) noexcept {
+        std::array<std::uint8_t, 8> bytes{};
+
+        for (std::size_t index = 0; index < 8; ++index)
+        {
+            bytes[index] = static_cast<std::uint8_t>((value >> (8 * index)) & 0xffU);
+        }
+
+        Bytes(bytes.data(), bytes.size());
+    }
+
+    void I64(std::int64_t value) noexcept {
+        U64(static_cast<std::uint64_t>(value));
+    }
+
+    void Int(int value) noexcept {
+        I64(static_cast<std::int64_t>(value));
+    }
+
+    void Bool(bool value) noexcept {
+        const std::uint8_t flag = value ? 1U : 0U;
+        Bytes(&flag, 1);
+    }
+
+    void Double(double value) noexcept {
+        U64(std::bit_cast<std::uint64_t>(value));
+    }
+
+    void String(std::string_view value) noexcept {
+        U64(static_cast<std::uint64_t>(value.size()));
+        Bytes(value.data(), value.size());
+    }
+
+    void Matrix(const Eigen::MatrixXd& matrix) noexcept {
+        U64(static_cast<std::uint64_t>(matrix.rows()));
+        U64(static_cast<std::uint64_t>(matrix.cols()));
+
+        for (Eigen::Index row = 0; row < matrix.rows(); ++row)
+        {
+            for (Eigen::Index column = 0; column < matrix.cols(); ++column)
+            {
+                Double(matrix(row, column));
+            }
+        }
+    }
+
+    [[nodiscard]] std::string Hex() const {
+        char buffer[17] = {};
+        std::snprintf(buffer, sizeof(buffer), "%016llx", static_cast<unsigned long long>(_state));
+        return std::string(buffer);
+    }
+
+    [[nodiscard]] std::string PrefixedHex() const {
+        return "fnv1a64:" + Hex();
+    }
+
+private:
+    std::uint64_t _state = 14695981039346656037ULL;
+};
+
+std::string DigestMatrix(const Eigen::MatrixXd& matrix) {
+    Fnv1a64 digest;
+    digest.Matrix(matrix);
+    return digest.PrefixedHex();
+}
+
+std::string DigestGeometry(const qcx::molecule::Molecule& molecule) {
+    Fnv1a64 digest;
+    digest.U64(static_cast<std::uint64_t>(molecule.AtomCount()));
+    digest.Int(molecule.Charge());
+    digest.Int(molecule.Multiplicity());
+    const auto& coordinates = molecule.CoordinatesBohr();
+
+    for (std::size_t atom = 0; atom < molecule.AtomCount(); ++atom)
+    {
+        const auto& entry = molecule.Atoms()[atom];
+        digest.Int(entry.atomicNumber);
+        digest.Double(entry.isotopicMass);
+        digest.String(entry.symbol);
+
+        for (std::size_t axis = 0; axis < 3; ++axis)
+        {
+            digest.Double(coordinates(atom, axis));
+        }
+    }
+
+    return digest.PrefixedHex();
+}
+
+std::string DigestBasis(const qcx::basisset::BasisSet& basisSet) {
+    Fnv1a64 digest;
+    digest.U64(static_cast<std::uint64_t>(basisSet.Elements().size()));
+
+    for (const auto& element : basisSet.Elements())
+    {
+        digest.Int(element.atomicNumber);
+        digest.String(element.symbol);
+        digest.U64(static_cast<std::uint64_t>(element.shells.size()));
+
+        for (const auto& shell : element.shells)
+        {
+            digest.Int(shell.angularMomentum);
+            digest.Bool(shell.isSpherical);
+            digest.U64(static_cast<std::uint64_t>(shell.exponents.size()));
+
+            for (const double exponent : shell.exponents)
+            {
+                digest.Double(exponent);
+            }
+
+            digest.U64(static_cast<std::uint64_t>(shell.coefficients.size()));
+
+            for (const auto& contraction : shell.coefficients)
+            {
+                digest.U64(static_cast<std::uint64_t>(contraction.size()));
+
+                for (const double coefficient : contraction)
+                {
+                    digest.Double(coefficient);
+                }
+            }
+        }
+    }
+
+    digest.U64(static_cast<std::uint64_t>(basisSet.Ecps().size()));
+
+    for (const auto& ecp : basisSet.Ecps())
+    {
+        digest.Int(ecp.atomicNumber);
+        digest.Int(ecp.coreElectronCount);
+        digest.U64(static_cast<std::uint64_t>(ecp.channels.size()));
+
+        for (const auto& channel : ecp.channels)
+        {
+            digest.Int(channel.angularMomentum);
+            digest.U64(static_cast<std::uint64_t>(channel.terms.size()));
+
+            for (const auto& term : channel.terms)
+            {
+                digest.Int(term.power);
+                digest.Double(term.exponent);
+                digest.Double(term.coefficient);
+            }
+        }
+    }
+
+    return digest.PrefixedHex();
+}
+
+void DigestGridSettings(Fnv1a64& digest, const qcx::grid::XcGridSettings& settings) {
+    digest.U64(static_cast<std::uint64_t>(settings.radialPoints));
+    digest.U64(static_cast<std::uint64_t>(settings.angularPoints));
+    digest.Double(settings.alpha);
+    digest.U64(static_cast<std::uint64_t>(settings.radialExponent));
+    digest.Double(settings.trimWeight);
+    digest.U64(static_cast<std::uint64_t>(settings.blockTarget));
+}
+
+std::string DigestGrid(const F1Midpoint& midpoint,
+                       const qcx::properties::F1CertificateOptions& options) {
+    Fnv1a64 digest;
+    digest.String(options.functional);
+    DigestGridSettings(digest, options.grid);
+    digest.U64(static_cast<std::uint64_t>(options.xcBatch.pointBatch));
+    digest.Double(options.xcScreeningTolerance);
+
+    if (midpoint.engine != nullptr)
+    {
+        const auto& blocks = midpoint.engine->Grid().Blocks();
+        digest.U64(static_cast<std::uint64_t>(blocks.size()));
+
+        for (const auto& block : blocks)
+        {
+            digest.U64(static_cast<std::uint64_t>(block.pointCount));
+
+            for (std::size_t point = 0; point < block.pointCount; ++point)
+            {
+                for (std::size_t axis = 0; axis < 3; ++axis)
+                {
+                    digest.Double(block.points[point][axis]);
+                }
+
+                digest.Double(block.weights[point]);
+            }
+        }
+    }
+
+    return digest.PrefixedHex();
+}
+
+std::string DigestBuilder(const qcx::properties::F1CertificateOptions& options) {
+    Fnv1a64 digest;
+    digest.String(options.functional);
+    digest.Int(static_cast<int>(options.scope));
+    digest.Int(static_cast<int>(options.provenance.builder));
+    digest.Int(static_cast<int>(options.provenance.iterationPrecision));
+    digest.String(options.provenance.basisName);
+    digest.String(options.provenance.assemblyBounds.provenance);
+    digest.Bool(options.provenance.assemblyBounds.certified);
+    digest.Double(options.provenance.assemblyBounds.jkFockFrobeniusUpper);
+    digest.Double(options.provenance.assemblyBounds.xcFockFrobeniusUpper);
+    digest.Double(options.provenance.assemblyBounds.jkEnergyUpper);
+    digest.Double(options.provenance.assemblyBounds.xcEnergyUpper);
+    digest.String(options.provenance.inputDigest);
+    DigestGridSettings(digest, options.grid);
+    digest.Double(options.xcScreeningTolerance);
+    digest.U64(static_cast<std::uint64_t>(options.xcBatch.pointBatch));
+    digest.U64(static_cast<std::uint64_t>(options.rotationDimensionCeiling));
+    digest.U64(static_cast<std::uint64_t>(options.denseEriByteCap));
+    digest.Double(options.curvatureMargin);
+    digest.Double(options.lowestModeTolerance);
+    digest.U64(static_cast<std::uint64_t>(options.lowestModeMaxIterations));
+    digest.Bool(options.allowConditionalDavidson);
+    digest.Double(options.stationarityTolerance);
+    digest.Bool(options.requireProductionMargin);
+    return digest.PrefixedHex();
+}
+
+[[nodiscard]] bool IsValidAssemblyBounds(const F1AssemblyErrorBounds& bounds) noexcept {
+    return bounds.certified && std::isfinite(bounds.jkFockFrobeniusUpper) &&
+           bounds.jkFockFrobeniusUpper >= 0.0 && std::isfinite(bounds.xcFockFrobeniusUpper) &&
+           bounds.xcFockFrobeniusUpper >= 0.0 && std::isfinite(bounds.jkEnergyUpper) &&
+           bounds.jkEnergyUpper >= 0.0 && std::isfinite(bounds.xcEnergyUpper) &&
+           bounds.xcEnergyUpper >= 0.0;
+}
+
+// The orthonormalising basis change of the overlap matrix: X = S^(-1/2) and
+// its inverse S^(1/2), from the symmetric eigendecomposition of S.
+struct OverlapTransform {
+    Eigen::MatrixXd inverseSquareRoot; ///< X = S^(-1/2): AO orbital -> orthonormal basis.
+    Eigen::MatrixXd squareRoot; ///< S^(1/2): orthonormal basis -> AO orbital.
+};
+
+qcx::Result<OverlapTransform> BuildOverlapTransform(const Eigen::MatrixXd& overlap) {
+    const Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> solver(overlap);
+
+    if (solver.info() != Eigen::Success)
+    {
+        return std::unexpected(
+            qcx::Error{qcx::ErrorCode::kInternalError,
+                       "F1 certificate: the overlap matrix could not be diagonalised"});
+    }
+
+    const Eigen::VectorXd& eigenvalues = solver.eigenvalues();
+    const double largest = eigenvalues.maxCoeff();
+    const double smallest = eigenvalues.minCoeff();
+
+    if (largest <= 0.0 || smallest <= kOccupiedGramFloor * largest)
+    {
+        return std::unexpected(qcx::Refuse(
+            refusal::kF1ReferenceMismatch,
+            "F1 certificate: the overlap matrix is linearly dependent (smallest eigenvalue " +
+                FormatNumber(smallest) + ", largest " + FormatNumber(largest) + ")"));
+    }
+
+    const Eigen::VectorXd inverseRoots = eigenvalues.cwiseInverse().cwiseSqrt();
+    const Eigen::VectorXd roots = eigenvalues.cwiseSqrt();
+    const Eigen::MatrixXd vectors = solver.eigenvectors();
+    OverlapTransform transform;
+    transform.inverseSquareRoot = vectors * inverseRoots.asDiagonal() * vectors.transpose();
+    transform.squareRoot = vectors * roots.asDiagonal() * vectors.transpose();
+    return transform;
+}
+
+// Row-major flattening and reshaping of a general matrix.
+Eigen::VectorXd Vectorise(const Eigen::MatrixXd& matrix) {
+    const Eigen::Index rows = matrix.rows();
+    const Eigen::Index cols = matrix.cols();
+    Eigen::VectorXd vector(rows * cols);
+
+    for (Eigen::Index row = 0; row < rows; ++row)
+    {
+        for (Eigen::Index column = 0; column < cols; ++column)
+        {
+            vector(row * cols + column) = matrix(row, column);
+        }
+    }
+
+    return vector;
+}
+
+Eigen::MatrixXd Unvectorise(const Eigen::VectorXd& vector, std::size_t n) {
+    Eigen::MatrixXd matrix(static_cast<Eigen::Index>(n), static_cast<Eigen::Index>(n));
+
+    for (std::size_t row = 0; row < n; ++row)
+    {
+        for (std::size_t column = 0; column < n; ++column)
+        {
+            matrix(static_cast<Eigen::Index>(row), static_cast<Eigen::Index>(column)) =
+                vector(static_cast<Eigen::Index>(row * n + column));
+        }
+    }
+
+    return matrix;
+}
+
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
+void UnpackRotationIndex(std::size_t index,
+                         std::size_t virtualCount,
+                         std::size_t& occupied,
+                         std::size_t& virtualOrbital) {
+    occupied = index / virtualCount;
+    virtualOrbital = index % virtualCount;
+}
+
+// Transforms the dense AO repulsion tensor into the orthonormal basis:
+// out(i,j,k,l) = sum X(p,i) X(q,j) X(r,k) X(s,l) eri(p,q,r,s). Four
+// half-transforms through dense matrix products, one per AO index.
+qcx::Result<qcx::memory::Tensor<double, 4, qcx::backend::CpuTag>> TransformEriToOrthonormal(
+    const qcx::memory::Tensor<double, 4, qcx::backend::CpuTag>& eri,
+    const Eigen::MatrixXd& transform,
+    double& inputFrobenius) {
+    const std::size_t n = static_cast<std::size_t>(transform.rows());
+    const Eigen::Index n3 = static_cast<Eigen::Index>(n * n * n);
+    const Eigen::MatrixXd transpose = transform.transpose();
+
+    // Step 1: out1(i, q, r, s) = sum_p X(p, i) eri(p, q, r, s).
+    Eigen::MatrixXd packed(static_cast<Eigen::Index>(n), n3);
+
+    double frobenius2 = 0.0;
+
+    for (std::size_t p = 0; p < n; ++p)
+    {
+        for (std::size_t q = 0; q < n; ++q)
+        {
+            for (std::size_t r = 0; r < n; ++r)
+            {
+                for (std::size_t s = 0; s < n; ++s)
+                {
+                    const double value = eri(p, q, r, s);
+                    frobenius2 += value * value;
+                    packed(static_cast<Eigen::Index>(p),
+                           static_cast<Eigen::Index>((q * n + r) * n + s)) = value;
+                }
+            }
+        }
+    }
+
+    inputFrobenius = std::sqrt(frobenius2);
+
+    auto t1 = qcx::linalg::DenseMultiply(transpose, packed);
+
+    if (!t1.has_value())
+    {
+        return std::unexpected(
+            qcx::Error{qcx::ErrorCode::kInternalError,
+                       "F1 certificate: orthonormal ERI transform failed: " + t1.error().message});
+    }
+
+    // Step 2: out2(i, j, r, s) = sum_q X(q, j) out1(i, q, r, s).
+    Eigen::MatrixXd fromFirst(static_cast<Eigen::Index>(n), n3);
+
+    for (std::size_t q = 0; q < n; ++q)
+    {
+        for (std::size_t i = 0; i < n; ++i)
+        {
+            for (std::size_t r = 0; r < n; ++r)
+            {
+                for (std::size_t s = 0; s < n; ++s)
+                {
+                    fromFirst(static_cast<Eigen::Index>(q),
+                              static_cast<Eigen::Index>((i * n + r) * n + s)) =
+                        (*t1)(static_cast<Eigen::Index>(i),
+                              static_cast<Eigen::Index>((q * n + r) * n + s));
+                }
+            }
+        }
+    }
+
+    auto t2 = qcx::linalg::DenseMultiply(transpose, fromFirst);
+
+    if (!t2.has_value())
+    {
+        return std::unexpected(
+            qcx::Error{qcx::ErrorCode::kInternalError,
+                       "F1 certificate: orthonormal ERI transform failed: " + t2.error().message});
+    }
+
+    // Step 3: out3(i, j, k, s) = sum_r X(r, k) out2(i, j, r, s).
+    Eigen::MatrixXd fromSecond(static_cast<Eigen::Index>(n), n3);
+
+    for (std::size_t r = 0; r < n; ++r)
+    {
+        for (std::size_t i = 0; i < n; ++i)
+        {
+            for (std::size_t j = 0; j < n; ++j)
+            {
+                for (std::size_t s = 0; s < n; ++s)
+                {
+                    fromSecond(static_cast<Eigen::Index>(r),
+                               static_cast<Eigen::Index>((i * n + j) * n + s)) =
+                        (*t2)(static_cast<Eigen::Index>(j),
+                              static_cast<Eigen::Index>((i * n + r) * n + s));
+                }
+            }
+        }
+    }
+
+    auto t3 = qcx::linalg::DenseMultiply(transpose, fromSecond);
+
+    if (!t3.has_value())
+    {
+        return std::unexpected(
+            qcx::Error{qcx::ErrorCode::kInternalError,
+                       "F1 certificate: orthonormal ERI transform failed: " + t3.error().message});
+    }
+
+    // Step 4: out(i, j, k, l) = sum_s X(s, l) out3(i, j, k, s).
+    Eigen::MatrixXd fromThird(static_cast<Eigen::Index>(n), n3);
+
+    for (std::size_t s = 0; s < n; ++s)
+    {
+        for (std::size_t i = 0; i < n; ++i)
+        {
+            for (std::size_t j = 0; j < n; ++j)
+            {
+                for (std::size_t k = 0; k < n; ++k)
+                {
+                    fromThird(static_cast<Eigen::Index>(s),
+                              static_cast<Eigen::Index>((i * n + j) * n + k)) =
+                        (*t3)(static_cast<Eigen::Index>(k),
+                              static_cast<Eigen::Index>((i * n + j) * n + s));
+                }
+            }
+        }
+    }
+
+    auto t4 = qcx::linalg::DenseMultiply(transpose, fromThird);
+
+    if (!t4.has_value())
+    {
+        return std::unexpected(
+            qcx::Error{qcx::ErrorCode::kInternalError,
+                       "F1 certificate: orthonormal ERI transform failed: " + t4.error().message});
+    }
+
+    auto result = qcx::memory::Tensor<double, 4, qcx::backend::CpuTag>::Create({n, n, n, n});
+
+    if (!result.has_value())
+    {
+        return std::unexpected(result.error());
+    }
+
+    for (std::size_t i = 0; i < n; ++i)
+    {
+        for (std::size_t j = 0; j < n; ++j)
+        {
+            for (std::size_t k = 0; k < n; ++k)
+            {
+                for (std::size_t l = 0; l < n; ++l)
+                {
+                    (*result)(i, j, k, l) = (*t4)(static_cast<Eigen::Index>(l),
+                                                  static_cast<Eigen::Index>((i * n + j) * n + k));
+                }
+            }
+        }
+    }
+
+    result->MarkHostDirty();
+    return std::move(*result);
+}
+
+// The Coulomb and exchange supermatrices in the orthonormal basis:
+//   coulomb((mu nu), (l s)) = eri(mu, nu, l, s),
+//   exchange((mu nu), (l s)) = eri(mu, l, s, nu).
+// The Frobenius norm of either matrix equals the Frobenius norm of eriOrth
+// because exchange is a permutation of the tensor's entries.
+struct JkSupermatrices {
+    Eigen::MatrixXd coulomb;
+    Eigen::MatrixXd exchange;
+    double eriFrobenius = 0.0;
+};
+
+JkSupermatrices BuildJkSupermatrices(
+    const qcx::memory::Tensor<double, 4, qcx::backend::CpuTag>& eri, std::size_t n) {
+    const Eigen::Index eigenN2 = static_cast<Eigen::Index>(n * n);
+    Eigen::MatrixXd coulomb = Eigen::MatrixXd::Zero(eigenN2, eigenN2);
+    Eigen::MatrixXd exchange = Eigen::MatrixXd::Zero(eigenN2, eigenN2);
+    double frobenius2 = 0.0;
+
+    for (std::size_t mu = 0; mu < n; ++mu)
+    {
+        for (std::size_t nu = 0; nu < n; ++nu)
+        {
+            const Eigen::Index row = static_cast<Eigen::Index>(mu * n + nu);
+
+            for (std::size_t l = 0; l < n; ++l)
+            {
+                for (std::size_t s = 0; s < n; ++s)
+                {
+                    const Eigen::Index col = static_cast<Eigen::Index>(l * n + s);
+                    const double value = eri(mu, nu, l, s);
+                    frobenius2 += value * value;
+                    coulomb(row, col) = value;
+                    exchange(row, col) = eri(mu, l, s, nu);
+                }
+            }
+        }
+    }
+
+    return {std::move(coulomb), std::move(exchange), std::sqrt(frobenius2)};
+}
+
+struct F1OrbitalHessian {
+    Eigen::MatrixXd symmetricHessian;
+    Eigen::VectorXd gradientVector;
+    double gradientNorm = 0.0;
+    double gammaJkUpper = 0.0;
+    double hessianBuildErrorUpper = 0.0;
+    F1HessianBuildEnvelope envelope;
+};
+
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
+qcx::Result<void> ValidateF1Inputs(const qcx::molecule::Molecule& molecule,
+                                   const qcx::basisset::BasisSet& basisSet,
+                                   const qcx::scf::ScfGradientReference& reference,
+                                   const Eigen::MatrixXd& overlap,
+                                   const Eigen::MatrixXd& coreHamiltonian) {
+    if (!internal::IsClosedShellMolecule(molecule))
+    {
+        return std::unexpected(
+            qcx::Refuse(refusal::kF1OpenShellUnserved,
+                        "F1 certificate: the first slice supports closed-shell RHF and RKS only"));
+    }
+
+    if (reference.iterations <= 0 || !std::isfinite(reference.totalEnergy) ||
+        !std::isfinite(reference.electronicEnergy) ||
+        !std::isfinite(reference.achievedEnergyDelta) ||
+        !std::isfinite(reference.achievedRmsDensityChange))
+    {
+        return std::unexpected(qcx::Refuse(
+            refusal::kF1ReferenceNotConverged,
+            "F1 certificate: the reference must be a converged SCF result with finite energies"));
+    }
+
+    const std::size_t n = reference.numBasisFunctions;
+    const Eigen::Index basis = static_cast<Eigen::Index>(n);
+
+    if (n < 2 || reference.coefficients.rows() != basis || reference.coefficients.cols() != basis ||
+        reference.density.rows() != basis || reference.density.cols() != basis ||
+        reference.orbitalEnergies.size() != basis)
+    {
+        return std::unexpected(
+            qcx::Refuse(refusal::kF1ReferenceMismatch,
+                        "F1 certificate: the reference matrices are not n x n with n >= 2"));
+    }
+
+    if (reference.numOccupied == 0 || reference.numVirtual == 0 ||
+        reference.numOccupied + reference.numVirtual != n)
+    {
+        return std::unexpected(qcx::Refuse(
+            refusal::kF1ReferenceMismatch,
+            "F1 certificate: the occupied/virtual partition does not sum to the orbital number"));
+    }
+
+    const std::size_t electrons = static_cast<std::size_t>(molecule.ElectronCount());
+
+    if (electrons != 2 * reference.numOccupied)
+    {
+        return std::unexpected(qcx::Refuse(
+            refusal::kF1ReferenceMismatch,
+            "F1 certificate: the molecule's electron count does not equal twice the filled "
+            "orbital number"));
+    }
+
+    auto pairList = qcx::integrals::BuildShellPairs(molecule, basisSet);
+
+    if (!pairList.has_value())
+    {
+        return std::unexpected(
+            qcx::Refuse(refusal::kF1ReferenceMismatch,
+                        "F1 certificate: flattening the basis over the molecule failed: " +
+                            pairList.error().message));
+    }
+
+    if (pairList->functionCount != n)
+    {
+        return std::unexpected(qcx::Refuse(
+            refusal::kF1ReferenceMismatch,
+            "F1 certificate: the basis spans " + std::to_string(pairList->functionCount) +
+                " functions but the reference states " + std::to_string(n)));
+    }
+
+    if (overlap.rows() != basis || overlap.cols() != basis || coreHamiltonian.rows() != basis ||
+        coreHamiltonian.cols() != basis)
+    {
+        return std::unexpected(
+            qcx::Refuse(refusal::kF1ReferenceMismatch,
+                        "F1 certificate: the overlap and core Hamiltonian must be n x n"));
+    }
+
+    if (!overlap.allFinite() || !coreHamiltonian.allFinite() ||
+        !reference.coefficients.allFinite() || !reference.density.allFinite() ||
+        !reference.orbitalEnergies.allFinite())
+    {
+        return std::unexpected(
+            qcx::Refuse(refusal::kF1ReferenceMismatch,
+                        "F1 certificate: the reference matrices must be finite"));
+    }
+
+    const auto symmetricEnough = [](const Eigen::MatrixXd& matrix) {
+        return (matrix - matrix.transpose()).norm() <=
+               kMatrixSymmetryTolerance * std::max(1.0, matrix.norm());
+    };
+
+    if (!symmetricEnough(overlap) || !symmetricEnough(coreHamiltonian) ||
+        !symmetricEnough(reference.density))
+    {
+        return std::unexpected(qcx::Refuse(
+            refusal::kF1ReferenceMismatch,
+            "F1 certificate: the overlap, core Hamiltonian and density must equal their "
+            "transposes"));
+    }
+
+    const Eigen::Index occupied = static_cast<Eigen::Index>(reference.numOccupied);
+    const Eigen::MatrixXd occupiedCoefficients = reference.coefficients.leftCols(occupied);
+    const double densityResidual =
+        (2.0 * occupiedCoefficients * occupiedCoefficients.transpose() - reference.density).norm();
+
+    if (densityResidual > kDensityConsistencyTolerance)
+    {
+        return std::unexpected(qcx::Refuse(
+            refusal::kF1ReferenceMismatch,
+            "F1 certificate: the density does not equal twice the filled-orbital outer product "
+            "(residual " +
+                FormatNumber(densityResidual) + ")"));
+    }
+
+    const double orthonormalityResidual =
+        (reference.coefficients.transpose() * overlap * reference.coefficients -
+         Eigen::MatrixXd::Identity(basis, basis))
+            .norm();
+
+    if (orthonormalityResidual > kOrbitalOrthonormalityTolerance)
+    {
+        return std::unexpected(
+            qcx::Refuse(refusal::kF1ReferenceMismatch,
+                        "F1 certificate: the orbitals are not overlap-orthonormal (residual " +
+                            FormatNumber(orthonormalityResidual) + ")"));
+    }
+
+    // The occupied Gram matrix must be full rank in the overlap metric.
+    const Eigen::MatrixXd gram = occupiedCoefficients.transpose() * overlap * occupiedCoefficients;
+    const Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> gramSolver(gram);
+
+    if (gramSolver.info() != Eigen::Success)
+    {
+        return std::unexpected(
+            qcx::Error{qcx::ErrorCode::kInternalError,
+                       "F1 certificate: the occupied Gram matrix could not be diagonalised"});
+    }
+
+    const double gramMin = gramSolver.eigenvalues().minCoeff();
+    const double gramMax = gramSolver.eigenvalues().maxCoeff();
+
+    if (gramMin <= kOccupiedGramFloor * std::max(1.0, gramMax))
+    {
+        return std::unexpected(qcx::Refuse(
+            refusal::kF1ReferenceMismatch,
+            "F1 certificate: the occupied orbitals are linearly dependent in the overlap metric"));
+    }
+
+    return {};
+}
+
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
+qcx::Result<F1Midpoint> BuildF1Midpoint(const qcx::molecule::Molecule& molecule,
+                                        const qcx::basisset::BasisSet& basisSet,
+                                        const qcx::scf::ScfGradientReference& reference,
+                                        const Eigen::MatrixXd& overlap,
+                                        const Eigen::MatrixXd& coreHamiltonian,
+                                        const qcx::properties::F1CertificateOptions& options) {
+    const std::size_t n = reference.numBasisFunctions;
+    const std::size_t o = reference.numOccupied;
+    const std::size_t v = reference.numVirtual;
+    const Eigen::Index basis = static_cast<Eigen::Index>(n);
+
+    F1Midpoint midpoint;
+    midpoint.n = n;
+    midpoint.o = o;
+    midpoint.v = v;
+
+    auto transform = BuildOverlapTransform(overlap);
+
+    if (!transform.has_value())
+    {
+        return std::unexpected(transform.error());
+    }
+
+    midpoint.inverseSquareRoot = transform->inverseSquareRoot;
+
+    // The occupied orbitals in the orthonormal basis (C' = S^(1/2) C_ao),
+    // re-orthonormalised in the occupied span: C~_o = C' (C'^T C')^(-1/2).
+    const Eigen::MatrixXd occupiedOrth =
+        transform->squareRoot * reference.coefficients.leftCols(static_cast<Eigen::Index>(o));
+    const Eigen::MatrixXd gram = occupiedOrth.transpose() * occupiedOrth;
+    const Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> gramSolver(gram);
+
+    if (gramSolver.info() != Eigen::Success)
+    {
+        return std::unexpected(
+            qcx::Error{qcx::ErrorCode::kInternalError,
+                       "F1 certificate: the occupied Gram matrix could not be diagonalised"});
+    }
+
+    const Eigen::VectorXd& gramEigenvalues = gramSolver.eigenvalues();
+
+    if (gramEigenvalues.minCoeff() <=
+        kOccupiedGramFloor * std::max(1.0, gramEigenvalues.maxCoeff()))
+    {
+        return std::unexpected(qcx::Refuse(
+            refusal::kF1ReferenceMismatch,
+            "F1 certificate: the occupied orbitals are linearly dependent in the overlap metric"));
+    }
+
+    const Eigen::VectorXd gramInverseRoots = gramEigenvalues.cwiseInverse().cwiseSqrt();
+    midpoint.occupiedBasis = occupiedOrth * gramSolver.eigenvectors() *
+                             gramInverseRoots.asDiagonal() * gramSolver.eigenvectors().transpose();
+
+    // A full orthonormal basis with the virtual complement from a Householder
+    // QR of the occupied block.
+    const Eigen::HouseholderQR<Eigen::MatrixXd> qr(midpoint.occupiedBasis);
+    const Eigen::MatrixXd qFull = qr.householderQ() * Eigen::MatrixXd::Identity(basis, basis);
+    midpoint.virtualBasis = qFull.rightCols(static_cast<Eigen::Index>(v));
+    midpoint.fullBasisOrth.resize(basis, basis);
+    midpoint.fullBasisOrth.leftCols(static_cast<Eigen::Index>(o)) = midpoint.occupiedBasis;
+    midpoint.fullBasisOrth.rightCols(static_cast<Eigen::Index>(v)) = midpoint.virtualBasis;
+
+    const Eigen::MatrixXd& x = midpoint.inverseSquareRoot;
+    midpoint.occupiedAo = x * midpoint.occupiedBasis;
+    midpoint.fullBasisAo = x * midpoint.fullBasisOrth;
+    midpoint.densityOrth = 2.0 * midpoint.occupiedBasis * midpoint.occupiedBasis.transpose();
+    midpoint.spinSummedDensityAo = 2.0 * midpoint.occupiedAo * midpoint.occupiedAo.transpose();
+
+    const Eigen::MatrixXd overlapDefect = x * overlap * x - Eigen::MatrixXd::Identity(basis, basis);
+    midpoint.overlapTransformDefect = overlapDefect.norm();
+    const Eigen::MatrixXd fullDefect = midpoint.fullBasisOrth.transpose() * midpoint.fullBasisOrth -
+                                       Eigen::MatrixXd::Identity(basis, basis);
+    const Eigen::MatrixXd occupiedDefect =
+        midpoint.occupiedBasis.transpose() * midpoint.occupiedBasis -
+        Eigen::MatrixXd::Identity(static_cast<Eigen::Index>(o), static_cast<Eigen::Index>(o));
+    midpoint.basisOrthonormalityDefect = std::max(fullDefect.norm(), occupiedDefect.norm());
+
+    // The exact, un-screened double-precision two-electron integrals in the
+    // orthonormal basis. The dense route's byte cap is checked before the
+    // engine so an oversize basis is refused by name, not by an allocation
+    // failure deep in the build.
+    auto pairList = qcx::integrals::BuildShellPairs(molecule, basisSet);
+
+    if (!pairList.has_value())
+    {
+        return std::unexpected(
+            qcx::Refuse(refusal::kF1ReferenceMismatch,
+                        "F1 certificate: flattening the basis over the molecule failed: " +
+                            pairList.error().message));
+    }
+
+    if (pairList->functionCount != n)
+    {
+        return std::unexpected(qcx::Refuse(
+            refusal::kF1ReferenceMismatch,
+            "F1 certificate: the basis spans " + std::to_string(pairList->functionCount) +
+                " functions but the reference states " + std::to_string(n)));
+    }
+
+    const std::size_t denseEstimate =
+        qcx::integrals::DenseEriTensorEstimateBytes(n, pairList->pairs.size());
+
+    if (denseEstimate > options.denseEriByteCap)
+    {
+        return std::unexpected(qcx::Refuse(
+            qcx::scf::refusal::kRelaxationBoundDenseLimit,
+            "F1 certificate: the exact double-precision ERI tensor needs an estimated " +
+                std::to_string(denseEstimate) + " bytes, above the cap " +
+                std::to_string(options.denseEriByteCap) +
+                " bytes; the direct-builder or matrix-free F1 route is not implemented"));
+    }
+
+    qcx::integrals::EriDenseOptions denseOptions;
+    denseOptions.screen = false;
+    denseOptions.maxTensorBytes = options.denseEriByteCap;
+    auto eriAo = qcx::integrals::BuildEriTensorGeneral(molecule, basisSet, denseOptions);
+
+    if (!eriAo.has_value())
+    {
+        return std::unexpected(qcx::WithContext(eriAo.error(), "F1 certificate: "));
+    }
+
+    if (eriAo->Shape()[0] != n)
+    {
+        return std::unexpected(
+            qcx::Refuse(refusal::kF1ReferenceMismatch,
+                        "F1 certificate: the basis has " + std::to_string(eriAo->Shape()[0]) +
+                            " functions but the reference states " + std::to_string(n)));
+    }
+
+    double eriAoFrobenius = 0.0;
+    auto eriOrth = TransformEriToOrthonormal(*eriAo, x, eriAoFrobenius);
+
+    if (!eriOrth.has_value())
+    {
+        return std::unexpected(eriOrth.error());
+    }
+
+    midpoint.eriAoFrobenius = eriAoFrobenius;
+
+    midpoint.hcoreFrobenius = coreHamiltonian.norm();
+    midpoint.coreOrth = x * coreHamiltonian * x;
+    const JkSupermatrices super = BuildJkSupermatrices(*eriOrth, n);
+    midpoint.eriFrobenius = super.eriFrobenius;
+    midpoint.superCoulomb = super.coulomb;
+    midpoint.superExchange = super.exchange;
+
+    // The exchange fraction and the XC potential come from the functional's
+    // own kernel; "hf" is the no-functional pure Hartree-Fock route.
+    if (options.functional != "hf")
+    {
+        auto engine =
+            qcx::grid::XcGridEngine::Create(molecule, basisSet, options.functional, options.grid);
+
+        if (!engine.has_value())
+        {
+            return std::unexpected(engine.error());
+        }
+
+        if (engine->AOCount() != n)
+        {
+            return std::unexpected(qcx::Refuse(
+                refusal::kF1ReferenceMismatch,
+                "F1 certificate: the grid engine spans " + std::to_string(engine->AOCount()) +
+                    " basis functions but the reference states " + std::to_string(n)));
+        }
+
+        midpoint.exchangeFraction = engine->Functional().ExchangeFraction();
+
+        if (!(midpoint.exchangeFraction >= 0.0 && midpoint.exchangeFraction <= 1.0))
+        {
+            return std::unexpected(qcx::Refuse(
+                refusal::kF1ReferenceMismatch,
+                "F1 certificate: the functional states an invalid exact-exchange fraction"));
+        }
+
+        midpoint.hasXc = true;
+        midpoint.engine = std::make_unique<qcx::grid::XcGridEngine>(std::move(*engine));
+    } else
+    {
+        midpoint.exchangeFraction = 1.0;
+    }
+
+    const Eigen::VectorXd densityVector = Vectorise(midpoint.densityOrth);
+    auto jResult = qcx::linalg::DenseMultiply(midpoint.superCoulomb, densityVector);
+    auto kResult = qcx::linalg::DenseMultiply(midpoint.superExchange, densityVector);
+
+    if (!jResult.has_value() || !kResult.has_value())
+    {
+        return std::unexpected(qcx::Error{qcx::ErrorCode::kInternalError,
+                                          "F1 certificate: the Fock contraction failed"});
+    }
+
+    const Eigen::MatrixXd jValues = Unvectorise(*jResult, n);
+    const Eigen::MatrixXd kValues = Unvectorise(*kResult, n);
+    midpoint.fockOrth = midpoint.coreOrth + jValues - 0.5 * midpoint.exchangeFraction * kValues;
+
+    if (midpoint.hasXc)
+    {
+        auto xcEvaluation = midpoint.engine->EvaluateClosedShell(midpoint.spinSummedDensityAo);
+
+        if (!xcEvaluation.has_value())
+        {
+            return std::unexpected(xcEvaluation.error());
+        }
+
+        if (xcEvaluation->potentialAlpha.rows() != basis ||
+            xcEvaluation->potentialAlpha.cols() != basis ||
+            xcEvaluation->potentialBeta.rows() != basis ||
+            xcEvaluation->potentialBeta.cols() != basis ||
+            !xcEvaluation->potentialAlpha.allFinite() || !xcEvaluation->potentialBeta.allFinite())
+        {
+            return std::unexpected(
+                qcx::Error{qcx::ErrorCode::kInternalError,
+                           "F1 certificate: the grid engine returned an invalid XC potential"});
+        }
+
+        const Eigen::MatrixXd potentialAo =
+            0.5 * (xcEvaluation->potentialAlpha + xcEvaluation->potentialBeta);
+        midpoint.fockOrth += x * potentialAo * x;
+    }
+
+    const Eigen::MatrixXd fock = midpoint.fockOrth;
+    midpoint.fockOcc = midpoint.occupiedBasis.transpose() * fock * midpoint.occupiedBasis;
+    midpoint.fockVir = midpoint.virtualBasis.transpose() * fock * midpoint.virtualBasis;
+    midpoint.orbitalGradient = midpoint.occupiedBasis.transpose() * fock * midpoint.virtualBasis;
+    midpoint.gradientNorm = midpoint.orbitalGradient.norm();
+
+    if (!midpoint.fockOcc.allFinite() || !midpoint.fockVir.allFinite() ||
+        !midpoint.orbitalGradient.allFinite())
+    {
+        return std::unexpected(
+            qcx::Error{qcx::ErrorCode::kInternalError,
+                       "F1 certificate: the rebuilt Fock blocks are non-finite"});
+    }
+
+    const double stationarityResidual = 2.0 * midpoint.orbitalGradient.cwiseAbs().maxCoeff();
+
+    if (!std::isfinite(stationarityResidual) ||
+        stationarityResidual > options.stationarityTolerance)
+    {
+        return std::unexpected(qcx::Refuse(
+            refusal::kF1ReferenceNotStationary,
+            "F1 certificate: the rebuilt occupied-virtual Fock residual max|2 F_ai| = " +
+                FormatNumber(stationarityResidual) + " exceeds the tolerance " +
+                FormatNumber(options.stationarityTolerance)));
+    }
+
+    const Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> coulombSolver(midpoint.superCoulomb,
+                                                                       Eigen::EigenvaluesOnly);
+    const Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> exchangeSolver(midpoint.superExchange,
+                                                                        Eigen::EigenvaluesOnly);
+
+    if (coulombSolver.info() != Eigen::Success || exchangeSolver.info() != Eigen::Success)
+    {
+        return std::unexpected(
+            qcx::Error{qcx::ErrorCode::kInternalError,
+                       "F1 certificate: the two-electron supermatrix eigendecomposition failed"});
+    }
+
+    midpoint.lambdaMaxCoulomb = coulombSolver.eigenvalues()(static_cast<Eigen::Index>(n * n - 1));
+    midpoint.lambdaMaxExchange = exchangeSolver.eigenvalues()(static_cast<Eigen::Index>(n * n - 1));
+    midpoint.gammaJkUpper = std::max(2.0 * midpoint.lambdaMaxCoulomb, midpoint.lambdaMaxExchange);
+    midpoint.nuclearRepulsion = qcx::molecule::NuclearRepulsionEnergy(molecule);
+    return midpoint;
+}
+
+// The derivative-interval and potential-interval envelopes for the assembled
+// Hessian, accumulated before the curvature certificate so its Weyl
+// subtraction can use them.
+qcx::Result<internal::F1XcSums> EvaluateF1XcBuildEnvelope(
+    const F1Midpoint& midpoint, const qcx::properties::F1CertificateOptions& options) {
+    internal::F1XcSums sums;
+    const auto& blocks = midpoint.engine->Grid().Blocks();
+    const auto& evaluator = midpoint.engine->Evaluator();
+    const std::size_t n = midpoint.n;
+
+    std::vector<double> values(n, 0.0);
+    std::vector<double> gradients(3 * n, 0.0);
+    Eigen::VectorXd phi(static_cast<Eigen::Index>(n));
+    Eigen::Matrix<double, 3, Eigen::Dynamic> gradPhi(3, static_cast<Eigen::Index>(n));
+    auto zeroScale = internal::MakeF1GeodesicScale(0.0);
+
+    if (!zeroScale.has_value())
+    {
+        return std::unexpected(zeroScale.error());
+    }
+
+    for (const excgrid::Block& block : blocks)
+    {
+        for (std::size_t pointIndex = 0; pointIndex < block.pointCount; ++pointIndex)
+        {
+            const double weight = block.weights[pointIndex];
+
+            if (weight == 0.0)
+            {
+                continue;
+            }
+
+            evaluator.EvaluateGradients(block.points[pointIndex], values, gradients);
+
+            for (std::size_t mu = 0; mu < n; ++mu)
+            {
+                phi(static_cast<Eigen::Index>(mu)) = values[mu];
+
+                for (std::size_t axis = 0; axis < 3; ++axis)
+                {
+                    gradPhi(static_cast<Eigen::Index>(axis), static_cast<Eigen::Index>(mu)) =
+                        gradients[3 * mu + axis];
+                }
+            }
+
+            const internal::F1PointRadii radii = internal::MakeF1PointRadii(
+                phi, gradPhi, midpoint.inverseSquareRoot, midpoint.spinSummedDensityAo, *zeroScale);
+            const internal::F1PointErrorTerms terms = internal::MakeF1PointErrorTerms(
+                phi, gradPhi, midpoint.inverseSquareRoot, midpoint.fullBasisOrth, midpoint.o);
+            auto accumulated = internal::AccumulateF1XcBuildEnvelopePoint(
+                options.functional, weight, radii, terms, sums);
+
+            if (!accumulated.has_value())
+            {
+                return std::unexpected(accumulated.error());
+            }
+        }
+    }
+
+    return sums;
+}
+
+// The operation-counted forward-envelope components of the represented
+// HF/JK orbital Hessian at the midpoint. Each dense product carries its own
+// gamma_(2k-1) bound, and the nonnegative scalar sums are rounded upward.
+// The ERI-value, S^{-1/2}, occupied-frame, AO and XC action propagation
+// enclosures are not yet certified, so allTermsCertified stays false and the
+// caller refuses with properties.f1-hessian-build-bound-missing.
+F1HessianBuildEnvelope ComputeHfHessianEnvelope(const F1Midpoint& midpoint,
+                                                const Eigen::MatrixXd& hfHessian,
+                                                double gradientNorm) {
+    const std::size_t n = midpoint.n;
+    const std::size_t o = midpoint.o;
+    const std::size_t v = midpoint.v;
+    const std::size_t m = o * v;
+
+    F1HessianBuildEnvelope env;
+    env.rotationDimension = m;
+    env.allTermsCertified = false;
+
+    const double gTransform = internal::F1GammaRounding(2 * n - 1);
+    const double gContraction = internal::F1GammaRounding(2 * n * n - 1);
+    const double gTwo = internal::F1GammaRounding(2);
+    const double gThree = internal::F1GammaRounding(3);
+
+    if (!std::isfinite(gTransform) || !std::isfinite(gContraction) || !std::isfinite(gTwo) ||
+        !std::isfinite(gThree))
+    {
+        env.totalUpper = std::numeric_limits<double>::infinity();
+        return env;
+    }
+
+    const auto normUp = [](const Eigen::MatrixXd& matrix) {
+        double sum = 0.0;
+
+        for (Eigen::Index row = 0; row < matrix.rows(); ++row)
+        {
+            for (Eigen::Index col = 0; col < matrix.cols(); ++col)
+            {
+                const double value = std::abs(matrix(row, col));
+                sum = internal::F1UpAdd(sum, internal::F1UpMul(value, value));
+            }
+        }
+
+        return internal::F1UpSqrt(sum);
+    };
+
+    const double normX = normUp(midpoint.inverseSquareRoot);
+    const double normCoulomb = internal::F1Up(midpoint.eriFrobenius);
+    const double normExchange = normCoulomb;
+    const double normHcore = internal::F1Up(midpoint.hcoreFrobenius);
+    const double normDensity = normUp(midpoint.densityOrth);
+    const double normFock = normUp(midpoint.fockOrth);
+    const double normHessian = normUp(hfHessian);
+    const double normCo = internal::F1UpSqrt(static_cast<double>(o));
+    const double normCv = internal::F1UpSqrt(static_cast<double>(v));
+
+    // Four ERI half-transforms: T_j = X^T T_{j-1}, each dot length n.
+    double eriNorm = internal::F1Up(midpoint.eriAoFrobenius);
+    double eriError = 0.0;
+
+    for (int stage = 0; stage < 4; ++stage)
+    {
+        const double nextNorm = internal::F1UpMul(normX, eriNorm);
+        eriError = internal::F1UpAdd(internal::F1UpMul(gTransform, nextNorm),
+                                     internal::F1UpMul(normX, eriError));
+        eriNorm = nextNorm;
+    }
+
+    env.hfEriTransformUpper = eriError;
+
+    // Core Hamiltonian transform X H X and the J/K supermatrix contractions.
+    const double normX2 = internal::F1UpMul(normX, normX);
+    const double coreStage = internal::F1UpMul(gTransform, internal::F1UpMul(normX2, normHcore));
+    const double eCore = internal::F1UpAdd(coreStage, coreStage);
+    const double eSuperJ = eriError;
+    const double eSuperK = eriError;
+    const double eJ = internal::F1UpAdd(
+        internal::F1UpMul(eSuperJ, normDensity),
+        internal::F1UpMul(gContraction, internal::F1UpMul(normCoulomb, normDensity)));
+    const double eK = internal::F1UpAdd(
+        internal::F1UpMul(eSuperK, normDensity),
+        internal::F1UpMul(gContraction, internal::F1UpMul(normExchange, normDensity)));
+    const double exchangeScale = internal::F1Up(std::abs(midpoint.exchangeFraction));
+    const double eFock = internal::F1UpAdd(
+        eCore, internal::F1UpAdd(eJ, internal::F1UpMul(exchangeScale, internal::F1UpMul(0.5, eK))));
+    env.hfFockContractionUpper = eFock;
+
+    // Full non-canonical MO blocks F_oo, F_vv and G_ai (two length-n products
+    // per block); the coefficient/frame error terms are missing and keep the
+    // envelope uncertified.
+    const double blockAmplification = internal::F1UpAdd(normCo, normCv);
+    const double projectedRounding = internal::F1UpMul(
+        gTransform, internal::F1UpMul(normFock, internal::F1UpMul(blockAmplification, normX)));
+    const double eFockProjected =
+        internal::F1UpAdd(internal::F1UpMul(eFock, blockAmplification), projectedRounding);
+    env.hfMoBlockUpper = internal::F1UpMul(2.0, eFockProjected);
+    env.hfOrbitalGradientErrorUpper = eFockProjected;
+
+    // Hessian action: Delta construction (two products and an addition),
+    // G(Delta) contraction of length n^2, the left/right MO projections of
+    // length n, the column assembly and the final symmetrisation.
+    const double normDelta = internal::F1UpSqrt(2.0 * static_cast<double>(m));
+    const double eDelta = internal::F1UpMul(gThree, internal::F1UpMul(2.0, normDelta));
+    const double normGSuper = internal::F1UpAdd(internal::F1UpMul(2.0, normCoulomb),
+                                                internal::F1UpMul(exchangeScale, normExchange));
+    const double eGSuper =
+        internal::F1UpAdd(internal::F1UpAdd(internal::F1UpMul(2.0, eSuperJ),
+                                            internal::F1UpMul(exchangeScale, eSuperK)),
+                          internal::F1UpMul(gTwo, normGSuper));
+    const double normAction = internal::F1UpMul(normGSuper, normDelta);
+    const double eApply =
+        internal::F1UpAdd(internal::F1UpAdd(internal::F1UpMul(eGSuper, normDelta),
+                                            internal::F1UpMul(gContraction, normAction)),
+                          internal::F1UpMul(normGSuper, eDelta));
+    const double eProjectedAction = internal::F1UpAdd(
+        internal::F1UpMul(eApply, blockAmplification),
+        internal::F1UpMul(
+            gTransform,
+            internal::F1UpMul(normAction, internal::F1UpMul(blockAmplification, normX))));
+    const double eTwoElectron = internal::F1UpMul(2.0, eProjectedAction);
+    env.hfHessianActionUpper =
+        internal::F1UpAdd(eTwoElectron, internal::F1UpMul(gTwo, normHessian));
+
+    // The missing ERI-value, S^{-1/2}, occupied-frame and AO terms are not
+    // certified: only the arithmetic rounding components above are recorded.
+    env.overlapTransformUpper = 0.0;
+    env.aoEvaluationUpper = 0.0;
+    env.totalUpper =
+        internal::F1UpAdd(internal::F1UpAdd(env.hfEriTransformUpper, env.hfFockContractionUpper),
+                          internal::F1UpAdd(env.hfMoBlockUpper, env.hfHessianActionUpper));
+    (void)gradientNorm;
+    return env;
+}
+
+qcx::Result<F1OrbitalHessian> BuildF1OrbitalHessian(
+    const F1Midpoint& midpoint, const qcx::properties::F1CertificateOptions& options) {
+    const std::size_t n = midpoint.n;
+    const std::size_t o = midpoint.o;
+    const std::size_t v = midpoint.v;
+    const std::size_t dimension = o * v;
+    const Eigen::Index dim = static_cast<Eigen::Index>(dimension);
+
+    // The orbital Hessian matrix M in the basis W = E_ia (row-major, i * v +
+    // a): W^T M W is the curvature form
+    //   2 [Tr(W F_vv W^T) - Tr(W^T F_oo W)] + Tr(Delta_W G(Delta_W)),
+    // with Delta_W = C_o W C_v^T + C_v W^T C_o^T and G = 2 J - c_HF K.
+    const Eigen::MatrixXd gSuper =
+        2.0 * midpoint.superCoulomb - midpoint.exchangeFraction * midpoint.superExchange;
+    Eigen::MatrixXd deltaVectors(static_cast<Eigen::Index>(n * n),
+                                 static_cast<Eigen::Index>(dimension));
+
+    for (std::size_t k = 0; k < dimension; ++k)
+    {
+        std::size_t i = 0;
+        std::size_t a = 0;
+        UnpackRotationIndex(k, v, i, a);
+        const Eigen::VectorXd u = midpoint.occupiedBasis.col(static_cast<Eigen::Index>(i));
+        const Eigen::VectorXd w = midpoint.virtualBasis.col(static_cast<Eigen::Index>(a));
+
+        for (std::size_t p = 0; p < n; ++p)
+        {
+            for (std::size_t q = 0; q < n; ++q)
+            {
+                deltaVectors(static_cast<Eigen::Index>(p * n + q), static_cast<Eigen::Index>(k)) =
+                    u(static_cast<Eigen::Index>(p)) * w(static_cast<Eigen::Index>(q)) +
+                    w(static_cast<Eigen::Index>(p)) * u(static_cast<Eigen::Index>(q));
+            }
+        }
+    }
+
+    auto twoElectronColumns = qcx::linalg::DenseMultiply(gSuper, deltaVectors);
+
+    if (!twoElectronColumns.has_value())
+    {
+        return std::unexpected(
+            qcx::Error{qcx::ErrorCode::kInternalError,
+                       "F1 certificate: the orbital-Hessian two-electron action failed"});
+    }
+
+    Eigen::MatrixXd hessian(dim, dim);
+
+    for (std::size_t k = 0; k < dimension; ++k)
+    {
+        std::size_t i = 0;
+        std::size_t a = 0;
+        UnpackRotationIndex(k, v, i, a);
+        const Eigen::VectorXd columnVector = twoElectronColumns->col(static_cast<Eigen::Index>(k));
+        const Eigen::MatrixXd gao = Unvectorise(columnVector, n);
+        const Eigen::MatrixXd exchangeColumn =
+            midpoint.occupiedBasis.transpose() * gao * midpoint.virtualBasis;
+        Eigen::MatrixXd column = 2.0 * exchangeColumn;
+        const Eigen::Index ei = static_cast<Eigen::Index>(i);
+        const Eigen::Index ea = static_cast<Eigen::Index>(a);
+
+        for (std::size_t virtualIndex = 0; virtualIndex < v; ++virtualIndex)
+        {
+            column(ei, static_cast<Eigen::Index>(virtualIndex)) +=
+                2.0 * midpoint.fockVir(ea, static_cast<Eigen::Index>(virtualIndex));
+        }
+
+        for (std::size_t occupiedIndex = 0; occupiedIndex < o; ++occupiedIndex)
+        {
+            column(static_cast<Eigen::Index>(occupiedIndex), ea) -=
+                2.0 * midpoint.fockOcc(static_cast<Eigen::Index>(occupiedIndex), ei);
+        }
+
+        for (std::size_t row = 0; row < o; ++row)
+        {
+            for (std::size_t virtualIndex = 0; virtualIndex < v; ++virtualIndex)
+            {
+                hessian(static_cast<Eigen::Index>(row * v + virtualIndex),
+                        static_cast<Eigen::Index>(k)) =
+                    column(static_cast<Eigen::Index>(row), static_cast<Eigen::Index>(virtualIndex));
+            }
+        }
+    }
+
+    Eigen::MatrixXd symmetricHessian = 0.5 * (hessian + hessian.transpose());
+    F1HessianBuildEnvelope buildEnvelope =
+        ComputeHfHessianEnvelope(midpoint, symmetricHessian, midpoint.gradientNorm);
+
+    if (midpoint.hasXc)
+    {
+        auto envelope = EvaluateF1XcBuildEnvelope(midpoint, options);
+
+        if (!envelope.has_value())
+        {
+            return std::unexpected(envelope.error());
+        }
+
+        const auto normUp = [](const Eigen::MatrixXd& matrix) {
+            double sum = 0.0;
+
+            for (Eigen::Index row = 0; row < matrix.rows(); ++row)
+            {
+                for (Eigen::Index col = 0; col < matrix.cols(); ++col)
+                {
+                    const double value = std::abs(matrix(row, col));
+                    sum = internal::F1UpAdd(sum, internal::F1UpMul(value, value));
+                }
+            }
+
+            return internal::F1UpSqrt(sum);
+        };
+
+        const double normX = normUp(midpoint.inverseSquareRoot);
+        const double normX2 = internal::F1UpMul(normX, normX);
+        const double derivativePart = internal::F1Up(envelope->derivativeErrorUpper);
+        const double potentialOrth =
+            internal::F1UpMul(normX2, internal::F1Up(envelope->potentialErrorAoUpper));
+        const double projectionNorm = internal::F1UpAdd(internal::F1UpSqrt(static_cast<double>(o)),
+                                                        internal::F1UpSqrt(static_cast<double>(v)));
+        const double potentialPart =
+            internal::F1UpMul(2.0, internal::F1UpMul(projectionNorm, potentialOrth));
+
+        if (!std::isfinite(derivativePart) || !std::isfinite(potentialPart) ||
+            derivativePart < 0.0 || potentialPart < 0.0)
+        {
+            return std::unexpected(qcx::Refuse(
+                refusal::kF1HessianBuildBoundMissing,
+                "F1 certificate: the XC Hessian derivative-interval envelope is not finite"));
+        }
+
+        buildEnvelope.xcDerivativeIntervalUpper = derivativePart;
+        buildEnvelope.xcPotentialBlockUpper = potentialPart;
+        buildEnvelope.xcOrbitalGradientErrorUpper = potentialPart;
+        buildEnvelope.xcKernelActionUpper = 0.0;
+        buildEnvelope.xcGridAccumulationUpper = 0.0;
+        buildEnvelope.gridPoints = envelope->livePoints;
+        buildEnvelope.unitActions = 0;
+        buildEnvelope.allTermsCertified = false;
+        buildEnvelope.totalUpper = internal::F1UpAdd(
+            internal::F1UpAdd(buildEnvelope.hfEriTransformUpper,
+                              buildEnvelope.hfFockContractionUpper),
+            internal::F1UpAdd(
+                internal::F1UpAdd(buildEnvelope.hfMoBlockUpper, buildEnvelope.hfHessianActionUpper),
+                internal::F1UpAdd(derivativePart, potentialPart)));
+
+        auto action = qcx::grid::XcKernelAction::Create(
+            *midpoint.engine,
+            midpoint.fullBasisAo,
+            midpoint.spinSummedDensityAo,
+            o,
+            v,
+            qcx::grid::XcKernelSettings{.screeningTolerance = 0.0});
+
+        if (!action.has_value())
+        {
+            return std::unexpected(action.error());
+        }
+
+        std::vector<double> unit(dimension, 0.0);
+        std::vector<double> image(dimension, 0.0);
+
+        for (std::size_t column = 0; column < dimension; ++column)
+        {
+            std::fill(unit.begin(), unit.end(), 0.0);
+            std::fill(image.begin(), image.end(), 0.0);
+            unit[column] = 1.0;
+            auto applied = action->Apply(unit, image);
+
+            if (!applied.has_value())
+            {
+                return std::unexpected(applied.error());
+            }
+
+            for (std::size_t row = 0; row < dimension; ++row)
+            {
+                symmetricHessian(static_cast<Eigen::Index>(row),
+                                 static_cast<Eigen::Index>(column)) += 4.0 * image[row];
+            }
+        }
+
+        symmetricHessian = 0.5 * (symmetricHessian + symmetricHessian.transpose());
+    } else
+    {
+        buildEnvelope.allTermsCertified = false;
+        buildEnvelope.xcOrbitalGradientErrorUpper = 0.0;
+        buildEnvelope.gridPoints = 0;
+        buildEnvelope.unitActions = 0;
+    }
+
+    const double hessianBuildErrorUpper = buildEnvelope.totalUpper;
+
+    if (!std::isfinite(hessianBuildErrorUpper) || hessianBuildErrorUpper < 0.0)
+    {
+        return std::unexpected(qcx::Refuse(
+            refusal::kF1HessianBuildBoundMissing,
+            "F1 certificate: the fp64 midpoint Hessian lacks a finite construction envelope"));
+    }
+
+    F1OrbitalHessian result;
+    result.symmetricHessian = std::move(symmetricHessian);
+    result.gradientVector = Vectorise(midpoint.orbitalGradient);
+    result.gradientNorm = midpoint.gradientNorm;
+    result.gammaJkUpper = midpoint.gammaJkUpper;
+    result.hessianBuildErrorUpper = hessianBuildErrorUpper;
+    result.envelope = buildEnvelope;
+    return result;
+}
+
+// The polynomial f(s) = mu s - 4 |g| - 4 Gamma s^2 - 6 Gamma s^3 whose first
+// positive root is the certified radius s1.
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
+double RadiusBracket(double s, double gradientNorm, double mu, double gamma) {
+    return mu * s - 4.0 * gradientNorm - 4.0 * gamma * s * s - 6.0 * gamma * s * s * s;
+}
+
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
+double BasicIntegrand(double s, double gradientNorm, double mu, double gamma) {
+    const double s2 = s * s;
+    return 4.0 * gradientNorm * s - mu * s2 + 4.0 * gamma * s2 * s + 6.0 * gamma * s2 * s2;
+}
+
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
+double BasicIntegrandDerivative(double s, double gradientNorm, double mu, double gamma) {
+    const double s2 = s * s;
+    return 4.0 * gradientNorm - 2.0 * mu * s + 12.0 * gamma * s2 + 24.0 * gamma * s2 * s;
+}
+
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
+template <typename Function>
+double BisectSignChange(Function function, double low, double high, bool rising) {
+    for (int iteration = 0; iteration < 200; ++iteration)
+    {
+        const double middle = 0.5 * (low + high);
+
+        if (middle == low || middle == high)
+        {
+            break;
+        }
+
+        const double value = function(middle);
+        const bool positive = rising ? value > 0.0 : value < 0.0;
+
+        if (positive)
+        {
+            high = middle;
+        } else
+        {
+            low = middle;
+        }
+    }
+
+    return 0.5 * (low + high);
+}
+
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
+qcx::Result<double> F1Radius(double mu, double gradientNorm, double gamma) {
+    if (!std::isfinite(mu) || !(mu > 0.0) || !std::isfinite(gradientNorm) || gradientNorm < 0.0 ||
+        !std::isfinite(gamma) || gamma < 0.0)
+    {
+        return std::unexpected(qcx::Refuse(
+            qcx::scf::refusal::kRelaxationBoundUnavailable,
+            "F1 certificate: the radius inputs must be finite with mu > 0 and Gamma >= 0"));
+    }
+
+    if (gradientNorm == 0.0)
+    {
+        return 0.0;
+    }
+
+    if (gamma == 0.0)
+    {
+        return 4.0 * gradientNorm / mu;
+    }
+
+    // f maximizes at sStar from f'(s) = mu - 8 Gamma s - 18 Gamma s^2 = 0.
+    const double discriminant = std::sqrt(64.0 * gamma * gamma + 72.0 * gamma * mu);
+    const double sStar = (-8.0 * gamma + discriminant) / (36.0 * gamma);
+    const double fAtStar = RadiusBracket(sStar, gradientNorm, mu, gamma);
+
+    if (!(fAtStar > 0.0))
+    {
+        return std::unexpected(
+            qcx::Refuse(qcx::scf::refusal::kRelaxationBoundUnavailable,
+                        "F1 certificate: the orbital gradient is too large for a certified radius "
+                        "(||g|| = " +
+                            FormatNumber(gradientNorm) + ", mu = " + FormatNumber(mu) +
+                            ", Gamma = " + FormatNumber(gamma) + ")"));
+    }
+
+    return BisectSignChange(
+        [&](double s) { return RadiusBracket(s, gradientNorm, mu, gamma); }, 0.0, sStar, true);
+}
+
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
+qcx::Result<double> ComputeF1RelaxationEnergyUpper(const Eigen::MatrixXd& hessian,
+                                                   const Eigen::VectorXd& gradientVector,
+                                                   double gradientNorm,
+                                                   double mu,
+                                                   double gamma,
+                                                   double radius) {
+    if (gradientNorm == 0.0)
+    {
+        return 0.0;
+    }
+
+    if (!std::isfinite(radius) || radius < 0.0)
+    {
+        return std::unexpected(
+            qcx::Refuse(qcx::scf::refusal::kRelaxationBoundUnavailable,
+                        "F1 certificate: the relaxation bound received an invalid radius"));
+    }
+
+    double basicBound = 0.0;
+
+    if (gamma <= 0.0)
+    {
+        const double sStar = 2.0 * gradientNorm / mu;
+        basicBound = std::max(0.0, BasicIntegrand(sStar, gradientNorm, mu, gamma));
+    } else
+    {
+        const double sMin = (std::sqrt(gamma * gamma + gamma * mu) - gamma) / (6.0 * gamma);
+        const double upper = std::min(sMin, radius);
+        const double maximumPoint = BisectSignChange(
+            [&](double s) { return BasicIntegrandDerivative(s, gradientNorm, mu, gamma); },
+            0.0,
+            upper,
+            false);
+        basicBound = std::max(0.0, BasicIntegrand(maximumPoint, gradientNorm, mu, gamma));
+    }
+
+    const Eigen::PartialPivLU<Eigen::MatrixXd> lu(hessian);
+    const Eigen::VectorXd z = lu.solve(gradientVector);
+    const Eigen::VectorXd residual = hessian * z - gradientVector;
+    const double quadratic =
+        4.0 * (z.dot(hessian * z) - 2.0 * z.dot(residual) + residual.squaredNorm() / mu);
+    const double radius2 = radius * radius;
+    const double refinedBound = quadratic + (4.0 * gradientNorm + 4.0 * gamma) * radius2 * radius +
+                                6.0 * gamma * radius2 * radius2;
+
+    if (!std::isfinite(basicBound) || !std::isfinite(refinedBound))
+    {
+        return std::unexpected(qcx::Refuse(qcx::scf::refusal::kRelaxationBoundUnavailable,
+                                           "F1 certificate: the relaxation bound is non-finite"));
+    }
+
+    return std::max(0.0, std::min(basicBound, refinedBound));
+}
+
+double ComputeF1EnergyRoundingBound(const F1Midpoint& midpoint) {
+    const std::size_t n = midpoint.n;
+    const Eigen::VectorXd densityVector = Vectorise(midpoint.densityOrth);
+    const Eigen::VectorXd absoluteDensity = densityVector.cwiseAbs();
+    const Eigen::VectorXd absJ = midpoint.superCoulomb.cwiseAbs() * absoluteDensity;
+    const Eigen::VectorXd absK = midpoint.superExchange.cwiseAbs() * absoluteDensity;
+    double termSum = std::abs(midpoint.nuclearRepulsion);
+    const double exchangeWeight = 0.5 * std::abs(midpoint.exchangeFraction);
+    const Eigen::Index nSigned = static_cast<Eigen::Index>(n);
+
+    for (std::size_t element = 0; element < n * n; ++element)
+    {
+        const auto index = static_cast<Eigen::Index>(element);
+        termSum += 0.5 * absoluteDensity(index) *
+                   (2.0 * std::abs(midpoint.coreOrth(index / nSigned, index % nSigned)) +
+                    absJ(index) + exchangeWeight * absK(index));
+    }
+
+    return internal::F1GammaRounding(3 * n * n + 16) * termSum;
+}
+
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
+std::vector<std::string> ComputeInputDigests(const qcx::molecule::Molecule& molecule,
+                                             const qcx::basisset::BasisSet& basisSet,
+                                             const qcx::scf::ScfGradientReference& reference,
+                                             const Eigen::MatrixXd& overlap,
+                                             const Eigen::MatrixXd& coreHamiltonian,
+                                             const F1Midpoint& midpoint,
+                                             const qcx::properties::F1CertificateOptions& options) {
+    std::vector<std::string> digests;
+    digests.push_back("geometry=" + DigestGeometry(molecule));
+    digests.push_back("basis=" + DigestBasis(basisSet));
+    digests.push_back("overlap=" + DigestMatrix(overlap));
+    digests.push_back("core_hamiltonian=" + DigestMatrix(coreHamiltonian));
+    digests.push_back("coefficients=" + DigestMatrix(reference.coefficients));
+    digests.push_back("density=" + DigestMatrix(reference.density));
+    digests.push_back("grid=" + DigestGrid(midpoint, options));
+    digests.push_back("builder=" + DigestBuilder(options));
+
+    if (!options.provenance.inputDigest.empty())
+    {
+        digests.push_back("scf_provenance=" + options.provenance.inputDigest);
+    }
+
+    return digests;
+}
+
+qcx::Result<void> BuildF1XcIntervalSums(const F1Midpoint& midpoint,
+                                        const qcx::properties::F1CertificateOptions& options,
+                                        double sChordUpper,
+                                        internal::F1XcSums& sums) {
+    auto scale = internal::MakeF1GeodesicScale(sChordUpper);
+
+    if (!scale.has_value())
+    {
+        return std::unexpected(scale.error());
+    }
+
+    const auto& blocks = midpoint.engine->Grid().Blocks();
+    const auto& evaluator = midpoint.engine->Evaluator();
+    const std::size_t n = midpoint.n;
+
+    excgrid::RemainderBoundOptions remainderOptions;
+    remainderOptions.topOrder = 6;
+    remainderOptions.method = excgrid::kRemainderMethodPathJet;
+
+    std::vector<double> values(n, 0.0);
+    std::vector<double> gradients(3 * n, 0.0);
+    Eigen::VectorXd phi(static_cast<Eigen::Index>(n));
+    Eigen::Matrix<double, 3, Eigen::Dynamic> gradPhi(3, static_cast<Eigen::Index>(n));
+
+    for (const excgrid::Block& block : blocks)
+    {
+        for (std::size_t pointIndex = 0; pointIndex < block.pointCount; ++pointIndex)
+        {
+            const double weight = block.weights[pointIndex];
+
+            if (weight == 0.0)
+            {
+                continue;
+            }
+
+            evaluator.EvaluateGradients(block.points[pointIndex], values, gradients);
+
+            for (std::size_t mu = 0; mu < n; ++mu)
+            {
+                phi(static_cast<Eigen::Index>(mu)) = values[mu];
+
+                for (std::size_t axis = 0; axis < 3; ++axis)
+                {
+                    gradPhi(static_cast<Eigen::Index>(axis), static_cast<Eigen::Index>(mu)) =
+                        gradients[3 * mu + axis];
+                }
+            }
+
+            const internal::F1PointRadii radii = internal::MakeF1PointRadii(
+                phi, gradPhi, midpoint.inverseSquareRoot, midpoint.spinSummedDensityAo, *scale);
+            auto accumulated = internal::AccumulateF1XcPoint(options.functional,
+                                                             midpoint.engine->Functional(),
+                                                             weight,
+                                                             radii,
+                                                             *scale,
+                                                             remainderOptions,
+                                                             nullptr,
+                                                             sums);
+
+            if (!accumulated.has_value())
+            {
+                return accumulated;
+            }
+        }
+    }
+
+    return {};
+}
+
+} // namespace
+
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
+qcx::Result<F1CertificateRecord> CertifyXcCurvature(const qcx::molecule::Molecule& molecule,
+                                                    const qcx::basisset::BasisSet& basisSet,
+                                                    const qcx::scf::ScfGradientReference& reference,
+                                                    const Eigen::MatrixXd& overlap,
+                                                    const Eigen::MatrixXd& coreHamiltonian,
+                                                    const F1CertificateOptions& options) {
+    F1CertificateRecord out;
+    out.scope = options.scope;
+    out.functional = options.functional;
+    out.basisName = options.provenance.basisName;
+    out.intervalTierVersion = std::string(excgrid::XcIntervalTierVersion());
+
+    if (options.rotationDimensionCeiling == 0 || options.denseEriByteCap == 0 ||
+        !std::isfinite(options.curvatureMargin) || options.curvatureMargin < 0.0 ||
+        !std::isfinite(options.lowestModeTolerance) || options.lowestModeTolerance <= 0.0 ||
+        options.lowestModeMaxIterations == 0 || !std::isfinite(options.stationarityTolerance) ||
+        options.stationarityTolerance <= 0.0)
+    {
+        return std::unexpected(qcx::Error{
+            qcx::ErrorCode::kInvalidArgument,
+            "F1 certificate: the ceilings and iteration caps must be positive and the numeric "
+            "margins finite with the tolerances positive"});
+    }
+
+    auto fail = [&](const qcx::Error& error) -> qcx::Result<F1CertificateRecord> {
+        if (!error.id.empty())
+        {
+            out.status = F1CertificateStatus::kRefused;
+            out.refusalId = std::string(error.id);
+            out.refusalMessage = error.message;
+            return out;
+        }
+
+        return std::unexpected(error);
+    };
+
+    if (out.intervalTierVersion.empty())
+    {
+        return fail(qcx::Refuse(
+            refusal::kF1XcIntervalTierMissing,
+            "F1 certificate: the linked excgrid library exposes no interval tier version"));
+    }
+
+    if (out.intervalTierVersion != internal::kF1IntervalTierVersion)
+    {
+        return fail(qcx::Refuse(refusal::kF1XcIntervalTierVersionMismatch,
+                                "F1 certificate: the runtime excgrid interval tier '" +
+                                    out.intervalTierVersion +
+                                    "' is not the pinned tier-2 contract"));
+    }
+
+    if (!internal::IsSupportedF1Functional(options.functional))
+    {
+        return fail(qcx::Refuse(refusal::kF1XcIntervalFunctionalUnserved,
+                                "F1 certificate: the functional '" + options.functional +
+                                    "' does not belong to the closed-shell F1 interval manifest"));
+    }
+
+    if (options.provenance.builder != F1BuilderRoute::kDirectExact)
+    {
+        switch (options.provenance.builder)
+        {
+        case F1BuilderRoute::kDisk:
+            return fail(
+                qcx::Refuse(refusal::kF1DiskUnserved,
+                            "F1 certificate: disk-backed certificate assembly is not implemented"));
+        case F1BuilderRoute::kDevice:
+            return fail(qcx::Refuse(
+                refusal::kF1DeviceUnserved,
+                "F1 certificate: device-backed certificate assembly is not implemented"));
+        default:
+            return fail(qcx::Refuse(
+                refusal::kF1BuilderRouteUnserved,
+                "F1 certificate: this J/K builder family is not served by the first F1 slice"));
+        }
+    }
+
+    if (options.provenance.iterationPrecision == F1IterationPrecision::kFp32)
+    {
+        if (!IsValidAssemblyBounds(options.provenance.assemblyBounds))
+        {
+            return fail(qcx::Refuse(
+                refusal::kF1IterationBuilderBoundMissing,
+                "F1 certificate: the fp32 iteration lane supplied no finite certified J/K and XC "
+                "assembly bounds"));
+        }
+
+        out.jkFockAssemblyErrorUpper = options.provenance.assemblyBounds.jkFockFrobeniusUpper;
+        out.xcFockAssemblyErrorUpper = options.provenance.assemblyBounds.xcFockFrobeniusUpper;
+        out.jkEnergyAssemblyErrorUpper = options.provenance.assemblyBounds.jkEnergyUpper;
+        out.xcEnergyAssemblyErrorUpper = options.provenance.assemblyBounds.xcEnergyUpper;
+    } else if (options.provenance.iterationPrecision != F1IterationPrecision::kFp64)
+    {
+        return fail(
+            qcx::Refuse(refusal::kF1IterationBuilderBoundMissing,
+                        "F1 certificate: the iteration precision label is not fp64 or fp32"));
+    }
+
+    if (options.functional != "hf" && options.xcScreeningTolerance != 0.0)
+    {
+        return fail(qcx::Refuse(
+            refusal::kF1XcScreenedGridUnserved,
+            "F1 certificate: the first F1 interval pass requires the full unscreened certificate "
+            "grid"));
+    }
+
+    auto validated = ValidateF1Inputs(molecule, basisSet, reference, overlap, coreHamiltonian);
+
+    if (!validated.has_value())
+    {
+        return fail(validated.error());
+    }
+
+    auto midpointResult =
+        BuildF1Midpoint(molecule, basisSet, reference, overlap, coreHamiltonian, options);
+
+    if (!midpointResult.has_value())
+    {
+        return fail(midpointResult.error());
+    }
+
+    const F1Midpoint& midpoint = *midpointResult;
+
+    out.inputDigests = ComputeInputDigests(
+        molecule, basisSet, reference, overlap, coreHamiltonian, midpoint, options);
+    out.gridFingerprint = DigestGrid(midpoint, options);
+
+    auto orbitalResult = BuildF1OrbitalHessian(midpoint, options);
+
+    if (!orbitalResult.has_value())
+    {
+        return fail(orbitalResult.error());
+    }
+
+    const F1OrbitalHessian& orbital = *orbitalResult;
+    out.hessianBuildErrorUpper = orbital.hessianBuildErrorUpper;
+    out.hessianEnvelope = orbital.envelope;
+    out.hessianBuildEnvelopeCertified = orbital.envelope.allTermsCertified;
+    out.projectorPath.occupiedRank = midpoint.o;
+    out.projectorPath.proofVersion = "geodesic-path-v1";
+
+    if (!std::isfinite(out.hessianBuildErrorUpper) || out.hessianBuildErrorUpper < 0.0)
+    {
+        return fail(qcx::Refuse(
+            refusal::kF1HessianBuildBoundMissing,
+            "F1 certificate: the fp64 midpoint Hessian lacks a finite certified construction "
+            "envelope"));
+    }
+
+    if (!out.hessianBuildEnvelopeCertified)
+    {
+        return fail(qcx::Refuse(
+            refusal::kF1HessianBuildBoundMissing,
+            "F1 certificate: the assembled-Hessian build envelope is incomplete because "
+            "certified ERI, overlap inverse-square-root, AO, input-point and XC action "
+            "propagation enclosures are not yet available"));
+    }
+
+    qcx::scf::CurvatureCertificateOptions curvatureOptions;
+    curvatureOptions.dimensionCeiling = options.rotationDimensionCeiling;
+    curvatureOptions.margin = options.curvatureMargin;
+    curvatureOptions.lowestModeTolerance = options.lowestModeTolerance;
+    curvatureOptions.lowestModeMaxIterations = options.lowestModeMaxIterations;
+    curvatureOptions.allowConditionalDavidson = options.allowConditionalDavidson;
+    auto curvature = qcx::scf::CertifyCurvature(orbital.symmetricHessian, curvatureOptions);
+
+    if (!curvature.has_value())
+    {
+        return fail(curvature.error());
+    }
+
+    out.muLower = curvature->muLowerForRepresentedMatrix - out.hessianBuildErrorUpper;
+
+    if (curvature->kind == qcx::scf::CurvatureCertificateKind::kConditionalDavidson)
+    {
+        out.muCertificateKind = F1MuCertificateKind::kConditionalDavidson;
+
+        if (!options.allowConditionalDavidson)
+        {
+            return fail(qcx::Refuse(
+                refusal::kF1MuConditionalNotAllowed,
+                "F1 certificate: the selected curvature result is conditional, not a certified "
+                "inertia bound"));
+        }
+    } else
+    {
+        // The inertia certificate of the represented matrix, made a Weyl
+        // lower bound for the exact fp64 Hessian by subtracting
+        // hessianBuildErrorUpper above. The record keeps the curvature
+        // certificate's own kind; the Weyl envelope is its own field.
+        out.muCertificateKind = F1MuCertificateKind::kCertifiedInertia;
+    }
+
+    if (!(out.muLower > 0.0) || !std::isfinite(out.muLower))
+    {
+        return fail(qcx::Refuse(
+            refusal::kF1MuNotPositive,
+            "F1 certificate: the certified lower bound on the occupied-virtual Hessian is "
+            "non-positive"));
+    }
+
+    out.gammaJkUpper = orbital.gammaJkUpper;
+
+    if (!std::isfinite(out.gammaJkUpper) || out.gammaJkUpper < 0.0)
+    {
+        return fail(qcx::Refuse(refusal::kF1GammaJkInvalid,
+                                "F1 certificate: the J/K Gamma bound is invalid"));
+    }
+
+    auto initialRadius = F1Radius(out.muLower, orbital.gradientNorm, out.gammaJkUpper);
+
+    if (!initialRadius.has_value())
+    {
+        return fail(initialRadius.error());
+    }
+
+    out.sBox = *initialRadius;
+
+    internal::F1XcSums xcSums;
+
+    if (options.functional != "hf" && out.sBox > 0.0)
+    {
+        auto accumulated = BuildF1XcIntervalSums(midpoint, options, out.sBox, xcSums);
+
+        if (!accumulated.has_value())
+        {
+            out.pathJetPoints = xcSums.pathJetPoints;
+            out.fallbackPoints = xcSums.fallbackPoints;
+            out.refusedPoints = xcSums.refusedPoints;
+            out.fp64EvaluationErrorUpper += xcSums.pointEnergyEvaluationUpper;
+            return fail(accumulated.error());
+        }
+
+        const double sBox2 = out.sBox * out.sBox;
+        out.xcC3Upper = xcSums.c3Numerator / sBox2;
+        out.xcC2Upper = xcSums.c2Numerator / sBox2;
+        out.xcCurvatureUpper = out.xcC3Upper + out.xcC2Upper;
+        out.pathJetPoints = xcSums.pathJetPoints;
+        out.fallbackPoints = xcSums.fallbackPoints;
+        out.refusedPoints = xcSums.refusedPoints;
+        out.fp64EvaluationErrorUpper += xcSums.pointEnergyEvaluationUpper;
+        out.fp64EvaluationErrorUpper +=
+            internal::F1GammaRounding(4 * xcSums.livePoints + 16) * xcSums.energyMagnitudeSum;
+
+        if (!std::isfinite(out.xcC3Upper) || !std::isfinite(out.xcC2Upper) ||
+            !std::isfinite(out.xcCurvatureUpper) || out.xcC3Upper < 0.0 || out.xcC2Upper < 0.0)
+        {
+            return fail(qcx::Refuse(
+                refusal::kF1XcIntervalBoxNonfinite,
+                "F1 certificate: the XC curvature sums are non-finite or sign-invalid"));
+        }
+    }
+
+    if (!(out.xcCurvatureUpper < out.muLower))
+    {
+        return fail(qcx::Refuse(
+            refusal::kF1XcCurvatureExceedsMu,
+            "F1 certificate: the XC curvature remainder is not strictly below muLower"));
+    }
+
+    out.xcToMuRatio = out.xcCurvatureUpper / out.muLower;
+    out.productionMarginPassed = out.xcCurvatureUpper <= 0.5 * out.muLower;
+
+    if (options.requireProductionMargin && !out.productionMarginPassed)
+    {
+        return fail(qcx::Refuse(
+            refusal::kF1XcCurvatureProductionMargin,
+            "F1 certificate: C_xc is below mu but exceeds the required mu/2 production margin"));
+    }
+
+    out.gammaUpper = out.gammaJkUpper + out.xcCurvatureUpper;
+    auto finalRadius = F1Radius(out.muLower, orbital.gradientNorm, out.gammaUpper);
+
+    if (!finalRadius.has_value())
+    {
+        return fail(finalRadius.error());
+    }
+
+    out.s1 = *finalRadius;
+
+    if (!(out.s1 <= out.sBox))
+    {
+        return fail(qcx::Refuse(
+            refusal::kF1XcCurvatureRadiusNotMonotone,
+            "F1 certificate: the final radius exceeds the radius used to evaluate the XC box"));
+    }
+
+    out.fp64EvaluationErrorUpper += ComputeF1EnergyRoundingBound(midpoint);
+
+    if (!std::isfinite(out.fp64EvaluationErrorUpper) || out.fp64EvaluationErrorUpper < 0.0)
+    {
+        return fail(
+            qcx::Refuse(qcx::scf::refusal::kRelaxationBoundUnavailable,
+                        "F1 certificate: the fp64 evaluation error envelope is non-finite"));
+    }
+
+    auto energy = ComputeF1RelaxationEnergyUpper(orbital.symmetricHessian,
+                                                 orbital.gradientVector,
+                                                 orbital.gradientNorm,
+                                                 out.muLower,
+                                                 out.gammaUpper,
+                                                 out.s1);
+
+    if (!energy.has_value())
+    {
+        return fail(energy.error());
+    }
+
+    out.relaxationErrorUpper = *energy;
+    out.densityErrorUpper = 2.0 * kSqrtTwo * out.s1;
+    out.energyErrorUpper = out.relaxationErrorUpper + out.fp64EvaluationErrorUpper;
+
+    out.status = options.scope == F1CertificateScope::kDeclaredTables
+                     ? F1CertificateStatus::kPrototype
+                     : F1CertificateStatus::kOffered;
+    return out;
+}
+
+} // namespace qcx::properties

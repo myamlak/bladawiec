@@ -1,0 +1,256 @@
+#pragma once
+
+/// \file
+/// The F1 production certificate for the exchange-correlation curvature
+/// remainder at a converged closed-shell reference.
+///
+/// The certificate rebuilds the midpoint Fock matrix and the full
+/// occupied-virtual orbital Hessian at the re-orthonormalised occupied
+/// projector in double precision, certifies a lower curvature bound by
+/// Weyl's inequality, and (for a density functional) bounds the
+/// exchange-correlation remainder and point-evaluation error on the
+/// certificate grid through excgrid's public interval API. The reported
+/// relaxation-energy bound is the Theorem-1 bound of the SCF relaxation
+/// certificate extended with the exchange-correlation curvature bound.
+///
+/// Expected physics or capability refusals are returned as a successful
+/// \c qcx::Result holding a record with \c status == \c kRefused, the stable
+/// refusal id and its message. Only unexpected internal or allocation
+/// failures are returned as a \c qcx::Error.
+
+#include "qcx/error.hpp"
+#include "qcx/properties/gradient.hpp"
+#include "qcx/scf/gradient_reference.hpp"
+
+#include <Eigen/Core>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace qcx::basisset {
+class BasisSet;
+}
+
+namespace qcx::molecule {
+class Molecule;
+}
+
+namespace qcx::properties {
+
+/// Whether an F1 certificate record is an offer, a refusal or a prototype
+/// declared-table row.
+/// \ingroup qcx-properties
+enum class F1CertificateStatus : std::uint8_t {
+    kOffered = 0, ///< A qcx-model offer for the requested slice.
+    kRefused = 1, ///< A named refusal; see F1CertificateRecord::refusalId.
+    kPrototype = 2, ///< A declared-table prototype record, never a production offer.
+};
+
+/// What the record certifies: a probe of declared external tables or the
+/// qcx model itself. Status and scope are independent immutable facts: a
+/// declared-tables success is a prototype, a qcx-model success is an offer,
+/// and a failure is a refusal in either scope.
+/// \ingroup qcx-properties
+enum class F1CertificateScope : std::uint8_t {
+    kDeclaredTables = 0, ///< A declared-table prototype.
+    kQcxModel = 1, ///< The qcx model.
+};
+
+/// How the reported curvature lower bound was certified.
+/// \ingroup qcx-properties
+enum class F1MuCertificateKind : std::uint8_t {
+    kCertifiedInertia = 0, ///< Certified inertia bound of the represented fp64 matrix.
+    kCertifiedWeyl = 1, ///< Inertia bound minus the matrix-construction Weyl envelope.
+    kConditionalDavidson = 2, ///< Conditional lowest-mode estimate, not a certified bound.
+};
+
+/// The J/K builder family that produced the input iteration.
+/// \ingroup qcx-properties
+enum class F1BuilderRoute : std::uint8_t {
+    kDirectExact = 0, ///< Exact four-index direct J and K.
+    kRiJ = 1, ///< RI-J Coulomb with four-index exchange.
+    kRiJk = 2, ///< RI-J Coulomb and RI-K exchange.
+    kLinK = 3, ///< LinK exchange.
+    kQfmmJ = 4, ///< QFMM Coulomb.
+    kSnK = 5, ///< Screened or seminumerical exchange.
+    kDisk = 6, ///< Disk-backed assembly.
+    kDevice = 7, ///< Device-backed assembly.
+};
+
+/// The floating-point precision of the input SCF iteration.
+/// \ingroup qcx-properties
+enum class F1IterationPrecision : std::uint8_t {
+    kFp64 = 0, ///< Double precision.
+    kFp32 = 1, ///< Reduced precision; requires certified assembly bounds.
+};
+
+/// The iteration builders' own certified error output. All four bounds are
+/// in Hartree at the stated density/reference. They remain separate from the
+/// F1 relaxation bound; a consumer may compose them only under a separately
+/// proved common functional / norm / unit contract.
+/// Public aggregate: the fields are the API (aggregate-struct exemption).
+/// \ingroup qcx-properties
+struct F1AssemblyErrorBounds {
+    bool certified = false; ///< True when all four finite non-negative bounds are supplied.
+    double jkFockFrobeniusUpper = 0.0; ///< Eh, Frobenius norm.
+    double xcFockFrobeniusUpper = 0.0; ///< Eh, Frobenius norm.
+    double jkEnergyUpper = 0.0; ///< Eh, total energy.
+    double xcEnergyUpper = 0.0; ///< Eh, total energy.
+    std::string provenance; ///< The builder's own provenance text.
+};
+
+/// Provenance supplied by the SCF/driver, not inferred from a functional
+/// name or a post-run label.
+/// Public aggregate: the fields are the API (aggregate-struct exemption).
+/// \ingroup qcx-properties
+struct F1RunProvenance {
+    F1BuilderRoute builder = F1BuilderRoute::kDirectExact; ///< The input builder family.
+    F1IterationPrecision iterationPrecision = F1IterationPrecision::kFp64; ///< Input precision.
+    F1AssemblyErrorBounds assemblyBounds; ///< Required for a reduced-precision input.
+    std::string basisName; ///< The basis name the run used, recorded in the certificate.
+    /// Optional content digest of the SCF/driver run's inputs. When
+    /// non-empty it is recorded as the `scf_provenance=...` entry of
+    /// F1CertificateRecord::inputDigests and hashed into the builder digest;
+    /// it is opaque to the certificate.
+    std::string inputDigest;
+};
+
+/// Dense inertia / interval settings for F1.
+/// Public aggregate: the fields are the API (aggregate-struct exemption).
+/// \ingroup qcx-properties
+struct F1CertificateOptions {
+    F1CertificateScope scope = F1CertificateScope::kQcxModel; ///< The record's scope.
+    std::string functional; ///< "hf" or an excgrid interval-supported name.
+    grid::XcGridSettings grid; ///< The certificate grid settings.
+    double xcScreeningTolerance = 0.0; ///< Must be 0: the certificate grid is dense.
+    grid::XcBatchSettings xcBatch; ///< The certificate grid's batch granularity.
+    std::size_t rotationDimensionCeiling = 20000; ///< Dense curvature dimension ceiling.
+    std::size_t denseEriByteCap = 2ULL * 1024ULL * 1024ULL * 1024ULL; ///< Dense ERI cap, bytes.
+    double curvatureMargin = 1e-6; ///< The Bunch-Kaufman shift margin.
+    double lowestModeTolerance = 1e-7; ///< The lowest-mode solve residual tolerance.
+    std::size_t lowestModeMaxIterations = 300; ///< The lowest-mode solve iteration cap.
+    bool allowConditionalDavidson = false; ///< Permit a conditional lowest-mode estimate.
+    double stationarityTolerance = 1e-7; ///< The max|2 F_ai| stationarity gate.
+    bool requireProductionMargin = true; ///< Require C_xc <= muLower / 2.
+    F1RunProvenance provenance; ///< Supplied builder and input provenance.
+};
+
+/// The audited component breakdown of the assembled orbital-Hessian
+/// construction-error envelope. Hessian-valued fields are in Hartree per
+/// squared rotation angle; the two orbital-gradient fields are in Hartree per
+/// rotation angle and are kept out of the Hessian Weyl subtraction.
+/// Public aggregate: the fields are the API (aggregate-struct exemption).
+/// \ingroup qcx-properties
+struct F1HessianBuildEnvelope {
+    double hfEriTransformUpper = 0.0; ///< Four ERI half-transforms.
+    double hfFockContractionUpper = 0.0; ///< J/K supermatrix and Fock contractions.
+    double hfMoBlockUpper = 0.0; ///< F_oo, F_vv and G_ai MO block projections.
+    double hfHessianActionUpper = 0.0; ///< G(Delta), projections, columns and symmetrisation.
+    double xcDerivativeIntervalUpper = 0.0; ///< XC derivative interval envelope.
+    double xcPotentialBlockUpper = 0.0; ///< XC potential into the non-canonical blocks.
+    double xcKernelActionUpper = 0.0; ///< 4 * XcKernelAction unit-vector columns.
+    double xcGridAccumulationUpper = 0.0; ///< |w| grid sum and accumulation rounding.
+    double aoEvaluationUpper = 0.0; ///< AO value/gradient input enclosure.
+    double overlapTransformUpper = 0.0; ///< S^{-1/2} and occupied-frame enclosure.
+    double totalUpper = 0.0; ///< Hessian-only sum used in the Weyl subtraction.
+    double hfOrbitalGradientErrorUpper = 0.0; ///< HF G_ai construction error, not in totalUpper.
+    double xcOrbitalGradientErrorUpper = 0.0; ///< XC G_ai construction error, not in totalUpper.
+    std::size_t rotationDimension = 0; ///< o * v.
+    std::size_t gridPoints = 0; ///< Live grid points in the XC walk.
+    std::size_t unitActions = 0; ///< Unit-vector XcKernelAction calls.
+    bool allTermsCertified = false; ///< True only when every required term is enclosed.
+};
+
+/// The geodesic and frame data carried with the fail-closed Part-B radii
+/// evidence. Values are outward upper bounds; zeros on a refusal mean the
+/// quantity was not reached before the refusal.
+/// Public aggregate: the fields are the API (aggregate-struct exemption).
+/// \ingroup qcx-properties
+struct F1ProjectorPathEvidence {
+    double sChordUpper = 0.0; ///< Chord radius s_ch = ||P - P_0||_F / sqrt(2) upper bound.
+    double geodesicLengthUpper = 0.0; ///< L <= asin(sChordUpper), requiring sChordUpper < 1.
+    double overlapMinEigenvalueLower = 0.0; ///< Lower bound on lambda_min(S), when certified.
+    double overlapInverseSqrtResidualUpper = 0.0; ///< Certified S^{-1/2} enclosure, when available.
+    double occupiedProjectorResidualUpper = 0.0; ///< Occupied-frame/projector residual upper bound.
+    std::size_t occupiedRank = 0; ///< Occupied spatial orbitals.
+    std::string proofVersion; ///< The radius proof identifier bound to the record.
+};
+
+/// Immutable values emitted by the F1 certificate. All energies and
+/// curvatures are in Hartree; s1/sBox are dimensionless projector radii.
+/// `densityErrorUpper` is the spin-summed density Frobenius bound in the
+/// orthonormal representation, 2 sqrt(2) s1; it is not an unweighted AO
+/// Frobenius norm.
+/// Public aggregate: the fields are the API (aggregate-struct exemption).
+/// \ingroup qcx-properties
+struct F1CertificateRecord {
+    F1CertificateStatus status = F1CertificateStatus::kRefused; ///< Offer, refusal or prototype.
+    F1CertificateScope scope = F1CertificateScope::kQcxModel; ///< The record's scope.
+    std::string functional; ///< The requested functional name.
+    std::string intervalTierVersion; ///< Runtime excgrid interval tier string.
+    std::string basisName; ///< The basis name from the provenance.
+    std::string gridFingerprint; ///< Canonical content digest of the certificate grid.
+    std::vector<std::string> inputDigests; ///< Label=fnv1a64:digest component strings.
+
+    double muLower = 0.0; ///< Certified lower bound on the exact midpoint Hessian curvature.
+    double gammaUpper = 0.0; ///< Upper bound on the two-electron + XC curvature norm.
+    double xcC3Upper = 0.0; ///< Cubic path-jet remainder upper coefficient, Eh.
+    double xcC2Upper = 0.0; ///< Diagonal C2 upper coefficient, Eh.
+    double xcCurvatureUpper = 0.0; ///< xcC3Upper + xcC2Upper, Eh.
+    double s1 = 0.0; ///< Final certified projector radius.
+    double sBox = 0.0; ///< Box radius the XC intervals were evaluated on.
+    double densityErrorUpper = 0.0; ///< 2 sqrt(2) s1 in the orthonormal representation.
+    double energyErrorUpper = 0.0; ///< relaxationErrorUpper + fp64EvaluationErrorUpper.
+    std::size_t pathJetPoints = 0; ///< Grid points whose bound took route 3.
+    std::size_t fallbackPoints = 0; ///< Grid points whose bound took certified route 1.
+    std::size_t refusedPoints = 0; ///< Grid points whose bound was refused.
+    std::string refusalId; ///< Empty on success; the named refusal otherwise.
+
+    // Additional audit fields: never fold builder errors into the relaxation
+    // bound without a proved unit-consistent composition.
+    F1MuCertificateKind muCertificateKind =
+        F1MuCertificateKind::kCertifiedInertia; ///< Curvature certificate route.
+    double gammaJkUpper = 0.0; ///< J/K-only Gamma upper bound.
+    double hessianBuildErrorUpper = 0.0; ///< Weyl envelope of the Hessian construction.
+    double fp64EvaluationErrorUpper = 0.0; ///< Midpoint energy evaluation envelope, Eh.
+    double relaxationErrorUpper = 0.0; ///< Theorem-1 relaxation envelope, Eh.
+    double jkFockAssemblyErrorUpper = 0.0; ///< Input iteration J/K Fock bound, Eh.
+    double xcFockAssemblyErrorUpper = 0.0; ///< Input iteration XC Fock bound, Eh.
+    double jkEnergyAssemblyErrorUpper = 0.0; ///< Input iteration J/K energy bound, Eh.
+    double xcEnergyAssemblyErrorUpper = 0.0; ///< Input iteration XC energy bound, Eh.
+    double xcToMuRatio = 0.0; ///< xcCurvatureUpper / muLower.
+    bool productionMarginPassed = false; ///< True when xcCurvatureUpper <= muLower / 2.
+    std::string refusalMessage; ///< Empty on success; the refusal's human-readable message.
+    F1HessianBuildEnvelope hessianEnvelope; ///< Audit breakdown of the Hessian build envelope.
+    F1ProjectorPathEvidence projectorPath; ///< Fail-closed geodesic and frame evidence.
+    bool hessianBuildEnvelopeCertified =
+        false; ///< True only when every envelope term is certified.
+};
+
+/// Certifies the F1 curvature and relaxation bound at a converged closed-shell
+/// reference.
+///
+/// The overlap and core Hamiltonian must be the exact matrices used by the
+/// SCF run. \p reference must be a validated, converged closed-shell
+/// reference. The result contains a record even for an expected named
+/// refusal; only unexpected internal / allocation failures return qcx::Error.
+/// \param molecule The molecule the reference belongs to.
+/// \param basisSet The basis the reference orbitals are expressed in.
+/// \param reference The converged closed-shell SCF reference.
+/// \param overlap The AO overlap matrix S, numBasisFunctions x numBasisFunctions.
+/// \param coreHamiltonian The AO core Hamiltonian H = T + V, same shape.
+/// \param options The certificate slice, grid, curvature and provenance settings.
+/// \returns The certificate record (offered, prototype or refused), or an
+/// Error for an unexpected internal or allocation failure.
+/// \ingroup qcx-properties
+qcx::Result<F1CertificateRecord> CertifyXcCurvature(const qcx::molecule::Molecule& molecule,
+                                                    const qcx::basisset::BasisSet& basisSet,
+                                                    const qcx::scf::ScfGradientReference& reference,
+                                                    const Eigen::MatrixXd& overlap,
+                                                    const Eigen::MatrixXd& coreHamiltonian,
+                                                    const F1CertificateOptions& options);
+
+} // namespace qcx::properties
