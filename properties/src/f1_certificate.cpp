@@ -2,6 +2,7 @@
 
 #include "internal/f1_enclosures.hpp"
 #include "internal/f1_forward_error.hpp"
+#include "internal/f1_sha256.hpp"
 #include "internal/f1_xc_interval.hpp"
 #include "internal/reference_validation.hpp"
 #include "qcx/basisset/basis_set.hpp"
@@ -95,89 +96,27 @@ struct F1Midpoint {
     internal::CertifiedOrbitalFrame frame;
 };
 
-// A stable 64-bit FNV-1a content digest over canonical bytes. Doubles are
-// hashed by their IEEE-754 bit patterns in little-endian order; shapes and
-// lengths precede their contents so no two different objects share a stream.
-class Fnv1a64 {
-public:
-    void Bytes(const void* data, std::size_t size) noexcept {
-        const auto* bytes = static_cast<const std::uint8_t*>(data);
+// Canonical logical content streams for the F1 certificate digests. Doubles
+// are encoded by their exact binary64 bit patterns in stream order (signed
+// zero preserved); non-finite entries fail the digest and are refused.
 
-        for (std::size_t index = 0; index < size; ++index)
-        {
-            _state ^= bytes[index];
-            _state *= 1099511628211ULL;
-        }
-    }
-
-    void U64(std::uint64_t value) noexcept {
-        std::array<std::uint8_t, 8> bytes{};
-
-        for (std::size_t index = 0; index < 8; ++index)
-        {
-            bytes[index] = static_cast<std::uint8_t>((value >> (8 * index)) & 0xffU);
-        }
-
-        Bytes(bytes.data(), bytes.size());
-    }
-
-    void I64(std::int64_t value) noexcept {
-        U64(static_cast<std::uint64_t>(value));
-    }
-
-    void Int(int value) noexcept {
-        I64(static_cast<std::int64_t>(value));
-    }
-
-    void Bool(bool value) noexcept {
-        const std::uint8_t flag = value ? 1U : 0U;
-        Bytes(&flag, 1);
-    }
-
-    void Double(double value) noexcept {
-        U64(std::bit_cast<std::uint64_t>(value));
-    }
-
-    void String(std::string_view value) noexcept {
-        U64(static_cast<std::uint64_t>(value.size()));
-        Bytes(value.data(), value.size());
-    }
-
-    void Matrix(const Eigen::MatrixXd& matrix) noexcept {
-        U64(static_cast<std::uint64_t>(matrix.rows()));
-        U64(static_cast<std::uint64_t>(matrix.cols()));
-
-        for (Eigen::Index row = 0; row < matrix.rows(); ++row)
-        {
-            for (Eigen::Index column = 0; column < matrix.cols(); ++column)
-            {
-                Double(matrix(row, column));
-            }
-        }
-    }
-
-    [[nodiscard]] std::string Hex() const {
-        char buffer[17] = {};
-        std::snprintf(buffer, sizeof(buffer), "%016llx", static_cast<unsigned long long>(_state));
-        return std::string(buffer);
-    }
-
-    [[nodiscard]] std::string PrefixedHex() const {
-        return "fnv1a64:" + Hex();
-    }
-
-private:
-    std::uint64_t _state = 14695981039346656037ULL;
-};
+constexpr std::string_view kF1StreamVersion = "qcx-f1-stream-v1";
 
 std::string DigestMatrix(const Eigen::MatrixXd& matrix) {
-    Fnv1a64 digest;
-    digest.Matrix(matrix);
+    internal::F1Sha256 digest;
+    digest.Header(kF1StreamVersion, "matrix");
+
+    if (!digest.Matrix(matrix))
+    {
+        return {};
+    }
+
     return digest.PrefixedHex();
 }
 
 std::string DigestGeometry(const qcx::molecule::Molecule& molecule) {
-    Fnv1a64 digest;
+    internal::F1Sha256 digest;
+    digest.Header(kF1StreamVersion, "geometry");
     digest.U64(static_cast<std::uint64_t>(molecule.AtomCount()));
     digest.Int(molecule.Charge());
     digest.Int(molecule.Multiplicity());
@@ -187,12 +126,19 @@ std::string DigestGeometry(const qcx::molecule::Molecule& molecule) {
     {
         const auto& entry = molecule.Atoms()[atom];
         digest.Int(entry.atomicNumber);
-        digest.Double(entry.isotopicMass);
         digest.String(entry.symbol);
+
+        if (!digest.Double(entry.isotopicMass))
+        {
+            return {};
+        }
 
         for (std::size_t axis = 0; axis < 3; ++axis)
         {
-            digest.Double(coordinates(atom, axis));
+            if (!digest.Double(coordinates(atom, axis)))
+            {
+                return {};
+            }
         }
     }
 
@@ -200,7 +146,8 @@ std::string DigestGeometry(const qcx::molecule::Molecule& molecule) {
 }
 
 std::string DigestBasis(const qcx::basisset::BasisSet& basisSet) {
-    Fnv1a64 digest;
+    internal::F1Sha256 digest;
+    digest.Header(kF1StreamVersion, "basis");
     digest.U64(static_cast<std::uint64_t>(basisSet.Elements().size()));
 
     for (const auto& element : basisSet.Elements())
@@ -217,7 +164,10 @@ std::string DigestBasis(const qcx::basisset::BasisSet& basisSet) {
 
             for (const double exponent : shell.exponents)
             {
-                digest.Double(exponent);
+                if (!digest.Double(exponent))
+                {
+                    return {};
+                }
             }
 
             digest.U64(static_cast<std::uint64_t>(shell.coefficients.size()));
@@ -228,7 +178,10 @@ std::string DigestBasis(const qcx::basisset::BasisSet& basisSet) {
 
                 for (const double coefficient : contraction)
                 {
-                    digest.Double(coefficient);
+                    if (!digest.Double(coefficient))
+                    {
+                        return {};
+                    }
                 }
             }
         }
@@ -250,8 +203,11 @@ std::string DigestBasis(const qcx::basisset::BasisSet& basisSet) {
             for (const auto& term : channel.terms)
             {
                 digest.Int(term.power);
-                digest.Double(term.exponent);
-                digest.Double(term.coefficient);
+
+                if (!digest.Double(term.exponent) || !digest.Double(term.coefficient))
+                {
+                    return {};
+                }
             }
         }
     }
@@ -259,22 +215,26 @@ std::string DigestBasis(const qcx::basisset::BasisSet& basisSet) {
     return digest.PrefixedHex();
 }
 
-void DigestGridSettings(Fnv1a64& digest, const qcx::grid::XcGridSettings& settings) {
+bool DigestGridSettings(internal::F1Sha256& digest, const qcx::grid::XcGridSettings& settings) {
     digest.U64(static_cast<std::uint64_t>(settings.radialPoints));
     digest.U64(static_cast<std::uint64_t>(settings.angularPoints));
-    digest.Double(settings.alpha);
     digest.U64(static_cast<std::uint64_t>(settings.radialExponent));
-    digest.Double(settings.trimWeight);
     digest.U64(static_cast<std::uint64_t>(settings.blockTarget));
+    return digest.Double(settings.alpha) && digest.Double(settings.trimWeight);
 }
 
 std::string DigestGrid(const F1Midpoint& midpoint,
                        const qcx::properties::F1CertificateOptions& options) {
-    Fnv1a64 digest;
+    internal::F1Sha256 digest;
+    digest.Header(kF1StreamVersion, "grid");
     digest.String(options.functional);
-    DigestGridSettings(digest, options.grid);
+
+    if (!DigestGridSettings(digest, options.grid) || !digest.Double(options.xcScreeningTolerance))
+    {
+        return {};
+    }
+
     digest.U64(static_cast<std::uint64_t>(options.xcBatch.pointBatch));
-    digest.Double(options.xcScreeningTolerance);
 
     if (midpoint.engine != nullptr)
     {
@@ -289,41 +249,69 @@ std::string DigestGrid(const F1Midpoint& midpoint,
             {
                 for (std::size_t axis = 0; axis < 3; ++axis)
                 {
-                    digest.Double(block.points[point][axis]);
+                    if (!digest.Double(block.points[point][axis]))
+                    {
+                        return {};
+                    }
                 }
 
-                digest.Double(block.weights[point]);
+                if (!digest.Double(block.weights[point]))
+                {
+                    return {};
+                }
             }
         }
+    } else
+    {
+        digest.U64(0);
     }
 
     return digest.PrefixedHex();
 }
 
 std::string DigestBuilder(const qcx::properties::F1CertificateOptions& options) {
-    Fnv1a64 digest;
+    internal::F1Sha256 digest;
+    digest.Header(kF1StreamVersion, "builder");
     digest.String(options.functional);
     digest.Int(static_cast<int>(options.scope));
+    digest.Int(static_cast<int>(
+        options.referenceModel.has_value() ? static_cast<int>(*options.referenceModel) : -1));
     digest.Int(static_cast<int>(options.provenance.builder));
     digest.Int(static_cast<int>(options.provenance.iterationPrecision));
     digest.String(options.provenance.basisName);
     digest.String(options.provenance.assemblyBounds.provenance);
     digest.Bool(options.provenance.assemblyBounds.certified);
-    digest.Double(options.provenance.assemblyBounds.jkFockFrobeniusUpper);
-    digest.Double(options.provenance.assemblyBounds.xcFockFrobeniusUpper);
-    digest.Double(options.provenance.assemblyBounds.jkEnergyUpper);
-    digest.Double(options.provenance.assemblyBounds.xcEnergyUpper);
+
+    if (!digest.Double(options.provenance.assemblyBounds.jkFockFrobeniusUpper) ||
+        !digest.Double(options.provenance.assemblyBounds.xcFockFrobeniusUpper) ||
+        !digest.Double(options.provenance.assemblyBounds.jkEnergyUpper) ||
+        !digest.Double(options.provenance.assemblyBounds.xcEnergyUpper))
+    {
+        return {};
+    }
+
     digest.String(options.provenance.inputDigest);
-    DigestGridSettings(digest, options.grid);
-    digest.Double(options.xcScreeningTolerance);
+    digest.String(options.provenance.qcxRevision);
+    digest.String(options.provenance.excgridRevision);
+    digest.String(options.provenance.boysRevision);
+    digest.String(options.provenance.compilerAndVersion);
+    digest.String(options.provenance.libmAndVersion);
+    digest.String(options.provenance.floatingPointMode);
+    digest.String(options.provenance.integralFamilyAndScreen);
+    digest.String(options.provenance.xcMathBackend);
+
+    if (!DigestGridSettings(digest, options.grid) || !digest.Double(options.xcScreeningTolerance) ||
+        !digest.Double(options.curvatureMargin) || !digest.Double(options.lowestModeTolerance) ||
+        !digest.Double(options.stationarityTolerance))
+    {
+        return {};
+    }
+
     digest.U64(static_cast<std::uint64_t>(options.xcBatch.pointBatch));
     digest.U64(static_cast<std::uint64_t>(options.rotationDimensionCeiling));
     digest.U64(static_cast<std::uint64_t>(options.denseEriByteCap));
-    digest.Double(options.curvatureMargin);
-    digest.Double(options.lowestModeTolerance);
     digest.U64(static_cast<std::uint64_t>(options.lowestModeMaxIterations));
     digest.Bool(options.allowConditionalDavidson);
-    digest.Double(options.stationarityTolerance);
     digest.Bool(options.requireProductionMargin);
     return digest.PrefixedHex();
 }
@@ -822,6 +810,16 @@ qcx::Result<F1Midpoint> BuildF1Midpoint(const qcx::molecule::Molecule& molecule,
     }
 
     midpoint.frame = *certifiedFrame;
+    midpoint.frame.densityProjectorDifferenceUpper =
+        internal::DensityProjectorDifferenceUpper(midpoint.frame, reference.density);
+
+    if (!std::isfinite(midpoint.frame.densityProjectorDifferenceUpper))
+    {
+        return std::unexpected(
+            qcx::Refuse(refusal::kF1FrameNotOrthonormal,
+                        "F1 certificate: the density-projector difference bound is non-finite"));
+    }
+
     midpoint.fullBasisOrth = certifiedFrame->orthonormalBasis;
     midpoint.occupiedBasis = midpoint.fullBasisOrth.leftCols(static_cast<Eigen::Index>(o));
     midpoint.virtualBasis = midpoint.fullBasisOrth.rightCols(static_cast<Eigen::Index>(v));
@@ -907,8 +905,9 @@ qcx::Result<F1Midpoint> BuildF1Midpoint(const qcx::molecule::Molecule& molecule,
                             " functions but the reference states " + std::to_string(n)));
     }
 
-    Fnv1a64 eriDigest;
-    eriDigest.String("represented_fp64_eri_stream_v1");
+    internal::F1Sha256 eriDigest;
+    eriDigest.Header(kF1StreamVersion, "eri_quartet_stream");
+    eriDigest.String("represented_fp64_inputs_v1");
     eriDigest.U64(static_cast<std::uint64_t>(n));
 
     for (std::size_t p = 0; p < n; ++p)
@@ -919,7 +918,12 @@ qcx::Result<F1Midpoint> BuildF1Midpoint(const qcx::molecule::Molecule& molecule,
             {
                 for (std::size_t s = 0; s < n; ++s)
                 {
-                    eriDigest.Double((*eriAo)(p, q, r, s));
+                    if (!eriDigest.Double((*eriAo)(p, q, r, s)))
+                    {
+                        return std::unexpected(qcx::Refuse(
+                            refusal::kF1InputDigestMissing,
+                            "F1 certificate: a represented ERI stream value is non-finite"));
+                    }
                 }
             }
         }
@@ -1066,8 +1070,9 @@ qcx::Result<F1Midpoint> BuildF1Midpoint(const qcx::molecule::Molecule& molecule,
     {
         const auto& blocks = midpoint.engine->Grid().Blocks();
         const auto& evaluator = midpoint.engine->Evaluator();
-        Fnv1a64 aoDigest;
-        aoDigest.String("represented_fp64_ao_value_gradient_stream_v1");
+        internal::F1Sha256 aoDigest;
+        aoDigest.Header(kF1StreamVersion, "ao_value_gradient_stream");
+        aoDigest.String("represented_fp64_inputs_v1");
         aoDigest.U64(static_cast<std::uint64_t>(n));
         double valueRadiusMax = 0.0;
         double gradientRadiusMax = 0.0;
@@ -1085,12 +1090,23 @@ qcx::Result<F1Midpoint> BuildF1Midpoint(const qcx::molecule::Molecule& molecule,
                     continue;
                 }
 
-                for (std::size_t axis = 0; axis < 3; ++axis)
+                if (!aoDigest.Double(weight))
                 {
-                    aoDigest.Double(block.points[pointIndex][axis]);
+                    return std::unexpected(
+                        qcx::Refuse(refusal::kF1InputDigestMissing,
+                                    "F1 certificate: an AO stream weight is non-finite"));
                 }
 
-                aoDigest.Double(weight);
+                for (std::size_t axis = 0; axis < 3; ++axis)
+                {
+                    if (!aoDigest.Double(block.points[pointIndex][axis]))
+                    {
+                        return std::unexpected(
+                            qcx::Refuse(refusal::kF1InputDigestMissing,
+                                        "F1 certificate: an AO stream coordinate is non-finite"));
+                    }
+                }
+
                 auto enclosure = internal::EvaluateGradientsEnclosed(
                     evaluator,
                     block.points[pointIndex],
@@ -1106,15 +1122,27 @@ qcx::Result<F1Midpoint> BuildF1Midpoint(const qcx::molecule::Molecule& molecule,
                 for (std::size_t mu = 0; mu < enclosure->values.size(); ++mu)
                 {
                     const auto& value = enclosure->values[mu];
-                    aoDigest.Double(value.lo);
-                    aoDigest.Double(value.hi);
+
+                    if (!aoDigest.Double(value.lo) || !aoDigest.Double(value.hi))
+                    {
+                        return std::unexpected(
+                            qcx::Refuse(refusal::kF1InputDigestMissing,
+                                        "F1 certificate: an AO stream value is non-finite"));
+                    }
+
                     valueRadiusMax = std::max(valueRadiusMax, internal::F1Up(value.hi - value.lo));
 
                     for (std::size_t axis = 0; axis < 3; ++axis)
                     {
                         const auto& gradient = enclosure->gradients[mu][axis];
-                        aoDigest.Double(gradient.lo);
-                        aoDigest.Double(gradient.hi);
+
+                        if (!aoDigest.Double(gradient.lo) || !aoDigest.Double(gradient.hi))
+                        {
+                            return std::unexpected(
+                                qcx::Refuse(refusal::kF1InputDigestMissing,
+                                            "F1 certificate: an AO stream gradient is non-finite"));
+                        }
+
                         gradientRadiusMax =
                             std::max(gradientRadiusMax, internal::F1Up(gradient.hi - gradient.lo));
                     }
@@ -1155,8 +1183,9 @@ qcx::Result<F1Midpoint> BuildF1Midpoint(const qcx::molecule::Molecule& molecule,
         midpoint.inputLedger.sigmaWidthMax = sigmaWidthMax;
     } else
     {
-        Fnv1a64 aoDigest;
-        aoDigest.String("represented_fp64_ao_value_gradient_stream_v1");
+        internal::F1Sha256 aoDigest;
+        aoDigest.Header(kF1StreamVersion, "ao_value_gradient_stream");
+        aoDigest.String("represented_fp64_inputs_v1");
         aoDigest.U64(static_cast<std::uint64_t>(n));
         aoDigest.Bool(false);
         midpoint.aoStreamDigest = aoDigest.PrefixedHex();
@@ -2011,6 +2040,18 @@ qcx::Result<F1CertificateRecord> CertifyXcCurvature(const qcx::molecule::Molecul
     out.inputProvenance.floatingPointMode = runProvenance.floatingPointMode;
     out.inputProvenance.integralFamilyAndScreen = runProvenance.integralFamilyAndScreen;
     out.inputProvenance.xcMathBackend = runProvenance.xcMathBackend;
+
+    if (out.inputProvenance.basisDigest.empty() || out.inputProvenance.geometryDigest.empty() ||
+        out.inputProvenance.gridDigest.empty() ||
+        out.inputProvenance.aoValueGradientStreamDigest.empty() ||
+        out.inputProvenance.overlapDigest.empty() || out.inputProvenance.eriStreamDigest.empty() ||
+        out.inputProvenance.densityOrProjectorDigest.empty())
+    {
+        return fail(
+            qcx::Refuse(refusal::kF1InputDigestMissing,
+                        "F1 certificate: a represented input stream digest could not be formed"));
+    }
+
     out.inputLedger = midpoint.inputLedger;
     out.inputLedger.eriExactGaussianErrorBound = std::nullopt;
     out.inputLedger.eriReferenceValues = "represented_fp64";
@@ -2018,6 +2059,7 @@ qcx::Result<F1CertificateRecord> CertifyXcCurvature(const qcx::molecule::Molecul
     out.projectorPath.overlapMinEigenvalueLower = out.inputLedger.lambdaMinSLower;
     out.projectorPath.overlapInverseSqrtResidualUpper = out.inputLedger.epsilonXUpper;
     out.projectorPath.occupiedProjectorResidualUpper = out.inputLedger.projectorErrorUpper;
+    out.densityProjectorDifferenceUpper = midpoint.frame.densityProjectorDifferenceUpper;
 
     auto orbitalResult = BuildF1OrbitalHessian(midpoint, options);
 
@@ -2329,7 +2371,8 @@ std::string F1CertificateRecordToJson(const F1CertificateRecord& record) {
 
     std::ostringstream out;
     out << "{";
-    out << "\"reference_model\":" << JsonString(F1ReferenceModelName(record.referenceModel));
+    out << "\"schema\":\"qcx.f1-certificate.v1\"";
+    out << ",\"reference_model\":" << JsonString(F1ReferenceModelName(record.referenceModel));
     out << ",\"claim_string\":" << JsonString(record.claimString);
     out << ",\"status\":" << JsonString(StatusName(record.status));
     out << ",\"scope\":" << JsonString(ScopeName(record.scope));
@@ -2339,8 +2382,20 @@ std::string F1CertificateRecordToJson(const F1CertificateRecord& record) {
     out << ",\"grid_fingerprint\":" << JsonString(record.gridFingerprint);
     out << ",\"refusal_id\":" << JsonString(record.refusalId);
     out << ",\"refusal_message\":" << JsonString(record.refusalMessage);
-    out << ",\"provenance\":{";
-    out << "\"basis_digest\":" << JsonString(provenance.basisDigest);
+    out << ",\"input_digests\":[";
+
+    for (std::size_t index = 0; index < record.inputDigests.size(); ++index)
+    {
+        if (index > 0)
+        {
+            out << ",";
+        }
+
+        out << JsonString(record.inputDigests[index]);
+    }
+
+    out << "]";
+    out << ",\"basis_digest\":" << JsonString(provenance.basisDigest);
     out << ",\"geometry_digest\":" << JsonString(provenance.geometryDigest);
     out << ",\"grid_digest\":" << JsonString(provenance.gridDigest);
     out << ",\"ao_value_gradient_stream_digest\":"
@@ -2356,15 +2411,13 @@ std::string F1CertificateRecordToJson(const F1CertificateRecord& record) {
     out << ",\"floating_point_mode\":" << JsonString(provenance.floatingPointMode);
     out << ",\"integral_family_and_screen\":" << JsonString(provenance.integralFamilyAndScreen);
     out << ",\"xc_math_backend\":" << JsonString(provenance.xcMathBackend);
-    out << "},\"semantics\":{";
-    out << "\"basis_convention\":" << JsonString(semantics.basisConvention);
+    out << ",\"basis_convention\":" << JsonString(semantics.basisConvention);
     out << ",\"grid_semantics\":" << JsonString(semantics.gridSemantics);
     out << ",\"exact_integral_semantics\":" << JsonString(semantics.exactIntegralSemantics);
     out << ",\"overlap_semantics\":" << JsonString(semantics.overlapSemantics);
     out << ",\"xc_semantics\":" << JsonString(semantics.xcSemantics);
     out << ",\"numerical_environment\":" << JsonString(semantics.numericalEnvironment);
-    out << "},\"ledger\":{";
-    out << "\"lambda_min_s_lower\":" << JsonNumber(ledger.lambdaMinSLower);
+    out << ",\"lambda_min_s_lower\":" << JsonNumber(ledger.lambdaMinSLower);
     out << ",\"epsilon_x_upper\":" << JsonNumber(ledger.epsilonXUpper);
     out << ",\"occupied_frame_error_upper\":" << JsonNumber(ledger.occupiedFrameErrorUpper);
     out << ",\"projector_error_upper\":" << JsonNumber(ledger.projectorErrorUpper);
@@ -2384,7 +2437,7 @@ std::string F1CertificateRecordToJson(const F1CertificateRecord& record) {
                 ? JsonNumber(*ledger.eriExactGaussianErrorBound)
                 : "null");
     out << ",\"eri_reference_values\":" << JsonString(ledger.eriReferenceValues);
-    out << "}}";
+    out << "}";
     return out.str();
 }
 

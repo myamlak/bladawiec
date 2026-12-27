@@ -80,6 +80,11 @@ Eigen::MatrixXd F1ProductErrorUpper(const Eigen::MatrixXd& a,
 }
 
 double F1ErrorFrobeniusUpper(const Eigen::MatrixXd& errorMatrix) {
+    if (errorMatrix.rows() <= 0 || errorMatrix.cols() <= 0)
+    {
+        return std::numeric_limits<double>::infinity();
+    }
+
     double sumSquares = 0.0;
 
     for (Eigen::Index i = 0; i < errorMatrix.rows(); ++i)

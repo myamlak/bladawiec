@@ -979,29 +979,53 @@ qcx::Result<InverseSqrtCertificate> CertifyInverseSquareRoot(const Eigen::Matrix
                         "F1 enclosure: the inverse-square-root residual delta is not below one"));
     }
 
-    const double oneMinusDeltaLower = NextDown(1.0 - delta);
-    const double onePlusDeltaUpper = NextUp(1.0 + delta);
+    const IntervalMatrix asymmetryIntervals = F1IntervalSubMatrix(PointMatrix(xHat), mIntervals);
+    const double asymmetryUpper = FrobeniusAbsUpper(asymmetryIntervals);
+    const double inverseMUpper = UpDivide(1.0, mSpd->lambdaMinLower);
+    const double inverseSquaredUpper = F1UpMul(inverseMUpper, inverseMUpper);
+    const double differenceUpper = F1UpMul(inverseSquaredUpper, residualUpper);
+    const double normMUpper = FrobeniusAbsUpper(mIntervals);
+    const double normMSquaredUpper = F1UpMul(normMUpper, normMUpper);
 
-    if (!(oneMinusDeltaLower > 0.0) || !std::isfinite(onePlusDeltaUpper))
+    if (!std::isfinite(differenceUpper) || !std::isfinite(inverseMUpper) ||
+        !std::isfinite(normMSquaredUpper) || !(normMSquaredUpper > 0.0))
     {
         return std::unexpected(
             qcx::Refuse(refusal::kF1InverseSqrtUnverified,
-                        "F1 enclosure: the inverse-square-root residual envelope is invalid"));
+                        "F1 enclosure: a required inverse-square-root norm enclosure is not "
+                        "finite"));
     }
 
-    const double sqrtMinusLower = NextDown(std::sqrt(oneMinusDeltaLower));
-    const double sqrtPlusUpper = NextUp(std::sqrt(onePlusDeltaUpper));
-    const double etaLeft = NextUp(1.0 - sqrtMinusLower);
-    const double etaRight = NextUp(sqrtPlusUpper - 1.0);
-    const double eta = std::max(etaLeft, etaRight);
-    const double etaOverLambda = UpDivide(eta, overlap->lambdaMinLower);
-    const IntervalMatrix asymmetryIntervals = F1IntervalSubMatrix(PointMatrix(xHat), mIntervals);
-    const double asymmetryUpper = FrobeniusAbsUpper(asymmetryIntervals);
-    const double epsilon = F1UpAdd(asymmetryUpper, etaOverLambda);
-    const double inverseMUpper = UpDivide(1.0, mSpd->lambdaMinLower);
+    // M^{-2} - S = M^{-1}(M S M - I) M^{-1}, so
+    // ||M^{-2} - S||_2 <= ||M^{-1}||_2^2 ||M S M - I||_F. The inverse-square-root
+    // map is operator-Lipschitz on SPD matrices with spectrum >= m:
+    // ||A^{-1/2} - S^{-1/2}||_2 <= ||A - S||_2 / (2 m^{3/2}).
+    const double spectralLowerFromM = NextDown(1.0 / normMSquaredUpper);
+    const double spectralLower = std::min(overlap->lambdaMinLower, spectralLowerFromM);
+
+    if (!std::isfinite(spectralLower) || !(spectralLower > 0.0))
+    {
+        return std::unexpected(qcx::Refuse(
+            refusal::kF1InverseSqrtUnverified,
+            "F1 enclosure: the inverse-square-root Lipschitz spectral lower bound is not "
+            "strictly positive"));
+    }
+
+    const double rootLower = NextDown(std::sqrt(spectralLower));
+    const double threeHalvesLower = NextDown(spectralLower * rootLower);
+    const double denominatorLower = NextDown(2.0 * threeHalvesLower);
+
+    if (!std::isfinite(denominatorLower) || !(denominatorLower > 0.0))
+    {
+        return std::unexpected(
+            qcx::Refuse(refusal::kF1InverseSqrtUnverified,
+                        "F1 enclosure: the inverse-square-root Lipschitz denominator is invalid"));
+    }
+
+    const double epsilon = F1UpAdd(asymmetryUpper, UpDivide(differenceUpper, denominatorLower));
     const double skewProduct = F1UpMul(inverseMUpper, asymmetryUpper);
 
-    if (!std::isfinite(epsilon) || !std::isfinite(inverseMUpper) || !(skewProduct < 1.0))
+    if (!std::isfinite(epsilon) || !(skewProduct < 1.0))
     {
         return std::unexpected(qcx::Refuse(
             refusal::kF1InverseSqrtUnverified,
@@ -1213,6 +1237,17 @@ qcx::Result<double> CertifyOccupiedGapLower(const Eigen::VectorXd& orbitalEnergi
             qcx::Refuse(refusal::kF1OccupiedGapUnresolved,
                         "F1 enclosure: the represented one-electron eigenvalues do not define an "
                         "occupied/virtual partition"));
+    }
+
+    for (Eigen::Index index = 1; index < orbitalEnergies.size(); ++index)
+    {
+        if (orbitalEnergies(index) < orbitalEnergies(index - 1))
+        {
+            return std::unexpected(qcx::Refuse(
+                refusal::kF1OccupiedGapUnresolved,
+                "F1 enclosure: represented one-electron eigenvalues are not in nondecreasing "
+                "order"));
+        }
     }
 
     const Eigen::Index occ = static_cast<Eigen::Index>(occupied);
@@ -1440,7 +1475,7 @@ qcx::Result<SpinDensityBox> ContractOneSpinImpl(const AoPointEnclosure& ao,
     if (projectionExactlyZero)
     {
         return std::unexpected(qcx::Refuse(
-            refusal::kF1AoLowDensityUnresolved,
+            refusal::kF1DensityBoxInvalid,
             "F1 enclosure: a nonzero AO vector has an exactly zero occupied projection"));
     }
 
@@ -1652,6 +1687,44 @@ qcx::Result<DensitySigmaBox> ContractDensitySigmaBox(
     box.exactZeroAoVector = closed->exactZeroAoVector;
     box.occupiedTerms = occupied;
     return box;
+}
+
+double DensityProjectorDifferenceUpper(const CertifiedOrbitalFrame& frame,
+                                       const Eigen::MatrixXd& density) {
+    if (!SquareFinite(frame.coefficientsAo) || !SquareFinite(density) ||
+        density.rows() != frame.coefficientsAo.rows() || frame.occupied == 0 ||
+        frame.occupied > static_cast<std::size_t>(frame.coefficientsAo.rows()))
+    {
+        return std::numeric_limits<double>::infinity();
+    }
+
+    const Eigen::Index n = frame.coefficientsAo.rows();
+    const Eigen::Index occ = static_cast<Eigen::Index>(frame.occupied);
+    IntervalMatrix occupiedFrame(n, occ);
+
+    for (Eigen::Index row = 0; row < n; ++row)
+    {
+        for (Eigen::Index col = 0; col < occ; ++col)
+        {
+            occupiedFrame.At(row, col) = F1PointInterval(frame.coefficientsAo(row, col));
+        }
+    }
+
+    const IntervalMatrix projector =
+        MultiplyIntervals(occupiedFrame, TransposeIntervals(occupiedFrame));
+    IntervalMatrix twiceProjector(n, n);
+
+    for (Eigen::Index row = 0; row < n; ++row)
+    {
+        for (Eigen::Index col = 0; col < n; ++col)
+        {
+            twiceProjector.At(row, col) =
+                F1IntervalMul(F1PointInterval(2.0), projector.At(row, col));
+        }
+    }
+
+    const IntervalMatrix difference = F1IntervalSubMatrix(PointMatrix(density), twiceProjector);
+    return FrobeniusAbsUpper(difference);
 }
 
 } // namespace qcx::properties::internal

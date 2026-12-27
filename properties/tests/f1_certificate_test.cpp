@@ -6,6 +6,7 @@
 #include "h2o_sto3g.hpp"
 #include "internal/f1_enclosures.hpp"
 #include "internal/f1_forward_error.hpp"
+#include "internal/f1_sha256.hpp"
 #include "internal/f1_xc_interval.hpp"
 #include "qcx/basisset/basis_set.hpp"
 #include "qcx/grid/xc_grid_engine.hpp"
@@ -363,13 +364,19 @@ TEST(F1CertificateTest, PublicHfRefusesUntilTheReferenceScopeIsSettled) {
     EXPECT_LE(record.inputLedger.projectorErrorUpper, 1e-10);
     EXPECT_FALSE(record.inputLedger.eriExactGaussianErrorBound.has_value());
     EXPECT_EQ(record.inputLedger.eriReferenceValues, "represented_fp64");
-    EXPECT_FALSE(record.inputProvenance.basisDigest.empty());
-    EXPECT_FALSE(record.inputProvenance.geometryDigest.empty());
-    EXPECT_FALSE(record.inputProvenance.gridDigest.empty());
-    EXPECT_FALSE(record.inputProvenance.aoValueGradientStreamDigest.empty());
-    EXPECT_FALSE(record.inputProvenance.overlapDigest.empty());
-    EXPECT_FALSE(record.inputProvenance.eriStreamDigest.empty());
-    EXPECT_FALSE(record.inputProvenance.densityOrProjectorDigest.empty());
+
+    for (const std::string* digest : {&record.inputProvenance.basisDigest,
+                                      &record.inputProvenance.geometryDigest,
+                                      &record.inputProvenance.gridDigest,
+                                      &record.inputProvenance.aoValueGradientStreamDigest,
+                                      &record.inputProvenance.overlapDigest,
+                                      &record.inputProvenance.eriStreamDigest,
+                                      &record.inputProvenance.densityOrProjectorDigest})
+    {
+        EXPECT_EQ(digest->rfind("sha256:", 0), 0U);
+        EXPECT_EQ(digest->size(), 7U + 64U);
+    }
+
     EXPECT_EQ(record.inputProvenance.qcxRevision, "qcx-test");
     EXPECT_EQ(record.inputProvenance.xcMathBackend, "excgrid_interval_tier_2");
     EXPECT_EQ(record.projectorPath.overlapMinEigenvalueLower, record.inputLedger.lambdaMinSLower);
@@ -378,6 +385,8 @@ TEST(F1CertificateTest, PublicHfRefusesUntilTheReferenceScopeIsSettled) {
     EXPECT_EQ(record.projectorPath.occupiedProjectorResidualUpper,
               record.inputLedger.projectorErrorUpper);
     const std::string json = qcx::properties::F1CertificateRecordToJson(record);
+    EXPECT_NE(json.find("\"schema\":\"qcx.f1-certificate.v1\""), std::string::npos);
+    EXPECT_NE(json.find("\"input_digests\":["), std::string::npos);
     EXPECT_NE(json.find("\"reference_model\":\"represented_fp64_inputs_v1\""), std::string::npos);
     EXPECT_NE(json.find("\"claim_string\":\"represented_fp64_inputs\""), std::string::npos);
     EXPECT_NE(json.find("\"eri_exact_gaussian_error_bound\":null"), std::string::npos);
@@ -425,10 +434,13 @@ TEST(F1CertificateTest, PublicHfRefusesUntilTheReferenceScopeIsSettled) {
     }
 
     ASSERT_EQ(record.inputDigests.size(), 8U);
-    EXPECT_EQ(record.inputDigests[0].rfind("geometry=fnv1a64:", 0), 0U);
-    EXPECT_EQ(record.inputDigests[6].rfind("grid=fnv1a64:", 0), 0U);
-    EXPECT_EQ(record.inputDigests[7].rfind("builder=fnv1a64:", 0), 0U);
-    EXPECT_EQ(record.gridFingerprint.rfind("fnv1a64:", 0), 0U);
+    EXPECT_EQ(record.inputDigests[0].rfind("geometry=sha256:", 0), 0U);
+    EXPECT_EQ(record.inputDigests[6].rfind("grid=sha256:", 0), 0U);
+    EXPECT_EQ(record.inputDigests[7].rfind("builder=sha256:", 0), 0U);
+    EXPECT_EQ(record.gridFingerprint.rfind("sha256:", 0), 0U);
+    EXPECT_GE(record.densityProjectorDifferenceUpper, 0.0);
+    EXPECT_TRUE(std::isfinite(record.densityProjectorDifferenceUpper));
+    EXPECT_LT(record.densityProjectorDifferenceUpper, 1e-8);
 }
 
 TEST(F1CertificateTest, NonCanonicalFockBlocksReachTheFailClosedEnvelope) {
@@ -791,7 +803,7 @@ TEST(F1CertificateTest, IntervalRouteC2AndAbsoluteWeightAccumulation) {
     auto scale = qcx::properties::internal::MakeF1GeodesicScale(sChord);
     ASSERT_TRUE(scale.has_value()) << scale.error().message;
     ASSERT_GE(scale->geodesicLengthUpper, std::asin(sChord));
-    ASSERT_LT(scale->geodesicLengthUpper, std::asin(sChord) + 1e-15);
+    ASSERT_LT(scale->geodesicLengthUpper, std::asin(sChord) + 2e-15);
     const double length = scale->geodesicLengthUpper;
 
     qcx::properties::internal::F1XcSums positive;
@@ -843,7 +855,7 @@ TEST(F1CertificateTest, IntervalRouteC2AndAbsoluteWeightAccumulation) {
     // A box reaching the density boundary takes route 2 and refuses the
     // certificate; the refused-point count is preserved.
     const qcx::properties::internal::F1PointRadii boundary{
-        1e-12, 0.0, 0.02, 0.0, 0.0, 0.02, 0.0, 1e-3, 0.0};
+        1e-12, 0.0, 0.02, 0.0, 0.0, 0.02, 0.0, 1e-4, 0.0};
     auto boundaryScale = qcx::properties::internal::MakeF1GeodesicScale(0.01);
     ASSERT_TRUE(boundaryScale.has_value());
     qcx::properties::internal::F1XcSums refused;
@@ -874,7 +886,7 @@ TEST(F1CertificateTest, GeodesicScaleAndRadiiUseAsinOfChord) {
     EXPECT_GE(scale->sChordUpper, chord);
     EXPECT_LT(scale->sChordUpper, chord + 1e-15);
     EXPECT_GE(scale->geodesicLengthUpper, std::asin(chord));
-    EXPECT_LT(scale->geodesicLengthUpper, std::asin(chord) + 1e-15);
+    EXPECT_LT(scale->geodesicLengthUpper, std::asin(chord) + 2e-15);
     EXPECT_GT(scale->geodesicLengthUpper, chord);
 
     for (const double bad : {1.0,
@@ -1074,6 +1086,33 @@ TEST(F1CertificateTest, FourHalfTransformPerturbationStaysInsideForwardEnvelope)
     EXPECT_GE(qcx::properties::internal::F1ErrorFrobeniusUpper(errorRadius), actualError.norm());
 }
 
+TEST(F1CertificateTest, Sha256CanonicalStreamDigestVectorAndInvalidRejection) {
+    qcx::properties::internal::F1Sha256 hasher;
+    hasher.Bytes("abc", 3);
+    EXPECT_EQ(hasher.Hex(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+
+    qcx::properties::internal::F1Sha256 positiveZero;
+    qcx::properties::internal::F1Sha256 negativeZero;
+    ASSERT_TRUE(positiveZero.Double(0.0));
+    ASSERT_TRUE(negativeZero.Double(-0.0));
+    EXPECT_NE(positiveZero.Hex(), negativeZero.Hex());
+
+    qcx::properties::internal::F1Sha256 nanHasher;
+    EXPECT_FALSE(nanHasher.Double(std::numeric_limits<double>::quiet_NaN()));
+    qcx::properties::internal::F1Sha256 infinityHasher;
+    EXPECT_FALSE(infinityHasher.Double(std::numeric_limits<double>::infinity()));
+
+    qcx::properties::internal::F1Sha256 first;
+    first.Header("qcx-f1-stream-v1", "matrix");
+    Eigen::MatrixXd matrix(2, 2);
+    matrix << 1.0, -2.0, 0.5, 3.25;
+    ASSERT_TRUE(first.Matrix(matrix));
+    qcx::properties::internal::F1Sha256 second;
+    second.Header("qcx-f1-stream-v1", "matrix");
+    ASSERT_TRUE(second.Matrix(matrix));
+    EXPECT_EQ(first.Hex(), second.Hex());
+}
+
 TEST(F1CertificateTest, ReferenceModelProvenanceAndJsonControls) {
     auto fixtureResult = MakeWaterFixture();
     ASSERT_TRUE(fixtureResult.has_value()) << fixtureResult.error().message;
@@ -1151,10 +1190,18 @@ TEST(F1CertificateTest, VerifiedSpdInverseSqrtAndFrameEnclosures) {
                                   solver.eigenvectors().transpose();
     EXPECT_GT(xCertificate->epsilonXUpper, 0.0);
     EXPECT_LT(xCertificate->epsilonXUpper, 1e-10);
-    EXPECT_LT((xCertificate->inverseSquareRoot - trueX).norm(),
-              xCertificate->epsilonXUpper + 1e-14);
+    EXPECT_LE((xCertificate->inverseSquareRoot - trueX).norm(), xCertificate->epsilonXUpper);
     EXPECT_LT(xCertificate->residualFrobeniusUpper, 1e-12);
     EXPECT_LT(xCertificate->symmetrisationErrorUpper, 1e-14);
+
+    const Eigen::MatrixXd scalarOverlap = Eigen::MatrixXd::Constant(1, 1, 0.25);
+    const Eigen::MatrixXd scalarZero = Eigen::MatrixXd::Zero(1, 1);
+    const Eigen::MatrixXd scalarCandidate = Eigen::MatrixXd::Constant(1, 1, 2.01);
+    auto scalarCertificate = qcx::properties::internal::CertifyInverseSquareRoot(
+        scalarOverlap, scalarZero, scalarCandidate);
+    ASSERT_TRUE(scalarCertificate.has_value()) << scalarCertificate.error().message;
+    EXPECT_GE(scalarCertificate->epsilonXUpper, 0.01);
+    EXPECT_LT(scalarCertificate->epsilonXUpper, 0.011);
 
     Eigen::MatrixXd skew = xHat;
     skew(0, 1) += 1e-13;
@@ -1371,7 +1418,7 @@ TEST(F1CertificateTest, AoPointWrapperAndDensitySigmaBoxes) {
                                                      static_cast<Eigen::Index>(kNumBasis));
     auto lowDensity = qcx::properties::internal::ContractDensitySigmaBox(zeroFrame, kOccupied, *ao);
     ASSERT_FALSE(lowDensity.has_value());
-    EXPECT_EQ(lowDensity.error().id, qcx::properties::refusal::kF1AoLowDensityUnresolved.id);
+    EXPECT_EQ(lowDensity.error().id, qcx::properties::refusal::kF1DensityBoxInvalid.id);
 }
 
 TEST(F1CertificateTest, Q788InverseRootDeltaCriterionAndSpinDensitySeams) {
@@ -1448,7 +1495,7 @@ TEST(F1CertificateTest, Q788InverseRootDeltaCriterionAndSpinDensitySeams) {
                                                       static_cast<Eigen::Index>(kNumBasis));
     auto zeroProjection = qcx::properties::internal::ContractOneSpin(*ao, emptyFrame, kOccupied);
     ASSERT_FALSE(zeroProjection.has_value());
-    EXPECT_EQ(zeroProjection.error().id, qcx::properties::refusal::kF1AoLowDensityUnresolved.id);
+    EXPECT_EQ(zeroProjection.error().id, qcx::properties::refusal::kF1DensityBoxInvalid.id);
 
     const Eigen::MatrixXd radius = Eigen::MatrixXd::Constant(
         static_cast<Eigen::Index>(kNumBasis), static_cast<Eigen::Index>(kNumBasis), 1e-13);

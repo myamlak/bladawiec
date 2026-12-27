@@ -116,6 +116,7 @@ struct CertifiedOrbitalFrame {
     double orthonormalityResidualUpper = 0.0; ///< ||C_c^T S C_c - I||_F upper bound.
     double occupiedProjectorResidualUpper =
         0.0; ///< Projector symmetry/idempotency residual upper bound.
+    double densityProjectorDifferenceUpper = 0.0; ///< ||D_ref - 2 Q_occ Q_occ^T||_F upper bound.
     std::size_t occupied = 0; ///< Occupied spatial orbitals.
 };
 
@@ -133,6 +134,14 @@ struct CertifiedOrbitalFrame {
     const Eigen::MatrixXd& overlapMidpoint,
     const Eigen::MatrixXd& overlapRadius,
     std::size_t occupied);
+
+/// Upper bound on the difference between a represented SCF density and the
+/// twisted-occupation density of the certified frame.
+/// \param frame Certified orbital frame.
+/// \param density Represented density matrix.
+/// \returns The Frobenius upper bound, or +infinity for invalid inputs.
+[[nodiscard]] double DensityProjectorDifferenceUpper(const CertifiedOrbitalFrame& frame,
+                                                     const Eigen::MatrixXd& density);
 
 /// Lower bound on the occupied-virtual energy gap from represented orbital
 /// energies.

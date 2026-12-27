@@ -13,6 +13,7 @@
 #include "qcx/error.hpp"
 
 #include <Eigen/Core>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <excgrid/kernel.hpp>
@@ -33,14 +34,48 @@ inline constexpr double kF1UnitRoundoff = 1.0 / 9007199254740992.0;
 /// \returns gamma_k, or +infinity when k u >= 1/2.
 /// \ingroup qcx-properties
 [[nodiscard]] inline double F1GammaRounding(std::size_t terms) noexcept {
-    const double x = static_cast<double>(terms) * kF1UnitRoundoff;
+    if (terms == 0)
+    {
+        return 0.0;
+    }
+
+    const double k = static_cast<double>(terms);
+
+    if (!std::isfinite(k))
+    {
+        return std::numeric_limits<double>::infinity();
+    }
+
+    const double product = k * kF1UnitRoundoff;
+
+    if (!std::isfinite(product))
+    {
+        return std::numeric_limits<double>::infinity();
+    }
+
+    const double x =
+        std::nextafter(product == 0.0 ? 0.0 : product, std::numeric_limits<double>::infinity());
 
     if (!(x < 0.5))
     {
         return std::numeric_limits<double>::infinity();
     }
 
-    return x / (1.0 - x);
+    const double denominator = std::nextafter(1.0 - x, -std::numeric_limits<double>::infinity());
+
+    if (!(denominator > 0.0))
+    {
+        return std::numeric_limits<double>::infinity();
+    }
+
+    const double quotient = x / denominator;
+
+    if (!std::isfinite(quotient))
+    {
+        return std::numeric_limits<double>::infinity();
+    }
+
+    return std::nextafter(quotient, std::numeric_limits<double>::infinity());
 }
 
 /// Outward rounding of a finite nonnegative scalar: nextafter toward +inf.

@@ -306,6 +306,7 @@ struct F1CertificateRecord {
         F1MuCertificateKind::kCertifiedInertia; ///< Curvature certificate route.
     double gammaJkUpper = 0.0; ///< J/K-only Gamma upper bound.
     double hessianBuildErrorUpper = 0.0; ///< Weyl envelope of the Hessian construction.
+    double densityProjectorDifferenceUpper = 0.0; ///< ||D_ref - 2 P_occ||_F upper bound.
     double fp64EvaluationErrorUpper = 0.0; ///< Midpoint energy evaluation envelope, Eh.
     double relaxationErrorUpper = 0.0; ///< Theorem-1 relaxation envelope, Eh.
     double jkFockAssemblyErrorUpper = 0.0; ///< Input iteration J/K Fock bound, Eh.

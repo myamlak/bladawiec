@@ -29,7 +29,14 @@ double F1UpAdd(double left, double right) noexcept {
 }
 
 double F1UpMul(double left, double right) noexcept {
-    return F1Up(left * right);
+    const double product = left * right;
+
+    if (product == 0.0 && left > 0.0 && right > 0.0)
+    {
+        return std::nextafter(0.0, std::numeric_limits<double>::infinity());
+    }
+
+    return F1Up(product);
 }
 
 double F1UpSqrt(double value) noexcept {
@@ -296,8 +303,20 @@ bool F1RadiusEnvelopeCertified(const F1PointRadii& point, const F1GeodesicScale&
         return false;
     }
 
-    // The first-order radii are the S-metric envelope a and b themselves.
-    if (!(point.y1Rho >= point.a) || !(point.y1Grad >= point.b))
+    const double length = scale.geodesicLengthUpper;
+    auto expectedScale = MakeF1GeodesicScale(scale.sChordUpper);
+
+    if (!expectedScale.has_value() || length > expectedScale->geodesicLengthUpper)
+    {
+        return false;
+    }
+
+    // The first-order radii are the S-metric envelope a and b themselves, and
+    // the second-order radii are L times the first-order radii for the same
+    // projector perturbation.
+    if (!(point.y1Rho >= point.a) || !(point.y1Grad >= point.b) ||
+        !(point.y2Rho <= F1UpMul(length, point.y1Rho)) ||
+        !(point.y2Grad <= F1UpMul(length, point.y1Grad)))
     {
         return false;
     }
