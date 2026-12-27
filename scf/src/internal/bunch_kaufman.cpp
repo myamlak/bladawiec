@@ -129,16 +129,18 @@ int CompareMagnitude(const ExactProduct& first, const ExactProduct& second) noex
     }
 
     // Equal top bit: the mantissa bit lengths of 53-bit products differ by at
-    // most one, so the exponent alignment shift is at most one bit.
+    // most one, so the exponent alignment shift is at most one bit. The
+    // mantissa with the larger power-of-two exponent is shifted left so that
+    // both are expressed at the smaller exponent.
     Unsigned128 firstMantissa = first.mantissa;
     Unsigned128 secondMantissa = second.mantissa;
     const int delta = first.exponent - second.exponent;
 
     if (delta > 0)
     {
-        secondMantissa = ShiftLeft(secondMantissa, delta);
+        firstMantissa = ShiftLeft(firstMantissa, delta);
     } else if (delta < 0)
-    { firstMantissa = ShiftLeft(firstMantissa, -delta); }
+    { secondMantissa = ShiftLeft(secondMantissa, -delta); }
 
     if (firstMantissa.high != secondMantissa.high)
     {
@@ -282,6 +284,36 @@ int ExactDeterminantSign(double a11, double a22, double a21) noexcept {
     const int comparison = CompareMagnitude(diagonal, square);
 
     return comparison > 0 ? 1 : (comparison < 0 ? -1 : 0);
+}
+
+BlockInertia InertiaOfTwoByTwoBlock(double a11, double a22, double a21) noexcept {
+    const int determinantSign = ExactDeterminantSign(a11, a22, a21);
+    const int traceSign = ExactSumSign(a11, a22);
+    BlockInertia inertia;
+
+    if (determinantSign < 0)
+    {
+        inertia.negative = 1;
+    } else if (determinantSign > 0)
+    {
+        if (traceSign < 0)
+        {
+            inertia.negative = 2;
+        }
+    } else if (traceSign == 0)
+    {
+        inertia.zero = 2;
+    } else
+    {
+        inertia.zero = 1;
+
+        if (traceSign < 0)
+        {
+            inertia.negative = 1;
+        }
+    }
+
+    return inertia;
 }
 
 double AbsDifferenceUpper(double a, double b) noexcept {
@@ -568,29 +600,12 @@ BunchKaufmanFactorisation FactoriseBunchKaufman(const Eigen::MatrixXd& matrix) {
             diagonalMatrix(eb1, eb1) = a22;
             diagonalMatrix(eb, eb1) = a21;
             diagonalMatrix(eb1, eb) = a21;
-            // Verified exact signs of the represented 2x2 determinant and
-            // trace: no ordinary floating-point determinant or sum test.
-            const int determinantSign = ExactDeterminantSign(a11, a22, a21);
-            const int traceSign = ExactSumSign(a11, a22);
-
-            if (determinantSign < 0)
-            {
-                ++negativeCount;
-            } else if (determinantSign > 0)
-            {
-                if (traceSign < 0)
-                {
-                    negativeCount += 2;
-                }
-            } else
-            {
-                ++zeroCount;
-
-                if (traceSign < 0)
-                {
-                    ++negativeCount;
-                }
-            }
+            // Verified exact inertia of the represented 2x2 block: no
+            // ordinary floating-point determinant or sum test, and a zero
+            // trace with a zero determinant counts both zero eigenvalues.
+            const BlockInertia inertia = InertiaOfTwoByTwoBlock(a11, a22, a21);
+            negativeCount += inertia.negative;
+            zeroCount += inertia.zero;
 
             block += 2;
         }
@@ -620,10 +635,13 @@ BunchKaufmanFactorisation FactoriseBunchKaufman(const Eigen::MatrixXd& matrix) {
 
     // Outward-rounded Higham residual bound. The magnitude term is bounded by
     // the triangle inequality over the two non-negative Frobenius norms so no
-    // rounded matrix addition enters it.
+    // rounded matrix addition enters it; the (1 + gamma_{8 n}) factor encloses
+    // the two rounded Eigen matrix products of the non-negative |L| |D| |L|^T
+    // magnitude matrix (8 n is conservative for two products of length n).
     const double residualScale = AddUp(1.0, GammaRounding(n * n));
-    const double magnitudeNorm =
-        AddUp(FrobeniusUpper(permutedMatrix.cwiseAbs()), FrobeniusUpper(absoluteProduct));
+    const double productScale = AddUp(1.0, GammaRounding(8 * n));
+    const double magnitudeNorm = AddUp(FrobeniusUpper(permutedMatrix.cwiseAbs()),
+                                       MulUp(FrobeniusUpper(absoluteProduct), productScale));
     result.residualBound = AddUp(MulUp(result.residualFrobenius, residualScale),
                                  MulUp(GammaRounding(n + 3), magnitudeNorm));
 

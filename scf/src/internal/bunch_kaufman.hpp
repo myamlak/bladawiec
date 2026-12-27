@@ -45,16 +45,31 @@ inline double AddUp(double a, double b) noexcept {
 }
 
 /// Outward (lower) difference a - b: the next binary64 value below the
-/// rounded difference. Used for the downward-rounded shift.
+/// rounded difference. Used for the downward-rounded shift. When the finite
+/// exact difference overflows positively, the largest finite double is
+/// returned (still a lower bound); negative overflow returns -infinity.
 /// \param a The minuend.
 /// \param b The subtrahend.
 /// \returns A lower bound on a - b.
 inline double SubDown(double a, double b) noexcept {
     const double difference = a - b;
 
-    return std::isfinite(difference)
-               ? std::nextafter(difference, -std::numeric_limits<double>::infinity())
-               : difference;
+    if (std::isnan(difference))
+    {
+        return -std::numeric_limits<double>::infinity();
+    }
+
+    if (difference == std::numeric_limits<double>::infinity())
+    {
+        return std::numeric_limits<double>::max();
+    }
+
+    if (difference == -std::numeric_limits<double>::infinity())
+    {
+        return difference;
+    }
+
+    return std::nextafter(difference, -std::numeric_limits<double>::infinity());
 }
 
 /// Outward (upper) product of two non-negative finite values.
@@ -177,6 +192,24 @@ int ExactDeterminantSign(double a11, double a22, double a21) noexcept;
 /// \returns An upper bound on |a - b|.
 double AbsDifferenceUpper(double a, double b) noexcept;
 
+/// The exact inertia counts of one represented symmetric 2x2 block
+/// [[a11, a21], [a21, a22]], decided by the verified exact determinant and
+/// trace signs.
+/// \ingroup qcx-scf
+struct BlockInertia {
+    /// Number of negative eigenvalues (0, 1 or 2).
+    std::size_t negative = 0;
+    /// Number of zero eigenvalues (0, 1 or 2).
+    std::size_t zero = 0;
+};
+
+/// The exact inertia of the symmetric 2x2 block [[a11, a21], [a21, a22]].
+/// \param a11 The (1,1) entry.
+/// \param a22 The (2,2) entry.
+/// \param a21 The off-diagonal entry.
+/// \returns The negative and zero eigenvalue counts.
+BlockInertia InertiaOfTwoByTwoBlock(double a11, double a22, double a21) noexcept;
+
 /// One Bunch-Kaufman factorisation P A P^T = L D L^T of a real symmetric
 /// matrix.
 /// Public aggregate: the fields are the API (aggregate-struct exemption).
@@ -209,9 +242,11 @@ struct BunchKaufmanFactorisation {
     /// residual matrix, and the certified upper bound on the factorisation
     /// residual's spectral norm:
     /// ||A_perm - L D L^T||_2 <= residualFrobenius (1 + gamma_{n^2})
-    ///                              + gamma_{n + 3} || |A_perm| + |L| |D| |L|^T ||_F,
+    ///     + gamma_{n + 3} (||A_perm||_F
+    ///                      + (1 + gamma_{8 n}) ||fl(|L| |D| |L|^T)||_F),
     /// with every non-negative sum, product, norm and gamma factor evaluated
-    /// outward.
+    /// outward; the (1 + gamma_{8 n}) factor encloses the two rounded Eigen
+    /// matrix products of the computed non-negative magnitude matrix.
     double residualFrobenius = 0.0;
     double residualBound = 0.0;
 };

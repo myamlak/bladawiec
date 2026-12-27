@@ -729,16 +729,32 @@ qcx::Result<RelaxationBound> CertifyRelaxationBound(const qcx::molecule::Molecul
     const Eigen::VectorXd absoluteDensity = densityVector.cwiseAbs();
     const Eigen::VectorXd absJ = super.coulomb.cwiseAbs() * absoluteDensity;
     const Eigen::VectorXd absK = super.exchange.cwiseAbs() * absoluteDensity;
+    const std::size_t superDimension = n * n;
+    // The two non-negative matrix-vector products are computed in ordinary
+    // double precision; this factor encloses their rounding (gamma_{2 m + 2}
+    // for a dot of length m = n^2, outward) and the per-dot underflow
+    // allowance.
+    const double matvecScale =
+        internal::AddUp(1.0, internal::GammaRounding(2 * superDimension + 2));
+    const double dotUnderflow =
+        internal::MulUp(static_cast<double>(superDimension + 1), internal::kDenormMin);
     double termSum = std::abs(nuclearRepulsion);
 
-    for (std::size_t element = 0; element < n * n; ++element)
+    for (std::size_t element = 0; element < superDimension; ++element)
     {
         const auto e = static_cast<Eigen::Index>(element);
-        termSum += 0.5 * absoluteDensity(e) *
-                   (2.0 * std::abs(coreOrth(e / nSigned, e % nSigned)) + absJ(e) + 0.5 * absK(e));
+        const double jUpper = internal::AddUp(internal::MulUp(matvecScale, absJ(e)), dotUnderflow);
+        const double kUpper = internal::AddUp(internal::MulUp(matvecScale, absK(e)), dotUnderflow);
+        double bracket = internal::MulUp(2.0, std::abs(coreOrth(e / nSigned, e % nSigned)));
+        bracket = internal::AddUp(bracket, jUpper);
+        bracket = internal::AddUp(bracket, internal::MulUp(0.5, kUpper));
+        const double term =
+            internal::MulUp(internal::MulUp(0.5, std::abs(absoluteDensity(e))), bracket);
+        termSum = internal::AddUp(termSum, term);
     }
 
-    const double summationBound = internal::GammaRounding(3 * n * n + 16) * termSum;
+    const double summationBound =
+        internal::MulUp(internal::GammaRounding(3 * superDimension + 16), termSum);
 
     RelaxationBound bound;
     bound.status = curvature->kind == CurvatureCertificateKind::kCertifiedInertia

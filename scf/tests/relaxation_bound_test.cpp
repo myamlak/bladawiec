@@ -8,6 +8,7 @@
 // E(P~) - E(P#); the observed relaxation is E(P~) - E(P*) of the converged
 // double-precision run.
 
+#include "bunch_kaufman.hpp"
 #include "qcx/basisset/basis_set.hpp"
 #include "qcx/integrals/eri_dense.hpp"
 #include "qcx/integrals/one_electron.hpp"
@@ -634,6 +635,10 @@ TEST(RelaxationBoundTest, ConvergedFp64StateIsCertifiedWithASmallBound) {
                 certificate->relaxationBound + certificate->evaluationBound,
                 1e-18);
     EXPECT_GT(certificate->evaluationBound, 0.0);
+    EXPECT_GE(certificate->evaluationBound,
+              std::abs(certificate->nuclearRepulsion) *
+                  qcx::scf::internal::GammaRounding(
+                      3 * certificate->numBasisFunctions * certificate->numBasisFunctions + 16));
     EXPECT_GE(certificate->totalBound,
               std::max(0.0, certificate->totalEnergy - reference->totalEnergy));
 }

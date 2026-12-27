@@ -48,7 +48,11 @@
 /// (C_occ (C_occ^T S C_occ)^(-1/2)) and completed to a full orthonormal basis
 /// in which the orbital Hessian and its blocks are formed; the two-electron
 /// integrals are the exact double-precision shell-quartet integrals
-/// (un-screened), so no screening co-term enters the bound.
+/// (un-screened), so no screening co-term enters the bound. The curvature
+/// certificate fields and the evaluationBound summation term are outward
+/// upper bounds; the radius bracket, its bisections and the B and B2
+/// polynomial arithmetic are evaluated in ordinary binary64 and their
+/// rounding is not yet enclosed by an outward envelope.
 ///
 /// Implementation limits: the certificate currently uses the dense,
 /// un-screened double-precision ERI tensor, which the integral engine admits

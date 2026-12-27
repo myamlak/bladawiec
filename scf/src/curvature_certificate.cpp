@@ -1,6 +1,7 @@
 #include "qcx/scf/curvature_certificate.hpp"
 
 #include "internal/bunch_kaufman.hpp"
+#include "internal/curvature_bounds.hpp"
 #include "qcx/scf/refusals.hpp"
 
 #include <Eigen/Dense>
@@ -15,6 +16,9 @@
 namespace qcx::scf {
 
 namespace {
+
+using internal::NormLowerBound;
+using internal::ResidualUpperBound;
 
 std::string FormatNumber(double value) {
     std::ostringstream stream;
@@ -49,97 +53,6 @@ Eigen::VectorXd StartVector(Eigen::Index n, std::uint64_t seed) {
     }
 
     return vector / norm;
-}
-
-// A lower bound on the exact Euclidean norm of the represented vector: the
-// largest absolute entry (exact) and a downward-rounded square-root sum.
-double NormLowerBound(const Eigen::VectorXd& vector) {
-    double sum = 0.0;
-    double maximum = 0.0;
-
-    for (Eigen::Index i = 0; i < vector.size(); ++i)
-    {
-        const double magnitude = std::abs(vector(i));
-        maximum = std::max(maximum, magnitude);
-
-        if (magnitude == 0.0)
-        {
-            continue;
-        }
-
-        double square = magnitude * magnitude;
-
-        if (!std::isfinite(square))
-        {
-            continue;
-        }
-
-        if (square > 0.0)
-        {
-            square = std::nextafter(square, 0.0);
-        }
-
-        if (sum == 0.0)
-        {
-            sum = square;
-        } else
-        {
-            const double next = sum + square;
-            sum = next > 0.0 ? std::nextafter(next, 0.0) : 0.0;
-        }
-    }
-
-    const double root = sum > 0.0 ? std::nextafter(std::sqrt(sum), 0.0) : 0.0;
-    return std::max(maximum, root);
-}
-
-// An outward upper bound on ||H y - theta y||_2 for the represented matrix H
-// and vectors y, theta, given the computed product p = fl(H y), the computed
-// scaled vector q = fl(theta y) and the computed residual fl(p - q). Each
-// component's rounding is bounded with the standard gamma count and a
-// gradual-underflow allowance.
-double ResidualUpperBound(const Eigen::MatrixXd& matrix,
-                          const Eigen::VectorXd& y,
-                          double theta,
-                          const Eigen::VectorXd& product,
-                          const Eigen::VectorXd& scaled,
-                          const Eigen::VectorXd& residual) {
-    const std::size_t n = static_cast<std::size_t>(matrix.rows());
-    const double gamma = internal::GammaRounding(2 * n + 2);
-    const double underflowPerOperation = internal::kDenormMin;
-    const double productUnderflow =
-        internal::MulUp(static_cast<double>(2 * n + 2), underflowPerOperation);
-    double residualSum = 0.0;
-    double errorSum = 0.0;
-
-    for (Eigen::Index row = 0; row < matrix.rows(); ++row)
-    {
-        double rowAbsoluteSum = 0.0;
-
-        for (Eigen::Index column = 0; column < matrix.cols(); ++column)
-        {
-            rowAbsoluteSum = internal::AddUp(
-                rowAbsoluteSum,
-                internal::MulUp(std::abs(matrix(row, column)), std::abs(y(column))));
-        }
-
-        const double productError =
-            internal::AddUp(internal::MulUp(gamma, rowAbsoluteSum), productUnderflow);
-        const double scaledError =
-            internal::AddUp(internal::MulUp(internal::kUnitRoundoff,
-                                            internal::MulUp(std::abs(theta), std::abs(y(row)))),
-                            underflowPerOperation);
-        const double differenceError = internal::AddUp(
-            internal::MulUp(internal::kUnitRoundoff,
-                            internal::AddUp(std::abs(product(row)), std::abs(scaled(row)))),
-            underflowPerOperation);
-        const double error =
-            internal::AddUp(internal::AddUp(productError, scaledError), differenceError);
-        residualSum = internal::AddUp(residualSum, internal::SquareUp(std::abs(residual(row))));
-        errorSum = internal::AddUp(errorSum, internal::SquareUp(error));
-    }
-
-    return internal::AddUp(internal::SqrtUp(residualSum), internal::SqrtUp(errorSum));
 }
 
 // An outward upper bound on ||fl(0.5 (H + H^T)) - 0.5 (H + H^T)||_F, the
@@ -392,6 +305,16 @@ qcx::Result<CurvatureCertificate> CertifyCurvature(const Eigen::MatrixXd& symmet
     const double symmetrisationErrorUpper = SymmetrisationErrorUpper(symmetricHessian);
     const double asymmetryUpper = AsymmetryUpper(symmetricHessian);
     const Eigen::MatrixXd hessian = 0.5 * (symmetricHessian + symmetricHessian.transpose());
+
+    if (!hessian.allFinite() || !std::isfinite(symmetrisationErrorUpper) ||
+        !std::isfinite(asymmetryUpper))
+    {
+        return std::unexpected(qcx::Refuse(
+            refusal::kCurvatureCertificateUnavailable,
+            "scf curvature certificate: the explicit symmetrisation or its error bound is not "
+            "finite"));
+    }
+
     CurvatureCertificate certificate;
     certificate.symmetrisationErrorUpper = symmetrisationErrorUpper;
     certificate.asymmetryUpper = asymmetryUpper;

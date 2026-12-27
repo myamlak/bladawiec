@@ -2,6 +2,7 @@
 // curvature certificate seam.
 
 #include "bunch_kaufman.hpp"
+#include "curvature_bounds.hpp"
 #include "qcx/scf/curvature_certificate.hpp"
 #include "qcx/scf/refusals.hpp"
 
@@ -200,6 +201,15 @@ TEST(BunchKaufmanTest, ExactSignTestsIgnoreRoundingAndUnderflow) {
     EXPECT_EQ(qcx::scf::internal::ExactDeterminantSign(0.0, 5.0, 2.0), -1);
     EXPECT_EQ(qcx::scf::internal::ExactDeterminantSign(3.0, 0.0, 2.0), -1);
     EXPECT_EQ(qcx::scf::internal::ExactDeterminantSign(0.0, 0.0, 0.0), 0);
+    // Equal top exponents with different mantissa bit lengths: the alignment
+    // shift must go with the larger exponent.
+    EXPECT_EQ(qcx::scf::internal::ExactDeterminantSign(1.0, 9.0, 3.0), 0);
+    EXPECT_EQ(qcx::scf::internal::ExactDeterminantSign(1.0, 3.0, 1.5), 1);
+    EXPECT_EQ(qcx::scf::internal::ExactDeterminantSign(1.5, 0.75, 1.25), -1);
+    EXPECT_EQ(qcx::scf::internal::ExactDeterminantSign(2.0, 8.0, 4.0), 0);
+    EXPECT_EQ(qcx::scf::internal::ExactDeterminantSign(-1.0, -9.0, 3.0), 0);
+    EXPECT_EQ(qcx::scf::internal::ExactDeterminantSign(-1.0, -3.0, 1.5), 1);
+    EXPECT_EQ(qcx::scf::internal::ExactDeterminantSign(-1.0, 3.0, 1.5), -1);
     // Products that underflow to zero in binary64 keep their exact order.
     EXPECT_EQ(qcx::scf::internal::ExactDeterminantSign(1e-200, 1e-200, 2e-200), -1);
     EXPECT_EQ(qcx::scf::internal::ExactDeterminantSign(2e-200, 2e-200, 1e-200), 1);
@@ -208,6 +218,135 @@ TEST(BunchKaufmanTest, ExactSignTestsIgnoreRoundingAndUnderflow) {
     EXPECT_EQ(qcx::scf::internal::ExactSumSign(1.0, -1.0 + std::ldexp(1.0, -53)), 1);
     EXPECT_EQ(qcx::scf::internal::ExactSumSign(-1.0, 1.0 - std::ldexp(1.0, -53)), -1);
     EXPECT_EQ(qcx::scf::internal::ExactSumSign(-0.5, -0.25), -1);
+}
+
+TEST(BunchKaufmanTest, TwoByTwoBlockInertiaIsExact) {
+    using qcx::scf::internal::InertiaOfTwoByTwoBlock;
+    const auto zero = InertiaOfTwoByTwoBlock(0.0, 0.0, 0.0);
+    EXPECT_EQ(zero.zero, 2U);
+    EXPECT_EQ(zero.negative, 0U);
+    const auto rankOnePositive = InertiaOfTwoByTwoBlock(1.0, 1.0, 1.0);
+    EXPECT_EQ(rankOnePositive.zero, 1U);
+    EXPECT_EQ(rankOnePositive.negative, 0U);
+    const auto rankOneNegative = InertiaOfTwoByTwoBlock(-1.0, -1.0, -1.0);
+    EXPECT_EQ(rankOneNegative.zero, 1U);
+    EXPECT_EQ(rankOneNegative.negative, 1U);
+    const auto saddle = InertiaOfTwoByTwoBlock(0.0, 0.0, 1.0);
+    EXPECT_EQ(saddle.negative, 1U);
+    EXPECT_EQ(saddle.zero, 0U);
+    const auto negativeDefinite = InertiaOfTwoByTwoBlock(-1.0, -2.0, 0.5);
+    EXPECT_EQ(negativeDefinite.negative, 2U);
+    EXPECT_EQ(negativeDefinite.zero, 0U);
+    const auto positiveDefinite = InertiaOfTwoByTwoBlock(1.0, 2.0, 0.5);
+    EXPECT_EQ(positiveDefinite.negative, 0U);
+    EXPECT_EQ(positiveDefinite.zero, 0U);
+    // A near-rank-one block whose naive determinant rounds to zero is
+    // negative definite of rank one.
+    const double unit = std::ldexp(1.0, -52);
+    const auto nearRankOne = InertiaOfTwoByTwoBlock(1.0 + unit, 1.0 - unit, 1.0);
+    EXPECT_EQ(nearRankOne.negative, 1U);
+    EXPECT_EQ(nearRankOne.zero, 0U);
+}
+
+TEST(OutwardArithmeticTest, HelpersKeepUpperOrLowerBounds) {
+    using namespace qcx::scf::internal;
+    EXPECT_DOUBLE_EQ(AddUp(0.0, 1.5), 1.5);
+    EXPECT_DOUBLE_EQ(AddUp(1.5, 0.0), 1.5);
+    EXPECT_GT(AddUp(0.1, 0.2), 0.1 + 0.2);
+    EXPECT_DOUBLE_EQ(MulUp(0.0, 5.0), 0.0);
+    EXPECT_DOUBLE_EQ(MulUp(5.0, 0.0), 0.0);
+    EXPECT_GT(MulUp(0.1, 0.3), 0.1 * 0.3);
+    EXPECT_DOUBLE_EQ(DivUp(0.0, 3.0), 0.0);
+    EXPECT_GT(DivUp(1.0, 3.0), 1.0 / 3.0);
+    EXPECT_LE(SubDown(1.0, 0.1), 1.0 - 0.1);
+    EXPECT_LT(SubDown(1.0, 0.1), 1.0 - 0.1);
+    EXPECT_LE(SubDown(0.0, 0.0), 0.0);
+    EXPECT_EQ(SubDown(std::numeric_limits<double>::max(), -std::numeric_limits<double>::max()),
+              std::numeric_limits<double>::max());
+    EXPECT_EQ(SubDown(-std::numeric_limits<double>::max(), std::numeric_limits<double>::max()),
+              -std::numeric_limits<double>::infinity());
+    EXPECT_DOUBLE_EQ(SquareUp(0.0), 0.0);
+    EXPECT_GT(SquareUp(3.0), 9.0);
+    EXPECT_DOUBLE_EQ(SqrtUp(0.0), 0.0);
+    EXPECT_GT(SqrtUp(2.0), std::sqrt(2.0));
+    EXPECT_EQ(GammaRounding(0), 0.0);
+    EXPECT_GT(GammaRounding(1), kUnitRoundoff);
+    EXPECT_GE(GammaRounding(100), 100.0 * kUnitRoundoff / (1.0 - 100.0 * kUnitRoundoff));
+    EXPECT_EQ(GammaRounding((std::size_t{1} << 52) + 1), std::numeric_limits<double>::infinity());
+    EXPECT_DOUBLE_EQ(AbsDifferenceUpper(1.0, 1.0), 0.0);
+    EXPECT_GT(AbsDifferenceUpper(1.0, 0.1), std::abs(1.0 - 0.1));
+    EXPECT_GE(AbsDifferenceUpper(1.0, -2.0), 3.0);
+    // Subnormal products that round to zero in binary64 stay positive
+    // outward bounds.
+    const double tiny = kDenormMin;
+    EXPECT_GT(SquareUp(tiny), 0.0);
+    EXPECT_GT(MulUp(tiny, 0.5), 0.0);
+}
+
+TEST(BunchKaufmanTest, ResidualBoundEnclosesTheMagnitudeTerm) {
+    Eigen::MatrixXd matrix(2, 2);
+    matrix << 2.0, 1.0, 1.0, 2.0;
+    const auto factorisation = qcx::scf::internal::FactoriseBunchKaufman(matrix);
+    // The factorisation is exact, so the residual is zero and the bound is
+    // gamma_4 times the magnitude || |A| + |L||D||L|^T ||_F = sqrt(40).
+    const double unit = qcx::scf::internal::kUnitRoundoff;
+    const double exactGamma = 4.0 * unit / (1.0 - 4.0 * unit);
+    EXPECT_DOUBLE_EQ(factorisation.residualFrobenius, 0.0);
+    EXPECT_GE(factorisation.residualBound, exactGamma * std::sqrt(40.0) * (1.0 - 1e-12));
+    EXPECT_LT(factorisation.residualBound, 1e-14);
+}
+
+TEST(BunchKaufmanTest, OverflowingFactorisationIsNotFinite) {
+    const Eigen::MatrixXd matrix = Eigen::MatrixXd::Ones(2, 2) * 1e200;
+    const auto factorisation = qcx::scf::internal::FactoriseBunchKaufman(matrix);
+    EXPECT_FALSE(factorisation.factorisationFinite);
+}
+
+TEST(CurvatureBoundsTest, ResidualAndNormBoundsAreOutward) {
+    using qcx::scf::internal::NormLowerBound;
+    using qcx::scf::internal::ResidualUpperBound;
+    Eigen::VectorXd y(3);
+    y << 3.0, 4.0, 0.0;
+    EXPECT_LE(NormLowerBound(y), 5.0);
+    EXPECT_GT(NormLowerBound(y), 4.9);
+    const Eigen::VectorXd scaled = 10.0 * y;
+    EXPECT_GT(NormLowerBound(scaled), 49.0);
+    EXPECT_LE(NormLowerBound(scaled), 50.0);
+    EXPECT_DOUBLE_EQ(NormLowerBound(Eigen::VectorXd::Zero(3)), 0.0);
+
+    const Eigen::MatrixXd h = 2.0 * Eigen::MatrixXd::Identity(2, 2);
+    Eigen::VectorXd u(2);
+    u << 1.0, 0.0;
+    const double theta = 2.0;
+    const Eigen::VectorXd product = h * u;
+    const Eigen::VectorXd scaledVector = theta * u;
+    const Eigen::VectorXd zeroResidualVector = product - scaledVector;
+    const double zeroResidual =
+        ResidualUpperBound(h, u, theta, product, scaledVector, zeroResidualVector);
+    EXPECT_GE(zeroResidual, 0.0);
+    EXPECT_LT(zeroResidual, 1e-14);
+
+    // Non-unit vector with exact cancellation.
+    Eigen::VectorXd v(2);
+    v << 1000000.0, 1.0;
+    const Eigen::VectorXd p = h * v;
+    const Eigen::VectorXd s = theta * v;
+    const Eigen::VectorXd r = p - s;
+    const double cancellationBound = ResidualUpperBound(h, v, theta, p, s, r);
+    EXPECT_GT(cancellationBound, 0.0);
+    EXPECT_LT(cancellationBound, 1e-8);
+
+    // Generic residual: exact (-1.5, 0.0), norm 1.5.
+    Eigen::MatrixXd general(2, 2);
+    general << 1.0, 2.0, 2.0, 4.0;
+    Eigen::VectorXd w(2);
+    w << 0.5, -0.5;
+    const Eigen::VectorXd pw = general * w;
+    const Eigen::VectorXd sw = theta * w;
+    const Eigen::VectorXd rw = pw - sw;
+    const double bound = ResidualUpperBound(general, w, theta, pw, sw, rw);
+    EXPECT_GE(bound, 1.5);
+    EXPECT_LT(bound, 1.5 + 1e-12);
 }
 
 TEST(CurvatureCertificateTest, SymmetrisationAndAsymmetryAreRecorded) {
@@ -233,6 +372,62 @@ TEST(CurvatureCertificateTest, SymmetrisationAndAsymmetryAreRecorded) {
     EXPECT_LT(skewedCertificate->asymmetryUpper, 2.0 * kAsymmetry);
     EXPECT_LE(skewedCertificate->muLowerForRepresentedMatrix,
               skewedCertificate->shiftedPivot - skewedCertificate->factorisationResidualUpper);
+    // The recorded asymmetry is excluded from the represented lower bound.
+    EXPECT_NEAR(skewedCertificate->muLowerForRepresentedMatrix,
+                skewedCertificate->shiftedPivot - skewedCertificate->factorisationResidualUpper -
+                    skewedCertificate->shiftRoundingUpper -
+                    skewedCertificate->symmetrisationErrorUpper,
+                1e-14);
+}
+
+TEST(CurvatureCertificateTest, ShiftMarginAndAccountingAreApplied) {
+    Eigen::VectorXd eigenvalues(4);
+    eigenvalues << 0.5, 1.0, 1.5, 2.0;
+    const Eigen::MatrixXd matrix = RotatedDiagonal(eigenvalues);
+    qcx::scf::CurvatureCertificateOptions options;
+    options.margin = 0.01;
+    const auto certificate = qcx::scf::CertifyCurvature(matrix, options);
+    ASSERT_TRUE(certificate.has_value()) << certificate.error().message;
+    const double margin = 0.01 * std::max(1.0, std::abs(certificate->lowestModeValue));
+    EXPECT_LE(certificate->shiftedPivot,
+              certificate->lowestModeValue - certificate->lowestModeResidual - margin + 1e-12);
+    EXPECT_GE(certificate->shiftedPivot,
+              certificate->lowestModeValue - certificate->lowestModeResidual - margin - 1e-12);
+    EXPECT_NEAR(certificate->muLowerForRepresentedMatrix,
+                certificate->shiftedPivot - certificate->factorisationResidualUpper -
+                    certificate->shiftRoundingUpper - certificate->symmetrisationErrorUpper,
+                1e-14);
+    const Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> solver(matrix);
+    EXPECT_LE(certificate->muLowerForRepresentedMatrix, solver.eigenvalues()(0) + 1e-12);
+}
+
+TEST(CurvatureCertificateTest, RetryFromAFreshStartVectorSucceeds) {
+    Eigen::MatrixXd diagonal = Eigen::MatrixXd::Zero(2, 2);
+    diagonal(0, 0) = 1.0;
+    diagonal(1, 1) = 10.0;
+    qcx::scf::CurvatureCertificateOptions options;
+    options.lowestModeMaxIterations = 1;
+    const auto certificate = qcx::scf::CertifyCurvature(diagonal, options);
+    ASSERT_TRUE(certificate.has_value()) << certificate.error().message;
+    EXPECT_EQ(certificate->attempts, 2U);
+    EXPECT_EQ(certificate->negativePivots, 0U);
+    EXPECT_LE(certificate->muLowerForRepresentedMatrix, 1.0 + 1e-12);
+    EXPECT_GE(certificate->muLowerForRepresentedMatrix, 0.4);
+}
+
+TEST(CurvatureCertificateTest, OverflowingSymmetrisationOrFactorisationIsRefused) {
+    const Eigen::MatrixXd large = Eigen::MatrixXd::Ones(2, 2) * 1e200;
+    const auto largeCertificate = qcx::scf::CertifyCurvature(large);
+    ASSERT_FALSE(largeCertificate.has_value());
+    EXPECT_EQ(largeCertificate.error().id, qcx::scf::refusal::kCurvatureCertificateUnavailable.id);
+
+    Eigen::MatrixXd extreme = Eigen::MatrixXd::Zero(2, 2);
+    extreme(0, 0) = std::numeric_limits<double>::max();
+    extreme(1, 1) = std::numeric_limits<double>::max();
+    const auto extremeCertificate = qcx::scf::CertifyCurvature(extreme);
+    ASSERT_FALSE(extremeCertificate.has_value());
+    EXPECT_EQ(extremeCertificate.error().id,
+              qcx::scf::refusal::kCurvatureCertificateUnavailable.id);
 }
 
 TEST(CurvatureCertificateTest, KnownSmallestEigenvalueIsCertified) {
