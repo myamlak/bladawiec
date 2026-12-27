@@ -270,12 +270,13 @@ struct SpinChannel {
     std::vector<double> gradientDotDeltaMo;
 };
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 double PotentialElement(const SpinChannel& channel,
                         std::size_t side,
                         std::size_t first,
+                        // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): fixed slot order.
                         std::size_t second,
                         double weight,
+                        // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): fixed weight order.
                         double weightDerivative,
                         double vrho,
                         double vTau,
@@ -313,9 +314,9 @@ double PotentialElement(const SpinChannel& channel,
     return weightDerivative * bracket + weight * deltaBracket;
 }
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 void FillOrbitalData(SpinChannel& channel,
                      std::span<const std::size_t> selectedAos,
+                     // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): channel order.
                      std::span<const double> values,
                      std::span<const double> gradients,
                      std::span<const double> aoValueDelta,
@@ -375,11 +376,11 @@ void FillOrbitalData(SpinChannel& channel,
 
 } // namespace
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 qcx::Result<XcSpinKernelDerivativeBlocks> EvaluateXcSpinKernelDerivativeBlock(
     const XcGridEngine& engine,
     const excgrid::GridDerivativeProvider& provider,
     const Eigen::MatrixXd& moCoefficientsAlpha,
+    // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): alpha beta then spin densities.
     const Eigen::MatrixXd& moCoefficientsBeta,
     const Eigen::MatrixXd& densityAlpha,
     const Eigen::MatrixXd& densityBeta,

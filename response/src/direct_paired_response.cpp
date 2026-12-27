@@ -64,8 +64,8 @@ qcx::Result<CpuTensor2> TensorOf(const Eigen::MatrixXd& matrix) {
     return std::move(*tensor);
 }
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 bool BlocksMatch(const SpinBlocks& blocks,
+                 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): fixed slot order.
                  std::size_t numBasis,
                  std::size_t occupied,
                  std::size_t virtuals) {
@@ -95,7 +95,7 @@ qcx::Result<DirectPairedResponse> DirectPairedResponse::Create(
     const qcx::molecule::Molecule& molecule,
     const qcx::basisset::BasisSet& basisSet,
     const ResponseReference& reference,
-    RotationSpace space,
+    const RotationSpace& space,
     const qcx::grid::XcKernelMany* kernel,
     const DirectPairedResponseOptions& options) {
     if (space.coupling == SpinCoupling::kSpinFlip)

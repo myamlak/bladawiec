@@ -93,13 +93,14 @@ struct DerivativeBlocks {
     std::vector<std::vector<double>> skeletonRhs; ///< F_s^x,vo in the response layout.
 };
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 qcx::Result<DerivativeBlocks> BuildSpinDerivativeBlocks(
     const qcx::molecule::Molecule& molecule,
     const qcx::basisset::BasisSet& basisSet,
     const qcx::scf::SpinGradientReference& reference,
+    // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): fixed spin, occ, vir order.
     std::size_t spin,
     std::size_t numOccupied,
+    // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): fixed count, exchange order.
     std::size_t numVirtual,
     double exchangeFraction,
     const CpuTensor2& totalDensity,
@@ -566,8 +567,8 @@ qcx::Result<TotalHessian> ComputeTotalHessian(const qcx::molecule::Molecule& mol
     double orbitalNorm = 0.0;
     double densityNorm = 0.0;
 
-    // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
     const auto fillRightHandSide = [&](const DerivativeBlocks& blocks,
+                                       // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
                                        std::size_t numOccupied,
                                        std::size_t numVirtual,
                                        const Eigen::MatrixXd& referenceOcc,
@@ -655,8 +656,8 @@ qcx::Result<TotalHessian> ComputeTotalHessian(const qcx::molecule::Molecule& mol
         return std::unexpected(solved.error());
     }
 
-    // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
     const auto buildAmplitudeMatrices =
+        // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): fixed slot order.
         [&](std::size_t offset, std::size_t numOccupied, std::size_t numVirtual) {
             const auto occ = static_cast<Eigen::Index>(numOccupied);
             const auto vir = static_cast<Eigen::Index>(numVirtual);
@@ -686,12 +687,12 @@ qcx::Result<TotalHessian> ComputeTotalHessian(const qcx::molecule::Molecule& mol
     const std::vector<Eigen::MatrixXd> amplitudeBeta =
         buildAmplitudeMatrices(dimensionAlpha, numOccupiedBeta, numVirtualBeta);
 
-    // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
     const auto spinContraction = [&](std::size_t x,
                                      std::size_t y,
                                      const DerivativeBlocks& blocks,
                                      const Eigen::MatrixXd& amplitude,
                                      std::size_t numOccupied,
+                                     // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
                                      std::size_t numVirtual,
                                      std::size_t solutionOffset,
                                      const Eigen::MatrixXd& referenceOcc,

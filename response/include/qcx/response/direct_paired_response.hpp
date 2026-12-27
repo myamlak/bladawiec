@@ -107,7 +107,7 @@ public:
         const qcx::molecule::Molecule& molecule,
         const qcx::basisset::BasisSet& basisSet,
         const ResponseReference& reference,
-        RotationSpace space,
+        const RotationSpace& space,
         const qcx::grid::XcKernelMany* kernel = nullptr,
         const DirectPairedResponseOptions& options = {});
 

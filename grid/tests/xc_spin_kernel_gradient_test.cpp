@@ -45,6 +45,7 @@ std::string Scientific(double value) {
     return buffer;
 }
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): fixed size/angle order.
 Eigen::MatrixXd RotationMatrix(std::size_t size, double startAngle) {
     Eigen::MatrixXd rotation =
         Eigen::MatrixXd::Identity(static_cast<Eigen::Index>(size), static_cast<Eigen::Index>(size));
@@ -275,6 +276,7 @@ std::optional<DisplacedSpinBlocks> NumericalBlocks(const SpinGradientFixture& fi
     }
 
     const auto richardson = [](const Eigen::MatrixXd& p,
+                               // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
                                const Eigen::MatrixXd& m,
                                const Eigen::MatrixXd& hp,
                                const Eigen::MatrixXd& hm) -> Eigen::MatrixXd {
