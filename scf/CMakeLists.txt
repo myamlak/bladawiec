@@ -6,8 +6,11 @@ add_library(qcx-scf ${QCX_MODULE_LIBRARY_TYPE}
   src/rohf.cpp
   src/diis.cpp
   src/symmetry_reduction.cpp
+  src/curvature_certificate.cpp
+  src/relaxation_bound.cpp
   src/internal/scf_common.cpp
   src/internal/symmetry_blocks.cpp
+  src/internal/bunch_kaufman.cpp
 )
 target_include_directories(qcx-scf PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_features(qcx-scf PUBLIC cxx_std_23)
@@ -37,6 +40,7 @@ target_precompile_headers(qcx-scf PRIVATE
     <qcx/scf/uhf.hpp>
     <qcx/scf/rohf.hpp>
     <qcx/scf/density_energy.hpp>
+    <qcx/scf/curvature_certificate.hpp>
     <Eigen/Dense>)
 
 if (QCX_BUILD_TESTS AND TARGET gtest)
@@ -62,7 +66,9 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
         tests/rhf_symmetry_constraint_test.cpp
         tests/rhf_2cycle_fallback_test.cpp
         tests/full_group_labels_test.cpp
-        tests/rks_convergence_probe_test.cpp)
+        tests/rks_convergence_probe_test.cpp
+        tests/curvature_certificate_test.cpp
+        tests/relaxation_bound_test.cpp)
     # qcx-grid is here for the RKS convergence probe ONLY: that test
     # composes a Kohn-Sham Fock (XcGridEngine's Vxc and Exc) to measure which
     # convergence-gate leg binds under DFT's numerical profile. It is NOT
