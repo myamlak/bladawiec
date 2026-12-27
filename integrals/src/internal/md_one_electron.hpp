@@ -393,8 +393,8 @@ inline void BuildNuclearPairPoint(
         const double dcz = prim.pz - qz;
         const double alpha = prim.p;
         const double x = alpha * (dcx * dcx + dcy * dcy + dcz * dcz);
-        double tmp[1 + kMaxBoysOrder];
-        BoysAllOrders(l1, x, tmp);
+        double tmp[1 + boys::kMaxOrder];
+        BoysOrders(l1, x, tmp);
 
         for (int m = 0; m <= l1; ++m)
         {
