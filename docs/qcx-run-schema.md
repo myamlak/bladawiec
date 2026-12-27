@@ -310,7 +310,7 @@ leaves the dispersion term **absent** in the record, never zero-filled
 missing required keys, the enum vocabularies above (each `Parse*` reports
 the valid-value list), `[scf]` numeric ranges, atoms non-empty, atom rows of
 shape `[symbol, x, y, z]`, non-empty symbols, non-negative
-`nocv_fragments` indices, the `[resources]` ranges, and the `[grid]` block's six keys — each optional, each defaulting to the engine's own compile-time value so an absent block builds exactly the grid every run built before the block existed, and each refusing a nonsense value BY NAME rather than clamping: `radial_points`/`radial_exponent`/`block_target` `>= 1`, `alpha` a finite number `> 0`, `trim_weight` a finite number `>= 0`, `angular_points` one of the shipped Lebedev sizes (the refusal lists them). The block itself is refused on an `rhf`/`uhf`/`rohf` run, which integrates no density functional and so builds no XC grid — the XcKeyPolicy rule `method.functional` and `method.screening_tolerance` already follow, and the one the record's `xc_grid` could otherwise only have reported as a silent absence. Errors of this class
+`nocv_fragments` indices, the `[resources]` ranges, the `[thermochemistry]` numeric ranges (`temperature`, `pressure_bar`, `quasi_rrho_cutoff`, `quasi_rrho_bav` finite and positive, validated even when `quasi_rrho` is false), and the `[grid]` block's six keys — each optional, each defaulting to the engine's own compile-time value so an absent block builds exactly the grid every run built before the block existed, and each refusing a nonsense value BY NAME rather than clamping: `radial_points`/`radial_exponent`/`block_target` `>= 1`, `alpha` a finite number `> 0`, `trim_weight` a finite number `>= 0`, `angular_points` one of the shipped Lebedev sizes (the refusal lists them). The block itself is refused on an `rhf`/`uhf`/`rohf` run, which integrates no density functional and so builds no XC grid — the XcKeyPolicy rule `method.functional` and `method.screening_tolerance` already follow, and the one the record's `xc_grid` could otherwise only have reported as a silent absence. Errors of this class
 read like:
 
 ```
@@ -480,6 +480,47 @@ form = "d3"
 preset = "b3lyp"
 ```
 
+### 2.5 The `[frequencies]` and `[thermochemistry]` blocks
+
+Both blocks are optional and derive their numbers from the converged
+closed-shell reference's analytic Cartesian Hessian. They are served on
+`rhf` and `rks` with the direct builder family only, and on serial runs; any
+other method, resolved builder family or distributed run is refused before
+any SCF work with a named `driver.vibration.*` refusal. A requested analysis
+never silently drops a failure: a non-converged centre SCF, a Hessian failure
+or a harmonic-analysis failure fails the run.
+
+`[frequencies]` has no keys; writing the empty table requests the harmonic
+frequencies of the equilibrium geometry. `[thermochemistry]` has five
+optional keys and its table presence requests the thermochemistry. A
+`[thermochemistry]` table also runs the harmonic analysis; it does not emit
+the `frequencies` block unless `[frequencies]` was also written.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `[thermochemistry] temperature` | number | `298.15` | temperature, K; finite and `> 0` |
+| `[thermochemistry] pressure_bar` | number | `1.0` | standard-state pressure, bar; finite and `> 0`; converted once to Pa (`pressure_bar × 1e5`) |
+| `[thermochemistry] quasi_rrho` | bool | `false` | Grimme quasi-RRHO interpolation of the vibrational entropy only; enthalpy, internal energy and heat capacities stay harmonic |
+| `[thermochemistry] quasi_rrho_cutoff` | number | `100.0` | the frequency at which the quasi-RRHO weight is one half, cm⁻¹; finite and `> 0`, validated even when `quasi_rrho` is false |
+| `[thermochemistry] quasi_rrho_bav` | number | `1.0e-44` | the quasi-RRHO damping moment of inertia, kg m²; finite and `> 0`, validated even when `quasi_rrho` is false |
+
+The rotational symmetry number is resolved from the point-group detector's
+proper rotations and recorded; no symmetry-number input key exists. The
+analysis refuses a linear molecule for thermochemistry under the current
+policy (even though the harmonic frequencies themselves are reported), and
+refuses thermochemistry over an imaginary mode. Isotope patterns whose
+same-element atoms carry unequal masses are refused for symmetry resolution
+because the detector matches elements by atomic number.
+
+```toml
+[frequencies]
+
+[thermochemistry]
+temperature = 298.15
+pressure_bar = 1.0
+quasi_rrho = false
+```
+
 ## 3. Output schema (JSON)
 
 One JSON document per run, pretty-printed with two-space indent (nlohmann's
@@ -491,7 +532,7 @@ bumped whenever a consumer must notice a change (§7).
 
 | Key | Type | Meaning |
 |---|---|---|
-| `schema_version` | int | The schema version; currently 57 (`RunResult::kSchemaVersion`) |
+| `schema_version` | int | The schema version; currently 58 (`RunResult::kSchemaVersion`) |
 | `build` | object | The image's instruction-set identity: `isa_tiers_carried` — the tiers the binary carries, baseline first (`["baseline"]`, `["avx2"]`, or both in a dispatch image) — and `isa_selected` — the tier this host selected (`"avx2"` or `"baseline"`). **Always present**: every run is produced by an image that can answer both, so a consumer never has to tell an absent block from a baseline one. It is the record's own evidence of which instruction-set lane produced the numbers, which is what the cross-tier claim is checked against |
 | `molecule_units` | string | The unit the run's geometry was **read under** — the RESOLVED `[molecule] units` value, `"angstrom"` or `"bohr"`, never a request left for a consumer to apply. **Always present**, and `"angstrom"` is the value an absent key resolves to (the parser's default is a judgement, and the disclosure rule makes a judgement stateable). It exists so a record is self-describing on the one convention that is easy to misread (Ångström versus Bohr): a reader holding the JSON alone can tell at what scale the geometry was read without consulting the input file. It describes the INPUT, not the numbers — the internal geometry is Bohr under either value |
 | `converged` | bool | True when a convergence criterion fired |
@@ -592,6 +633,8 @@ symmetry-adapted path. The `total_hessian` block also lists the response
 contraction and the asymmetry before symmetrisation, so a reader can see the
 exact numeric Hessian the run reports.
 | `dispersion` | `form` (`"d3"` \| `"d4"`), `parameter_source` (`"method"` \| `"preset"` \| `"explicit"`), `parameter_set` (the preset name for `"preset"`, the method family for `"method"`; **absent** for `"explicit"`), `parameters` (the form's own key names: `s6, s8, rs6, alpha6, rs8, alpha8` for d3; `s6, s8, a1, a2, s9, alp` for d4 — the last two state the Axilrod-Teller-Muto term the evaluation sums), `energy_hartree` (the correction's own contribution to `total_energy_hartree`) | hartree; parameters are the form's published values |
+| `frequencies` | `harmonic_cm1` (signed harmonic frequencies, negative for imaginary modes), `imaginary` (bool per mode), `zero_point_energy_harmonic_hartree`, `linear` (bool; true for a collinear molecule of at least two atoms). Present exactly when `[frequencies]` was written | cm⁻¹; hartree |
+| `thermochemistry` | `temperature_k`, `pressure_pa`, `symmetry_number`, `quasi_rrho`, `quasi_rrho_cutoff_cm1` (0 when off), `quasi_rrho_bav_kg_m2` (0 when off), `electronic_energy_hartree` (the run's total energy supplied), `zero_point_energy_harmonic_hartree`, `zero_point_energy_used_hartree`, `enthalpy_hartree`, `internal_energy_hartree`, `gibbs_free_energy_hartree`, `entropy_j_mol_k`, `heat_capacity_cv_j_mol_k`, `heat_capacity_cp_j_mol_k`, `translational_entropy_j_mol_k`, `rotational_entropy_j_mol_k`, `vibrational_entropy_j_mol_k`, `electronic_entropy_j_mol_k`. Present exactly when `[thermochemistry]` was written | K; Pa; J/(mol·K); hartree |
 `dispersion` is present exactly when the input wrote a `[dispersion]` block,
 and absent otherwise — never a zero-filled block standing in for a correction
 that was never evaluated. It carries the **resolved** values rather than the
@@ -607,6 +650,14 @@ never computed. It is admitted on all six SCF methods: the closed-shell lanes
 (a non-converged SCF, a non-stationary reference, a charged D4 molecule or one
 with an element the D4 table does not cover) fails the run by name rather than
 being recorded as an absent block.
+
+`frequencies` is present exactly when the input wrote `[frequencies]`, and
+absent otherwise. `thermochemistry` is present exactly when the input wrote
+`[thermochemistry]`, and absent otherwise; the harmonic analysis it implies
+does not by itself emit the `frequencies` block. Every thermochemistry
+calculation records the resolved temperature, pressure in Pa, symmetry number,
+quasi-RRHO controls, the total energy it was given and both zero-point energy
+values, so H, U and G are readable from the document alone.
 
 | `total_gradient` key | Type | Meaning |
 |---|---|---|
@@ -661,8 +712,8 @@ A JSON consumer must distinguish three cases:
 3. **Key absent** — applies to the opt-in analysis blocks (`charges`, `esp`,
    `eddb`, `fukui`, `nalewajski`, `nocv`, `density_at_nuclei`, `qtaim`,
    `molden`, `xc_gradient`, `total_gradient`, `total_hessian`,
-   `static_polarizability`, `stability`) when the run did not request the
-   analysis, to the inner `terms.xc` member of a present `total_gradient`
+   `static_polarizability`, `stability`, `frequencies`, `thermochemistry`)
+   when the run did not request the analysis, to the inner `terms.xc` member of a present `total_gradient`
    block on `rhf` (the reference integrates no functional), to the inner
    `terms.dispersion`/`energies.dispersion_hartree` members of a present
    `total_gradient` block when the input wrote no `[dispersion]` block, to
@@ -1304,6 +1355,10 @@ first-iterate integrations, the second a single iterate.
 | Populations, charges, valences, ESP fit charges, Fukui, EDDB, NOCV eigenvalues | electrons |
 | Density at the nuclei (`density_at_nuclei.values`), QTAIM `density` | electrons/bohr³ |
 | QTAIM `laplacian`, `eigenvalues` | electrons/bohr⁵ |
+| `frequencies.harmonic_cm1`, `thermochemistry.quasi_rrho_cutoff_cm1` | cm⁻¹ |
+| `thermochemistry.temperature_k` | K |
+| `thermochemistry.pressure_pa` | Pa |
+| `thermochemistry.entropy_j_mol_k`, `heat_capacity_*`, `*_entropy_j_mol_k` | J/(mol·K) |
 | `timings_ms` | milliseconds, wall clock |
 
 ## 5. Limits and unsupported combinations
@@ -1398,6 +1453,13 @@ The errors below are what a user actually sees when a limit is tripped.
   LightPath chunk loop and an engaged precision ladder run with the
   comparison skipped and the demotion recorded in `certified_bound`
   (§3.9) — the key is never silently dropped on any run that serializes.
+- `frequencies` and `thermochemistry` are served on the restricted
+  closed-shell lanes (`rhf`, `rks`) with the direct builder family only, and
+  on serial runs; other methods, resolved builder families and distributed
+  runs are refused by name before any SCF work. Thermochemistry refuses linear
+  molecules and imaginary modes, and refuses unequal isotope masses among
+  same-element atoms for symmetry resolution. VPT2/GVPT2 and anharmonic IR
+  intensities are not part of this surface yet.
 - `force_certified_lane` on a route that runs no reachable fp32 lane — the
   direct family's **lean** member (the default at `nBasis <= 1000`, whose
   builder has no fp32 lane and no such field), and the RI-J/QFMM/GPU
@@ -1543,7 +1605,7 @@ use_diis = true
       ]
     }
   },
-  "schema_version": 57,
+  "schema_version": 58,
   "spin_squared": null,
   "timings_ms": {
     "scf_loop": 0.839,
@@ -1584,7 +1646,7 @@ it and ignore keys they do not use: fields may be added in later versions. The
 number increments when a JSON consumer must notice a change: a key added or
 removed, a unit changed, or a nullability rule changed. An input alias that
 resolves to an existing canonical value does not change the record and does not
-increment it. This build writes `schema_version` **57**.
+increment it. This build writes `schema_version` **58**.
 
 ## 8. Builder selection
 

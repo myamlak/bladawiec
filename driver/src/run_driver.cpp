@@ -85,6 +85,7 @@
 #include "internal/ks_grid.hpp"
 #include "internal/run_distribution.hpp"
 #include "internal/scf_state_capture.hpp"
+#include "internal/vibrations.hpp"
 
 #include <Eigen/Dense>
 #include <algorithm>
@@ -965,6 +966,15 @@ qcx::Result<std::optional<qcx::io::RunTotalGradient>> BuildTotalGradientBlock(
     qcx::io::BuilderKind builderKind,
     const std::optional<std::string>& auxBasisName,
     const std::filesystem::path& root);
+// The equilibrium analytic Cartesian Hessian for the vibration and
+// thermochemistry analyses: one full 3N x 3N matrix from the converged
+// closed-shell reference and the same energy route the SCF ran.
+qcx::Result<std::optional<qcx::properties::TotalHessian>> BuildTotalHessianBlock(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basis,
+    const qcx::scf::HfResult& scf,
+    const qcx::io::RunInput& input,
+    qcx::io::BuilderKind builderKind);
 qcx::Result<std::optional<qcx::io::RunTotalHessian>> BuildRestrictedTotalHessianBlock(
     const qcx::molecule::Molecule& molecule,
     const qcx::basisset::BasisSet& basis,
@@ -7333,6 +7343,123 @@ qcx::Result<std::optional<qcx::io::RunTotalGradient>> BuildTotalGradientBlock(
     return block;
 }
 
+// The equilibrium analytic Cartesian Hessian for the vibration and
+// thermochemistry analyses. The admission is narrower than the gradient's:
+// only the restricted closed-shell lanes have a closed-shell analytic Hessian,
+// and only the direct family's two-electron route has a matching analytic
+// Hessian (the fitted, multipole and device builders have no route here and
+// are refused before any derivative is evaluated). The options are resolved
+// from the same run keys as BuildTotalGradientBlock so the Hessian belongs to
+// the energy the SCF reported: the accuracy preset, the Kohn-Sham functional,
+// grid and screening tolerance, and any dispersion correction. The returned
+// matrix is forced to the full Cartesian path; the vibration analysis consumes
+// all 3N directions rather than an irrep-blocked form.
+qcx::Result<std::optional<qcx::properties::TotalHessian>> BuildTotalHessianBlock(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basis,
+    const qcx::scf::HfResult& scf,
+    const qcx::io::RunInput& input,
+    qcx::io::BuilderKind builderKind) {
+    if (!input.frequencies.has_value() && !input.thermochemistry.has_value())
+    {
+        return std::nullopt;
+    }
+
+    if (input.method.method != qcx::io::MethodType::kRhf &&
+        input.method.method != qcx::io::MethodType::kRks)
+    {
+        return std::unexpected(qcx::Refuse(
+            refusal::kVibrationReferenceUnserved,
+            "vibrations: harmonic analysis and analytic Hessians serve the closed-shell rhf and "
+            "rks lanes only; this run is " +
+                std::string(qcx::io::ToString(input.method.method))));
+    }
+
+    if (builderKind != qcx::io::BuilderKind::kDirect)
+    {
+        return std::unexpected(qcx::Refuse(
+            refusal::kVibrationHessianBuilderUnserved,
+            "vibrations: the resolved Fock builder \"" +
+                std::string(qcx::io::ToString(builderKind)) +
+                "\" has no matching analytic Cartesian Hessian route; use the direct family"));
+    }
+
+    if (!scf.converged)
+    {
+        return std::unexpected(qcx::Refuse(
+            refusal::kVibrationCentreNotConverged,
+            "vibrations: the equilibrium single-point SCF failed its convergence gate; no "
+            "Hessian can be built from a last iterate"));
+    }
+
+    const std::size_t numOccupied = static_cast<std::size_t>(molecule.ElectronCount()) / 2;
+    auto reference = qcx::scf::ExtractGradientReference(scf, numOccupied);
+
+    if (!reference.has_value())
+    {
+        return std::unexpected(qcx::WithContext(reference.error(), "vibrations: "));
+    }
+
+    qcx::properties::TotalHessianOptions options;
+    options.eri.accuracy = input.method.accuracy;
+    options.symmetryAdapted = false; // full Cartesian 3N x 3N for the vibration analysis.
+
+    if (input.method.method == qcx::io::MethodType::kRks)
+    {
+        if (!input.method.functional.has_value())
+        {
+            return std::unexpected(
+                Err(qcx::ErrorCode::kInvalidArgument,
+                    "vibrations: no method.functional to differentiate on the rks lane"));
+        }
+
+        auto functional = qcx::driver::internal::ResolveKsFunctional(*input.method.functional);
+
+        if (!functional.has_value())
+        {
+            return std::unexpected(functional.error());
+        }
+
+        qcx::properties::TotalGradientXcOptions xc;
+        xc.functional = functional->name;
+        xc.grid = ResolveXcGridSettings(input.grid.value_or(qcx::io::RunGridInput{}));
+        xc.screeningTolerance =
+            input.method.screeningTolerance.value_or(qcx::io::kDefaultScreeningTolerance);
+        options.xc = std::move(xc);
+    }
+
+    if (input.dispersion.has_value())
+    {
+        auto resolved = qcx::dispersion::ResolveDispersion(
+            *input.dispersion, qcx::driver::internal::DispersionMethodFamily(input));
+
+        if (!resolved.has_value())
+        {
+            return std::unexpected(qcx::WithContext(resolved.error(), "vibrations: "));
+        }
+
+        options.dispersion = std::move(*resolved);
+    }
+
+    auto built = qcx::properties::ComputeTotalHessian(molecule, basis, *reference, options);
+
+    if (!built.has_value())
+    {
+        return std::unexpected(qcx::WithContext(built.error(), "vibrations: "));
+    }
+
+    const auto expected = static_cast<Eigen::Index>(3U * molecule.AtomCount());
+
+    if (built->hessian.rows() != expected || built->hessian.cols() != expected)
+    {
+        return std::unexpected(qcx::Refuse(
+            refusal::kVibrationHessianNotFullCartesian,
+            "vibrations: the properties Hessian is not a full Cartesian 3N by 3N matrix"));
+    }
+
+    return std::optional<qcx::properties::TotalHessian>{std::move(*built)};
+}
+
 // The opt-in spin-resolved total analytic gradient: the same terms as the
 // closed-shell entry, every density resolved by spin. It takes the UHF-family
 // result rather than the densities, because the reference is extracted from a
@@ -11957,6 +12084,14 @@ qcx::Result<void> ValidateDistributedInput(const qcx::io::RunInput& input) {
             "run without the disk route or on one rank"));
     }
 
+    if (input.frequencies.has_value() || input.thermochemistry.has_value())
+    {
+        return std::unexpected(qcx::Refuse(
+            refusal::kVibrationDistributedUnserved,
+            "harmonic frequencies and thermochemistry do not compose with a distributed run yet; "
+            "run them on one rank"));
+    }
+
     return {};
 }
 
@@ -12124,6 +12259,23 @@ qcx::Result<RunOutcome> RunDriverOutcome(const qcx::io::RunInput& input,
                                                              caps->inProcessCapApplied,
                                                              std::move(caps->note)};
 
+    // The harmonic analysis and thermochemistry serve the closed-shell
+    // reference only: refuse an unsupported method before any validation,
+    // molecule, basis or SCF work rather than letting it fall through to a
+    // Hessian route that does not exist for the spin lanes.
+    const bool vibrationRequested =
+        input.frequencies.has_value() || input.thermochemistry.has_value();
+
+    if (vibrationRequested && input.method.method != qcx::io::MethodType::kRhf &&
+        input.method.method != qcx::io::MethodType::kRks)
+    {
+        return refuse(qcx::Refuse(
+            refusal::kVibrationReferenceUnserved,
+            "vibrations: harmonic analysis and analytic Hessians serve the closed-shell rhf and "
+            "rks lanes only; this run is " +
+                std::string(qcx::io::ToString(input.method.method))));
+    }
+
     // Semantic validation first: fail before any molecule,
     // basis-set, or Fock-builder construction. The CLI prints the full
     // report; library callers receive the first issue as the Error.
@@ -12240,6 +12392,23 @@ qcx::Result<RunOutcome> RunDriverOutcome(const qcx::io::RunInput& input,
     if (!selection.has_value())
     {
         return refuse(selection.error());
+    }
+
+    // Builder-consistent admission for the Hessian route: only the direct
+    // family has a matching analytic Cartesian Hessian, so a requested
+    // vibration analysis is refused before any SCF work when the resolved
+    // builder is another family (including a size-ladder pick). A half-key
+    // plan is judged after the planner resolves it, below.
+    const bool halfKeysPresent =
+        input.builder.coulombHalf.has_value() || input.builder.exchangeHalf.has_value();
+
+    if (vibrationRequested && !halfKeysPresent && selection->kind != qcx::io::BuilderKind::kDirect)
+    {
+        return refuse(qcx::Refuse(
+            refusal::kVibrationHessianBuilderUnserved,
+            "vibrations: the resolved Fock builder \"" +
+                std::string(qcx::io::ToString(selection->kind)) +
+                "\" has no matching analytic Cartesian Hessian route; use the direct family"));
     }
 
     if (!selection->warning.empty())
@@ -12475,6 +12644,19 @@ qcx::Result<RunOutcome> RunDriverOutcome(const qcx::io::RunInput& input,
         // request/outcome disagreement the record exists to prevent.
         selection->reasoning +=
             "; the [builder] half keys decide the build: " + fockPlan->reasoning;
+    }
+
+    // The half-key plan can decide the resolved path after the first builder
+    // check, and a mixed plan can keep the wiring kind direct while fitting
+    // its exchange half. The vibration Hessian differentiates the exact
+    // four-index route only, so the plan's final answer is checked here too.
+    if (vibrationRequested && (selection->kind != qcx::io::BuilderKind::kDirect ||
+                               (fockPlan.has_value() && fockPlan->mixed)))
+    {
+        return refuse(qcx::Refuse(
+            refusal::kVibrationHessianBuilderUnserved,
+            "vibrations: the resolved Fock build has no matching analytic Cartesian Hessian "
+            "route; use the direct family"));
     }
 
     // The COMPUTE TARGET's profile . Both probes were taken at
@@ -14059,6 +14241,39 @@ qcx::Result<RunOutcome> RunDriverOutcome(const qcx::io::RunInput& input,
             }
 
             result.properties->stability = std::move(*stability);
+        }
+
+        // The equilibrium analytic Hessian and the requested harmonic and
+        // thermochemistry blocks. The Hessian is built once, for the same
+        // converged reference and energy route the SCF ran; the vibration
+        // blocks are computed on the restricted closed-shell lanes and never
+        // serialized until every requested block exists.
+        auto vibrationHessian = BuildTotalHessianBlock(*molecule, *basis, *scf, input, selection->kind);
+
+        if (!vibrationHessian.has_value())
+        {
+            return refuse(vibrationHessian.error());
+        }
+
+        if (vibrationRequested)
+        {
+            if (!vibrationHessian->has_value())
+            {
+                return refuse(
+                    qcx::Refuse(refusal::kVibrationHessianNotFullCartesian,
+                                "vibrations: the requested analytic Hessian was not captured"));
+            }
+
+            auto vibrations = qcx::driver::internal::ComputeVibrationalResults(
+                *molecule, (*vibrationHessian)->hessian, result.totalEnergyHartree, input);
+
+            if (!vibrations.has_value())
+            {
+                return refuse(vibrations.error());
+            }
+
+            result.frequencies = std::move(vibrations->frequencies);
+            result.thermochemistry = vibrations->thermochemistry;
         }
 
         // The Molden export of the converged or

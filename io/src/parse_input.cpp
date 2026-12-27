@@ -2725,6 +2725,97 @@ qcx::Result<RunInput> ParseRunInput(std::string_view tomlText) {
         }
     }
 
+    // The harmonic-analysis and thermochemistry requests. Table presence is
+    // the request: [frequencies] has no keys, and [thermochemistry] asks for
+    // thermochemistry even when every key inside it is omitted.
+    const auto frequencies = table["frequencies"];
+
+    if (frequencies.is_table())
+    {
+        input.frequencies = RunFrequenciesInput{};
+    }
+
+    const auto thermochemistry = table["thermochemistry"];
+
+    if (thermochemistry.is_table())
+    {
+        RunThermochemistryInput settings;
+
+        auto temperature = ReadFiniteDouble(thermochemistry, "thermochemistry.temperature");
+
+        if (!temperature.has_value())
+        {
+            return std::unexpected(temperature.error());
+        }
+
+        settings.temperature = temperature->value_or(settings.temperature);
+
+        auto pressureBar = ReadFiniteDouble(thermochemistry, "thermochemistry.pressure_bar");
+
+        if (!pressureBar.has_value())
+        {
+            return std::unexpected(pressureBar.error());
+        }
+
+        settings.pressureBar = pressureBar->value_or(settings.pressureBar);
+
+        auto quasiRrho = ReadBool(thermochemistry, "thermochemistry.quasi_rrho");
+
+        if (!quasiRrho.has_value())
+        {
+            return std::unexpected(quasiRrho.error());
+        }
+
+        settings.quasiRrho = quasiRrho->value_or(settings.quasiRrho);
+
+        auto quasiRrhoCutoff =
+            ReadFiniteDouble(thermochemistry, "thermochemistry.quasi_rrho_cutoff");
+
+        if (!quasiRrhoCutoff.has_value())
+        {
+            return std::unexpected(quasiRrhoCutoff.error());
+        }
+
+        settings.quasiRrhoCutoff = quasiRrhoCutoff->value_or(settings.quasiRrhoCutoff);
+
+        auto quasiRrhoBav = ReadFiniteDouble(thermochemistry, "thermochemistry.quasi_rrho_bav");
+
+        if (!quasiRrhoBav.has_value())
+        {
+            return std::unexpected(quasiRrhoBav.error());
+        }
+
+        settings.quasiRrhoBav = quasiRrhoBav->value_or(settings.quasiRrhoBav);
+
+        if (settings.temperature <= 0.0)
+        {
+            return std::unexpected(Err(qcx::ErrorCode::kInvalidArgument,
+                                       "thermochemistry.temperature must be positive"));
+        }
+
+        if (settings.pressureBar <= 0.0)
+        {
+            return std::unexpected(Err(qcx::ErrorCode::kInvalidArgument,
+                                       "thermochemistry.pressure_bar must be positive"));
+        }
+
+        // The quasi-RRHO controls are validated even when quasi_rrho is
+        // false: a written invalid value stays invalid, not dormant.
+        if (settings.quasiRrhoCutoff <= 0.0)
+        {
+            return std::unexpected(Err(qcx::ErrorCode::kInvalidArgument,
+                                       "thermochemistry.quasi_rrho_cutoff must be positive"));
+        }
+
+        if (settings.quasiRrhoBav <= 0.0)
+        {
+            return std::unexpected(Err(qcx::ErrorCode::kInvalidArgument,
+                                       "thermochemistry.quasi_rrho_bav must be positive"));
+        }
+
+        input.thermochemistry = settings;
+    }
+
     // The orthogonal axis vocabulary, resolved
     // LAST so it reads the deprecated key's own slot: the two spellings of the
     // selection are one request, and this is where they are held against each

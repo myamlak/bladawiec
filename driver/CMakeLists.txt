@@ -8,6 +8,7 @@ add_library(qcx-driver ${QCX_MODULE_LIBRARY_TYPE}
   src/run_driver.cpp
   src/calculation.cpp
   src/calculation_surface.cpp
+  src/vibrations.cpp
   src/process_caps.cpp
   src/accuracy_class_report.cpp
   src/selection_heuristic.cpp
@@ -31,7 +32,8 @@ target_compile_features(qcx-driver PUBLIC cxx_std_23)
 # reaches the compile, and the driver fails to compile instead.
 target_link_libraries(qcx-driver
   PUBLIC qcx-io qcx-scf qcx-integrals qcx-basisset qcx-molecule
-  PRIVATE qcx-properties qcx-response qcx-memory qcx-grid)
+  PRIVATE qcx-properties qcx-response qcx-memory qcx-grid
+          procrustics::procrustics)
 # The bundled basis directory is baked into the library (the same macro the
 # basisset tests define for themselves); callers never name the path.
 target_compile_definitions(qcx-driver PRIVATE
@@ -102,6 +104,7 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
         tests/dispersion_input_test.cpp
         tests/total_gradient_test.cpp
         tests/spin_properties_test.cpp
+        tests/vibrations_test.cpp
         tests/ecp_run_test.cpp
         tests/distributed_driver_test.cpp)
     # src PRIVATE: ks_composition_test.cpp includes the driver-internal

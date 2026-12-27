@@ -419,6 +419,50 @@ SCFs, which stop at Z = 19. Beyond those, the analysis refuses by name.
 unrestricted parents, restricted open-shell on `rohf`), and on an `rks`, `uks` or `roks` parent they
 are Kohn-Sham species computed with the run's functional on its grid.
 
+### `[frequencies]`
+
+An empty table — it has no keys. Writing `[frequencies]` requests the harmonic
+frequencies of the converged geometry from the analytic Cartesian Hessian and
+emits the top-level `frequencies` block in the result. Imaginary modes are
+reported as negative signed frequencies with `imaginary = true`; they are not
+hidden or refused for the frequency-only request.
+
+### `[thermochemistry]`
+
+A present table requests RRHO thermochemistry at the converged geometry and
+implies the same harmonic analysis without requiring `[frequencies]` to be
+repeated. It emits the top-level `thermochemistry` block; the `frequencies`
+block is emitted only when `[frequencies]` was also written.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `temperature` | number | `298.15` | temperature in K; finite and `> 0` |
+| `pressure_bar` | number | `1.0` | standard-state pressure in bar; finite and `> 0`; converted once to Pa when the thermochemistry options are resolved |
+| `quasi_rrho` | bool | `false` | Grimme quasi-RRHO interpolation of the vibrational entropy only; enthalpy, internal energy and heat capacities stay harmonic |
+| `quasi_rrho_cutoff` | number | `100.0` | the frequency where the quasi-RRHO weight is one half, cm⁻¹; finite and `> 0`, validated even when `quasi_rrho` is false |
+| `quasi_rrho_bav` | number | `1.0e-44` | the quasi-RRHO damping moment of inertia, kg m²; finite and `> 0`, validated even when `quasi_rrho` is false |
+
+The rotational symmetry number is derived from the point-group detector's
+proper rotations and recorded; there is no input key to override it.
+Thermochemistry refuses a linear molecule and an imaginary mode by name, and
+refuses unequal isotope masses among same-element atoms because the symmetry
+detector matches elements by atomic number.
+
+Both blocks are served on the closed-shell lanes `rhf` and `rks` with the
+direct builder family only, on serial runs. Other methods, resolved builder
+families and distributed runs are refused by name before any SCF work. The
+harmonic frequencies and thermochemistry blocks carry the detail of their
+refusals in `docs/qcx-run-schema.md` §2.5 and §3.4.
+
+```toml
+[frequencies]
+
+[thermochemistry]
+temperature = 298.15
+pressure_bar = 1.0
+quasi_rrho = false
+```
+
 ### `[memory_instrument]`
 
 | Key | Type | Default | Meaning |

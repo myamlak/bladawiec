@@ -124,6 +124,28 @@ struct RunGridInput {
     std::size_t blockTarget = 1024; ///< `block_target`; points per spatial block.
 };
 
+/// The `[frequencies]` request. The table has no keys; its presence asks for
+/// a harmonic analysis of the converged geometry and emits the `frequencies`
+/// record block. A `[thermochemistry]` block implies the same harmonic
+/// analysis without requiring this table to be repeated.
+/// \ingroup qcx-io
+struct RunFrequenciesInput {};
+
+/// The `[thermochemistry]` block: rigid-rotor harmonic-oscillator
+/// thermochemistry with optional quasi-RRHO vibrational entropy. A present
+/// block asks for thermochemistry even when every key is omitted, and implies
+/// the same harmonic analysis as `[frequencies]`. Defaults follow the owner
+/// decisions: 298.15 K, 1 bar, quasi-RRHO off with its cutoff and damping
+/// moment recorded.
+/// \ingroup qcx-io
+struct RunThermochemistryInput {
+    double temperature = 298.15; ///< `temperature`, K; must be positive.
+    double pressureBar = 1.0; ///< `pressure_bar`, bar; converted once to Pa.
+    bool quasiRrho = false; ///< `quasi_rrho`; interpolates vibrational entropy only.
+    double quasiRrhoCutoff = 100.0; ///< `quasi_rrho_cutoff`, cm^-1; must be positive.
+    double quasiRrhoBav = 1.0e-44; ///< `quasi_rrho_bav`, kg m^2; must be positive.
+};
+
 /// The SCF method family.
 /// \ingroup qcx-io
 enum class MethodType {
@@ -1254,6 +1276,12 @@ struct RunInput {
     /// one was written (the schema-19 null-honesty rule). Appended last so the
     /// aggregate's earlier fields keep their positions.
     bool guessExplicit = false;
+    /// The `[frequencies]` request: present exactly when the file wrote the
+    /// table. Appended so the aggregate's earlier fields keep their positions.
+    std::optional<RunFrequenciesInput> frequencies;
+    /// The `[thermochemistry]` block: present exactly when the file wrote the
+    /// table. Appended so the aggregate's earlier fields keep their positions.
+    std::optional<RunThermochemistryInput> thermochemistry;
 };
 
 /// \}

@@ -92,7 +92,7 @@ its line endings are LF.
 ### The JSON document
 
 The same result goes to stdout as one JSON document, indented two spaces, with its keys in
-alphabetical order. It carries an integer `schema_version` (56 in this build); read that number
+alphabetical order. It carries an integer `schema_version` (58 in this build); read that number
 and ignore keys you do not use. The opening entries of one run's document, with the entries
 between them left out:
 
@@ -111,7 +111,7 @@ between them left out:
   "converged": true,
   "method": "rhf",
   "molecule_units": "angstrom",
-  "schema_version": 56,
+  "schema_version": 58,
   ...
 ```
 
@@ -124,7 +124,8 @@ the record stating that the quantity was not measured — never a fabricated zer
 
 Other keys are **absent** entirely when the run had nothing to say about them: `functional` and
 `xc_grid` on a Hartree-Fock run, `dispersion` when the input wrote no `[dispersion]` block, every
-analysis block under `[properties]` that was not asked for, the `symmetry` blocks when the labeling
+analysis block under `[properties]` that was not asked for, `frequencies` and `thermochemistry`
+when their input tables were not written, the `symmetry` blocks when the labeling
 stage did not run, and `term_counters`, `certified_bound` and `qfmm_model` outside the runs that
 fill them. Absent `functional` and `xc_grid` mean no density functional was named and no grid was
 built; an absent `dispersion` block means no correction was evaluated (not that one evaluated to
@@ -139,6 +140,7 @@ statement, not as a missing value.
 | symmetry | `symmetry`, `symmetry_beta`, `symmetry_blocking` |
 | properties | `populations`, `moments`, `charges`, `esp`, `eddb`, `fukui`, `nalewajski`, `nocv`, `density_at_nuclei`, `qtaim`, `molden`, `xc_gradient` |
 | gradient | `total_gradient` |
+| vibrations | `frequencies`, `thermochemistry` |
 | integrity | `term_counters`, `certified_bound`, `qfmm_model` |
 | timings | `timings_ms` |
 
@@ -188,5 +190,16 @@ refused by name when the SCF did not converge, when the reference is not station
 (`stationarity_residual`, the `max|2 F_ai|` the assembly read), or when the derivative walks'
 energies do not reproduce the reference's electronic energy (`energy_residual_hartree`). The full
 key table, with the term names and units, is `docs/qcx-run-schema.md` §3.4.
+
+`frequencies` is present exactly when the input wrote `[frequencies]`; it
+carries the signed harmonic frequencies in cm⁻¹, the per-mode imaginary flags,
+the harmonic zero-point energy in Hartree and the linear-geometry flag.
+`thermochemistry` is present exactly when the input wrote `[thermochemistry]`;
+it records the resolved temperature, pressure in Pa, symmetry number,
+quasi-RRHO controls, the total energy it was supplied, both harmonic and used
+zero-point energies, and H, U, G, S, Cv, Cp and the entropy components. A
+`[thermochemistry]` table implies the harmonic analysis but does not emit the
+`frequencies` block unless `[frequencies]` was also written. The full key
+table and units are `docs/qcx-run-schema.md` §2.5 and §3.4.
 
 This page is linked from the project README.

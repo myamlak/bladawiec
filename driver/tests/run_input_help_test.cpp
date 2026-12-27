@@ -816,6 +816,36 @@ const DefaultClaim kDefaultClaims[] = {
      [](const DefaultPair& documents) {
          return documents.written.properties.stability == documents.omitted.properties.stability;
      }},
+    {"thermochemistry.temperature",
+     [](const DefaultPair& documents) {
+         return documents.written.thermochemistry.has_value() &&
+                documents.written.thermochemistry->temperature ==
+                    qcx::io::RunThermochemistryInput{}.temperature;
+     }},
+    {"thermochemistry.pressure_bar",
+     [](const DefaultPair& documents) {
+         return documents.written.thermochemistry.has_value() &&
+                documents.written.thermochemistry->pressureBar ==
+                    qcx::io::RunThermochemistryInput{}.pressureBar;
+     }},
+    {"thermochemistry.quasi_rrho",
+     [](const DefaultPair& documents) {
+         return documents.written.thermochemistry.has_value() &&
+                documents.written.thermochemistry->quasiRrho ==
+                    qcx::io::RunThermochemistryInput{}.quasiRrho;
+     }},
+    {"thermochemistry.quasi_rrho_cutoff",
+     [](const DefaultPair& documents) {
+         return documents.written.thermochemistry.has_value() &&
+                documents.written.thermochemistry->quasiRrhoCutoff ==
+                    qcx::io::RunThermochemistryInput{}.quasiRrhoCutoff;
+     }},
+    {"thermochemistry.quasi_rrho_bav",
+     [](const DefaultPair& documents) {
+         return documents.written.thermochemistry.has_value() &&
+                documents.written.thermochemistry->quasiRrhoBav ==
+                    qcx::io::RunThermochemistryInput{}.quasiRrhoBav;
+     }},
     // The [grid] keys' defaults live in RunGridInput (mirrored field for field
     // by the engine's own settings), so they are compared against a
     // default-constructed one rather than against RunInput - whose `grid` is an

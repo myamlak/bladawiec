@@ -359,6 +359,27 @@ input file keys (a key marked required must be written):
                                     (the indices count the atom rows as
                                     written). ETS-NOCV; not served on the
                                     restricted open-shell pair (rohf, roks)
+[thermochemistry]
+    temperature = 298.15            temperature in K; a finite number > 0
+    pressure_bar = 1.0              standard-state pressure in bar; a finite
+                                    number > 0, converted once to Pa (1 bar =
+                                    100000 Pa)
+    quasi_rrho = false              bool; replace the harmonic vibrational
+                                    entropy by Grimme's quasi-RRHO
+                                    interpolation (enthalpy, internal energy
+                                    and heat capacities stay harmonic)
+    quasi_rrho_cutoff = 100.0       the quasi-RRHO frequency at which the
+                                    weight is one half, cm^-1; a finite
+                                    number > 0, validated even when quasi_rrho
+                                    is false
+    quasi_rrho_bav = 1.0e-44        the quasi-RRHO damping moment of inertia,
+                                    kg m^2; a finite number > 0, validated
+                                    even when quasi_rrho is false
+
+An empty [frequencies] table requests the harmonic frequencies of the
+converged geometry; it has no keys. A [thermochemistry] table also implies the
+harmonic analysis without repeating [frequencies]. Both are served on rhf and
+rks with the direct family only.
 )";
 
 } // namespace qcx::driver::internal

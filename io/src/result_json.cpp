@@ -633,6 +633,48 @@ std::string SerializeRunResultJson(const RunResult& result) {
         document["moments"] = nullptr;
     }
 
+    // The harmonic analysis (schema 58): absent unless the input wrote
+    // [frequencies], so an absent block is "not requested" and never a
+    // fabricated empty spectrum.
+    if (result.frequencies.has_value())
+    {
+        const auto& frequencies = *result.frequencies;
+        document["frequencies"] = nlohmann::json{
+            {"harmonic_cm1", frequencies.harmonicCm},
+            {"imaginary", frequencies.imaginary},
+            {"zero_point_energy_harmonic_hartree", frequencies.zeroPointEnergyHarmonicHartree},
+            {"linear", frequencies.linear}};
+    }
+
+    // The thermochemistry (schema 58): absent unless the input wrote
+    // [thermochemistry]. The pressure is the resolved Pascal value, converted
+    // once when the thermochemistry options are resolved; the quasi-RRHO
+    // controls are zero exactly when the interpolation was not applied.
+    if (result.thermochemistry.has_value())
+    {
+        const auto& thermochemistry = *result.thermochemistry;
+        document["thermochemistry"] = nlohmann::json{
+            {"temperature_k", thermochemistry.temperatureK},
+            {"pressure_pa", thermochemistry.pressurePa},
+            {"symmetry_number", thermochemistry.symmetryNumber},
+            {"quasi_rrho", thermochemistry.quasiRrho},
+            {"quasi_rrho_cutoff_cm1", thermochemistry.quasiRrhoCutoffCm},
+            {"quasi_rrho_bav_kg_m2", thermochemistry.quasiRrhoBavKgM2},
+            {"electronic_energy_hartree", thermochemistry.electronicEnergyHartree},
+            {"zero_point_energy_harmonic_hartree", thermochemistry.zeroPointEnergyHarmonicHartree},
+            {"zero_point_energy_used_hartree", thermochemistry.zeroPointEnergyUsedHartree},
+            {"enthalpy_hartree", thermochemistry.enthalpyHartree},
+            {"internal_energy_hartree", thermochemistry.internalEnergyHartree},
+            {"gibbs_free_energy_hartree", thermochemistry.gibbsFreeEnergyHartree},
+            {"entropy_j_mol_k", thermochemistry.entropyJPerMolK},
+            {"heat_capacity_cv_j_mol_k", thermochemistry.heatCapacityCvJPerMolK},
+            {"heat_capacity_cp_j_mol_k", thermochemistry.heatCapacityCpJPerMolK},
+            {"translational_entropy_j_mol_k", thermochemistry.translationalEntropyJPerMolK},
+            {"rotational_entropy_j_mol_k", thermochemistry.rotationalEntropyJPerMolK},
+            {"vibrational_entropy_j_mol_k", thermochemistry.vibrationalEntropyJPerMolK},
+            {"electronic_entropy_j_mol_k", thermochemistry.electronicEntropyJPerMolK}};
+    }
+
     // The full-group labeling blocks: the single RHF channel, the
     // UHF beta channel. Absent when the stage did not run (a C1 molecule,
     // the [symmetry] full_group = false switch, or an unrealizable group)

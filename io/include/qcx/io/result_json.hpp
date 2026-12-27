@@ -16,6 +16,7 @@
 #include "qcx/io/run_input.hpp"
 
 #include <array>
+#include <cstdint>
 #include <map>
 #include <optional>
 #include <string>
@@ -2126,6 +2127,48 @@ struct RunBuild {
     std::string isaSelected;
 };
 
+/// The harmonic analysis of the converged geometry (schema 58), serialized as
+/// the top-level `frequencies` block. Present exactly when the input asked
+/// for it with a `[frequencies]` table; absent otherwise, never a fabricated
+/// empty block. The frequencies are signed in cm^-1 (negative for an
+/// imaginary mode), matching the `imaginary` flags.
+/// \ingroup qcx-io
+struct RunFrequencies {
+    std::vector<double> harmonicCm; ///< Signed harmonic frequencies, cm^-1.
+    std::vector<bool> imaginary; ///< True where the mode has a negative eigenvalue.
+    double zeroPointEnergyHarmonicHartree = 0.0; ///< Harmonic ZPE over positive modes, Hartree.
+    bool linear = false; ///< True for a collinear molecule of at least two atoms.
+};
+
+/// The RRHO/quasi-RRHO thermochemistry of the converged geometry (schema 58),
+/// serialized as the top-level `thermochemistry` block. Present exactly when
+/// the input wrote a `[thermochemistry]` table; absent otherwise. The
+/// electronic energy supplied is the run's total energy (SCF plus dispersion)
+/// and is recorded beside the zero-point energies so the composition of H, U
+/// and G is readable from the record alone.
+/// \ingroup qcx-io
+struct RunThermochemistry {
+    double temperatureK = 0.0; ///< Temperature, K.
+    double pressurePa = 0.0; ///< Standard-state pressure, Pa (pressure_bar * 1e5).
+    std::uint32_t symmetryNumber = 1; ///< Rotational symmetry number sigma.
+    bool quasiRrho = false; ///< Whether quasi-RRHO entropy interpolation ran.
+    double quasiRrhoCutoffCm = 0.0; ///< Cutoff, cm^-1; 0 exactly when off.
+    double quasiRrhoBavKgM2 = 0.0; ///< Damping moment, kg m^2; 0 exactly when off.
+    double electronicEnergyHartree = 0.0; ///< The total energy supplied, Hartree.
+    double zeroPointEnergyHarmonicHartree = 0.0; ///< Harmonic ZPE, Hartree.
+    double zeroPointEnergyUsedHartree = 0.0; ///< ZPE included in H, U and G, Hartree.
+    double enthalpyHartree = 0.0; ///< H(T, P), Hartree per molecule.
+    double internalEnergyHartree = 0.0; ///< U(T, P), Hartree per molecule.
+    double gibbsFreeEnergyHartree = 0.0; ///< G(T, P), Hartree per molecule.
+    double entropyJPerMolK = 0.0; ///< Total molar entropy, J/(mol K).
+    double heatCapacityCvJPerMolK = 0.0; ///< Constant-volume heat capacity, J/(mol K).
+    double heatCapacityCpJPerMolK = 0.0; ///< Constant-pressure heat capacity, J/(mol K).
+    double translationalEntropyJPerMolK = 0.0; ///< Translational entropy, J/(mol K).
+    double rotationalEntropyJPerMolK = 0.0; ///< Rotational entropy, J/(mol K).
+    double vibrationalEntropyJPerMolK = 0.0; ///< Vibrational entropy, J/(mol K).
+    double electronicEntropyJPerMolK = 0.0; ///< Electronic entropy, J/(mol K).
+};
+
 /// The machine-readable result of one run.
 /// \ingroup qcx-io
 
@@ -2413,7 +2456,17 @@ struct RunResult {
     /// and `stability` (an array of RunStabilityChannel records), requested
     /// by `[properties] total_hessian`, `static_polarizability` and
     /// `stability`. Each block is absent unless requested, never zero-filled.
-    static constexpr int kSchemaVersion = 57;
+    ///
+    /// Schema 58 adds the top-level `frequencies` (RunFrequencies) and
+    /// `thermochemistry` (RunThermochemistry) blocks: the harmonic analysis
+    /// of the converged geometry and its RRHO/quasi-RRHO thermochemistry.
+    /// Each block is present exactly when its input table asked for it, so
+    /// an absent key means "not requested" and never a zero-filled result.
+    /// The thermochemistry block records the resolved temperature, pressure
+    /// (Pa, converted once from pressure_bar), rotational symmetry number,
+    /// quasi-RRHO controls, and both the harmonic and used zero-point
+    /// energies beside the total energy supplied.
+    static constexpr int kSchemaVersion = 58;
 
     bool converged = false; ///< True when a convergence criterion fired.
     int iterations = 0; ///< Iterations spent; the budget when not converged.
@@ -2707,6 +2760,18 @@ struct RunResult {
     /// than a model. Appended last so the aggregate's earlier fields keep
     /// their positions.
     std::optional<RunXcScreening> xcScreening;
+
+    /// The harmonic analysis of the converged geometry (schema 58,
+    /// RunFrequencies), serialized as "frequencies". Present exactly when the
+    /// input wrote `[frequencies]`; absent otherwise. Appended last so the
+    /// aggregate's earlier fields keep their positions.
+    std::optional<RunFrequencies> frequencies;
+
+    /// The thermochemistry of the converged geometry (schema 58,
+    /// RunThermochemistry), serialized as "thermochemistry". Present exactly
+    /// when the input wrote `[thermochemistry]`; absent otherwise. Appended
+    /// last so the aggregate's earlier fields keep their positions.
+    std::optional<RunThermochemistry> thermochemistry;
 };
 
 /// Serializes a run result to the JSON schema (see the header note).

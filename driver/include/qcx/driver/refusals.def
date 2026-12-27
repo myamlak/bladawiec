@@ -103,3 +103,32 @@ QcxRefusal(CertifiedLaneTightPreset, "driver.certified-lane.k-tight-preset", kIn
            "force_certified_lane is refused at accuracy = kTight, whose mixed-precision gate admits no quartet")
 QcxRefusal(DistributedStorageRoute, "driver.distributed-storage-route", kUnimplemented, kPhase2,
            "a distributed run refuses the storage-backed routes whose store file every rank would write")
+QcxRefusal(VibrationReferenceUnserved, "driver.vibration.reference-unserved", kUnimplemented,
+           kPhase2,
+           "harmonic analysis and analytic Hessians currently serve closed-shell RHF/RKS calculations only")
+QcxRefusal(VibrationHessianBuilderUnserved, "driver.vibration.hessian-builder-unserved",
+           kUnimplemented, kPhase2,
+           "the resolved SCF energy builder has no matching analytic Cartesian Hessian route")
+QcxRefusal(VibrationHessianNotFullCartesian, "driver.vibration.hessian-not-full-cartesian",
+           kUnimplemented, kPhase2,
+           "the requested vibration analysis requires a full Cartesian 3N by 3N Hessian")
+QcxRefusal(VibrationCentreNotConverged, "driver.vibration.centre-not-converged",
+           kConvergenceFailure, kContract,
+           "the equilibrium single-point SCF failed its convergence gate")
+QcxRefusal(VibrationHarmonicAnalysisFailed, "driver.vibration.harmonic-analysis-failed",
+           kInvalidArgument, kContract,
+           "the central Cartesian Hessian could not be converted to harmonic data")
+QcxRefusal(VibrationDistributedUnserved, "driver.vibration.distributed-unserved", kUnimplemented,
+           kPhase2,
+           "harmonic frequencies and thermochemistry are not served on distributed runs yet")
+QcxRefusal(ThermochemistryLinearMolecule, "driver.thermochemistry.linear-molecule",
+           kInvalidArgument, kContract,
+           "thermochemistry currently refuses linear molecules by policy")
+QcxRefusal(ThermochemistryImaginaryMode, "driver.thermochemistry.imaginary-mode",
+           kInvalidArgument, kContract,
+           "RRHO thermochemistry requires a minimum without imaginary modes")
+QcxRefusal(ThermochemistrySymmetryUnresolved, "driver.thermochemistry.symmetry-unresolved",
+           kUnimplemented, kPhase2,
+           "the molecular rotational symmetry number could not be resolved safely")
+QcxRefusal(ThermochemistryFailed, "driver.thermochemistry.failed", kInvalidArgument, kContract,
+           "the thermochemistry calculation failed")

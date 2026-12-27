@@ -3034,3 +3034,64 @@ TEST(ParseInputTest, TheRecordCarriesTheResolvedAxesAndTheDeprecation) {
     EXPECT_NE(json.find("\"legacy_spelling\": \"lean\""), std::string::npos) << json;
     EXPECT_NE(json.find("\"deprecated_key\": \"method.fock_builder\""), std::string::npos) << json;
 }
+
+TEST(ParseInputTest, ParsesFrequenciesAndThermochemistryTables) {
+    const auto input = ParseRunInput(std::string(kExampleH2Toml) + R"(
+[frequencies]
+
+[thermochemistry]
+temperature = 310.5
+pressure_bar = 2.0
+quasi_rrho = true
+quasi_rrho_cutoff = 80.0
+quasi_rrho_bav = 2.0e-44
+)");
+    ASSERT_TRUE(input.has_value()) << input.error().message;
+    ASSERT_TRUE(input->frequencies.has_value());
+    ASSERT_TRUE(input->thermochemistry.has_value());
+    EXPECT_DOUBLE_EQ(input->thermochemistry->temperature, 310.5);
+    EXPECT_DOUBLE_EQ(input->thermochemistry->pressureBar, 2.0);
+    EXPECT_TRUE(input->thermochemistry->quasiRrho);
+    EXPECT_DOUBLE_EQ(input->thermochemistry->quasiRrhoCutoff, 80.0);
+    EXPECT_DOUBLE_EQ(input->thermochemistry->quasiRrhoBav, 2.0e-44);
+}
+
+TEST(ParseInputTest, ThermochemistryDefaultsAndPresenceAloneRequestTheBlock) {
+    const auto input = ParseRunInput(std::string(kExampleH2Toml) + R"(
+[thermochemistry]
+)");
+    ASSERT_TRUE(input.has_value()) << input.error().message;
+    EXPECT_FALSE(input->frequencies.has_value());
+    ASSERT_TRUE(input->thermochemistry.has_value());
+    EXPECT_DOUBLE_EQ(input->thermochemistry->temperature, 298.15);
+    EXPECT_DOUBLE_EQ(input->thermochemistry->pressureBar, 1.0);
+    EXPECT_FALSE(input->thermochemistry->quasiRrho);
+    EXPECT_DOUBLE_EQ(input->thermochemistry->quasiRrhoCutoff, 100.0);
+    EXPECT_DOUBLE_EQ(input->thermochemistry->quasiRrhoBav, 1.0e-44);
+}
+
+TEST(ParseInputTest, RefusesInvalidThermochemistryValues) {
+    const auto checkRefused = [](const std::string& body) {
+        const auto input =
+            ParseRunInput(std::string(kExampleH2Toml) + "[thermochemistry]\n" + body);
+        EXPECT_FALSE(input.has_value()) << "accepted: " << body;
+    };
+
+    checkRefused("temperature = 0.0\n");
+    checkRefused("temperature = -1.0\n");
+    checkRefused("pressure_bar = 0.0\n");
+    checkRefused("quasi_rrho_cutoff = 0.0\n");
+    checkRefused("quasi_rrho_bav = -1.0e-44\n");
+    checkRefused("temperature = nan\n");
+    checkRefused("pressure_bar = inf\n");
+    checkRefused("quasi_rrho = 1\n");
+}
+
+TEST(ParseInputTest, FrequenciesTableAloneRequestsHarmonicAnalysis) {
+    const auto input = ParseRunInput(std::string(kExampleH2Toml) + R"(
+[frequencies]
+)");
+    ASSERT_TRUE(input.has_value()) << input.error().message;
+    EXPECT_TRUE(input->frequencies.has_value());
+    EXPECT_FALSE(input->thermochemistry.has_value());
+}

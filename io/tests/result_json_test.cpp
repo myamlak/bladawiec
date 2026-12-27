@@ -260,7 +260,10 @@ TEST(ResultJsonTest, SchemaVersionIsFiftyOne) {
     // present exactly when the run carried an electrostatic embedding.
     // v56 -> v57: `total_hessian`, `static_polarizability` and `stability`
     // are added, each present only when its `[properties]` key was requested.
-    EXPECT_EQ(qcx::io::RunResult::kSchemaVersion, 57);
+    // v57 -> v58: the top-level `frequencies` (RunFrequencies) and
+    // `thermochemistry` (RunThermochemistry) blocks are added, each present
+    // exactly when its input table asked for it.
+    EXPECT_EQ(qcx::io::RunResult::kSchemaVersion, 58);
 }
 
 TEST(ResultJsonTest, TheBuildBlockStatesTheImagesIsaIdentity) {
@@ -2484,6 +2487,85 @@ TEST(ResultJsonTest, StabilityBlockEmittedAsChannelArray) {
     EXPECT_EQ(CountOccurrences(json, "\"residual\": 1e-09"), 1);
     EXPECT_EQ(CountOccurrences(json, "\"grid_passes\": 8"), 1);
     EXPECT_EQ(CountOccurrences(json, "\"grid_passes\": 13"), 1);
+}
+
+TEST(ResultJsonTest, FrequenciesAndThermochemistryBlocksAreAbsentWhenNotRequested) {
+    // The schema-58 presence rule: a run that requested neither block emits
+    // neither key, so absence is "not requested" and never a zero-filled
+    // fabricated block.
+    qcx::io::RunResult result;
+    const std::string json = qcx::io::SerializeRunResultJson(result);
+    EXPECT_EQ(json.find("\"frequencies\""), std::string::npos);
+    EXPECT_EQ(json.find("\"thermochemistry\""), std::string::npos);
+    EXPECT_EQ(json.find("\"harmonic_cm1\""), std::string::npos);
+    EXPECT_EQ(json.find("\"enthalpy_hartree\""), std::string::npos);
+}
+
+TEST(ResultJsonTest, FrequenciesBlockIsEmittedOnlyWhenRequested) {
+    qcx::io::RunResult result;
+    qcx::io::RunFrequencies frequencies;
+    frequencies.harmonicCm = {3657.0, -1595.0, 3756.0};
+    frequencies.imaginary = {false, true, false};
+    frequencies.zeroPointEnergyHarmonicHartree = 0.0205;
+    frequencies.linear = false;
+    result.frequencies = frequencies;
+
+    const std::string json = qcx::io::SerializeRunResultJson(result);
+    EXPECT_EQ(CountOccurrences(json, "\"frequencies\""), 1);
+    EXPECT_EQ(CountOccurrences(json, "\"harmonic_cm1\""), 1);
+    EXPECT_EQ(CountOccurrences(json, "\"zero_point_energy_harmonic_hartree\": 0.0205"), 1);
+    EXPECT_EQ(CountOccurrences(json, "\"linear\": false"), 1);
+    EXPECT_EQ(CountOccurrences(json, "\"imaginary\""), 1);
+    EXPECT_EQ(json.find("\"thermochemistry\""), std::string::npos);
+}
+
+TEST(ResultJsonTest, ThermochemistryBlockCarriesTheResolvedControlsAndZeroWhenOff) {
+    qcx::io::RunResult result;
+    result.totalEnergyHartree = -76.0625;
+    qcx::io::RunThermochemistry thermochemistry;
+    thermochemistry.temperatureK = 298.15;
+    thermochemistry.pressurePa = 100000.0;
+    thermochemistry.symmetryNumber = 2;
+    thermochemistry.quasiRrho = false;
+    thermochemistry.quasiRrhoCutoffCm = 0.0;
+    thermochemistry.quasiRrhoBavKgM2 = 0.0;
+    thermochemistry.electronicEnergyHartree = -76.0625;
+    thermochemistry.zeroPointEnergyHarmonicHartree = 0.0205;
+    thermochemistry.zeroPointEnergyUsedHartree = 0.0205;
+    thermochemistry.enthalpyHartree = -76.038;
+    thermochemistry.internalEnergyHartree = -76.039;
+    thermochemistry.gibbsFreeEnergyHartree = -76.065;
+    thermochemistry.entropyJPerMolK = 173.3;
+    thermochemistry.heatCapacityCvJPerMolK = 25.1;
+    thermochemistry.heatCapacityCpJPerMolK = 33.4;
+    thermochemistry.translationalEntropyJPerMolK = 144.9;
+    thermochemistry.rotationalEntropyJPerMolK = 28.3;
+    thermochemistry.vibrationalEntropyJPerMolK = 0.03;
+    thermochemistry.electronicEntropyJPerMolK = 0.0;
+    result.thermochemistry = thermochemistry;
+
+    const std::string json = qcx::io::SerializeRunResultJson(result);
+    EXPECT_EQ(CountOccurrences(json, "\"thermochemistry\""), 1);
+    EXPECT_EQ(CountOccurrences(json, "\"temperature_k\": 298.15"), 1);
+    EXPECT_EQ(CountOccurrences(json, "\"pressure_pa\": 100000.0"), 1);
+    EXPECT_EQ(CountOccurrences(json, "\"symmetry_number\": 2"), 1);
+    EXPECT_EQ(CountOccurrences(json, "\"quasi_rrho\": false"), 1);
+    EXPECT_EQ(CountOccurrences(json, "\"quasi_rrho_cutoff_cm1\": 0.0"), 1);
+    EXPECT_EQ(CountOccurrences(json, "\"quasi_rrho_bav_kg_m2\": 0.0"), 1);
+    EXPECT_EQ(CountOccurrences(json, "\"electronic_energy_hartree\": -76.0625"), 1);
+    EXPECT_EQ(CountOccurrences(json, "\"zero_point_energy_harmonic_hartree\": 0.0205"), 1);
+    EXPECT_EQ(CountOccurrences(json, "\"zero_point_energy_used_hartree\": 0.0205"), 1);
+    EXPECT_EQ(CountOccurrences(json, "\"enthalpy_hartree\": -76.038"), 1);
+    EXPECT_EQ(CountOccurrences(json, "\"internal_energy_hartree\": -76.039"), 1);
+    EXPECT_EQ(CountOccurrences(json, "\"gibbs_free_energy_hartree\": -76.065"), 1);
+    EXPECT_EQ(CountOccurrences(json, "\"entropy_j_mol_k\": 173.3"), 1);
+    EXPECT_EQ(CountOccurrences(json, "\"heat_capacity_cv_j_mol_k\": 25.1"), 1);
+    EXPECT_EQ(CountOccurrences(json, "\"heat_capacity_cp_j_mol_k\": 33.4"), 1);
+    EXPECT_EQ(CountOccurrences(json, "\"translational_entropy_j_mol_k\": 144.9"), 1);
+    EXPECT_EQ(CountOccurrences(json, "\"rotational_entropy_j_mol_k\": 28.3"), 1);
+    EXPECT_EQ(CountOccurrences(json, "\"vibrational_entropy_j_mol_k\": 0.03"), 1);
+    EXPECT_EQ(CountOccurrences(json, "\"electronic_entropy_j_mol_k\": 0.0"), 1);
+    EXPECT_EQ(json.find("\"frequencies\""), std::string::npos);
 }
 
 } // namespace
