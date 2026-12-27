@@ -203,6 +203,9 @@ Catalog digest: `def47674af463682` (196 refusals)
 | `properties.f1-frame-not-orthonormal` | `refusal::kF1FrameNotOrthonormal` | `kInvalidArgument` | the full S-metric orbital frame or projector enclosure failed |
 | `properties.f1-occupied-gap-unresolved` | `refusal::kF1OccupiedGapUnresolved` | `kInvalidArgument` | the occupied and virtual subspaces are not separated from zero |
 | `properties.f1-density-box-invalid` | `refusal::kF1DensityBoxInvalid` | `kInvalidArgument` | the density or sigma box is non-finite, invalid or unresolved at the boundary |
+| `properties.f1-dense-eri-limit` | `refusal::kF1DenseEriLimit` | `kUnimplemented` | the dense double-precision ERI tensor exceeds the F1 byte cap and the large-system route is not implemented |
+| `properties.f1-curvature-certificate-unavailable` | `refusal::kF1CurvatureCertificateUnavailable` | `kConvergenceFailure` | the F1 curvature certificate could not establish a certified inertia lower bound |
+| `properties.f1-relaxation-bound-unavailable` | `refusal::kF1RelaxationBoundUnavailable` | `kInvalidArgument` | the F1 relaxation radius or energy bound is unavailable for the rebuilt Hessian |
 
 ## driver
 

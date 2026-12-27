@@ -130,3 +130,11 @@ QcxRefusal(F1OccupiedGapUnresolved, "properties.f1-occupied-gap-unresolved", kIn
            kContract, "the occupied and virtual subspaces are not separated from zero")
 QcxRefusal(F1DensityBoxInvalid, "properties.f1-density-box-invalid", kInvalidArgument, kContract,
            "the density or sigma box is non-finite, invalid or unresolved at the boundary")
+QcxRefusal(F1DenseEriLimit, "properties.f1-dense-eri-limit", kUnimplemented, kPhase2,
+           "the dense double-precision ERI tensor exceeds the F1 byte cap and the large-system route is not implemented")
+QcxRefusal(F1CurvatureCertificateUnavailable, "properties.f1-curvature-certificate-unavailable",
+           kConvergenceFailure, kContract,
+           "the F1 curvature certificate could not establish a certified inertia lower bound")
+QcxRefusal(F1RelaxationBoundUnavailable, "properties.f1-relaxation-bound-unavailable",
+           kInvalidArgument, kContract,
+           "the F1 relaxation radius or energy bound is unavailable for the rebuilt Hessian")

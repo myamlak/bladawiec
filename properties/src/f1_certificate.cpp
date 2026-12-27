@@ -17,7 +17,6 @@
 #include "qcx/molecule/molecule.hpp"
 #include "qcx/properties/refusals.hpp"
 #include "qcx/scf/curvature_certificate.hpp"
-#include "qcx/scf/refusals.hpp"
 
 #include <Eigen/Dense>
 #include <algorithm>
@@ -1103,7 +1102,7 @@ qcx::Result<F1Midpoint> BuildF1Midpoint(const qcx::molecule::Molecule& molecule,
     if (denseEstimate > options.denseEriByteCap)
     {
         return std::unexpected(qcx::Refuse(
-            qcx::scf::refusal::kRelaxationBoundDenseLimit,
+            refusal::kF1DenseEriLimit,
             "F1 certificate: the exact double-precision ERI tensor needs an estimated " +
                 std::to_string(denseEstimate) + " bytes, above the cap " +
                 std::to_string(options.denseEriByteCap) +
@@ -2273,7 +2272,7 @@ qcx::Result<double> F1Radius(double mu, double gradientNorm, double gamma) {
         !std::isfinite(gamma) || gamma < 0.0)
     {
         return std::unexpected(qcx::Refuse(
-            qcx::scf::refusal::kRelaxationBoundUnavailable,
+            refusal::kF1RelaxationBoundUnavailable,
             "F1 certificate: the radius inputs must be finite with mu > 0 and Gamma >= 0"));
     }
 
@@ -2295,7 +2294,7 @@ qcx::Result<double> F1Radius(double mu, double gradientNorm, double gamma) {
     if (!(fAtStar > 0.0))
     {
         return std::unexpected(
-            qcx::Refuse(qcx::scf::refusal::kRelaxationBoundUnavailable,
+            qcx::Refuse(refusal::kF1RelaxationBoundUnavailable,
                         "F1 certificate: the orbital gradient is too large for a certified radius "
                         "(||g|| = " +
                             FormatNumber(gradientNorm) + ", mu = " + FormatNumber(mu) +
@@ -2321,7 +2320,7 @@ qcx::Result<double> ComputeF1RelaxationEnergyUpper(const Eigen::MatrixXd& hessia
     if (!std::isfinite(radius) || radius < 0.0)
     {
         return std::unexpected(
-            qcx::Refuse(qcx::scf::refusal::kRelaxationBoundUnavailable,
+            qcx::Refuse(refusal::kF1RelaxationBoundUnavailable,
                         "F1 certificate: the relaxation bound received an invalid radius"));
     }
 
@@ -2380,7 +2379,7 @@ qcx::Result<double> ComputeF1RelaxationEnergyUpper(const Eigen::MatrixXd& hessia
 
     if (!std::isfinite(basicBound) || !std::isfinite(refinedBound))
     {
-        return std::unexpected(qcx::Refuse(qcx::scf::refusal::kRelaxationBoundUnavailable,
+        return std::unexpected(qcx::Refuse(refusal::kF1RelaxationBoundUnavailable,
                                            "F1 certificate: the relaxation bound is non-finite"));
     }
 
@@ -2813,6 +2812,12 @@ qcx::Result<F1CertificateRecord> CertifyXcCurvature(const qcx::molecule::Molecul
 
     if (!curvature.has_value())
     {
+        if (!curvature.error().id.empty())
+        {
+            return fail(qcx::Refuse(refusal::kF1CurvatureCertificateUnavailable,
+                                    curvature.error().message));
+        }
+
         return fail(curvature.error());
     }
 
@@ -2945,7 +2950,7 @@ qcx::Result<F1CertificateRecord> CertifyXcCurvature(const qcx::molecule::Molecul
     if (!std::isfinite(out.fp64EvaluationErrorUpper) || out.fp64EvaluationErrorUpper < 0.0)
     {
         return fail(
-            qcx::Refuse(qcx::scf::refusal::kRelaxationBoundUnavailable,
+            qcx::Refuse(refusal::kF1RelaxationBoundUnavailable,
                         "F1 certificate: the fp64 evaluation error envelope is non-finite"));
     }
 

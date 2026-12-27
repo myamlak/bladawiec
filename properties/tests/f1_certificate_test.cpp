@@ -719,6 +719,14 @@ TEST(F1CertificateTest, NamedRefusalsAreReturnedAsRefusedRecords) {
                   qcx::properties::refusal::kF1DeviceUnserved.id);
 
     options = HfOptions();
+    options.denseEriByteCap = 1;
+    expectRefusal(fixture.rhf,
+                  fixture.geometry.overlap,
+                  fixture.geometry.core,
+                  options,
+                  qcx::properties::refusal::kF1DenseEriLimit.id);
+
+    options = HfOptions();
     options.provenance.iterationPrecision = F1IterationPrecision::kFp32;
     expectRefusal(fixture.rhf,
                   fixture.geometry.overlap,
