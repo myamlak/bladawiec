@@ -30,14 +30,18 @@
 /// radius is refused by name (`scf.relaxation-bound-unavailable`).
 ///
 /// The curvature certificate is one Bunch-Kaufman LDL^T factorisation of
-/// H - tau I at tau = theta - ||r|| - m max(1, |theta|), where theta and r
-/// are the lowest-mode Ritz value and residual of the orbital Hessian H and m
-/// is the margin. Zero negative eigenvalues of the block-diagonal D certify
-/// lambda_min(H) >= tau - ||E||, and mu = tau - ||E||, where ||E|| bounds the
-/// factorisation residual in double precision. A factorisation that counts a
+/// H - tau I at a downward-rounded tau = theta - ||r|| - m max(1, |theta|),
+/// where theta is the lowest-mode Ritz value, r is an outward upper bound on
+/// the lowest-mode residual of the orbital Hessian H and m is the margin.
+/// Zero negative eigenvalues of the block-diagonal D, with the 2x2 pivot
+/// inertia decided by verified exact determinant and trace signs, certify
+/// lambda_min >= tau - ||E|| - shift rounding - symmetrisation rounding, and
+/// mu is that lower bound with every non-negative reduction outward, where
+/// ||E|| bounds the factorisation residual. A factorisation that counts a
 /// negative eigenvalue retries once from a fresh start vector; a second
-/// negative count refuses by name (`scf.curvature-certificate-unavailable`),
-/// recording the negative pivot count and the two attempts.
+/// negative count, or a non-finite factorisation, refuses by name
+/// (`scf.curvature-certificate-unavailable`), recording the negative pivot
+/// count and the two attempts.
 ///
 /// Everything in the bound is evaluated in double precision at P~. The
 /// occupied orbitals are re-orthonormalised in the overlap metric
@@ -168,6 +172,15 @@ struct RelaxationBound {
     /// taken (1, or 2 after the inertia retry). Zero/one in the conditional
     /// control mode, which takes no factorisation.
     double factorisationResidual = 0.0;
+    /// Outward bounds of the curvature certificate: the rounding of the
+    /// shifted matrix H - tau I, the rounding of the explicit symmetrisation
+    /// 0.5 (H + H^T) and the asymmetry of the orbital Hessian that the
+    /// symmetrisation removes. Shift rounding and symmetrisation rounding are
+    /// already subtracted from mu; the shift term is zero in the conditional
+    /// control mode, which takes no factorisation.
+    double shiftRoundingUpper = 0.0;
+    double symmetrisationErrorUpper = 0.0;
+    double asymmetryUpper = 0.0;
     std::size_t negativePivots = 0;
     std::size_t certificateAttempts = 1;
     /// The curvature lower bound the bounds were built with.

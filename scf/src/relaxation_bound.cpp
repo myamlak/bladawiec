@@ -648,7 +648,7 @@ qcx::Result<RelaxationBound> CertifyRelaxationBound(const qcx::molecule::Molecul
     curvatureOptions.lowestModeMaxIterations = options.lowestModeMaxIterations;
     curvatureOptions.allowConditionalDavidson =
         options.control == RelaxationBoundControl::kUncertifiedLowestMode;
-    auto curvature = CertifyCurvature(symmetricHessian, curvatureOptions);
+    auto curvature = CertifyCurvature(hessian, curvatureOptions);
 
     if (!curvature.has_value())
     {
@@ -762,6 +762,9 @@ qcx::Result<RelaxationBound> CertifyRelaxationBound(const qcx::molecule::Molecul
     bound.shiftedPivot = curvature->shiftedPivot;
     bound.lowestModeProducts = curvature->lowestModeProducts;
     bound.factorisationResidual = curvature->factorisationResidualUpper;
+    bound.shiftRoundingUpper = curvature->shiftRoundingUpper;
+    bound.symmetrisationErrorUpper = curvature->symmetrisationErrorUpper;
+    bound.asymmetryUpper = curvature->asymmetryUpper;
     bound.negativePivots = curvature->negativePivots;
     bound.certificateAttempts = curvature->attempts;
     bound.mu = mu;

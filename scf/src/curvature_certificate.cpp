@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -50,13 +51,185 @@ Eigen::VectorXd StartVector(Eigen::Index n, std::uint64_t seed) {
     return vector / norm;
 }
 
+// A lower bound on the exact Euclidean norm of the represented vector: the
+// largest absolute entry (exact) and a downward-rounded square-root sum.
+double NormLowerBound(const Eigen::VectorXd& vector) {
+    double sum = 0.0;
+    double maximum = 0.0;
+
+    for (Eigen::Index i = 0; i < vector.size(); ++i)
+    {
+        const double magnitude = std::abs(vector(i));
+        maximum = std::max(maximum, magnitude);
+
+        if (magnitude == 0.0)
+        {
+            continue;
+        }
+
+        double square = magnitude * magnitude;
+
+        if (!std::isfinite(square))
+        {
+            continue;
+        }
+
+        if (square > 0.0)
+        {
+            square = std::nextafter(square, 0.0);
+        }
+
+        if (sum == 0.0)
+        {
+            sum = square;
+        } else
+        {
+            const double next = sum + square;
+            sum = next > 0.0 ? std::nextafter(next, 0.0) : 0.0;
+        }
+    }
+
+    const double root = sum > 0.0 ? std::nextafter(std::sqrt(sum), 0.0) : 0.0;
+    return std::max(maximum, root);
+}
+
+// An outward upper bound on ||H y - theta y||_2 for the represented matrix H
+// and vectors y, theta, given the computed product p = fl(H y), the computed
+// scaled vector q = fl(theta y) and the computed residual fl(p - q). Each
+// component's rounding is bounded with the standard gamma count and a
+// gradual-underflow allowance.
+double ResidualUpperBound(const Eigen::MatrixXd& matrix,
+                          const Eigen::VectorXd& y,
+                          double theta,
+                          const Eigen::VectorXd& product,
+                          const Eigen::VectorXd& scaled,
+                          const Eigen::VectorXd& residual) {
+    const std::size_t n = static_cast<std::size_t>(matrix.rows());
+    const double gamma = internal::GammaRounding(2 * n + 2);
+    const double underflowPerOperation = internal::kDenormMin;
+    const double productUnderflow =
+        internal::MulUp(static_cast<double>(2 * n + 2), underflowPerOperation);
+    double residualSum = 0.0;
+    double errorSum = 0.0;
+
+    for (Eigen::Index row = 0; row < matrix.rows(); ++row)
+    {
+        double rowAbsoluteSum = 0.0;
+
+        for (Eigen::Index column = 0; column < matrix.cols(); ++column)
+        {
+            rowAbsoluteSum = internal::AddUp(
+                rowAbsoluteSum,
+                internal::MulUp(std::abs(matrix(row, column)), std::abs(y(column))));
+        }
+
+        const double productError =
+            internal::AddUp(internal::MulUp(gamma, rowAbsoluteSum), productUnderflow);
+        const double scaledError =
+            internal::AddUp(internal::MulUp(internal::kUnitRoundoff,
+                                            internal::MulUp(std::abs(theta), std::abs(y(row)))),
+                            underflowPerOperation);
+        const double differenceError = internal::AddUp(
+            internal::MulUp(internal::kUnitRoundoff,
+                            internal::AddUp(std::abs(product(row)), std::abs(scaled(row)))),
+            underflowPerOperation);
+        const double error =
+            internal::AddUp(internal::AddUp(productError, scaledError), differenceError);
+        residualSum = internal::AddUp(residualSum, internal::SquareUp(std::abs(residual(row))));
+        errorSum = internal::AddUp(errorSum, internal::SquareUp(error));
+    }
+
+    return internal::AddUp(internal::SqrtUp(residualSum), internal::SqrtUp(errorSum));
+}
+
+// An outward upper bound on ||fl(0.5 (H + H^T)) - 0.5 (H + H^T)||_F, the
+// rounding of forming the explicit symmetrisation in binary64. The bound is
+// a spectral-norm bound because the spectral norm is at most the Frobenius
+// norm.
+double SymmetrisationErrorUpper(const Eigen::MatrixXd& matrix) {
+    double sum = 0.0;
+
+    for (Eigen::Index row = 0; row < matrix.rows(); ++row)
+    {
+        for (Eigen::Index column = 0; column < matrix.cols(); ++column)
+        {
+            const double first = matrix(row, column);
+            const double second = matrix(column, row);
+
+            if (first == 0.0 && second == 0.0)
+            {
+                continue;
+            }
+
+            const double magnitude = internal::AddUp(std::abs(first), std::abs(second));
+            const double error = internal::AddUp(
+                internal::MulUp(0.5 * internal::kUnitRoundoff, magnitude), internal::kDenormMin);
+            sum = internal::AddUp(sum, internal::SquareUp(error));
+        }
+    }
+
+    return internal::SqrtUp(sum);
+}
+
+// An outward upper bound on ||0.5 (H - H^T)||_2, the asymmetry that the
+// symmetrisation removes (bounded through the Frobenius norm).
+double AsymmetryUpper(const Eigen::MatrixXd& matrix) {
+    double sum = 0.0;
+
+    for (Eigen::Index row = 0; row < matrix.rows(); ++row)
+    {
+        for (Eigen::Index column = row + 1; column < matrix.cols(); ++column)
+        {
+            const double first = matrix(row, column);
+            const double second = matrix(column, row);
+
+            if (first == second)
+            {
+                continue;
+            }
+
+            const double halfDifference =
+                internal::MulUp(0.5, internal::AbsDifferenceUpper(first, second));
+            // Both (row, column) and (column, row) entries contribute.
+            const double squared = internal::SquareUp(halfDifference);
+            sum = internal::AddUp(sum, internal::AddUp(squared, squared));
+        }
+    }
+
+    return internal::SqrtUp(sum);
+}
+
+// An outward upper bound on ||fl(H - tau I) - (H - tau I)||_F for the
+// symmetric represented matrix H and the represented scalar tau. Only the
+// diagonal subtraction rounds; the off-diagonal entries are unchanged.
+double ShiftRoundingUpper(const Eigen::MatrixXd& matrix, double tau) {
+    double sum = 0.0;
+
+    for (Eigen::Index index = 0; index < matrix.rows(); ++index)
+    {
+        const double shifted = matrix(index, index) - tau;
+
+        if (!std::isfinite(shifted))
+        {
+            return std::numeric_limits<double>::infinity();
+        }
+
+        const double error =
+            internal::AddUp(internal::MulUp(2.0 * internal::kUnitRoundoff, std::abs(shifted)),
+                            internal::kDenormMin);
+        sum = internal::AddUp(sum, internal::SquareUp(error));
+    }
+
+    return internal::SqrtUp(sum);
+}
+
 // The lowest-mode Lanczos solve of a real symmetric dense matrix: full
 // reorthogonalisation, the smallest Ritz pair of the tridiagonal projection,
-// and the residual of the Ritz vector evaluated in double precision (one
-// extra matrix-vector product, counted).
+// and an outward upper bound on the residual of the Ritz vector in double
+// precision (one extra matrix-vector product, counted).
 struct LowestModeResult {
     double value = 0.0; ///< theta, the smallest Ritz value.
-    double residualNorm = 0.0; ///< ||H y - theta y||_2.
+    double residualNorm = 0.0; ///< Outward bound on ||H y - theta y||_2 for unit y.
     std::size_t products = 0; ///< Matrix-vector products, the residual's included.
 };
 
@@ -133,9 +306,23 @@ LowestModeResult LowestModeLanczos(const Eigen::MatrixXd& matrix,
             y /= yNorm;
         }
 
-        const Eigen::VectorXd residualVector = matrix * y - result.value * y;
+        const Eigen::VectorXd product = matrix * y;
+        const Eigen::VectorXd scaled = result.value * y;
+        const Eigen::VectorXd residualVector = product - scaled;
         ++result.products;
-        result.residualNorm = residualVector.norm();
+        const double residualUpper =
+            ResidualUpperBound(matrix, y, result.value, product, scaled, residualVector);
+        const double yNormLower = NormLowerBound(y);
+
+        if (!(yNormLower > 0.0) || !std::isfinite(residualUpper))
+        {
+            result.residualNorm = std::numeric_limits<double>::infinity();
+        } else
+        {
+            // The residual belongs to the unit vector y / ||y||; dividing by
+            // a lower bound on ||y|| keeps the bound an upper bound.
+            result.residualNorm = internal::DivUp(residualUpper, yNormLower);
+        }
 
         if (result.residualNorm < tolerance || j + 1 == limit)
         {
@@ -202,8 +389,12 @@ qcx::Result<CurvatureCertificate> CertifyCurvature(const Eigen::MatrixXd& symmet
                                               std::to_string(options.dimensionCeiling)});
     }
 
+    const double symmetrisationErrorUpper = SymmetrisationErrorUpper(symmetricHessian);
+    const double asymmetryUpper = AsymmetryUpper(symmetricHessian);
     const Eigen::MatrixXd hessian = 0.5 * (symmetricHessian + symmetricHessian.transpose());
     CurvatureCertificate certificate;
+    certificate.symmetrisationErrorUpper = symmetrisationErrorUpper;
+    certificate.asymmetryUpper = asymmetryUpper;
     LowestModeResult lowest =
         LowestModeLanczos(hessian, options.lowestModeMaxIterations, options.lowestModeTolerance, 1);
     certificate.lowestModeValue = lowest.value;
@@ -219,10 +410,14 @@ qcx::Result<CurvatureCertificate> CertifyCurvature(const Eigen::MatrixXd& symmet
 
     for (std::size_t attempt = 0; attempt < 2; ++attempt)
     {
-        const double margin = options.margin * std::max(1.0, std::abs(lowest.value));
-        const double shiftedPivot = lowest.value - lowest.residualNorm - margin;
+        // Downward-rounded shift: tau <= theta - ||r|| - m max(1, |theta|).
+        const double scale = std::max(1.0, std::abs(lowest.value));
+        const double margin = internal::MulUp(options.margin, scale);
+        const double shiftedPivot =
+            internal::SubDown(internal::SubDown(lowest.value, lowest.residualNorm), margin);
         const Eigen::MatrixXd shifted =
             hessian - shiftedPivot * Eigen::MatrixXd::Identity(dimension, dimension);
+        const double shiftRoundingUpper = ShiftRoundingUpper(hessian, shiftedPivot);
         const internal::BunchKaufmanFactorisation factorisation =
             internal::FactoriseBunchKaufman(shifted);
         certificate.kind = CurvatureCertificateKind::kCertifiedInertia;
@@ -230,13 +425,27 @@ qcx::Result<CurvatureCertificate> CertifyCurvature(const Eigen::MatrixXd& symmet
         certificate.lowestModeResidual = lowest.residualNorm;
         certificate.lowestModeProducts = lowest.products;
         certificate.shiftedPivot = shiftedPivot;
+        certificate.shiftRoundingUpper = shiftRoundingUpper;
         certificate.negativePivots = factorisation.negativeCount;
         certificate.factorisationResidualUpper = factorisation.residualBound;
         certificate.attempts = attempt + 1;
 
+        if (!factorisation.factorisationFinite || !std::isfinite(shiftRoundingUpper) ||
+            !std::isfinite(shiftedPivot) || !std::isfinite(factorisation.residualBound))
+        {
+            return std::unexpected(qcx::Refuse(
+                refusal::kCurvatureCertificateUnavailable,
+                "scf curvature certificate: the Bunch-Kaufman factorisation or its residual "
+                "bound is not finite on attempt " +
+                    std::to_string(attempt + 1)));
+        }
+
         if (factorisation.negativeCount == 0)
         {
-            certificate.muLowerForRepresentedMatrix = shiftedPivot - factorisation.residualBound;
+            const double reductions =
+                internal::AddUp(internal::AddUp(factorisation.residualBound, shiftRoundingUpper),
+                                symmetrisationErrorUpper);
+            certificate.muLowerForRepresentedMatrix = internal::SubDown(shiftedPivot, reductions);
             return certificate;
         }
 

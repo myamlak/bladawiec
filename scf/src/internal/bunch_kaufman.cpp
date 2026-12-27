@@ -2,12 +2,179 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <limits>
 #include <numeric>
 #include <utility>
 
 namespace qcx::scf::internal {
 
 namespace {
+
+// Exact decomposition of a finite binary64 value x into sign, integer
+// mantissa m in [2^52, 2^53) and exponent e with |x| = m * 2^e. Zero is
+// returned with sign 0.
+struct Decomposed {
+    int sign = 0;
+    std::uint64_t mantissa = 0;
+    int exponent = 0;
+};
+
+Decomposed Decompose(double x) noexcept {
+    if (x == 0.0)
+    {
+        return {};
+    }
+
+    const int sign = x < 0.0 ? -1 : 1;
+    int exponent = 0;
+    const double fraction = std::frexp(std::abs(x), &exponent);
+    const double scaled = std::ldexp(fraction, 53);
+
+    return {sign, static_cast<std::uint64_t>(scaled), exponent - 53};
+}
+
+// An unsigned 128-bit integer as two 64-bit limbs.
+struct Unsigned128 {
+    std::uint64_t high = 0;
+    std::uint64_t low = 0;
+};
+
+// The exact 128-bit product of two 64-bit unsigned integers (their values
+// here are below 2^53, so the product is below 2^106 and fits).
+Unsigned128 Multiply128(std::uint64_t a, std::uint64_t b) noexcept {
+    const std::uint64_t aLow = a & 0xffffffffULL;
+    const std::uint64_t aHigh = a >> 32;
+    const std::uint64_t bLow = b & 0xffffffffULL;
+    const std::uint64_t bHigh = b >> 32;
+    const std::uint64_t p00 = aLow * bLow;
+    const std::uint64_t p01 = aLow * bHigh;
+    const std::uint64_t p10 = aHigh * bLow;
+    const std::uint64_t p11 = aHigh * bHigh;
+    const std::uint64_t middle = (p00 >> 32) + (p01 & 0xffffffffULL) + (p10 & 0xffffffffULL);
+    const std::uint64_t low = (middle << 32) | (p00 & 0xffffffffULL);
+    const std::uint64_t high = p11 + (p01 >> 32) + (p10 >> 32) + (middle >> 32);
+
+    return {high, low};
+}
+
+int BitLength(std::uint64_t word) noexcept {
+    int length = 0;
+
+    while (word != 0)
+    {
+        ++length;
+        word >>= 1;
+    }
+
+    return length;
+}
+
+int BitLength(const Unsigned128& value) noexcept {
+    return value.high != 0 ? 64 + BitLength(value.high) : BitLength(value.low);
+}
+
+Unsigned128 ShiftLeft(const Unsigned128& value, int shift) noexcept {
+    if (shift <= 0)
+    {
+        return value;
+    }
+
+    if (shift >= 128)
+    {
+        return {};
+    }
+
+    if (shift >= 64)
+    {
+        return {value.low << (shift - 64), 0};
+    }
+
+    return {(value.high << shift) | (value.low >> (64 - shift)), value.low << shift};
+}
+
+// An exact signed product a * b of two finite binary64 values as sign,
+// unsigned 106-bit integer mantissa and power-of-two exponent: the value is
+// sign * mantissa * 2^exponent.
+struct ExactProduct {
+    int sign = 0;
+    Unsigned128 mantissa;
+    int exponent = 0;
+};
+
+ExactProduct Product(double a, double b) noexcept {
+    const Decomposed first = Decompose(a);
+    const Decomposed second = Decompose(b);
+
+    if (first.sign == 0 || second.sign == 0)
+    {
+        return {};
+    }
+
+    return {first.sign * second.sign,
+            Multiply128(first.mantissa, second.mantissa),
+            first.exponent + second.exponent};
+}
+
+// Exact comparison of the magnitudes of two non-zero products.
+int CompareMagnitude(const ExactProduct& first, const ExactProduct& second) noexcept {
+    const int firstBits = BitLength(first.mantissa);
+    const int secondBits = BitLength(second.mantissa);
+    const int firstTop = first.exponent + firstBits;
+    const int secondTop = second.exponent + secondBits;
+
+    if (firstTop != secondTop)
+    {
+        return firstTop > secondTop ? 1 : -1;
+    }
+
+    // Equal top bit: the mantissa bit lengths of 53-bit products differ by at
+    // most one, so the exponent alignment shift is at most one bit.
+    Unsigned128 firstMantissa = first.mantissa;
+    Unsigned128 secondMantissa = second.mantissa;
+    const int delta = first.exponent - second.exponent;
+
+    if (delta > 0)
+    {
+        secondMantissa = ShiftLeft(secondMantissa, delta);
+    } else if (delta < 0)
+    { firstMantissa = ShiftLeft(firstMantissa, -delta); }
+
+    if (firstMantissa.high != secondMantissa.high)
+    {
+        return firstMantissa.high > secondMantissa.high ? 1 : -1;
+    }
+
+    if (firstMantissa.low != secondMantissa.low)
+    {
+        return firstMantissa.low > secondMantissa.low ? 1 : -1;
+    }
+
+    return 0;
+}
+
+// Outward upper bound on the Frobenius norm of a finite matrix, treating its
+// entries as the represented binary64 values.
+double FrobeniusUpper(const Eigen::MatrixXd& matrix) noexcept {
+    double sum = 0.0;
+
+    for (Eigen::Index row = 0; row < matrix.rows(); ++row)
+    {
+        for (Eigen::Index column = 0; column < matrix.cols(); ++column)
+        {
+            const double value = std::abs(matrix(row, column));
+
+            if (!std::isfinite(value))
+            {
+                return std::numeric_limits<double>::infinity();
+            }
+
+            sum = AddUp(sum, SquareUp(value));
+        }
+    }
+
+    return SqrtUp(sum);
+}
 
 // Symmetric interchange of rows and columns i and j of the working matrix and
 // of the permutation vector.
@@ -60,6 +227,83 @@ void UpdateOneByOne(Eigen::MatrixXd& a, std::size_t k, std::size_t n) {
 
 } // namespace
 
+int ExactSumSign(double a, double b) noexcept {
+    if (a == 0.0)
+    {
+        return b == 0.0 ? 0 : (b > 0.0 ? 1 : -1);
+    }
+
+    if (b == 0.0)
+    {
+        return a > 0.0 ? 1 : -1;
+    }
+
+    if ((a > 0.0) == (b > 0.0))
+    {
+        return a > 0.0 ? 1 : -1;
+    }
+
+    const double magnitudeA = std::abs(a);
+    const double magnitudeB = std::abs(b);
+
+    if (magnitudeA == magnitudeB)
+    {
+        return 0;
+    }
+
+    return magnitudeA > magnitudeB ? (a > 0.0 ? 1 : -1) : (b > 0.0 ? 1 : -1);
+}
+
+int ExactDeterminantSign(double a11, double a22, double a21) noexcept {
+    if (!std::isfinite(a11) || !std::isfinite(a22) || !std::isfinite(a21))
+    {
+        return 0;
+    }
+
+    const ExactProduct diagonal = Product(a11, a22);
+    const ExactProduct square = Product(a21, a21);
+
+    if (diagonal.sign == 0)
+    {
+        return square.sign == 0 ? 0 : -1;
+    }
+
+    if (square.sign == 0)
+    {
+        return diagonal.sign;
+    }
+
+    if (diagonal.sign < 0)
+    {
+        // -|a11 a22| - a21^2 < 0.
+        return -1;
+    }
+
+    const int comparison = CompareMagnitude(diagonal, square);
+
+    return comparison > 0 ? 1 : (comparison < 0 ? -1 : 0);
+}
+
+double AbsDifferenceUpper(double a, double b) noexcept {
+    if (a == b)
+    {
+        return 0.0;
+    }
+
+    const double difference = a - b;
+    const double bb = difference - a;
+    const double error = (a - (difference - bb)) - (b + bb);
+
+    if (!std::isfinite(difference) || !std::isfinite(error))
+    {
+        return AddUp(std::abs(a), std::abs(b));
+    }
+
+    // TwoDiff: difference + error equals a - b exactly for finite normal
+    // values; the subnormal term covers gradual-underflow rounding.
+    return AddUp(AddUp(std::abs(difference), std::abs(error)), kDenormMin);
+}
+
 BunchKaufmanFactorisation FactoriseBunchKaufman(const Eigen::MatrixXd& matrix) {
     BunchKaufmanFactorisation result;
     const Eigen::Index nSigned = matrix.rows();
@@ -71,6 +315,13 @@ BunchKaufmanFactorisation FactoriseBunchKaufman(const Eigen::MatrixXd& matrix) {
 
     const std::size_t n = static_cast<std::size_t>(nSigned);
     const Eigen::MatrixXd symmetric = 0.5 * (matrix + matrix.transpose());
+
+    if (!symmetric.allFinite())
+    {
+        result.factorisationFinite = false;
+        return result;
+    }
+
     Eigen::MatrixXd a = symmetric;
     std::vector<std::size_t> permuted(n);
     std::iota(permuted.begin(), permuted.end(), 0);
@@ -154,8 +405,13 @@ BunchKaufmanFactorisation FactoriseBunchKaufman(const Eigen::MatrixXd& matrix) {
             const double d21 = a(ek1, ek);
             const double d11 = a(ek1, ek1);
             const double det = d11 * d22 - d21 * d21;
+            // The exact sign of the represented 2x2 determinant decides
+            // whether the pivot block is rank one; a computed determinant
+            // that rounds to zero is also treated as rank one because the
+            // inverse cannot be formed.
+            const int determinantSign = ExactDeterminantSign(d11, d22, d21);
 
-            if (det == 0.0)
+            if (determinantSign == 0 || det == 0.0)
             {
                 // A rank-one 2x2 block: fall back to a 1x1 pivot on the larger
                 // diagonal entry, which is nonzero because d21 is.
@@ -170,6 +426,12 @@ BunchKaufmanFactorisation FactoriseBunchKaufman(const Eigen::MatrixXd& matrix) {
                 blockSize[k] = 2;
                 blockSize[k + 1] = 0;
                 const double t = 1.0 / det;
+
+                if (!std::isfinite(t))
+                {
+                    result.factorisationFinite = false;
+                    return result;
+                }
 
                 for (std::size_t j = k + 2; j < n; ++j)
                 {
@@ -207,6 +469,12 @@ BunchKaufmanFactorisation FactoriseBunchKaufman(const Eigen::MatrixXd& matrix) {
 
             if (d != 0.0)
             {
+                if (!std::isfinite(1.0 / d))
+                {
+                    result.factorisationFinite = false;
+                    return result;
+                }
+
                 for (std::size_t i = k + 1; i < n; ++i)
                 {
                     a(static_cast<Eigen::Index>(i), static_cast<Eigen::Index>(k)) /= d;
@@ -258,6 +526,18 @@ BunchKaufmanFactorisation FactoriseBunchKaufman(const Eigen::MatrixXd& matrix) {
         block += size;
     }
 
+    if (!lower.allFinite() ||
+        !std::all_of(result.diagonal.begin(),
+                     result.diagonal.end(),
+                     [](double value) { return std::isfinite(value); }) ||
+        !std::all_of(result.offDiagonal.begin(), result.offDiagonal.end(), [](double value) {
+            return std::isfinite(value);
+        }))
+    {
+        result.factorisationFinite = false;
+        return result;
+    }
+
     Eigen::MatrixXd diagonalMatrix = Eigen::MatrixXd::Zero(nSigned, nSigned);
     std::size_t negativeCount = 0;
     std::size_t zeroCount = 0;
@@ -288,15 +568,17 @@ BunchKaufmanFactorisation FactoriseBunchKaufman(const Eigen::MatrixXd& matrix) {
             diagonalMatrix(eb1, eb1) = a22;
             diagonalMatrix(eb, eb1) = a21;
             diagonalMatrix(eb1, eb) = a21;
-            const double det = a11 * a22 - a21 * a21;
-            const double trace = a11 + a22;
+            // Verified exact signs of the represented 2x2 determinant and
+            // trace: no ordinary floating-point determinant or sum test.
+            const int determinantSign = ExactDeterminantSign(a11, a22, a21);
+            const int traceSign = ExactSumSign(a11, a22);
 
-            if (det < 0.0)
+            if (determinantSign < 0)
             {
                 ++negativeCount;
-            } else if (det > 0.0)
+            } else if (determinantSign > 0)
             {
-                if (trace < 0.0)
+                if (traceSign < 0)
                 {
                     negativeCount += 2;
                 }
@@ -304,7 +586,7 @@ BunchKaufmanFactorisation FactoriseBunchKaufman(const Eigen::MatrixXd& matrix) {
             {
                 ++zeroCount;
 
-                if (trace < 0.0)
+                if (traceSign < 0)
                 {
                     ++negativeCount;
                 }
@@ -334,10 +616,22 @@ BunchKaufmanFactorisation FactoriseBunchKaufman(const Eigen::MatrixXd& matrix) {
     const Eigen::MatrixXd absoluteLower = result.lower.cwiseAbs();
     const Eigen::MatrixXd absoluteProduct =
         absoluteLower * diagonalMatrix.cwiseAbs() * absoluteLower.transpose();
-    result.residualFrobenius = residual.norm();
-    result.residualBound =
-        result.residualFrobenius * (1.0 + GammaRounding(n * n)) +
-        GammaRounding(n + 3) * (permutedMatrix.cwiseAbs() + absoluteProduct).norm();
+    result.residualFrobenius = FrobeniusUpper(residual);
+
+    // Outward-rounded Higham residual bound. The magnitude term is bounded by
+    // the triangle inequality over the two non-negative Frobenius norms so no
+    // rounded matrix addition enters it.
+    const double residualScale = AddUp(1.0, GammaRounding(n * n));
+    const double magnitudeNorm =
+        AddUp(FrobeniusUpper(permutedMatrix.cwiseAbs()), FrobeniusUpper(absoluteProduct));
+    result.residualBound = AddUp(MulUp(result.residualFrobenius, residualScale),
+                                 MulUp(GammaRounding(n + 3), magnitudeNorm));
+
+    if (!std::isfinite(result.residualFrobenius) || !std::isfinite(result.residualBound))
+    {
+        result.factorisationFinite = false;
+    }
+
     return result;
 }
 

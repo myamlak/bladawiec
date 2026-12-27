@@ -186,6 +186,55 @@ TEST(BunchKaufmanTest, ZeroDiagonalMatrixUsesTwoByTwoPivotsAndCertifiesTheResidu
     EXPECT_LT(factorisation.residualBound, 1e-12 * matrix.norm());
 }
 
+TEST(BunchKaufmanTest, ExactSignTestsIgnoreRoundingAndUnderflow) {
+    const double unit = std::ldexp(1.0, -52);
+    const double upper = 1.0 + unit;
+    const double lower = 1.0 - unit;
+    // The naive determinant rounds to exactly zero; the exact determinant is
+    // negative by 2^-104.
+    EXPECT_EQ(upper * lower - 1.0, 0.0);
+    EXPECT_EQ(qcx::scf::internal::ExactDeterminantSign(upper, lower, 1.0), -1);
+    EXPECT_EQ(qcx::scf::internal::ExactDeterminantSign(3.0, 12.0, 6.0), 0);
+    EXPECT_EQ(qcx::scf::internal::ExactDeterminantSign(2.0, 3.0, 1.0), 1);
+    EXPECT_EQ(qcx::scf::internal::ExactDeterminantSign(-2.0, 3.0, 1.0), -1);
+    EXPECT_EQ(qcx::scf::internal::ExactDeterminantSign(0.0, 5.0, 2.0), -1);
+    EXPECT_EQ(qcx::scf::internal::ExactDeterminantSign(3.0, 0.0, 2.0), -1);
+    EXPECT_EQ(qcx::scf::internal::ExactDeterminantSign(0.0, 0.0, 0.0), 0);
+    // Products that underflow to zero in binary64 keep their exact order.
+    EXPECT_EQ(qcx::scf::internal::ExactDeterminantSign(1e-200, 1e-200, 2e-200), -1);
+    EXPECT_EQ(qcx::scf::internal::ExactDeterminantSign(2e-200, 2e-200, 1e-200), 1);
+    // Verified trace sign.
+    EXPECT_EQ(qcx::scf::internal::ExactSumSign(1.0, -1.0), 0);
+    EXPECT_EQ(qcx::scf::internal::ExactSumSign(1.0, -1.0 + std::ldexp(1.0, -53)), 1);
+    EXPECT_EQ(qcx::scf::internal::ExactSumSign(-1.0, 1.0 - std::ldexp(1.0, -53)), -1);
+    EXPECT_EQ(qcx::scf::internal::ExactSumSign(-0.5, -0.25), -1);
+}
+
+TEST(CurvatureCertificateTest, SymmetrisationAndAsymmetryAreRecorded) {
+    Eigen::MatrixXd matrix(3, 3);
+    matrix << 2.0, 0.25, 0.0, 0.25, 3.0, 0.5, 0.0, 0.5, 4.0;
+    const auto symmetric = qcx::scf::CertifyCurvature(matrix);
+    ASSERT_TRUE(symmetric.has_value()) << symmetric.error().message;
+    EXPECT_DOUBLE_EQ(symmetric->asymmetryUpper, 0.0);
+    EXPECT_GT(symmetric->symmetrisationErrorUpper, 0.0);
+    EXPECT_LT(symmetric->symmetrisationErrorUpper, 1e-14);
+    EXPECT_GT(symmetric->shiftRoundingUpper, 0.0);
+    EXPECT_LT(symmetric->shiftRoundingUpper, 1e-14);
+    EXPECT_GE(symmetric->lowestModeResidual, 0.0);
+
+    constexpr double kAsymmetry = 1e-12;
+    Eigen::MatrixXd skewed = matrix;
+    skewed(0, 1) += kAsymmetry;
+    const auto skewedCertificate = qcx::scf::CertifyCurvature(skewed);
+    ASSERT_TRUE(skewedCertificate.has_value()) << skewedCertificate.error().message;
+    // ||0.5 (H - H^T)||_2 is |kAsymmetry| / 2; the recorded Frobenius bound
+    // encloses it and is at most twice it.
+    EXPECT_GE(skewedCertificate->asymmetryUpper, 0.5 * kAsymmetry);
+    EXPECT_LT(skewedCertificate->asymmetryUpper, 2.0 * kAsymmetry);
+    EXPECT_LE(skewedCertificate->muLowerForRepresentedMatrix,
+              skewedCertificate->shiftedPivot - skewedCertificate->factorisationResidualUpper);
+}
+
 TEST(CurvatureCertificateTest, KnownSmallestEigenvalueIsCertified) {
     Eigen::VectorXd eigenvalues(6);
     eigenvalues << 0.75, 1.0, 1.5, 2.0, 2.5, 3.0;
@@ -203,9 +252,20 @@ TEST(CurvatureCertificateTest, KnownSmallestEigenvalueIsCertified) {
     EXPECT_GT(certificate->lowestModeProducts, 0U);
     EXPECT_GE(certificate->factorisationResidualUpper, 0.0);
     EXPECT_LT(certificate->factorisationResidualUpper, 1e-10);
+    EXPECT_GE(certificate->shiftRoundingUpper, 0.0);
+    EXPECT_LT(certificate->shiftRoundingUpper, 1e-12);
+    EXPECT_GE(certificate->symmetrisationErrorUpper, 0.0);
+    EXPECT_LT(certificate->symmetrisationErrorUpper, 1e-12);
+    EXPECT_GE(certificate->asymmetryUpper, 0.0);
+    EXPECT_LT(certificate->asymmetryUpper, 1e-12);
+    EXPECT_LE(certificate->shiftedPivot,
+              certificate->lowestModeValue - certificate->lowestModeResidual);
+    EXPECT_LE(certificate->muLowerForRepresentedMatrix,
+              certificate->shiftedPivot - certificate->factorisationResidualUpper);
     EXPECT_NEAR(certificate->muLowerForRepresentedMatrix,
-                certificate->shiftedPivot - certificate->factorisationResidualUpper,
-                1e-15);
+                certificate->shiftedPivot - certificate->factorisationResidualUpper -
+                    certificate->shiftRoundingUpper - certificate->symmetrisationErrorUpper,
+                1e-14);
 }
 
 TEST(CurvatureCertificateTest, IndefiniteMatrixCertifiesANegativeLowerBound) {
@@ -239,8 +299,9 @@ TEST(CurvatureCertificateTest, FactorisationResidualPerturbationStaysBelowTheExa
     const auto base = qcx::scf::CertifyCurvature(matrix);
     ASSERT_TRUE(base.has_value()) << base.error().message;
     EXPECT_NEAR(base->muLowerForRepresentedMatrix,
-                base->shiftedPivot - base->factorisationResidualUpper,
-                1e-15);
+                base->shiftedPivot - base->factorisationResidualUpper - base->shiftRoundingUpper -
+                    base->symmetrisationErrorUpper,
+                1e-14);
 
     constexpr double kPerturbation = 1e-3;
     Eigen::VectorXd direction = Eigen::VectorXd::Ones(4);

@@ -3,12 +3,15 @@
 /// \file
 /// The one-shot Bunch-Kaufman symmetric-indefinite LDL^T factorisation of the
 /// curvature certificate: P A P^T = L D L^T with 1x1 and 2x2 pivots, the
-/// exact inertia of the block-diagonal D, and the certified bound on the
+/// exact inertia of the block-diagonal D (with verified 2x2 determinant and
+/// trace sign tests), and the certified outward-rounded bound on the
 /// factorisation residual.
 
 #include <Eigen/Core>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <vector>
 
 namespace qcx::scf::internal {
@@ -16,14 +19,163 @@ namespace qcx::scf::internal {
 /// The unit roundoff of the binary64 format: 2^-53.
 inline constexpr double kUnitRoundoff = 1.1102230246251565e-16;
 
-/// The standard Higham rounding constant gamma_k = k u / (1 - k u) of a
-/// summation of k terms in binary64, with u the unit roundoff.
-/// \param terms The number of terms k.
-/// \returns gamma_k.
-inline double GammaRounding(std::size_t terms) noexcept {
-    const double x = static_cast<double>(terms) * kUnitRoundoff;
-    return x / (1.0 - x);
+/// The smallest positive binary64 subnormal: 2^-1074.
+inline constexpr double kDenormMin = 4.9406564584124654e-324;
+
+/// Outward (upper) sum of two non-negative finite values: the next binary64
+/// value above the rounded sum, or infinity when the sum overflows. A zero
+/// operand returns the other operand exactly.
+/// \param a A non-negative value.
+/// \param b A non-negative value.
+/// \returns An upper bound on a + b.
+inline double AddUp(double a, double b) noexcept {
+    if (a == 0.0)
+    {
+        return b;
+    }
+
+    if (b == 0.0)
+    {
+        return a;
+    }
+
+    const double sum = a + b;
+
+    return std::isfinite(sum) ? std::nextafter(sum, std::numeric_limits<double>::infinity()) : sum;
 }
+
+/// Outward (lower) difference a - b: the next binary64 value below the
+/// rounded difference. Used for the downward-rounded shift.
+/// \param a The minuend.
+/// \param b The subtrahend.
+/// \returns A lower bound on a - b.
+inline double SubDown(double a, double b) noexcept {
+    const double difference = a - b;
+
+    return std::isfinite(difference)
+               ? std::nextafter(difference, -std::numeric_limits<double>::infinity())
+               : difference;
+}
+
+/// Outward (upper) product of two non-negative finite values.
+/// \param a A non-negative value.
+/// \param b A non-negative value.
+/// \returns An upper bound on a * b.
+inline double MulUp(double a, double b) noexcept {
+    if (a == 0.0 || b == 0.0)
+    {
+        return 0.0;
+    }
+
+    const double product = a * b;
+
+    return std::isfinite(product) ? std::nextafter(product, std::numeric_limits<double>::infinity())
+                                  : product;
+}
+
+/// Outward (upper) quotient a / b of a non-negative a and positive finite b.
+/// \param a A non-negative value.
+/// \param b A positive value.
+/// \returns An upper bound on a / b.
+inline double DivUp(double a, double b) noexcept {
+    if (a == 0.0)
+    {
+        return 0.0;
+    }
+
+    const double quotient = a / b;
+
+    return std::isfinite(quotient)
+               ? std::nextafter(quotient, std::numeric_limits<double>::infinity())
+               : quotient;
+}
+
+/// Outward (upper) square of a non-negative finite value.
+/// \param x A non-negative value.
+/// \returns An upper bound on x * x.
+inline double SquareUp(double x) noexcept {
+    if (x == 0.0)
+    {
+        return 0.0;
+    }
+
+    const double square = x * x;
+
+    return std::isfinite(square) ? std::nextafter(square, std::numeric_limits<double>::infinity())
+                                 : square;
+}
+
+/// Outward (upper) square root of a non-negative finite value.
+/// \param x A non-negative value.
+/// \returns An upper bound on sqrt(x).
+inline double SqrtUp(double x) noexcept {
+    if (x <= 0.0)
+    {
+        return 0.0;
+    }
+
+    const double root = std::sqrt(x);
+
+    return std::isfinite(root) ? std::nextafter(root, std::numeric_limits<double>::infinity())
+                               : root;
+}
+
+/// The standard Higham rounding constant gamma_k = k u / (1 - k u) of a
+/// calculation of k rounded operations in binary64, with u the unit roundoff,
+/// evaluated as an outward upper bound. A k above 2^52 or k u >= 1 returns
+/// infinity.
+/// \param terms The number of operations k.
+/// \returns An upper bound on gamma_k.
+inline double GammaRounding(std::size_t terms) noexcept {
+    if (terms == 0)
+    {
+        return 0.0;
+    }
+
+    if (terms > (std::size_t{1} << 52))
+    {
+        return std::numeric_limits<double>::infinity();
+    }
+
+    const double product = MulUp(static_cast<double>(terms), kUnitRoundoff);
+
+    if (product >= 1.0)
+    {
+        return std::numeric_limits<double>::infinity();
+    }
+
+    const double denominator = SubDown(1.0, product);
+
+    if (!(denominator > 0.0))
+    {
+        return std::numeric_limits<double>::infinity();
+    }
+
+    return DivUp(product, denominator);
+}
+
+/// The exact sign of the real sum a + b of two finite binary64 values.
+/// \param a A finite value.
+/// \param b A finite value.
+/// \returns -1, 0 or +1 for the exact sign of a + b.
+int ExactSumSign(double a, double b) noexcept;
+
+/// The exact sign of the real 2x2 determinant a11 * a22 - a21 * a21 of
+/// three finite binary64 values, evaluated with integer mantissa products so
+/// no rounding or cancellation can change the sign.
+/// \param a11 The (1,1) entry.
+/// \param a22 The (2,2) entry.
+/// \param a21 The off-diagonal entry (both (1,2) and (2,1)).
+/// \returns -1, 0 or +1 for the exact sign of the determinant.
+int ExactDeterminantSign(double a11, double a22, double a21) noexcept;
+
+/// A non-negative upper bound on the exact magnitude |a - b| of the
+/// difference of two finite binary64 values, using the exact TwoDiff error
+/// term. Equal values give zero.
+/// \param a A finite value.
+/// \param b A finite value.
+/// \returns An upper bound on |a - b|.
+double AbsDifferenceUpper(double a, double b) noexcept;
 
 /// One Bunch-Kaufman factorisation P A P^T = L D L^T of a real symmetric
 /// matrix.
@@ -44,24 +196,33 @@ struct BunchKaufmanFactorisation {
     /// The permutation: permuted[i] is the original row now at position i, so
     /// (P A P^T)(i, j) = A(permuted[i], permuted[j]).
     std::vector<std::size_t> permuted;
-    /// The number of negative eigenvalues of D (exact on the 1x1 and 2x2
-    /// blocks).
+    /// The number of negative eigenvalues of D (exact on the 1x1 blocks and
+    /// verified by the exact determinant and trace signs on the 2x2 blocks).
     std::size_t negativeCount = 0;
-    /// The number of zero eigenvalues of D.
+    /// The number of zero eigenvalues of D (exact on the 1x1 blocks and by the
+    /// exact signs on the 2x2 blocks).
     std::size_t zeroCount = 0;
-    /// ||fl(A_perm - L D L^T)||_F and the certified bound on the factorisation
+    /// True when every entry of the factorisation is finite; when false the
+    /// factorisation is not a certificate.
+    bool factorisationFinite = true;
+    /// Outward upper bound on ||fl(A_perm - L D L^T)||_F of the computed
+    /// residual matrix, and the certified upper bound on the factorisation
     /// residual's spectral norm:
-    /// ||A_perm - L D L^T||_2 <= ||fl(R)||_F (1 + gamma_{n^2})
-    ///                              + gamma_{n + 3} || |A_perm| + |L| |D| |L|^T ||_F.
+    /// ||A_perm - L D L^T||_2 <= residualFrobenius (1 + gamma_{n^2})
+    ///                              + gamma_{n + 3} || |A_perm| + |L| |D| |L|^T ||_F,
+    /// with every non-negative sum, product, norm and gamma factor evaluated
+    /// outward.
     double residualFrobenius = 0.0;
     double residualBound = 0.0;
 };
 
 /// Bunch-Kaufman LDL^T factorisation with partial pivoting and 1x1 and 2x2
 /// pivot blocks (the unblocked lower-triangular algorithm of LAPACK's
-/// dsytf2). Only the symmetric part of \p matrix is read.
+/// dsytf2). Only the symmetric part 0.5 * (A + A^T) of \p matrix is read; the
+/// residual bound refers to that represented symmetric matrix.
 /// \param matrix The real symmetric matrix, n x n.
-/// \returns The factorisation, its exact inertia and its residual bound.
+/// \returns The factorisation, its exact inertia and its outward-rounded
+/// residual bound.
 BunchKaufmanFactorisation FactoriseBunchKaufman(const Eigen::MatrixXd& matrix);
 
 } // namespace qcx::scf::internal
