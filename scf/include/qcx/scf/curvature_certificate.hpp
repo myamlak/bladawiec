@@ -44,8 +44,9 @@ struct CurvatureCertificateOptions {
     /// The slack m of the one-shot shift
     /// tau = theta - ||r|| - m max(1, |theta|).
     double margin = 1e-6;
-    /// The lowest-mode solve's residual tolerance and iteration cap.
+    /// The lowest-mode solve's residual tolerance.
     double lowestModeTolerance = 1e-7;
+    /// The lowest-mode solve's iteration cap.
     std::size_t lowestModeMaxIterations = 300;
     /// Off by default; enable only once the conditional Davidson path and its
     /// residual assumptions have tests.

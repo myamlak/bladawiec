@@ -116,8 +116,9 @@ struct RelaxationBoundOptions {
     /// The slack m of the one-shot shift
     /// tau = theta - ||r|| - m max(1, |theta|).
     double curvatureMargin = 1e-6;
-    /// The lowest-mode Lanczos solve's residual tolerance and iteration cap.
+    /// The lowest-mode Lanczos solve's residual tolerance.
     double lowestModeTolerance = 1e-7;
+    /// The lowest-mode Lanczos solve's iteration cap.
     std::size_t lowestModeMaxIterations = 300;
     /// The broken-control mode; kNone on every real run.
     RelaxationBoundControl control = RelaxationBoundControl::kNone;
@@ -147,49 +148,60 @@ struct RelaxationBound {
 
     /// The shape of the reference state.
     std::size_t numBasisFunctions = 0;
+    /// Occupied orbitals of the reference state.
     std::size_t numOccupied = 0;
+    /// Virtual orbitals of the reference state.
     std::size_t numVirtual = 0;
+    /// Orbital rotation dimension o * v.
     std::size_t rotationDimension = 0;
     /// ||C~_o^T C~_o - I||_F of the re-orthonormalised occupied orbitals in
     /// the orthonormal basis.
     double orthonormalityResidual = 0.0;
     /// The Frobenius norm of the orbital gradient g = C_o^T F(P~) C_v.
     double orbitalGradientNorm = 0.0;
-    /// The two-electron norm Gamma and the largest eigenvalues it maximises.
+    /// The two-electron norm Gamma = max(2 lambdaMaxCoulomb, lambdaMaxExchange).
     double gamma = 0.0;
+    /// Largest eigenvalue of the Coulomb supermatrix.
     double lambdaMaxCoulomb = 0.0;
+    /// Largest eigenvalue of the exchange supermatrix.
     double lambdaMaxExchange = 0.0;
 
-    /// The lowest-mode solve: theta, its residual norm, the margin, the
-    /// shifted pivot tau and the number of Hessian-vector products.
+    /// The lowest-mode Ritz value theta.
     double lowestModeValue = 0.0;
+    /// Outward upper bound on the lowest-mode residual norm.
     double lowestModeResidual = 0.0;
+    /// The shift margin m max(1, |theta|).
     double curvatureMargin = 0.0;
+    /// The downward-rounded shifted pivot tau.
     double shiftedPivot = 0.0;
+    /// Hessian-vector products spent in the lowest-mode solve.
     std::size_t lowestModeProducts = 0;
-    /// The certified ||E|| bound of the factorisation residual, the negative
-    /// eigenvalues of D the factorisation counted, and the factorisations
-    /// taken (1, or 2 after the inertia retry). Zero/one in the conditional
-    /// control mode, which takes no factorisation.
+    /// The certified ||E|| bound of the factorisation residual; zero in the
+    /// conditional control mode.
     double factorisationResidual = 0.0;
-    /// Outward bounds of the curvature certificate: the rounding of the
-    /// shifted matrix H - tau I, the rounding of the explicit symmetrisation
-    /// 0.5 (H + H^T) and the asymmetry of the orbital Hessian that the
-    /// symmetrisation removes. Shift rounding and symmetrisation rounding are
-    /// already subtracted from mu; the shift term is zero in the conditional
-    /// control mode, which takes no factorisation.
+    /// Outward upper bound on the rounding of the shifted matrix H - tau I;
+    /// already subtracted from mu and zero in the conditional control mode.
     double shiftRoundingUpper = 0.0;
+    /// Outward upper bound on the rounding of the explicit symmetrisation
+    /// 0.5 (H + H^T); already subtracted from mu.
     double symmetrisationErrorUpper = 0.0;
+    /// Outward upper bound on the asymmetry 0.5 (H - H^T) that the
+    /// symmetrisation removes.
     double asymmetryUpper = 0.0;
+    /// Negative eigenvalues of D the factorisation counted; zero in the
+    /// conditional control mode.
     std::size_t negativePivots = 0;
+    /// Factorisations taken: 1, or 2 after the inertia retry; zero in the
+    /// conditional control mode.
     std::size_t certificateAttempts = 1;
     /// The curvature lower bound the bounds were built with.
     double mu = 0.0;
 
     /// The certified radius s1.
     double radius = 0.0;
-    /// The basic bound B and the refined bound B2, Hartree.
+    /// The basic bound B, Hartree.
     double basicBound = 0.0;
+    /// The refined bound B2, Hartree.
     double refinedBound = 0.0;
     /// The reported relaxation bound min(B, B2), Hartree; zero in the
     /// fixed-density-only control.
