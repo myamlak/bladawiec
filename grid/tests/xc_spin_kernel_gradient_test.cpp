@@ -277,7 +277,7 @@ std::optional<DisplacedSpinBlocks> NumericalBlocks(const SpinGradientFixture& fi
     const auto richardson = [](const Eigen::MatrixXd& p,
                                const Eigen::MatrixXd& m,
                                const Eigen::MatrixXd& hp,
-                               const Eigen::MatrixXd& hm) {
+                               const Eigen::MatrixXd& hm) -> Eigen::MatrixXd {
         const Eigen::MatrixXd coarse = (p - m) / (2.0 * kFiniteDifferenceStep);
         const Eigen::MatrixXd fine = (hp - hm) / kFiniteDifferenceStep;
         return (4.0 * fine - coarse) / 3.0;
