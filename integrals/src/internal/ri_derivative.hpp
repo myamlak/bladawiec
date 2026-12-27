@@ -14,6 +14,7 @@
 #include "internal/md_batch.hpp"
 #include "internal/md_eri_derivative.hpp"
 #include "qcx/integrals/eri_batch.hpp"
+#include "qcx/integrals/ri_gradient.hpp"
 #include "qcx/integrals/screening.hpp"
 #include "qcx/integrals/shell_pairs.hpp"
 
@@ -23,6 +24,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <span>
 #include <vector>
 
@@ -108,6 +110,11 @@ inline double AuxiliaryWeightMax(const Eigen::VectorXd& coefficients,
 struct FlooredMetricInverse {
     Eigen::MatrixXd eigenvectors; ///< The metric's eigenvectors, columns.
     Eigen::VectorXd inverseEigenvalues; ///< 1/lambda above the floor, 0 below.
+    double largestEigenvalue = 0.0; ///< Largest eigenvalue of the factored metric.
+    double smallestRetainedEigenvalue = 0.0; ///< Smallest eigenvalue kept above the floor.
+    double floorThreshold = 0.0; ///< floorEpsilon * largestEigenvalue.
+    std::size_t truncatedEigenvalues = 0; ///< Eigenvalues zeroed by the floor.
+    double distanceToFloor = 0.0; ///< smallestRetainedEigenvalue - floorThreshold.
 
     /// Factors one metric at one floor.
     /// \param metric The auxiliary metric, nAux x nAux, symmetric.
@@ -128,10 +135,24 @@ struct FlooredMetricInverse {
         const double lambdaMax = eigenvalues.maxCoeff();
         const double floor = floorEpsilon * lambdaMax;
         inverseEigenvalues.resize(eigenvalues.size());
+        largestEigenvalue = lambdaMax;
+        floorThreshold = floor;
+        truncatedEigenvalues = 0;
+        smallestRetainedEigenvalue = std::numeric_limits<double>::infinity();
 
         for (Eigen::Index i = 0; i < eigenvalues.size(); ++i)
         {
-            inverseEigenvalues(i) = eigenvalues(i) >= floor ? 1.0 / eigenvalues(i) : 0.0;
+            const double eigenvalue = eigenvalues(i);
+
+            if (eigenvalue >= floor)
+            {
+                inverseEigenvalues(i) = 1.0 / eigenvalue;
+                smallestRetainedEigenvalue = std::min(smallestRetainedEigenvalue, eigenvalue);
+            } else
+            {
+                inverseEigenvalues(i) = 0.0;
+                ++truncatedEigenvalues;
+            }
         }
 
         if (lambdaMax <= 0.0 || !(inverseEigenvalues.array() > 0.0).any())
@@ -141,8 +162,21 @@ struct FlooredMetricInverse {
                            "the auxiliary-basis metric is degenerate below the RI-J floor"});
         }
 
+        distanceToFloor = smallestRetainedEigenvalue - floor;
         eigenvectors = solver.eigenvectors();
         return {};
+    }
+
+    /// The metric-floor gate this factorization supports.
+    /// \returns The gate with zero truncated modes and a positive margin.
+    RiMetricGate MetricGate() const noexcept {
+        RiMetricGate gate;
+        gate.largestEigenvalue = largestEigenvalue;
+        gate.smallestRetainedEigenvalue = smallestRetainedEigenvalue;
+        gate.floorThreshold = floorThreshold;
+        gate.truncatedEigenvalues = truncatedEigenvalues;
+        gate.distanceToFloor = distanceToFloor;
+        return gate;
     }
 
     /// Applies the floored inverse.
@@ -152,6 +186,13 @@ struct FlooredMetricInverse {
         return eigenvectors * inverseEigenvalues.cwiseProduct(eigenvectors.transpose() * vector);
     }
 };
+
+/// The relative distance to the screening threshold within which a retained
+/// or dropped task is treated as sitting on the decision boundary. A screened
+/// analytic Hessian refuses a task inside this band rather than claiming a
+/// derivative of an approximation whose retained set can change between the
+/// geometry and its finite-difference stencil.
+inline constexpr double kRiScreeningBoundaryMargin = 1e-3;
 
 /// The one retained task set the energy and every derivative read: the
 /// energy path's density-free predicate unioned with the derivative-aware
@@ -196,6 +237,85 @@ struct RiTaskScreen {
         const double scaled = pairFactor * pairDensity[pairIndex] * auxWeightMax[auxShell];
         return scaled * std::max(bound.value, bound.derivative) >= threshold;
     }
+
+    /// The screening score of one task: the larger of the energy path's
+    /// density-free product and the derivative-aware weighted bound.
+    /// \param pairIndex The canonical orbital pair's index.
+    /// \param auxShell The auxiliary shell's index.
+    /// \param pairFactor The canonical pair's ordered multiplicity.
+    /// \returns The score, or +infinity when either bound is absent (always kept).
+    double Score(std::size_t pairIndex, std::size_t auxShell, double pairFactor) const noexcept {
+        if (!active)
+        {
+            return std::numeric_limits<double>::infinity();
+        }
+
+        const TwoElectronPairBound& bra = pairBounds[pairIndex];
+        const TwoElectronPairBound& ket = auxDiagonalBounds[auxShell];
+
+        if (!bra.hasBound() || !ket.hasBound())
+        {
+            return std::numeric_limits<double>::infinity();
+        }
+
+        const double energyScore = bra.value * ket.value;
+        const QuartetDerivativeBound bound = QuartetDerivativeProduct(bra, ket);
+        const double scaled = pairFactor * pairDensity[pairIndex] * auxWeightMax[auxShell];
+        const double derivativeScore = scaled * std::max(bound.value, bound.derivative);
+        return std::max(energyScore, derivativeScore);
+    }
+
+    /// The screening-boundary gate over the offered task set.
+    /// \param offered pairs * auxiliary shells.
+    /// \param retained Tasks the retained set kept.
+    /// \returns The gate; boundary is set when an active screen has a bounded
+    /// task within kRiScreeningBoundaryMargin of the threshold.
+    RiScreeningGate ScreeningGate(std::size_t offered, std::size_t retained) const noexcept {
+        RiScreeningGate gate;
+        gate.active = active;
+        gate.threshold = threshold;
+        gate.tasksOffered = offered;
+        gate.tasksRetained = retained;
+
+        if (!active)
+        {
+            return gate;
+        }
+
+        double minimumMargin = std::numeric_limits<double>::infinity();
+        bool anyBounded = false;
+
+        for (std::size_t pairIndex = 0; pairIndex < pairBounds.size(); ++pairIndex)
+        {
+            const ShellPairIndex& pair = pairList->pairs[pairIndex];
+            const double pairFactor = static_cast<double>(PairMultiplicity(pair));
+
+            for (std::size_t auxShell = 0; auxShell < auxDiagonalBounds.size(); ++auxShell)
+            {
+                const double score = Score(pairIndex, auxShell, pairFactor);
+
+                if (!std::isfinite(score))
+                {
+                    continue;
+                }
+
+                anyBounded = true;
+                const double margin =
+                    threshold > 0.0 ? std::abs(score - threshold) / threshold : 0.0;
+                minimumMargin = std::min(minimumMargin, margin);
+            }
+        }
+
+        if (anyBounded)
+        {
+            gate.minimumRelativeMargin = minimumMargin;
+            gate.boundary = minimumMargin <= kRiScreeningBoundaryMargin;
+        }
+
+        return gate;
+    }
+
+    const ShellPairList* pairList = nullptr; ///< The orbital shell pairs for the gate walk.
 };
 
 /// The four shells a three-index task's quartet is built from: the orbital

@@ -22,6 +22,27 @@
 
 namespace qcx::scf {
 
+/// The two-electron builder provenance of the SCF state a derivative
+/// differentiates. A fitted derivative may not infer equality from a small
+/// stationarity residual: the family, the auxiliary basis and the metric
+/// floor are recorded here and compared by name.
+/// \ingroup qcx-scf
+struct ScfFockProvenance {
+    /// The builder family that produced the reference Fock ("direct",
+    /// "ri_j_link", ...); empty when no provenance was recorded.
+    std::string family;
+    /// Digest of the auxiliary basis the fitted builder used
+    /// (qcx::basisset::BasisSetDigest); 0 for no auxiliary basis.
+    std::uint64_t auxiliaryBasisDigest = 0;
+    /// The relative metric-eigenvalue floor the builder used.
+    double metricFloorEpsilon = 0.0;
+    /// The accuracy preset name ("loose", "normal", "tight").
+    std::string accuracyPreset;
+    /// The one-body term list digest assembled into the reference
+    /// Hamiltonian; equal to ScfGradientReference::oneBodyTermDigest.
+    std::uint64_t oneBodyTermDigest = 0;
+};
+
 /// The converged SCF state a total-gradient calculation differentiates.
 ///
 /// Shapes are the AO dimension \c numBasisFunctions; the occupied orbitals
@@ -46,6 +67,8 @@ struct ScfGradientReference {
     /// this state was converged with (OneBodyAssembly::digest); 0 for none.
     /// The gradient refuses a term list whose digest differs.
     std::uint64_t oneBodyTermDigest = 0;
+    /// The builder provenance the fitted derivative gates compare against.
+    ScfFockProvenance fockProvenance;
 };
 
 /// Extracts the gradient reference from a converged RHF result.

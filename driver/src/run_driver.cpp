@@ -26,6 +26,7 @@
 #include "qcx/driver/selection_heuristic.hpp"
 #include "qcx/driver/selection_resolution.hpp"
 #include "qcx/grid/molecular_grid.hpp"
+#include "qcx/integrals/accuracy.hpp"
 #include "qcx/integrals/aux_basis.hpp"
 #include "qcx/integrals/eri_dense.hpp"
 #include "qcx/integrals/fock_build.hpp"
@@ -7213,6 +7214,18 @@ qcx::Result<std::optional<qcx::io::RunTotalGradient>> BuildTotalGradientBlock(
     {
         options.ri = qcx::properties::TotalGradientRiOptions{&*auxBasis};
     }
+
+    reference->fockProvenance.family =
+        route == qcx::properties::TwoElectronGradientRoute::kRiJLink
+            ? "ri_j_link"
+            : (route == qcx::properties::TwoElectronGradientRoute::kRiJk ? "ri_jk" : "direct");
+    reference->fockProvenance.auxiliaryBasisDigest =
+        auxBasis.has_value() ? qcx::basisset::BasisSetDigest(*auxBasis) : 0U;
+    reference->fockProvenance.metricFloorEpsilon =
+        options.ri.has_value() ? options.ri->metricFloorEpsilon : 0.0;
+    reference->fockProvenance.accuracyPreset =
+        qcx::integrals::AccuracyPresetName(options.eri.accuracy);
+    reference->fockProvenance.oneBodyTermDigest = reference->oneBodyTermDigest;
 
     // The restricted Kohn-Sham reference's own keys: the functional, the
     // `[grid]` block and the screening tolerance, resolved exactly as the

@@ -215,6 +215,8 @@ enum class TwoElectronGradientRoute : std::uint8_t {
     kExact, ///< Four-index J and K: the direct family (direct, lean).
     kRiJLink, ///< RI-J Coulomb and four-index exchange (`ri_j_link`).
     kRiJk, ///< RI-J Coulomb and RI-K exchange (`ri_jk`, the composed full-RI builder).
+    kQfmm, ///< The QFMM Coulomb family; refused by name by the derivative entries.
+    kSnK, ///< The seminumerical-exchange family; refused by name by the derivative entries.
 };
 
 /// The fitted routes' auxiliary set and the settings the SCF's RI builder

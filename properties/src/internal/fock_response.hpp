@@ -24,6 +24,10 @@ namespace qcx::grid {
 class XcKernelMany;
 }
 
+namespace qcx::integrals {
+class RiJkFockBuilder;
+}
+
 namespace qcx::molecule {
 class Molecule;
 }
@@ -39,13 +43,20 @@ public:
     /// \param exchangeFraction The exact-exchange fraction c_HF.
     /// \param kernel The XC kernel action, or null for Hartree-Fock.
     /// \param buildOptions The J/K builder options (screening and accuracy).
+    /// \param fittedBuilder The fitted RI-J-link builder the reference and the
+    /// response share, or null for the direct two-electron response. Set, the
+    /// Coulomb term is the builder's batched RI-J Coulomb action and the exact
+    /// exchange (when nonzero) its nested direct exchange; the direct builder
+    /// is not created.
     /// \returns The helper, or the builder's refusal.
-    static qcx::Result<FockResponse> Create(const qcx::molecule::Molecule& molecule,
-                                            const qcx::basisset::BasisSet& basisSet,
-                                            std::size_t numBasis,
-                                            double exchangeFraction,
-                                            const qcx::grid::XcKernelMany* kernel,
-                                            const qcx::integrals::FockBuildOptions& buildOptions);
+    static qcx::Result<FockResponse> Create(
+        const qcx::molecule::Molecule& molecule,
+        const qcx::basisset::BasisSet& basisSet,
+        std::size_t numBasis,
+        double exchangeFraction,
+        const qcx::grid::XcKernelMany* kernel,
+        const qcx::integrals::FockBuildOptions& buildOptions,
+        const qcx::integrals::RiJkFockBuilder* fittedBuilder = nullptr);
 
     /// Applies the response to a batch of spin-summed density directions.
     /// \param basis The number of basis functions.
@@ -58,6 +69,7 @@ public:
 private:
     double _exchangeFraction = 1.0;
     const qcx::grid::XcKernelMany* _kernel = nullptr;
+    const qcx::integrals::RiJkFockBuilder* _fittedBuilder = nullptr;
     std::unique_ptr<qcx::integrals::DirectJkFockBuilder> _builder;
 };
 

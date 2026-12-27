@@ -2,7 +2,9 @@
 
 #include "qcx/error.hpp"
 
+#include <bit>
 #include <cstddef>
+#include <cstdint>
 #include <span>
 #include <string>
 #include <string_view>
@@ -135,6 +137,99 @@ private:
     std::vector<ElementBasis> _elements;
     std::vector<EcpDefinition> _ecps;
 };
+
+/// A deterministic digest of every element, shell, contraction and ECP term in
+/// the set (FNV-1a over the parameter bits and order). Two references that
+/// fitted with structurally different auxiliary bases get different digests
+/// even when both spell the same element list.
+/// \param basis The basis set to digest.
+/// \returns A 64-bit digest of the basis content.
+/// \ingroup qcx-basisset
+inline std::uint64_t BasisSetDigest(const BasisSet& basis) noexcept {
+    std::uint64_t hash = 14695981039346656037ULL;
+
+    const auto mixByte = [&hash](std::uint8_t byte) noexcept {
+        hash ^= static_cast<std::uint64_t>(byte);
+        hash *= 1099511628211ULL;
+    };
+
+    const auto mixInteger = [&mixByte](std::uint64_t value) noexcept {
+        for (int shift = 0; shift < 64; shift += 8)
+        {
+            mixByte(static_cast<std::uint8_t>((value >> shift) & 0xFFU));
+        }
+    };
+
+    const auto mixDouble = [&mixInteger](double value) noexcept {
+        mixInteger(static_cast<std::uint64_t>(std::bit_cast<std::uint64_t>(value)));
+    };
+
+    const auto mixText = [&mixByte, &mixInteger](std::string_view text) noexcept {
+        mixInteger(static_cast<std::uint64_t>(text.size()));
+
+        for (const char character : text)
+        {
+            mixByte(static_cast<std::uint8_t>(character));
+        }
+    };
+
+    mixInteger(static_cast<std::uint64_t>(basis.Elements().size()));
+
+    for (const ElementBasis& element : basis.Elements())
+    {
+        mixInteger(static_cast<std::uint64_t>(element.atomicNumber));
+        mixText(element.symbol);
+        mixInteger(static_cast<std::uint64_t>(element.shells.size()));
+
+        for (const Shell& shell : element.shells)
+        {
+            mixInteger(static_cast<std::uint64_t>(shell.angularMomentum));
+            mixByte(shell.isSpherical ? 1U : 0U);
+            mixInteger(static_cast<std::uint64_t>(shell.exponents.size()));
+
+            for (const double exponent : shell.exponents)
+            {
+                mixDouble(exponent);
+            }
+
+            mixInteger(static_cast<std::uint64_t>(shell.coefficients.size()));
+
+            for (const std::vector<double>& contraction : shell.coefficients)
+            {
+                mixInteger(static_cast<std::uint64_t>(contraction.size()));
+
+                for (const double coefficient : contraction)
+                {
+                    mixDouble(coefficient);
+                }
+            }
+        }
+    }
+
+    mixInteger(static_cast<std::uint64_t>(basis.Ecps().size()));
+
+    for (const EcpDefinition& ecp : basis.Ecps())
+    {
+        mixInteger(static_cast<std::uint64_t>(ecp.atomicNumber));
+        mixInteger(static_cast<std::uint64_t>(ecp.coreElectronCount));
+        mixInteger(static_cast<std::uint64_t>(ecp.channels.size()));
+
+        for (const EcpChannel& channel : ecp.channels)
+        {
+            mixInteger(static_cast<std::uint64_t>(channel.angularMomentum));
+            mixInteger(static_cast<std::uint64_t>(channel.terms.size()));
+
+            for (const EcpTerm& term : channel.terms)
+            {
+                mixInteger(static_cast<std::uint64_t>(term.power));
+                mixDouble(term.exponent);
+                mixDouble(term.coefficient);
+            }
+        }
+    }
+
+    return hash;
+}
 
 /// Number of electrons an effective-core-potential treatment leaves in the
 /// valence space.

@@ -3,6 +3,7 @@
 #include "qcx/grid/xc_kernel_many.hpp"
 #include "qcx/integrals/fock_build.hpp"
 #include "qcx/integrals/jk_many.hpp"
+#include "qcx/integrals/ri_engine.hpp"
 #include "qcx/memory/tensor.hpp"
 #include "qcx/response/refusals.hpp"
 
@@ -87,6 +88,7 @@ struct DirectPairedResponse::State {
     SpinBlocks alpha; ///< Alpha (or the closed-shell spatial) blocks.
     std::optional<SpinBlocks> beta; ///< Beta blocks; present only for kUnrestricted.
     std::optional<integrals::DirectJkFockBuilder> builder;
+    const integrals::RiJkFockBuilder* fittedBuilder = nullptr; ///< Optional shared RI-J builder.
     const qcx::grid::XcKernelMany* kernel = nullptr; ///< Optional XC kernel action.
     bool unrestricted = false;
 };
@@ -257,34 +259,40 @@ qcx::Result<DirectPairedResponse> DirectPairedResponse::Create(
 
     zeroCore->MarkHostDirty();
 
-    integrals::FockBuildOptions buildOptions;
-    buildOptions.accuracy = options.accuracy;
-    buildOptions.useDensityScreening = options.useDensityScreening;
-    buildOptions.usePerElementScreening = options.usePerElementScreening;
-    // The action must not change its arithmetic between applications: the
-    // certified fp32 lane's routing depends on the trial density, so it is
-    // pinned off rather than left to the target's default.
-    buildOptions.useCertifiedMixedPrecision = false;
-    buildOptions.maxBatchBytes = options.maxBatchBytes;
-    buildOptions.maxParallelChunks = options.maxParallelChunks;
-
-    auto builder =
-        integrals::DirectJkFockBuilder::Create(molecule, basisSet, *zeroCore, buildOptions);
-
-    if (!builder.has_value())
-    {
-        return std::unexpected(builder.error());
-    }
-
     auto state = std::make_unique<State>();
     state->space = space;
     state->numBasis = basis;
     state->exchangeFraction = exchangeFraction;
     state->alpha = reference.alpha;
     state->beta = reference.beta;
-    state->builder.emplace(std::move(*builder));
+    state->fittedBuilder = options.fittedBuilder;
     state->kernel = kernel;
     state->unrestricted = unrestricted;
+
+    if (options.fittedBuilder == nullptr)
+    {
+        integrals::FockBuildOptions buildOptions;
+        buildOptions.accuracy = options.accuracy;
+        buildOptions.useDensityScreening = options.useDensityScreening;
+        buildOptions.usePerElementScreening = options.usePerElementScreening;
+        // The action must not change its arithmetic between applications: the
+        // certified fp32 lane's routing depends on the trial density, so it is
+        // pinned off rather than left to the target's default.
+        buildOptions.useCertifiedMixedPrecision = false;
+        buildOptions.maxBatchBytes = options.maxBatchBytes;
+        buildOptions.maxParallelChunks = options.maxParallelChunks;
+
+        auto builder =
+            integrals::DirectJkFockBuilder::Create(molecule, basisSet, *zeroCore, buildOptions);
+
+        if (!builder.has_value())
+        {
+            return std::unexpected(builder.error());
+        }
+
+        state->builder.emplace(std::move(*builder));
+    }
+
     return DirectPairedResponse(std::move(state));
 }
 
@@ -574,7 +582,324 @@ qcx::Result<PairedApplyStats> DirectPairedResponse::ApplyMany(
             Eigen::MatrixXd::Zero(static_cast<Eigen::Index>(numBasis),
                                   static_cast<Eigen::Index>(numBasis)));
 
-        if (requestsPerTrial > 0)
+        if (_state->fittedBuilder != nullptr)
+        {
+            // The fitted RI-J-link route: BuildCoulombMany returns 2 J_RI(Q)
+            // and BuildExchangeMany the nested direct exchange K(Q), so the
+            // direct route's potentials are assembled from those two calls.
+            const auto fittedCoulomb =
+                [&](const std::vector<Eigen::MatrixXd>& densities)
+                -> qcx::Result<std::vector<Eigen::MatrixXd>> {
+                std::vector<CpuTensor2> tensors;
+                tensors.reserve(densities.size());
+
+                for (const Eigen::MatrixXd& density : densities)
+                {
+                    auto tensor = TensorOf(density);
+
+                    if (!tensor.has_value())
+                    {
+                        return std::unexpected(tensor.error());
+                    }
+
+                    tensors.push_back(std::move(*tensor));
+                }
+
+                auto built = _state->fittedBuilder->BuildCoulombMany(tensors);
+
+                if (!built.has_value())
+                {
+                    return std::unexpected(built.error());
+                }
+
+                if (built->size() != tensors.size())
+                {
+                    return std::unexpected(qcx::Error{
+                        qcx::ErrorCode::kInternalError,
+                        "direct paired response: the fitted builder returned the wrong Coulomb "
+                        "matrix count"});
+                }
+
+                ++stats.builderCalls;
+                stats.densities += tensors.size();
+
+                std::vector<Eigen::MatrixXd> matrices;
+                matrices.reserve(tensors.size());
+
+                for (const CpuTensor2& matrix : *built)
+                {
+                    matrices.push_back(MatrixOf(matrix, numBasis));
+                }
+
+                return matrices;
+            };
+            const auto fittedExchange =
+                [&](const std::vector<Eigen::MatrixXd>& densities,
+                    integrals::DensitySymmetry densitySymmetry)
+                -> qcx::Result<std::vector<Eigen::MatrixXd>> {
+                std::vector<CpuTensor2> tensors;
+                tensors.reserve(densities.size());
+
+                for (const Eigen::MatrixXd& density : densities)
+                {
+                    auto tensor = TensorOf(density);
+
+                    if (!tensor.has_value())
+                    {
+                        return std::unexpected(tensor.error());
+                    }
+
+                    tensors.push_back(std::move(*tensor));
+                }
+
+                std::vector<integrals::JkRequest> requests;
+                requests.reserve(tensors.size());
+
+                for (const CpuTensor2& tensor : tensors)
+                {
+                    requests.push_back(
+                        integrals::JkRequest{&tensor, densitySymmetry, false, true});
+                }
+
+                auto built = _state->fittedBuilder->BuildExchangeMany(requests);
+
+                if (!built.has_value())
+                {
+                    return std::unexpected(built.error());
+                }
+
+                if (built->matrices.size() != requests.size())
+                {
+                    return std::unexpected(qcx::Error{
+                        qcx::ErrorCode::kInternalError,
+                        "direct paired response: the fitted builder returned the wrong exchange "
+                        "matrix count"});
+                }
+
+                ++stats.builderCalls;
+                stats.densities += requests.size();
+                stats.quartetPasses += built->stats.quartetPasses;
+                stats.jk.densities += built->stats.densities;
+                stats.jk.parts += built->stats.parts;
+                stats.jk.candidateQuartets += built->stats.candidateQuartets;
+                stats.jk.partQuartets.insert(stats.jk.partQuartets.end(),
+                                             built->stats.partQuartets.begin(),
+                                             built->stats.partQuartets.end());
+                stats.jk.unionQuartets += built->stats.unionQuartets;
+                stats.jk.quartetPasses += built->stats.quartetPasses;
+                stats.jk.quartetsEvaluated += built->stats.quartetsEvaluated;
+                stats.jk.batches += built->stats.batches;
+                stats.jk.blockVisits += built->stats.blockVisits;
+                stats.jk.certifiedLaneDemoted =
+                    stats.jk.certifiedLaneDemoted || built->stats.certifiedLaneDemoted;
+
+                std::vector<Eigen::MatrixXd> matrices;
+                matrices.reserve(requests.size());
+
+                for (const integrals::JkMatrices& entry : built->matrices)
+                {
+                    if (!entry.exchange.has_value())
+                    {
+                        return std::unexpected(qcx::Error{
+                            qcx::ErrorCode::kInternalError,
+                            "direct paired response: the fitted builder returned no exchange "
+                            "matrix"});
+                    }
+
+                    matrices.push_back(MatrixOf(*entry.exchange, numBasis));
+                }
+
+                return matrices;
+            };
+            const auto densitiesFrom = [&](const auto& select) {
+                std::vector<Eigen::MatrixXd> densities;
+                densities.reserve(count);
+
+                for (std::size_t local = 0; local < count; ++local)
+                {
+                    densities.push_back(select(data[start + local]));
+                }
+
+                return densities;
+            };
+
+            if (plus && singlet)
+            {
+                const std::vector<Eigen::MatrixXd> densities =
+                    densitiesFrom([](const TrialData& entry) { return entry.densityAlpha; });
+                auto coulomb = fittedCoulomb(densities);
+
+                if (!coulomb.has_value())
+                {
+                    return std::unexpected(coulomb.error());
+                }
+
+                std::vector<Eigen::MatrixXd> exchange;
+
+                if (wantExchange)
+                {
+                    auto built = fittedExchange(densities, integrals::DensitySymmetry::kSymmetric);
+
+                    if (!built.has_value())
+                    {
+                        return std::unexpected(built.error());
+                    }
+
+                    exchange = std::move(*built);
+                }
+
+                for (std::size_t local = 0; local < count; ++local)
+                {
+                    Eigen::MatrixXd potential = (*coulomb)[local];
+
+                    if (wantExchange)
+                    {
+                        potential -= exchangeFraction * exchange[local];
+                    }
+
+                    if (_state->kernel != nullptr)
+                    {
+                        potential += 0.5 * kernelAlpha[start + local];
+                    }
+
+                    potentialsAlpha[local] = std::move(potential);
+                }
+            } else if (plus && triplet)
+            {
+                std::vector<Eigen::MatrixXd> exchange;
+
+                if (wantExchange)
+                {
+                    const std::vector<Eigen::MatrixXd> densities =
+                        densitiesFrom([](const TrialData& entry) { return entry.densityAlpha; });
+                    auto built = fittedExchange(densities, integrals::DensitySymmetry::kSymmetric);
+
+                    if (!built.has_value())
+                    {
+                        return std::unexpected(built.error());
+                    }
+
+                    exchange = std::move(*built);
+                }
+
+                for (std::size_t local = 0; local < count; ++local)
+                {
+                    if (wantExchange)
+                    {
+                        potentialsAlpha[local] = -exchangeFraction * exchange[local];
+                    }
+
+                    if (_state->kernel != nullptr)
+                    {
+                        potentialsAlpha[local] += 0.5 * kernelAlpha[start + local];
+                    }
+                }
+            } else if (plus && unrestricted)
+            {
+                const std::vector<Eigen::MatrixXd> packed =
+                    densitiesFrom([](const TrialData& entry) { return entry.sumDensity; });
+                auto coulomb = fittedCoulomb(packed);
+
+                if (!coulomb.has_value())
+                {
+                    return std::unexpected(coulomb.error());
+                }
+
+                std::vector<Eigen::MatrixXd> exchangeAlpha;
+                std::vector<Eigen::MatrixXd> exchangeBeta;
+
+                if (wantExchange)
+                {
+                    const std::vector<Eigen::MatrixXd> alphaDensities =
+                        densitiesFrom([](const TrialData& entry) { return entry.densityAlpha; });
+                    const std::vector<Eigen::MatrixXd> betaDensities =
+                        densitiesFrom([](const TrialData& entry) { return entry.densityBeta; });
+                    auto builtAlpha =
+                        fittedExchange(alphaDensities, integrals::DensitySymmetry::kSymmetric);
+                    auto builtBeta =
+                        fittedExchange(betaDensities, integrals::DensitySymmetry::kSymmetric);
+
+                    if (!builtAlpha.has_value())
+                    {
+                        return std::unexpected(builtAlpha.error());
+                    }
+
+                    if (!builtBeta.has_value())
+                    {
+                        return std::unexpected(builtBeta.error());
+                    }
+
+                    exchangeAlpha = std::move(*builtAlpha);
+                    exchangeBeta = std::move(*builtBeta);
+                }
+
+                for (std::size_t local = 0; local < count; ++local)
+                {
+                    potentialsAlpha[local] = (*coulomb)[local];
+                    potentialsBeta[local] = (*coulomb)[local];
+
+                    if (wantExchange)
+                    {
+                        potentialsAlpha[local] -= exchangeFraction * exchangeAlpha[local];
+                        potentialsBeta[local] -= exchangeFraction * exchangeBeta[local];
+                    }
+
+                    if (_state->kernel != nullptr)
+                    {
+                        potentialsAlpha[local] += kernelAlpha[start + local];
+                        potentialsBeta[local] += kernelBeta[start + local];
+                    }
+                }
+            } else if (!plus && !unrestricted)
+            {
+                if (wantExchange)
+                {
+                    const std::vector<Eigen::MatrixXd> densities =
+                        densitiesFrom([](const TrialData& entry) { return entry.densityAlpha; });
+                    auto built =
+                        fittedExchange(densities, integrals::DensitySymmetry::kAntisymmetric);
+
+                    if (!built.has_value())
+                    {
+                        return std::unexpected(built.error());
+                    }
+
+                    for (std::size_t local = 0; local < count; ++local)
+                    {
+                        potentialsAlpha[local] = -exchangeFraction * (*built)[local];
+                    }
+                }
+            } else if (!plus && unrestricted)
+            {
+                if (wantExchange)
+                {
+                    const std::vector<Eigen::MatrixXd> alphaDensities =
+                        densitiesFrom([](const TrialData& entry) { return entry.densityAlpha; });
+                    const std::vector<Eigen::MatrixXd> betaDensities =
+                        densitiesFrom([](const TrialData& entry) { return entry.densityBeta; });
+                    auto builtAlpha =
+                        fittedExchange(alphaDensities, integrals::DensitySymmetry::kAntisymmetric);
+                    auto builtBeta =
+                        fittedExchange(betaDensities, integrals::DensitySymmetry::kAntisymmetric);
+
+                    if (!builtAlpha.has_value())
+                    {
+                        return std::unexpected(builtAlpha.error());
+                    }
+
+                    if (!builtBeta.has_value())
+                    {
+                        return std::unexpected(builtBeta.error());
+                    }
+
+                    for (std::size_t local = 0; local < count; ++local)
+                    {
+                        potentialsAlpha[local] = -exchangeFraction * (*builtAlpha)[local];
+                        potentialsBeta[local] = -exchangeFraction * (*builtBeta)[local];
+                    }
+                }
+            }
+        } else if (requestsPerTrial > 0)
         {
             std::vector<CpuTensor2> tensors;
             std::vector<integrals::JkRequest> requests;

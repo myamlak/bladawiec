@@ -456,4 +456,15 @@ inline constexpr bool RiExchangeRequiresJkFit(AccuracyPreset preset) noexcept {
 #pragma GCC diagnostic pop
 #endif
 
+/// The stable lowercase name of an accuracy preset, used in provenance
+/// records that compare the reference's contract with a derivative call's.
+/// \param preset The accuracy preset.
+/// \returns "loose", "normal" or "tight".
+/// \ingroup qcx-integrals
+inline constexpr const char* AccuracyPresetName(AccuracyPreset preset) noexcept {
+    return preset == AccuracyPreset::kLoose
+               ? "loose"
+               : (preset == AccuracyPreset::kTight ? "tight" : "normal");
+}
+
 } // namespace qcx::integrals
