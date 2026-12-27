@@ -170,6 +170,23 @@ struct AoPointEnclosure {
     const std::array<double, 3>& pointBohr,
     AoBoundDomain domain);
 
+/// One spin channel's spatial density and gradient box at one grid point.
+/// Public aggregate: internal helper.
+struct SpinDensityBox {
+    F1Interval rho; ///< One-spin density interval.
+    std::array<F1Interval, 3> gradient; ///< One-spin density gradient intervals.
+    bool exactZeroAoVector = false; ///< True when the entire AO value vector is exactly zero.
+};
+
+/// A two-spin / closed-shell density, gradient and sigma box.
+/// Public aggregate: internal helper.
+struct ClosedShellDensityBox {
+    F1Interval rho; ///< Spin-summed density interval.
+    std::array<F1Interval, 3> gradient; ///< Spin-summed density gradient intervals.
+    F1Interval sigma; ///< |grad rho|^2 interval.
+    bool exactZeroAoVector = false; ///< True when the entire AO value vector is exactly zero.
+};
+
 /// A closed-shell spatial density, gradient and sigma box at one grid point.
 /// Public aggregate: internal helper.
 struct DensitySigmaBox {
@@ -186,7 +203,67 @@ struct DensitySigmaBox {
 /// \param occupied Number of occupied spatial orbitals.
 /// \param ao The AO point enclosure.
 /// \returns The density/sigma box, or a named refusal.
+/// Contracts one spin channel's occupied orbitals with the AO point box.
+/// \param ao The AO point enclosure.
+/// \param frame Certified orbital frame whose coefficients are the occupied orbitals.
+/// \param occupied Number of occupied orbitals in this spin channel.
+/// \returns The one-spin density box, or a named refusal.
+[[nodiscard]] qcx::Result<SpinDensityBox> ContractOneSpin(const AoPointEnclosure& ao,
+                                                          const CertifiedOrbitalFrame& frame,
+                                                          std::size_t occupied);
+
+/// Contracts one spin channel with an entrywise coefficient radius box.
+/// \param ao The AO point enclosure.
+/// \param frame Certified orbital frame.
+/// \param occupied Number of occupied orbitals in this spin channel.
+/// \param coefficientEntryRadius Non-negative entrywise AO-frame radii.
+/// \returns The one-spin density box, or a named refusal.
+[[nodiscard]] qcx::Result<SpinDensityBox> ContractOneSpin(
+    const AoPointEnclosure& ao,
+    const CertifiedOrbitalFrame& frame,
+    std::size_t occupied,
+    const Eigen::MatrixXd& coefficientEntryRadius);
+
+/// Adds two spin-channel boxes and forms total sigma from the summed gradient.
+/// \param alpha First spin channel.
+/// \param beta Second spin channel.
+/// \returns The spin-summed box, or a named refusal.
+[[nodiscard]] qcx::Result<ClosedShellDensityBox> CombineTwoSpinChannels(const SpinDensityBox& alpha,
+                                                                        const SpinDensityBox& beta);
+
+/// Contracts the closed-shell occupied frame into a spin-summed density and sigma box.
+/// \param ao The AO point enclosure.
+/// \param frame Certified orbital frame.
+/// \param occupied Number of occupied spatial orbitals.
+/// \returns The closed-shell box, or a named refusal.
+[[nodiscard]] qcx::Result<ClosedShellDensityBox> ContractClosedShell(
+    const AoPointEnclosure& ao, const CertifiedOrbitalFrame& frame, std::size_t occupied);
+
+/// Closed-shell contraction with an entrywise AO-frame coefficient radius box.
+/// \param ao The AO point enclosure.
+/// \param frame Certified orbital frame.
+/// \param occupied Number of occupied spatial orbitals.
+/// \param coefficientEntryRadius Non-negative entrywise AO-frame radii.
+/// \returns The closed-shell box, or a named refusal.
+[[nodiscard]] qcx::Result<ClosedShellDensityBox> ContractClosedShell(
+    const AoPointEnclosure& ao,
+    const CertifiedOrbitalFrame& frame,
+    std::size_t occupied,
+    const Eigen::MatrixXd& coefficientEntryRadius);
+
 [[nodiscard]] qcx::Result<DensitySigmaBox> ContractDensitySigmaBox(
     const CertifiedOrbitalFrame& frame, std::size_t occupied, const AoPointEnclosure& ao);
+
+/// Closed-shell density/sigma contraction with entrywise AO-frame radii.
+/// \param frame Certified orbital frame.
+/// \param occupied Number of occupied spatial orbitals.
+/// \param ao The AO point enclosure.
+/// \param coefficientEntryRadius Non-negative entrywise AO-frame radii.
+/// \returns The density/sigma box, or a named refusal.
+[[nodiscard]] qcx::Result<DensitySigmaBox> ContractDensitySigmaBox(
+    const CertifiedOrbitalFrame& frame,
+    std::size_t occupied,
+    const AoPointEnclosure& ao,
+    const Eigen::MatrixXd& coefficientEntryRadius);
 
 } // namespace qcx::properties::internal

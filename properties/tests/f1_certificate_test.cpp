@@ -1374,6 +1374,92 @@ TEST(F1CertificateTest, AoPointWrapperAndDensitySigmaBoxes) {
     EXPECT_EQ(lowDensity.error().id, qcx::properties::refusal::kF1AoLowDensityUnresolved.id);
 }
 
+TEST(F1CertificateTest, Q788InverseRootDeltaCriterionAndSpinDensitySeams) {
+    const Eigen::MatrixXd identity2 = Eigen::MatrixXd::Identity(2, 2);
+    const Eigen::MatrixXd zero2 = Eigen::MatrixXd::Zero(2, 2);
+    auto scaledRoot =
+        qcx::properties::internal::CertifyInverseSquareRoot(identity2, zero2, 2.0 * identity2);
+    ASSERT_FALSE(scaledRoot.has_value());
+    EXPECT_EQ(scaledRoot.error().id, qcx::properties::refusal::kF1InverseSqrtUnverified.id);
+
+    auto fixtureResult = MakeWaterFixture();
+    ASSERT_TRUE(fixtureResult.has_value()) << fixtureResult.error().message;
+    WaterFixture& fixture = **fixtureResult;
+    auto evaluator = qcx::grid::AoEvaluator::Create(fixture.molecule, fixture.basis);
+    ASSERT_TRUE(evaluator.has_value()) << evaluator.error().message;
+    const std::array<double, 3> point{0.08, 0.12, -0.18};
+    auto ao = qcx::properties::internal::EvaluateGradientsEnclosed(
+        *evaluator, point, qcx::properties::internal::AoBoundDomain::kRepresentedFp64Output);
+    ASSERT_TRUE(ao.has_value()) << ao.error().message;
+
+    qcx::properties::internal::CertifiedOrbitalFrame frame;
+    frame.coefficientsAo = Eigen::MatrixXd::Identity(static_cast<Eigen::Index>(kNumBasis),
+                                                     static_cast<Eigen::Index>(kNumBasis));
+    frame.occupied = kOccupied;
+
+    auto alpha = qcx::properties::internal::ContractOneSpin(*ao, frame, kOccupied);
+    ASSERT_TRUE(alpha.has_value()) << alpha.error().message;
+    auto betaEmpty = qcx::properties::internal::ContractOneSpin(*ao, frame, 0);
+    ASSERT_TRUE(betaEmpty.has_value()) << betaEmpty.error().message;
+    EXPECT_EQ(betaEmpty->rho.lo, 0.0);
+    EXPECT_EQ(betaEmpty->rho.hi, 0.0);
+    EXPECT_EQ(betaEmpty->gradient[0].hi, 0.0);
+
+    auto closed = qcx::properties::internal::ContractClosedShell(*ao, frame, kOccupied);
+    ASSERT_TRUE(closed.has_value()) << closed.error().message;
+    auto combined = qcx::properties::internal::CombineTwoSpinChannels(*alpha, *alpha);
+    ASSERT_TRUE(combined.has_value()) << combined.error().message;
+    EXPECT_NEAR(closed->rho.lo, combined->rho.lo, 1e-14 * (1.0 + std::abs(closed->rho.lo)));
+    EXPECT_NEAR(closed->rho.hi, combined->rho.hi, 1e-14 * (1.0 + std::abs(closed->rho.hi)));
+    EXPECT_NEAR(closed->rho.lo, 2.0 * alpha->rho.lo, 1e-14 * (1.0 + std::abs(closed->rho.lo)));
+    EXPECT_GT(closed->rho.lo, 0.0);
+
+    auto alphaPlusEmpty = qcx::properties::internal::CombineTwoSpinChannels(*alpha, *betaEmpty);
+    ASSERT_TRUE(alphaPlusEmpty.has_value()) << alphaPlusEmpty.error().message;
+    EXPECT_NEAR(alphaPlusEmpty->rho.lo, alpha->rho.lo, 1e-14 * (1.0 + std::abs(alpha->rho.lo)));
+    EXPECT_GT(alphaPlusEmpty->rho.lo, 0.0);
+
+    auto zeroAo = *ao;
+
+    for (auto& value : zeroAo.values)
+    {
+        value = qcx::properties::internal::F1PointInterval(0.0);
+    }
+
+    for (auto& gradient : zeroAo.gradients)
+    {
+        for (auto& axis : gradient)
+        {
+            axis = qcx::properties::internal::F1PointInterval(0.0);
+        }
+    }
+
+    auto zeroSpin = qcx::properties::internal::ContractOneSpin(zeroAo, frame, kOccupied);
+    ASSERT_TRUE(zeroSpin.has_value()) << zeroSpin.error().message;
+    EXPECT_TRUE(zeroSpin->exactZeroAoVector);
+    EXPECT_EQ(zeroSpin->rho.lo, 0.0);
+    auto zeroClosed = qcx::properties::internal::ContractClosedShell(zeroAo, frame, kOccupied);
+    ASSERT_TRUE(zeroClosed.has_value()) << zeroClosed.error().message;
+    EXPECT_TRUE(zeroClosed->exactZeroAoVector);
+    EXPECT_EQ(zeroClosed->sigma.lo, 0.0);
+
+    qcx::properties::internal::CertifiedOrbitalFrame emptyFrame = frame;
+    emptyFrame.coefficientsAo = Eigen::MatrixXd::Zero(static_cast<Eigen::Index>(kNumBasis),
+                                                      static_cast<Eigen::Index>(kNumBasis));
+    auto zeroProjection = qcx::properties::internal::ContractOneSpin(*ao, emptyFrame, kOccupied);
+    ASSERT_FALSE(zeroProjection.has_value());
+    EXPECT_EQ(zeroProjection.error().id, qcx::properties::refusal::kF1AoLowDensityUnresolved.id);
+
+    const Eigen::MatrixXd radius = Eigen::MatrixXd::Constant(
+        static_cast<Eigen::Index>(kNumBasis), static_cast<Eigen::Index>(kNumBasis), 1e-13);
+    auto widened = qcx::properties::internal::ContractClosedShell(*ao, frame, kOccupied, radius);
+    ASSERT_TRUE(widened.has_value()) << widened.error().message;
+    EXPECT_LE(widened->rho.lo, closed->rho.lo);
+    EXPECT_GE(widened->rho.hi, closed->rho.hi);
+    EXPECT_LE(widened->sigma.lo, closed->sigma.lo + 1e-18);
+    EXPECT_GE(widened->sigma.hi, closed->sigma.hi - 1e-18);
+}
+
 TEST(F1CertificateTest, SmetricRadiiCoverSampledOrbitalRotationPaths) {
     // Identity overlap metric, one occupied and two virtual orbitals. The
     // S-metric envelope is tested against exact projector rotations

@@ -91,6 +91,11 @@ F1Interval EntryBox(double midpoint, double radius) noexcept {
         return WholeInterval();
     }
 
+    if (radius == 0.0)
+    {
+        return {midpoint, midpoint};
+    }
+
     const double lower = NextDown(midpoint - radius);
     const double upper = NextUp(midpoint + radius);
 
@@ -201,6 +206,24 @@ F1Interval SubtractIdentityEntry(const F1Interval& entry, Eigen::Index row, Eige
     return F1IntervalSub(entry, F1PointInterval(row == col ? 1.0 : 0.0));
 }
 
+double FrobeniusAbsUpper(const IntervalMatrix& matrix) noexcept {
+    double sumSquares = 0.0;
+
+    for (const F1Interval& entry : matrix.entries)
+    {
+        const double magnitude = F1IntervalAbsUpper(entry);
+
+        if (!std::isfinite(magnitude))
+        {
+            return std::numeric_limits<double>::infinity();
+        }
+
+        sumSquares = F1UpAdd(sumSquares, F1UpMul(magnitude, magnitude));
+    }
+
+    return F1UpSqrt(sumSquares);
+}
+
 double ResidualFrobeniusUpper(const IntervalMatrix& matrix) noexcept {
     double sumSquares = 0.0;
 
@@ -303,6 +326,26 @@ bool MatrixFiniteNonnegativeRadius(const Eigen::MatrixXd& radius) noexcept {
 
 bool SquareFinite(const Eigen::MatrixXd& matrix) noexcept {
     return matrix.rows() > 0 && matrix.rows() == matrix.cols() && MatrixFinite(matrix);
+}
+
+bool IsExactlySymmetric(const Eigen::MatrixXd& matrix) noexcept {
+    if (!SquareFinite(matrix))
+    {
+        return false;
+    }
+
+    for (Eigen::Index row = 0; row < matrix.rows(); ++row)
+    {
+        for (Eigen::Index col = row + 1; col < matrix.cols(); ++col)
+        {
+            if (matrix(row, col) != matrix(col, row))
+            {
+                return false;
+            }
+        }
+    }
+
+    return true;
 }
 
 double FactorInverseFrobeniusUpper(const Eigen::MatrixXd& factor) noexcept {
@@ -411,6 +454,286 @@ Eigen::MatrixXd LowerTriangular(const Eigen::MatrixXd& matrix) {
     }
 
     return lower;
+}
+
+F1Interval IntervalSqrt(const F1Interval& value) noexcept {
+    if (!F1IntervalFinite(value) || value.lo < 0.0)
+    {
+        return WholeInterval();
+    }
+
+    if (value.lo == 0.0 && value.hi == 0.0)
+    {
+        return F1PointInterval(0.0);
+    }
+
+    const double lower = value.lo <= 0.0 ? 0.0 : std::max(0.0, NextDown(std::sqrt(value.lo)));
+    const double upper = NextUp(std::sqrt(value.hi));
+
+    if (!std::isfinite(lower) || !std::isfinite(upper) || lower > upper)
+    {
+        return WholeInterval();
+    }
+
+    return {lower, upper};
+}
+
+F1Interval IntervalDiv(const F1Interval& numerator, const F1Interval& denominator) noexcept {
+    if (!F1IntervalFinite(numerator) || !F1IntervalFinite(denominator) ||
+        (denominator.lo <= 0.0 && denominator.hi >= 0.0))
+    {
+        return WholeInterval();
+    }
+
+    const double lowerReciprocal = NextDown(1.0 / denominator.hi);
+    const double upperReciprocal = NextUp(1.0 / denominator.lo);
+
+    if (!std::isfinite(lowerReciprocal) || !std::isfinite(upperReciprocal))
+    {
+        return WholeInterval();
+    }
+
+    return F1IntervalMul(numerator, {lowerReciprocal, upperReciprocal});
+}
+
+bool IntervalMatrixFinite(const IntervalMatrix& matrix) noexcept {
+    for (const F1Interval& entry : matrix.entries)
+    {
+        if (!F1IntervalFinite(entry))
+        {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+bool IntervalMatrixContainsZero(const IntervalMatrix& matrix) noexcept {
+    for (const F1Interval& entry : matrix.entries)
+    {
+        if (!F1IntervalFinite(entry) || !(entry.lo <= 0.0 && entry.hi >= 0.0))
+        {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+bool IntervalCholesky(const IntervalMatrix& gram, IntervalMatrix& lower) {
+    if (gram.rows != gram.cols || gram.rows <= 0 || !IntervalMatrixFinite(gram))
+    {
+        return false;
+    }
+
+    const Eigen::Index n = gram.rows;
+    lower = IntervalMatrix(n, n);
+
+    for (Eigen::Index row = 0; row < n; ++row)
+    {
+        for (Eigen::Index col = 0; col < n; ++col)
+        {
+            lower.At(row, col) = F1PointInterval(0.0);
+        }
+    }
+
+    for (Eigen::Index row = 0; row < n; ++row)
+    {
+        F1Interval pivot = gram.At(row, row);
+
+        for (Eigen::Index inner = 0; inner < row; ++inner)
+        {
+            pivot = F1IntervalSub(pivot, F1IntervalSquare(lower.At(row, inner)));
+        }
+
+        if (!F1IntervalFinite(pivot) || !(pivot.lo > 0.0))
+        {
+            return false;
+        }
+
+        lower.At(row, row) = IntervalSqrt(pivot);
+
+        if (!F1IntervalFinite(lower.At(row, row)) || !(lower.At(row, row).lo > 0.0))
+        {
+            return false;
+        }
+
+        for (Eigen::Index target = row + 1; target < n; ++target)
+        {
+            F1Interval value = gram.At(target, row);
+
+            for (Eigen::Index inner = 0; inner < row; ++inner)
+            {
+                value = F1IntervalSub(value,
+                                      F1IntervalMul(lower.At(target, inner), lower.At(row, inner)));
+            }
+
+            lower.At(target, row) = IntervalDiv(value, lower.At(row, row));
+
+            if (!F1IntervalFinite(lower.At(target, row)))
+            {
+                return false;
+            }
+        }
+    }
+
+    return true;
+}
+
+IntervalMatrix ForwardSolveRows(const IntervalMatrix& lower, const IntervalMatrix& rows) {
+    if (lower.rows != lower.cols || rows.cols != lower.rows || rows.rows <= 0)
+    {
+        return {};
+    }
+
+    const Eigen::Index n = lower.rows;
+    const Eigen::Index rowCount = rows.rows;
+    IntervalMatrix solution(rowCount, n);
+
+    for (Eigen::Index row = 0; row < rowCount; ++row)
+    {
+        for (Eigen::Index col = 0; col < n; ++col)
+        {
+            F1Interval value = rows.At(row, col);
+
+            for (Eigen::Index inner = 0; inner < col; ++inner)
+            {
+                value = F1IntervalSub(value,
+                                      F1IntervalMul(lower.At(col, inner), solution.At(row, inner)));
+            }
+
+            solution.At(row, col) = IntervalDiv(value, lower.At(col, col));
+        }
+    }
+
+    return solution;
+}
+
+Eigen::MatrixXd IntervalMidpoints(const IntervalMatrix& matrix) {
+    Eigen::MatrixXd result(matrix.rows, matrix.cols);
+
+    for (Eigen::Index row = 0; row < matrix.rows; ++row)
+    {
+        for (Eigen::Index col = 0; col < matrix.cols; ++col)
+        {
+            const F1Interval& entry = matrix.At(row, col);
+            result(row, col) = 0.5 * entry.lo + 0.5 * entry.hi;
+        }
+    }
+
+    return result;
+}
+
+IntervalMatrix F1IntervalSubMatrix(const IntervalMatrix& left, const IntervalMatrix& right) {
+    IntervalMatrix result(left.rows, left.cols);
+
+    for (Eigen::Index row = 0; row < left.rows; ++row)
+    {
+        for (Eigen::Index col = 0; col < left.cols; ++col)
+        {
+            result.At(row, col) = F1IntervalSub(left.At(row, col), right.At(row, col));
+        }
+    }
+
+    return result;
+}
+
+IntervalMatrix IdentityMatrix(Eigen::Index n) {
+    IntervalMatrix result(n, n);
+
+    for (Eigen::Index row = 0; row < n; ++row)
+    {
+        for (Eigen::Index col = 0; col < n; ++col)
+        {
+            result.At(row, col) = F1PointInterval(row == col ? 1.0 : 0.0);
+        }
+    }
+
+    return result;
+}
+
+qcx::Result<VerifiedSpdCertificate> CertifySpdEnclosure(const IntervalMatrix& a,
+                                                        const Eigen::MatrixXd& factorCandidate) {
+    if (a.rows <= 0 || a.rows != a.cols || !IntervalMatrixFinite(a) ||
+        factorCandidate.rows() != a.rows || factorCandidate.cols() != a.cols ||
+        !factorCandidate.allFinite())
+    {
+        return std::unexpected(
+            qcx::Refuse(refusal::kF1OverlapNotPositive,
+                        "F1 enclosure: invalid SPD interval matrix or Cholesky candidate"));
+    }
+
+    const IntervalMatrix lowerIntervals = PointMatrix(factorCandidate);
+    const IntervalMatrix factorProduct =
+        MultiplyIntervals(lowerIntervals, TransposeIntervals(lowerIntervals));
+    const double factorResidual = DifferenceFrobeniusUpper(a, factorProduct);
+
+    if (!std::isfinite(factorResidual))
+    {
+        return std::unexpected(
+            qcx::Refuse(refusal::kF1OverlapNotPositive,
+                        "F1 enclosure: the Cholesky residual bound is not finite"));
+    }
+
+    const Eigen::MatrixXd inverseCandidate =
+        factorCandidate.template triangularView<Eigen::Lower>().solve(
+            Eigen::MatrixXd::Identity(a.rows, a.cols));
+
+    if (!inverseCandidate.allFinite())
+    {
+        return std::unexpected(
+            qcx::Refuse(refusal::kF1OverlapNotPositive,
+                        "F1 enclosure: the inverse Cholesky candidate is not finite"));
+    }
+
+    const IntervalMatrix inverseProduct =
+        MultiplyIntervals(lowerIntervals, PointMatrix(inverseCandidate));
+    const double inverseResidual = DifferenceFrobeniusUpper(IdentityMatrix(a.rows), inverseProduct);
+    const double inverseCandidateNorm = MatrixFrobeniusUpper(inverseCandidate);
+
+    if (!std::isfinite(inverseResidual) || !std::isfinite(inverseCandidateNorm) ||
+        !(inverseResidual < 1.0))
+    {
+        return std::unexpected(
+            qcx::Refuse(refusal::kF1OverlapNotPositive,
+                        "F1 enclosure: the Neumann inverse-factor residual is not below one"));
+    }
+
+    const double denominatorLower = NextDown(1.0 - inverseResidual);
+
+    if (!(denominatorLower > 0.0) || !std::isfinite(denominatorLower))
+    {
+        return std::unexpected(
+            qcx::Refuse(refusal::kF1OverlapNotPositive,
+                        "F1 enclosure: the inverse-factor denominator is not positive"));
+    }
+
+    const double inverseLowerFactorUpper = UpDivide(inverseCandidateNorm, denominatorLower);
+    const double inverseFactorSquared = F1UpMul(inverseLowerFactorUpper, inverseLowerFactorUpper);
+
+    if (!std::isfinite(inverseFactorSquared) || !(inverseFactorSquared > 0.0))
+    {
+        return std::unexpected(
+            qcx::Refuse(refusal::kF1OverlapNotPositive,
+                        "F1 enclosure: the inverse-factor norm bound is not finite and positive"));
+    }
+
+    const double choleskyEigenvalueLower = NextDown(1.0 / inverseFactorSquared);
+    const double lambdaLower = NextDown(choleskyEigenvalueLower - factorResidual);
+
+    if (!std::isfinite(lambdaLower) || !(lambdaLower > 0.0))
+    {
+        return std::unexpected(
+            qcx::Refuse(refusal::kF1OverlapNotPositive,
+                        "F1 enclosure: the lambda_min(S) lower bound is not strictly positive"));
+    }
+
+    VerifiedSpdCertificate certificate;
+    certificate.lambdaMinLower = lambdaLower;
+    certificate.factorResidualFrobeniusUpper = factorResidual;
+    certificate.factorInverseFrobeniusUpper = inverseLowerFactorUpper;
+    certificate.factor = factorCandidate;
+    return certificate;
 }
 
 } // namespace
@@ -541,7 +864,7 @@ double F1IntervalAbsUpper(const F1Interval& value) noexcept {
 
 qcx::Result<VerifiedSpdCertificate> CertifyPositiveDefinite(const Eigen::MatrixXd& midpoint,
                                                             const Eigen::MatrixXd& entryRadius) {
-    if (!SquareFinite(midpoint) || entryRadius.rows() != midpoint.rows() ||
+    if (!IsExactlySymmetric(midpoint) || entryRadius.rows() != midpoint.rows() ||
         entryRadius.cols() != midpoint.cols() || !MatrixFiniteNonnegativeRadius(entryRadius))
     {
         return std::unexpected(qcx::Refuse(
@@ -550,47 +873,6 @@ qcx::Result<VerifiedSpdCertificate> CertifyPositiveDefinite(const Eigen::MatrixX
     }
 
     const Eigen::Index n = midpoint.rows();
-    const Eigen::MatrixXd storedSym = SymmetricPart(midpoint);
-    const Eigen::LLT<Eigen::MatrixXd> cholesky(storedSym);
-
-    if (cholesky.info() != Eigen::Success)
-    {
-        return std::unexpected(qcx::Refuse(
-            refusal::kF1OverlapNotPositive,
-            "F1 enclosure: the represented SPD midpoint failed the Cholesky candidate"));
-    }
-
-    const Eigen::MatrixXd factor = LowerTriangular(cholesky.matrixL());
-
-    for (Eigen::Index row = 0; row < n; ++row)
-    {
-        if (!(factor(row, row) > 0.0) || !std::isfinite(factor(row, row)))
-        {
-            return std::unexpected(qcx::Refuse(
-                refusal::kF1OverlapNotPositive,
-                "F1 enclosure: the Cholesky candidate has a non-positive or non-finite pivot"));
-        }
-
-        for (Eigen::Index col = 0; col <= row; ++col)
-        {
-            if (!std::isfinite(factor(row, col)))
-            {
-                return std::unexpected(
-                    qcx::Refuse(refusal::kF1OverlapNotPositive,
-                                "F1 enclosure: the Cholesky candidate has non-finite entries"));
-            }
-        }
-    }
-
-    const double inverseFactorUpper = FactorInverseFrobeniusUpper(factor);
-
-    if (!std::isfinite(inverseFactorUpper) || !(inverseFactorUpper > 0.0))
-    {
-        return std::unexpected(qcx::Refuse(
-            refusal::kF1OverlapNotPositive,
-            "F1 enclosure: the Cholesky candidate inverse norm is not finite and positive"));
-    }
-
     IntervalMatrix symmetricExact(n, n);
 
     for (Eigen::Index row = 0; row < n; ++row)
@@ -604,54 +886,22 @@ qcx::Result<VerifiedSpdCertificate> CertifyPositiveDefinite(const Eigen::MatrixX
         }
     }
 
-    const IntervalMatrix factorIntervals = PointMatrix(factor);
-    const IntervalMatrix factorProduct =
-        MultiplyIntervals(factorIntervals, TransposeIntervals(factorIntervals));
-    const double residualUpper = DifferenceFrobeniusUpper(symmetricExact, factorProduct);
+    const Eigen::LLT<Eigen::MatrixXd> cholesky(midpoint);
+    const Eigen::MatrixXd factor = LowerTriangular(cholesky.matrixL());
 
-    if (!std::isfinite(residualUpper))
+    if (!factor.allFinite())
     {
         return std::unexpected(
             qcx::Refuse(refusal::kF1OverlapNotPositive,
-                        "F1 enclosure: the Cholesky residual bound is non-finite"));
+                        "F1 enclosure: Eigen produced no finite Cholesky candidate"));
     }
 
-    const double inverseSquared = F1UpMul(inverseFactorUpper, inverseFactorUpper);
-
-    if (!std::isfinite(inverseSquared) || !(inverseSquared > 0.0))
-    {
-        return std::unexpected(qcx::Refuse(
-            refusal::kF1OverlapNotPositive,
-            "F1 enclosure: the inverse Cholesky norm bound is not finite and positive"));
-    }
-
-    const double lower = NextDown(NextDown(1.0 / inverseSquared) - residualUpper);
-
-    if (!std::isfinite(lower) || !(lower > 0.0))
-    {
-        return std::unexpected(
-            qcx::Refuse(refusal::kF1OverlapNotPositive,
-                        "F1 enclosure: the lambda_min(S) lower bound is not strictly positive"));
-    }
-
-    VerifiedSpdCertificate certificate;
-    certificate.lambdaMinLower = lower;
-    certificate.factorResidualFrobeniusUpper = residualUpper;
-    certificate.factorInverseFrobeniusUpper = inverseFactorUpper;
-    certificate.factor = factor;
-    return certificate;
+    return CertifySpdEnclosure(symmetricExact, factor);
 }
 
 qcx::Result<InverseSqrtCertificate> CertifyInverseSquareRoot(const Eigen::MatrixXd& overlapMidpoint,
                                                              const Eigen::MatrixXd& overlapRadius,
                                                              const Eigen::MatrixXd& xHat) {
-    if (!SquareFinite(xHat) || xHat.rows() != overlapMidpoint.rows())
-    {
-        return std::unexpected(qcx::Refuse(
-            refusal::kF1InverseSqrtUnverified,
-            "F1 enclosure: the candidate inverse square root has an invalid shape or entries"));
-    }
-
     auto overlap = CertifyPositiveDefinite(overlapMidpoint, overlapRadius);
 
     if (!overlap.has_value())
@@ -659,126 +909,131 @@ qcx::Result<InverseSqrtCertificate> CertifyInverseSquareRoot(const Eigen::Matrix
         return std::unexpected(overlap.error());
     }
 
-    const Eigen::MatrixXd symmetricX = SymmetricPart(xHat);
+    const Eigen::Index n = overlapMidpoint.rows();
 
-    if (!MatrixFinite(symmetricX))
+    if (!SquareFinite(xHat) || xHat.rows() != n || !MatrixFinite(xHat))
     {
         return std::unexpected(qcx::Refuse(
             refusal::kF1InverseSqrtUnverified,
-            "F1 enclosure: the symmetrised inverse-square-root candidate is non-finite"));
+            "F1 enclosure: the candidate inverse square root has an invalid shape or entries"));
     }
 
-    auto xPositive = CertifyPositiveDefinite(
-        symmetricX, Eigen::MatrixXd::Zero(symmetricX.rows(), symmetricX.cols()));
+    IntervalMatrix mIntervals(n, n);
+    Eigen::MatrixXd m0(n, n);
 
-    if (!xPositive.has_value())
+    for (Eigen::Index row = 0; row < n; ++row)
     {
-        return std::unexpected(qcx::Refuse(
-            refusal::kF1InverseSqrtUnverified,
-            "F1 enclosure: the symmetrised candidate inverse square root is not verified "
-            "positive definite"));
-    }
-
-    double symmetrisationSquares = 0.0;
-
-    for (Eigen::Index row = 0; row < xHat.rows(); ++row)
-    {
-        for (Eigen::Index col = 0; col < xHat.cols(); ++col)
+        for (Eigen::Index col = row; col < n; ++col)
         {
-            const double difference = AbsDiffUpper(xHat(row, col), symmetricX(row, col));
-            symmetrisationSquares = F1UpAdd(symmetrisationSquares, F1UpMul(difference, difference));
+            const F1Interval exactAverage = F1IntervalMul(
+                F1PointInterval(0.5),
+                F1IntervalAdd(F1PointInterval(xHat(row, col)), F1PointInterval(xHat(col, row))));
+            mIntervals.At(row, col) = exactAverage;
+            mIntervals.At(col, row) = exactAverage;
+            const double candidate = 0.5 * xHat(row, col) + 0.5 * xHat(col, row);
+            m0(row, col) = candidate;
+            m0(col, row) = candidate;
         }
     }
 
-    const double symmetrisationError = F1UpSqrt(symmetrisationSquares);
-
-    if (!std::isfinite(symmetrisationError))
+    if (!m0.allFinite())
     {
         return std::unexpected(
             qcx::Refuse(refusal::kF1InverseSqrtUnverified,
-                        "F1 enclosure: the inverse-square-root half-step error is non-finite"));
+                        "F1 enclosure: the symmetrised inverse-square-root candidate overflowed"));
     }
 
-    const IntervalMatrix xIntervals = PointMatrix(symmetricX);
-    const IntervalMatrix overlapIntervals = BoxMatrix(overlapMidpoint, overlapRadius);
-    const IntervalMatrix xTimesOverlap = MultiplyIntervals(xIntervals, overlapIntervals);
-    const IntervalMatrix residualMatrix = MultiplyIntervals(xTimesOverlap, xIntervals);
-    const double residualUpper = ResidualFrobeniusUpper(residualMatrix);
+    const Eigen::LLT<Eigen::MatrixXd> mLlt(m0);
+    const Eigen::MatrixXd mLower = LowerTriangular(mLlt.matrixL());
 
-    if (!std::isfinite(residualUpper))
+    if (!mLower.allFinite())
+    {
+        return std::unexpected(qcx::Refuse(
+            refusal::kF1InverseSqrtUnverified,
+            "F1 enclosure: the symmetrised inverse-square-root candidate produced no finite "
+            "Cholesky candidate"));
+    }
+
+    auto mSpd = CertifySpdEnclosure(mIntervals, mLower);
+
+    if (!mSpd.has_value())
+    {
+        return std::unexpected(qcx::Refuse(
+            refusal::kF1InverseSqrtUnverified,
+            "F1 enclosure: the symmetrised inverse-square-root candidate is not verified "
+            "positive definite"));
+    }
+
+    const IntervalMatrix sIntervals = BoxMatrix(overlapMidpoint, overlapRadius);
+    const IntervalMatrix residualIntervals = F1IntervalSubMatrix(
+        MultiplyIntervals(MultiplyIntervals(mIntervals, sIntervals), mIntervals),
+        IdentityMatrix(n));
+    const double residualUpper = FrobeniusAbsUpper(residualIntervals);
+    const double overlapNormUpper = FrobeniusAbsUpper(sIntervals);
+    const double delta = F1UpMul(overlapNormUpper, residualUpper);
+
+    if (!std::isfinite(delta) || !(delta < 1.0))
     {
         return std::unexpected(
             qcx::Refuse(refusal::kF1InverseSqrtUnverified,
-                        "F1 enclosure: the inverse-square-root residual X S X - I is non-finite"));
+                        "F1 enclosure: the inverse-square-root residual delta is not below one"));
     }
 
-    const double normXUpper = MatrixFrobeniusUpper(symmetricX);
-    const double normXSquared = F1UpMul(normXUpper, normXUpper);
+    const double oneMinusDeltaLower = NextDown(1.0 - delta);
+    const double onePlusDeltaUpper = NextUp(1.0 + delta);
 
-    if (!std::isfinite(normXSquared) || !(normXSquared > 0.0))
-    {
-        return std::unexpected(qcx::Refuse(
-            refusal::kF1InverseSqrtUnverified,
-            "F1 enclosure: the inverse-square-root candidate norm is not finite and positive"));
-    }
-
-    const double spectralLowerFromX = NextDown(1.0 / normXSquared);
-    const double spectralLower = std::min(overlap->lambdaMinLower, spectralLowerFromX);
-
-    if (!std::isfinite(spectralLower) || !(spectralLower > 0.0))
-    {
-        return std::unexpected(qcx::Refuse(
-            refusal::kF1InverseSqrtUnverified,
-            "F1 enclosure: the spectral lower bound for the inverse-square-root Lipschitz "
-            "formula is not strictly positive"));
-    }
-
-    const double inverseXUpper = UpDivide(1.0, xPositive->lambdaMinLower);
-
-    if (!std::isfinite(inverseXUpper) || !(inverseXUpper > 0.0))
-    {
-        return std::unexpected(qcx::Refuse(
-            refusal::kF1InverseSqrtUnverified,
-            "F1 enclosure: the inverse of the candidate inverse square root has no finite norm "
-            "bound"));
-    }
-
-    const double rootLower = NextDown(std::sqrt(spectralLower));
-    const double spectralThreeHalvesLower = NextDown(spectralLower * rootLower);
-    const double denominator = NextDown(2.0 * spectralThreeHalvesLower);
-
-    if (!std::isfinite(denominator) || !(denominator > 0.0))
+    if (!(oneMinusDeltaLower > 0.0) || !std::isfinite(onePlusDeltaUpper))
     {
         return std::unexpected(
             qcx::Refuse(refusal::kF1InverseSqrtUnverified,
-                        "F1 enclosure: the inverse-square-root Lipschitz denominator is invalid"));
+                        "F1 enclosure: the inverse-square-root residual envelope is invalid"));
     }
 
-    const double numerator = F1UpMul(F1UpMul(inverseXUpper, inverseXUpper), residualUpper);
+    const double sqrtMinusLower = NextDown(std::sqrt(oneMinusDeltaLower));
+    const double sqrtPlusUpper = NextUp(std::sqrt(onePlusDeltaUpper));
+    const double etaLeft = NextUp(1.0 - sqrtMinusLower);
+    const double etaRight = NextUp(sqrtPlusUpper - 1.0);
+    const double eta = std::max(etaLeft, etaRight);
+    const double etaOverLambda = UpDivide(eta, overlap->lambdaMinLower);
+    const IntervalMatrix asymmetryIntervals = F1IntervalSubMatrix(PointMatrix(xHat), mIntervals);
+    const double asymmetryUpper = FrobeniusAbsUpper(asymmetryIntervals);
+    const double epsilon = F1UpAdd(asymmetryUpper, etaOverLambda);
+    const double inverseMUpper = UpDivide(1.0, mSpd->lambdaMinLower);
+    const double skewProduct = F1UpMul(inverseMUpper, asymmetryUpper);
 
-    if (!std::isfinite(numerator))
+    if (!std::isfinite(epsilon) || !std::isfinite(inverseMUpper) || !(skewProduct < 1.0))
     {
         return std::unexpected(qcx::Refuse(
             refusal::kF1InverseSqrtUnverified,
-            "F1 enclosure: the inverse-square-root residual propagation is non-finite"));
+            "F1 enclosure: a required inverse-square-root norm enclosure is not finite or the "
+            "candidate is not certified nonsingular"));
     }
 
-    const double residualTerm = UpDivide(numerator, denominator);
-    const double epsilonX = F1UpAdd(symmetrisationError, residualTerm);
+    const double inverseDenominatorLower = NextDown(1.0 - skewProduct);
 
-    if (!std::isfinite(epsilonX))
+    if (!(inverseDenominatorLower > 0.0) || !std::isfinite(inverseDenominatorLower))
     {
-        return std::unexpected(qcx::Refuse(refusal::kF1InverseSqrtUnverified,
-                                           "F1 enclosure: epsilon_X is non-finite"));
+        return std::unexpected(qcx::Refuse(
+            refusal::kF1InverseSqrtUnverified,
+            "F1 enclosure: the inverse-square-root nonsingularity denominator is invalid"));
+    }
+
+    const double inverseXUpper = UpDivide(inverseMUpper, inverseDenominatorLower);
+
+    if (!std::isfinite(inverseXUpper))
+    {
+        return std::unexpected(
+            qcx::Refuse(refusal::kF1InverseSqrtUnverified,
+                        "F1 enclosure: the inverse-square-root norm bound is non-finite"));
     }
 
     InverseSqrtCertificate certificate;
     certificate.overlap = *overlap;
-    certificate.inverseSquareRoot = symmetricX;
+    certificate.inverseSquareRoot = m0;
     certificate.residualFrobeniusUpper = residualUpper;
     certificate.inverseXNormUpper = inverseXUpper;
-    certificate.epsilonXUpper = epsilonX;
-    certificate.symmetrisationErrorUpper = symmetrisationError;
+    certificate.epsilonXUpper = epsilon;
+    certificate.symmetrisationErrorUpper = asymmetryUpper;
     return certificate;
 }
 
@@ -801,106 +1056,68 @@ qcx::Result<CertifiedOrbitalFrame> ReorthonormaliseFrame(const InverseSqrtCertif
                         "F1 enclosure: the orbital-frame inputs have invalid shapes or entries"));
     }
 
-    const IntervalMatrix uHatIntervals = PointMatrix(moVectorsOrth);
-    const IntervalMatrix gramUIntervals =
-        MultiplyIntervals(TransposeIntervals(uHatIntervals), uHatIntervals);
-    const Eigen::MatrixXd gramUMidpoint = moVectorsOrth.transpose() * moVectorsOrth;
-    const Eigen::MatrixXd gramURadius = RadiusFromIntervalBox(gramUMidpoint, gramUIntervals);
+    // Full S-metric Cholesky-QR: C = X Uhat, G = C^T S C = L L^T, Q = C L^{-T}.
+    // The upper-triangular L^{-T} preserves the occupied subspace (first
+    // occupied columns of Q depend only on the first occupied columns of C).
+    const Eigen::MatrixXd aoCoefficients = xCertificate.inverseSquareRoot * moVectorsOrth;
 
-    if (!MatrixFinite(gramUMidpoint) || !MatrixFiniteNonnegativeRadius(gramURadius))
+    if (!MatrixFinite(aoCoefficients))
     {
         return std::unexpected(
             qcx::Refuse(refusal::kF1FrameNotOrthonormal,
-                        "F1 enclosure: the Euclidean MO Gram matrix is not finite"));
+                        "F1 enclosure: the transformed frame candidate is non-finite"));
     }
 
-    Eigen::MatrixXd yHat;
-
-    if (!EigenInverseSquareRootCandidate(gramUMidpoint, yHat))
-    {
-        return std::unexpected(
-            qcx::Refuse(refusal::kF1FrameNotOrthonormal,
-                        "F1 enclosure: the Euclidean MO Gram matrix has no positive-definite "
-                        "inverse-square-root candidate"));
-    }
-
-    auto yCertificate = CertifyInverseSquareRoot(gramUMidpoint, gramURadius, yHat);
-
-    if (!yCertificate.has_value())
-    {
-        return std::unexpected(qcx::Refuse(
-            refusal::kF1FrameNotOrthonormal,
-            "F1 enclosure: the Euclidean MO Gram inverse square root is not verified: " +
-                yCertificate.error().message));
-    }
-
-    const Eigen::MatrixXd uCorrected = moVectorsOrth * yCertificate->inverseSquareRoot;
-    const Eigen::MatrixXd c0 = xCertificate.inverseSquareRoot * uCorrected;
-
-    if (!MatrixFinite(uCorrected) || !MatrixFinite(c0))
-    {
-        return std::unexpected(
-            qcx::Refuse(refusal::kF1FrameNotOrthonormal,
-                        "F1 enclosure: the Euclidean-orthonormal MO frame is non-finite"));
-    }
-
-    const IntervalMatrix c0Intervals = PointMatrix(c0);
+    const IntervalMatrix cIntervals = PointMatrix(aoCoefficients);
     const IntervalMatrix overlapIntervals = BoxMatrix(overlapMidpoint, overlapRadius);
-    const IntervalMatrix gramCIntervals = MultiplyIntervals(
-        TransposeIntervals(c0Intervals), MultiplyIntervals(overlapIntervals, c0Intervals));
-    const Eigen::MatrixXd gramCMidpoint = c0.transpose() * overlapMidpoint * c0;
-    const Eigen::MatrixXd gramCRadius = RadiusFromIntervalBox(gramCMidpoint, gramCIntervals);
+    const IntervalMatrix gramIntervals = MultiplyIntervals(
+        TransposeIntervals(cIntervals), MultiplyIntervals(overlapIntervals, cIntervals));
 
-    if (!MatrixFinite(gramCMidpoint) || !MatrixFiniteNonnegativeRadius(gramCRadius))
+    if (!IntervalMatrixFinite(gramIntervals))
     {
         return std::unexpected(qcx::Refuse(refusal::kF1FrameNotOrthonormal,
                                            "F1 enclosure: the S-metric Gram matrix is not finite"));
     }
 
-    Eigen::MatrixXd zHat;
+    IntervalMatrix lower;
 
-    if (!EigenInverseSquareRootCandidate(gramCMidpoint, zHat))
+    if (!IntervalCholesky(gramIntervals, lower))
     {
         return std::unexpected(
             qcx::Refuse(refusal::kF1FrameNotOrthonormal,
-                        "F1 enclosure: the S-metric Gram matrix has no positive-definite "
-                        "inverse-square-root candidate"));
+                        "F1 enclosure: the interval Gram Cholesky pivot is not strictly positive"));
     }
 
-    auto zCertificate = CertifyInverseSquareRoot(gramCMidpoint, gramCRadius, zHat);
+    const IntervalMatrix qIntervals = ForwardSolveRows(lower, cIntervals);
+    const IntervalMatrix uIntervals = ForwardSolveRows(lower, PointMatrix(moVectorsOrth));
 
-    if (!zCertificate.has_value())
+    if (!IntervalMatrixFinite(qIntervals) || !IntervalMatrixFinite(uIntervals))
+    {
+        return std::unexpected(qcx::Refuse(refusal::kF1FrameNotOrthonormal,
+                                           "F1 enclosure: the Cholesky-QR frame is non-finite"));
+    }
+
+    const IntervalMatrix metricIntervals = MultiplyIntervals(
+        TransposeIntervals(qIntervals), MultiplyIntervals(overlapIntervals, qIntervals));
+    IntervalMatrix metricResidual(n, n);
+
+    for (Eigen::Index row = 0; row < n; ++row)
+    {
+        for (Eigen::Index col = 0; col < n; ++col)
+        {
+            metricResidual.At(row, col) =
+                SubtractIdentityEntry(metricIntervals.At(row, col), row, col);
+        }
+    }
+
+    if (!IntervalMatrixContainsZero(metricResidual))
     {
         return std::unexpected(
             qcx::Refuse(refusal::kF1FrameNotOrthonormal,
-                        "F1 enclosure: the S-metric Gram inverse square root is not verified: " +
-                            zCertificate.error().message));
+                        "F1 enclosure: the S-metric Gram residual does not enclose zero"));
     }
 
-    const Eigen::MatrixXd cFrame = c0 * zCertificate->inverseSquareRoot;
-    const Eigen::MatrixXd uFinal = uCorrected * zCertificate->inverseSquareRoot;
-
-    if (!MatrixFinite(cFrame) || !MatrixFinite(uFinal))
-    {
-        return std::unexpected(
-            qcx::Refuse(refusal::kF1FrameNotOrthonormal,
-                        "F1 enclosure: the corrected S-metric frame is non-finite"));
-    }
-
-    const IntervalMatrix uFinalIntervals = PointMatrix(uFinal);
-    const double orthonormalGramResidual = ResidualFrobeniusUpper(
-        MultiplyIntervals(TransposeIntervals(uFinalIntervals), uFinalIntervals));
-
-    if (!std::isfinite(orthonormalGramResidual) || orthonormalGramResidual > kFrameResidualCeiling)
-    {
-        return std::unexpected(qcx::Refuse(
-            refusal::kF1FrameNotOrthonormal,
-            "F1 enclosure: the Euclidean frame orthonormality residual exceeds the ceiling"));
-    }
-
-    const IntervalMatrix cFrameIntervals = PointMatrix(cFrame);
-    const double orthonormalityResidual = ResidualFrobeniusUpper(MultiplyIntervals(
-        TransposeIntervals(cFrameIntervals), MultiplyIntervals(overlapIntervals, cFrameIntervals)));
+    const double orthonormalityResidual = FrobeniusAbsUpper(metricResidual);
 
     if (!std::isfinite(orthonormalityResidual) || orthonormalityResidual > kFrameResidualCeiling)
     {
@@ -909,38 +1126,65 @@ qcx::Result<CertifiedOrbitalFrame> ReorthonormaliseFrame(const InverseSqrtCertif
             "F1 enclosure: the S-metric frame orthonormality residual exceeds the ceiling"));
     }
 
-    double correctionSquares = 0.0;
+    const IntervalMatrix uGram = MultiplyIntervals(TransposeIntervals(uIntervals), uIntervals);
+    IntervalMatrix uResidual(n, n);
 
     for (Eigen::Index row = 0; row < n; ++row)
     {
         for (Eigen::Index col = 0; col < n; ++col)
         {
-            const double difference = AbsDiffUpper(cFrame(row, col), c0(row, col));
-
-            if (!std::isfinite(difference))
-            {
-                return std::unexpected(
-                    qcx::Refuse(refusal::kF1FrameNotOrthonormal,
-                                "F1 enclosure: the frame correction bound is non-finite"));
-            }
-
-            correctionSquares = F1UpAdd(correctionSquares, F1UpMul(difference, difference));
+            uResidual.At(row, col) = SubtractIdentityEntry(uGram.At(row, col), row, col);
         }
     }
 
-    const double frameCorrection = F1UpSqrt(correctionSquares);
-    const Eigen::MatrixXd cOccupied = cFrame.leftCols(static_cast<Eigen::Index>(occupied));
-    const IntervalMatrix cOccupiedIntervals = PointMatrix(cOccupied);
+    const double orthonormalGramResidual = FrobeniusAbsUpper(uResidual);
+
+    if (!std::isfinite(orthonormalGramResidual) || orthonormalGramResidual > kFrameResidualCeiling)
+    {
+        return std::unexpected(qcx::Refuse(
+            refusal::kF1FrameNotOrthonormal,
+            "F1 enclosure: the Euclidean frame orthonormality residual exceeds the ceiling"));
+    }
+
+    const double frameCorrection = DifferenceFrobeniusUpper(qIntervals, cIntervals);
+
+    if (!std::isfinite(frameCorrection))
+    {
+        return std::unexpected(
+            qcx::Refuse(refusal::kF1FrameNotOrthonormal,
+                        "F1 enclosure: the frame correction bound is non-finite"));
+    }
+
+    IntervalMatrix occupiedFrame(n, static_cast<Eigen::Index>(occupied));
+
+    for (Eigen::Index row = 0; row < n; ++row)
+    {
+        for (Eigen::Index col = 0; col < static_cast<Eigen::Index>(occupied); ++col)
+        {
+            occupiedFrame.At(row, col) = qIntervals.At(row, col);
+        }
+    }
+
     const IntervalMatrix projector =
-        MultiplyIntervals(cOccupiedIntervals, TransposeIntervals(cOccupiedIntervals));
+        MultiplyIntervals(occupiedFrame, TransposeIntervals(occupiedFrame));
     const IntervalMatrix projectorS = MultiplyIntervals(projector, overlapIntervals);
     const IntervalMatrix projectorPSP = MultiplyIntervals(projectorS, projector);
-    const double projectorIdempotency = DifferenceFrobeniusUpper(projectorPSP, projector);
-    const double projectorSymmetry =
-        DifferenceFrobeniusUpper(projector, TransposeIntervals(projector));
-    const double projectorResidual = std::max(projectorIdempotency, projectorSymmetry);
+    const IntervalMatrix projectorSymmetry =
+        F1IntervalSubMatrix(projector, TransposeIntervals(projector));
+    const IntervalMatrix projectorIdempotency = F1IntervalSubMatrix(projectorPSP, projector);
 
-    if (!std::isfinite(frameCorrection) || !std::isfinite(projectorResidual))
+    if (!IntervalMatrixContainsZero(projectorSymmetry) ||
+        !IntervalMatrixContainsZero(projectorIdempotency))
+    {
+        return std::unexpected(
+            qcx::Refuse(refusal::kF1FrameNotOrthonormal,
+                        "F1 enclosure: the occupied projector residual does not enclose zero"));
+    }
+
+    const double projectorResidual =
+        std::max(FrobeniusAbsUpper(projectorSymmetry), FrobeniusAbsUpper(projectorIdempotency));
+
+    if (!std::isfinite(projectorResidual))
     {
         return std::unexpected(
             qcx::Refuse(refusal::kF1FrameNotOrthonormal,
@@ -948,9 +1192,9 @@ qcx::Result<CertifiedOrbitalFrame> ReorthonormaliseFrame(const InverseSqrtCertif
     }
 
     CertifiedOrbitalFrame frame;
-    frame.orthonormalBasis = uFinal;
-    frame.coefficientsAo = cFrame;
-    frame.occupiedProjectorAo = cOccupied * cOccupied.transpose();
+    frame.orthonormalBasis = IntervalMidpoints(uIntervals);
+    frame.coefficientsAo = IntervalMidpoints(qIntervals);
+    frame.occupiedProjectorAo = IntervalMidpoints(projector);
     frame.frameCorrectionUpper = frameCorrection;
     frame.orthonormalGramResidualUpper = orthonormalGramResidual;
     frame.orthonormalityResidualUpper = orthonormalityResidual;
@@ -1054,78 +1298,121 @@ qcx::Result<AoPointEnclosure> EvaluateGradientsEnclosed(const qcx::grid::AoEvalu
     return enclosure;
 }
 
-qcx::Result<DensitySigmaBox> ContractDensitySigmaBox(const CertifiedOrbitalFrame& frame,
-                                                     std::size_t occupied,
-                                                     const AoPointEnclosure& ao) {
+namespace {
+
+bool ValidateDensityInputs(const CertifiedOrbitalFrame& frame,
+                           const AoPointEnclosure& ao,
+                           const Eigen::MatrixXd* coefficientEntryRadius) {
     const Eigen::Index n = frame.coefficientsAo.rows();
 
-    if (!SquareFinite(frame.coefficientsAo) || occupied == 0 ||
-        occupied > static_cast<std::size_t>(n) || ao.values.size() != static_cast<std::size_t>(n) ||
+    if (!SquareFinite(frame.coefficientsAo) || ao.values.size() != static_cast<std::size_t>(n) ||
         ao.gradients.size() != static_cast<std::size_t>(n))
+    {
+        return false;
+    }
+
+    for (const F1Interval& value : ao.values)
+    {
+        if (!F1IntervalFinite(value))
+        {
+            return false;
+        }
+    }
+
+    for (const auto& gradient : ao.gradients)
+    {
+        for (const F1Interval& axis : gradient)
+        {
+            if (!F1IntervalFinite(axis))
+            {
+                return false;
+            }
+        }
+    }
+
+    if (coefficientEntryRadius != nullptr)
+    {
+        if (coefficientEntryRadius->rows() != n || coefficientEntryRadius->cols() != n ||
+            !MatrixFiniteNonnegativeRadius(*coefficientEntryRadius))
+        {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+bool AllAoValuesExactlyZero(const AoPointEnclosure& ao) noexcept {
+    for (const F1Interval& value : ao.values)
+    {
+        if (value.lo != 0.0 || value.hi != 0.0)
+        {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+F1Interval CoefficientInterval(const Eigen::MatrixXd& coefficients,
+                               const Eigen::MatrixXd* radius,
+                               Eigen::Index row,
+                               Eigen::Index col) {
+    if (radius != nullptr)
+    {
+        return EntryBox(coefficients(row, col), (*radius)(row, col));
+    }
+
+    return F1PointInterval(coefficients(row, col));
+}
+
+qcx::Result<SpinDensityBox> ContractOneSpinImpl(const AoPointEnclosure& ao,
+                                                const CertifiedOrbitalFrame& frame,
+                                                std::size_t occupied,
+                                                const Eigen::MatrixXd* coefficientEntryRadius) {
+    if (!ValidateDensityInputs(frame, ao, coefficientEntryRadius) ||
+        occupied > static_cast<std::size_t>(frame.coefficientsAo.rows()))
     {
         return std::unexpected(qcx::Refuse(
             refusal::kF1DensityBoxInvalid,
             "F1 enclosure: the density contraction received invalid frame or AO shapes"));
     }
 
-    for (std::size_t mu = 0; mu < ao.values.size(); ++mu)
-    {
-        if (!F1IntervalFinite(ao.values[mu]))
-        {
-            return std::unexpected(qcx::Refuse(refusal::kF1DensityBoxInvalid,
-                                               "F1 enclosure: an AO value interval is non-finite"));
-        }
+    const Eigen::Index n = frame.coefficientsAo.rows();
 
-        for (std::size_t axis = 0; axis < 3; ++axis)
-        {
-            if (!F1IntervalFinite(ao.gradients[mu][axis]))
-            {
-                return std::unexpected(
-                    qcx::Refuse(refusal::kF1DensityBoxInvalid,
-                                "F1 enclosure: an AO gradient interval is non-finite"));
-            }
-        }
+    if (occupied == 0)
+    {
+        SpinDensityBox zero;
+        zero.rho = F1PointInterval(0.0);
+        zero.gradient = {F1PointInterval(0.0), F1PointInterval(0.0), F1PointInterval(0.0)};
+        return zero;
     }
 
-    bool allZeroValues = true;
-
-    for (const F1Interval& value : ao.values)
+    if (AllAoValuesExactlyZero(ao))
     {
-        if (value.lo != 0.0 || value.hi != 0.0)
-        {
-            allZeroValues = false;
-            break;
-        }
+        SpinDensityBox zero;
+        zero.rho = F1PointInterval(0.0);
+        zero.gradient = {F1PointInterval(0.0), F1PointInterval(0.0), F1PointInterval(0.0)};
+        zero.exactZeroAoVector = true;
+        return zero;
     }
 
-    DensitySigmaBox box;
-
-    if (allZeroValues)
-    {
-        box.rho = F1PointInterval(0.0);
-        box.gradRho = {F1PointInterval(0.0), F1PointInterval(0.0), F1PointInterval(0.0)};
-        box.sigma = F1PointInterval(0.0);
-        box.exactZeroAoVector = true;
-        return box;
-    }
-
-    F1Interval rho = F1PointInterval(0.0);
-    std::array<F1Interval, 3> gradRho{
-        F1PointInterval(0.0), F1PointInterval(0.0), F1PointInterval(0.0)};
     const Eigen::Index occ = static_cast<Eigen::Index>(occupied);
+    std::vector<F1Interval> projections(static_cast<std::size_t>(occupied));
+    std::vector<std::array<F1Interval, 3>> gradientProjections(static_cast<std::size_t>(occupied));
 
     for (Eigen::Index orbital = 0; orbital < occ; ++orbital)
     {
-        F1Interval valueProjection = F1PointInterval(0.0);
+        F1Interval projection = F1PointInterval(0.0);
         std::array<F1Interval, 3> gradientProjection{
             F1PointInterval(0.0), F1PointInterval(0.0), F1PointInterval(0.0)};
 
         for (Eigen::Index mu = 0; mu < n; ++mu)
         {
-            const F1Interval coefficient = F1PointInterval(frame.coefficientsAo(mu, orbital));
-            valueProjection =
-                F1IntervalAdd(valueProjection,
-                              F1IntervalMul(coefficient, ao.values[static_cast<std::size_t>(mu)]));
+            const F1Interval coefficient =
+                CoefficientInterval(frame.coefficientsAo, coefficientEntryRadius, mu, orbital);
+            projection = F1IntervalAdd(
+                projection, F1IntervalMul(coefficient, ao.values[static_cast<std::size_t>(mu)]));
 
             for (std::size_t axis = 0; axis < 3; ++axis)
             {
@@ -1135,43 +1422,234 @@ qcx::Result<DensitySigmaBox> ContractDensitySigmaBox(const CertifiedOrbitalFrame
             }
         }
 
-        rho = F1IntervalAdd(rho,
-                            F1IntervalMul(F1PointInterval(2.0), F1IntervalSquare(valueProjection)));
+        projections[static_cast<std::size_t>(orbital)] = projection;
+        gradientProjections[static_cast<std::size_t>(orbital)] = gradientProjection;
+    }
 
-        for (std::size_t axis = 0; axis < 3; ++axis)
+    bool projectionExactlyZero = true;
+
+    for (const F1Interval& projection : projections)
+    {
+        if (projection.lo != 0.0 || projection.hi != 0.0)
         {
-            gradRho[axis] = F1IntervalAdd(
-                gradRho[axis],
-                F1IntervalMul(F1PointInterval(4.0),
-                              F1IntervalMul(valueProjection, gradientProjection[axis])));
+            projectionExactlyZero = false;
+            break;
         }
     }
 
-    F1Interval sigma = F1PointInterval(0.0);
+    if (projectionExactlyZero)
+    {
+        return std::unexpected(qcx::Refuse(
+            refusal::kF1AoLowDensityUnresolved,
+            "F1 enclosure: a nonzero AO vector has an exactly zero occupied projection"));
+    }
+
+    SpinDensityBox box;
+    box.rho = F1PointInterval(0.0);
+    box.gradient = {F1PointInterval(0.0), F1PointInterval(0.0), F1PointInterval(0.0)};
+
+    for (Eigen::Index orbital = 0; orbital < occ; ++orbital)
+    {
+        const F1Interval& projection = projections[static_cast<std::size_t>(orbital)];
+        box.rho = F1IntervalAdd(box.rho, F1IntervalSquare(projection));
+
+        for (std::size_t axis = 0; axis < 3; ++axis)
+        {
+            box.gradient[axis] = F1IntervalAdd(
+                box.gradient[axis],
+                F1IntervalMul(
+                    F1PointInterval(2.0),
+                    F1IntervalMul(projection,
+                                  gradientProjections[static_cast<std::size_t>(orbital)][axis])));
+        }
+    }
+
+    if (!F1IntervalFinite(box.rho))
+    {
+        return std::unexpected(qcx::Refuse(refusal::kF1DensityBoxInvalid,
+                                           "F1 enclosure: the one-spin density box is not finite"));
+    }
+
+    for (const F1Interval& gradient : box.gradient)
+    {
+        if (!F1IntervalFinite(gradient))
+        {
+            return std::unexpected(
+                qcx::Refuse(refusal::kF1DensityBoxInvalid,
+                            "F1 enclosure: a one-spin density gradient interval is not finite"));
+        }
+    }
+
+    return box;
+}
+
+} // namespace
+
+qcx::Result<SpinDensityBox> ContractOneSpin(const AoPointEnclosure& ao,
+                                            const CertifiedOrbitalFrame& frame,
+                                            std::size_t occupied) {
+    return ContractOneSpinImpl(ao, frame, occupied, nullptr);
+}
+
+qcx::Result<SpinDensityBox> ContractOneSpin(const AoPointEnclosure& ao,
+                                            const CertifiedOrbitalFrame& frame,
+                                            std::size_t occupied,
+                                            const Eigen::MatrixXd& coefficientEntryRadius) {
+    return ContractOneSpinImpl(ao, frame, occupied, &coefficientEntryRadius);
+}
+
+qcx::Result<ClosedShellDensityBox> CombineTwoSpinChannels(const SpinDensityBox& alpha,
+                                                          const SpinDensityBox& beta) {
+    if (!F1IntervalFinite(alpha.rho) || !F1IntervalFinite(beta.rho))
+    {
+        return std::unexpected(
+            qcx::Refuse(refusal::kF1DensityBoxInvalid,
+                        "F1 enclosure: a spin-channel density interval is not finite"));
+    }
+
+    ClosedShellDensityBox box;
+    box.rho = F1IntervalAdd(alpha.rho, beta.rho);
 
     for (std::size_t axis = 0; axis < 3; ++axis)
     {
-        sigma = F1IntervalAdd(sigma, F1IntervalSquare(gradRho[axis]));
+        if (!F1IntervalFinite(alpha.gradient[axis]) || !F1IntervalFinite(beta.gradient[axis]))
+        {
+            return std::unexpected(
+                qcx::Refuse(refusal::kF1DensityBoxInvalid,
+                            "F1 enclosure: a spin-channel gradient interval is not finite"));
+        }
+
+        box.gradient[axis] = F1IntervalAdd(alpha.gradient[axis], beta.gradient[axis]);
     }
 
-    if (!F1IntervalFinite(rho) || !F1IntervalFinite(sigma) || sigma.lo < 0.0)
+    box.sigma = F1PointInterval(0.0);
+
+    for (std::size_t axis = 0; axis < 3; ++axis)
+    {
+        box.sigma = F1IntervalAdd(box.sigma, F1IntervalSquare(box.gradient[axis]));
+    }
+
+    if (!F1IntervalFinite(box.sigma) || box.sigma.lo < 0.0)
+    {
+        return std::unexpected(
+            qcx::Refuse(refusal::kF1DensityBoxInvalid,
+                        "F1 enclosure: the combined sigma box is not finite or sign-invalid"));
+    }
+
+    if (!(box.rho.lo > 0.0))
+    {
+        return std::unexpected(qcx::Refuse(refusal::kF1AoLowDensityUnresolved,
+                                           "F1 enclosure: the combined density box touches zero"));
+    }
+
+    box.exactZeroAoVector = alpha.exactZeroAoVector && beta.exactZeroAoVector;
+    return box;
+}
+
+qcx::Result<ClosedShellDensityBox> ContractClosedShellImpl(
+    const AoPointEnclosure& ao,
+    const CertifiedOrbitalFrame& frame,
+    std::size_t occupied,
+    const Eigen::MatrixXd* coefficientEntryRadius) {
+    auto oneSpin = ContractOneSpinImpl(ao, frame, occupied, coefficientEntryRadius);
+
+    if (!oneSpin.has_value())
+    {
+        return std::unexpected(oneSpin.error());
+    }
+
+    ClosedShellDensityBox box;
+
+    if (oneSpin->exactZeroAoVector)
+    {
+        box.rho = F1PointInterval(0.0);
+        box.gradient = {F1PointInterval(0.0), F1PointInterval(0.0), F1PointInterval(0.0)};
+        box.sigma = F1PointInterval(0.0);
+        box.exactZeroAoVector = true;
+        return box;
+    }
+
+    box.rho = F1IntervalMul(F1PointInterval(2.0), oneSpin->rho);
+
+    for (std::size_t axis = 0; axis < 3; ++axis)
+    {
+        box.gradient[axis] = F1IntervalMul(F1PointInterval(2.0), oneSpin->gradient[axis]);
+    }
+
+    box.sigma = F1PointInterval(0.0);
+
+    for (std::size_t axis = 0; axis < 3; ++axis)
+    {
+        box.sigma = F1IntervalAdd(box.sigma, F1IntervalSquare(box.gradient[axis]));
+    }
+
+    if (!F1IntervalFinite(box.rho) || !F1IntervalFinite(box.sigma) || box.sigma.lo < 0.0)
     {
         return std::unexpected(
             qcx::Refuse(refusal::kF1DensityBoxInvalid,
                         "F1 enclosure: the density or sigma box is non-finite or sign-invalid"));
     }
 
-    if (!(rho.lo > 0.0))
+    if (!(box.rho.lo > 0.0))
     {
         return std::unexpected(qcx::Refuse(
             refusal::kF1AoLowDensityUnresolved,
             "F1 enclosure: a nonzero AO vector yields a density box that touches zero"));
     }
 
-    box.rho = rho;
-    box.gradRho = gradRho;
-    box.sigma = sigma;
-    box.exactZeroAoVector = false;
+    return box;
+}
+
+qcx::Result<ClosedShellDensityBox> ContractClosedShell(const AoPointEnclosure& ao,
+                                                       const CertifiedOrbitalFrame& frame,
+                                                       std::size_t occupied) {
+    return ContractClosedShellImpl(ao, frame, occupied, nullptr);
+}
+
+qcx::Result<ClosedShellDensityBox> ContractClosedShell(
+    const AoPointEnclosure& ao,
+    const CertifiedOrbitalFrame& frame,
+    std::size_t occupied,
+    const Eigen::MatrixXd& coefficientEntryRadius) {
+    return ContractClosedShellImpl(ao, frame, occupied, &coefficientEntryRadius);
+}
+
+qcx::Result<DensitySigmaBox> ContractDensitySigmaBox(const CertifiedOrbitalFrame& frame,
+                                                     std::size_t occupied,
+                                                     const AoPointEnclosure& ao) {
+    auto closed = ContractClosedShell(ao, frame, occupied);
+
+    if (!closed.has_value())
+    {
+        return std::unexpected(closed.error());
+    }
+
+    DensitySigmaBox box;
+    box.rho = closed->rho;
+    box.gradRho = closed->gradient;
+    box.sigma = closed->sigma;
+    box.exactZeroAoVector = closed->exactZeroAoVector;
+    box.occupiedTerms = occupied;
+    return box;
+}
+
+qcx::Result<DensitySigmaBox> ContractDensitySigmaBox(
+    const CertifiedOrbitalFrame& frame,
+    std::size_t occupied,
+    const AoPointEnclosure& ao,
+    const Eigen::MatrixXd& coefficientEntryRadius) {
+    auto closed = ContractClosedShell(ao, frame, occupied, coefficientEntryRadius);
+
+    if (!closed.has_value())
+    {
+        return std::unexpected(closed.error());
+    }
+
+    DensitySigmaBox box;
+    box.rho = closed->rho;
+    box.gradRho = closed->gradient;
+    box.sigma = closed->sigma;
+    box.exactZeroAoVector = closed->exactZeroAoVector;
     box.occupiedTerms = occupied;
     return box;
 }
