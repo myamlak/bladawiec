@@ -135,8 +135,8 @@ public:
     [[nodiscard]] qcx::Result<std::vector<double>> Diagonal(
         ResponseSymmetry symmetry) const override;
 
-    /// \returns The exact-exchange fraction the two-electron term scales its
-    /// exchange by.
+    /// \returns The full-range exact-exchange fraction c_x; a range-separated
+    /// operator carries its complete split in the weighted exchange kernel.
     double ExchangeFraction() const;
 
     /// \returns The AO count of the basis the operator was built in.

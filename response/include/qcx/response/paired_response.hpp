@@ -48,12 +48,13 @@ enum class SpinCoupling : std::uint8_t {
 /// \ingroup qcx-response
 /// The exact exchange the response builds: c_x K[1/r] + c_lr K[erf(omega r)/r].
 ///
-/// A nonzero long-range part is refused until a long-range exchange builder
-/// exists; the full-range fraction c_x is the functional's ExchangeFraction.
+/// A nonzero long-range part requires a positive finite omega and is built as
+/// the weighted combined kernel; the full-range fraction c_x is the
+/// functional's ExchangeFraction.
 /// Public aggregate: the fields are the API (aggregate-struct exemption).
 struct ExactExchangeSplit {
     double fullRange = 1.0; ///< c_x, the full-range exact-exchange fraction.
-    double longRange = 0.0; ///< c_lr, the long-range fraction; nonzero is refused.
+    double longRange = 0.0; ///< c_lr, the long-range fraction; nonzero requires omega > 0.
     double omega = 0.0; ///< Range-separation parameter omega, bohr^-1.
 };
 

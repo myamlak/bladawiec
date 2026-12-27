@@ -353,6 +353,35 @@ TEST(DirectPairedResponseTest, RangeSeparatedActionMatchesTheDenseLimits) {
     const double denseMinus = fVir - fOcc - 0.5 * exchangeSelf + 0.5 * exchangeOther;
     EXPECT_NEAR(sigma[0][0], denseMinus, 1e-7);
 
+    ResponseReference unrestrictedReference = fixture.reference;
+    unrestrictedReference.exchange = longRange.exchange;
+    unrestrictedReference.beta = unrestrictedReference.alpha;
+    RotationSpace unrestrictedSpace = fixture.space;
+    unrestrictedSpace.coupling = SpinCoupling::kUnrestricted;
+    unrestrictedSpace.occupiedBeta = 1;
+    unrestrictedSpace.virtualBeta = 1;
+    auto unrestricted =
+        DirectPairedResponse::Create(*molecule, *basis, unrestrictedReference, unrestrictedSpace);
+    ASSERT_TRUE(unrestricted.has_value()) << unrestricted.error().message;
+    const std::vector<std::vector<double>> unrestrictedTrials = {{1.0, 0.0}, {0.0, 1.0}};
+    std::vector<std::vector<double>> unrestrictedSigma(unrestrictedTrials.size());
+    auto unrestrictedPlus =
+        unrestricted->ApplyMany(ResponseSymmetry::kPlus, unrestrictedTrials, unrestrictedSigma);
+    ASSERT_TRUE(unrestrictedPlus.has_value()) << unrestrictedPlus.error().message;
+    const double denseDiag = fVir - fOcc + 2.0 * ja - 0.5 * (exchangeSelf + exchangeOther);
+    EXPECT_NEAR(unrestrictedSigma[0][0], denseDiag, 1e-7);
+    EXPECT_NEAR(unrestrictedSigma[0][1], 2.0 * ja, 1e-7);
+    EXPECT_NEAR(unrestrictedSigma[1][0], 2.0 * ja, 1e-7);
+    EXPECT_NEAR(unrestrictedSigma[1][1], denseDiag, 1e-7);
+    auto unrestrictedMinus =
+        unrestricted->ApplyMany(ResponseSymmetry::kMinus, unrestrictedTrials, unrestrictedSigma);
+    ASSERT_TRUE(unrestrictedMinus.has_value()) << unrestrictedMinus.error().message;
+    const double denseMinusDiag = fVir - fOcc - 0.5 * exchangeSelf + 0.5 * exchangeOther;
+    EXPECT_NEAR(unrestrictedSigma[0][0], denseMinusDiag, 1e-7);
+    EXPECT_DOUBLE_EQ(unrestrictedSigma[0][1], 0.0);
+    EXPECT_DOUBLE_EQ(unrestrictedSigma[1][0], 0.0);
+    EXPECT_NEAR(unrestrictedSigma[1][1], denseMinusDiag, 1e-7);
+
     // omega -> 0 leaves the full-range coefficient only.
     longRange.exchange = ExactExchangeSplit{0.5, 0.25, 1.0e-8};
     auto smallOmega = DirectPairedResponse::Create(*molecule, *basis, longRange, fixture.space);
