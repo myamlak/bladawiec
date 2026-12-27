@@ -3,6 +3,7 @@
 #include "qcx/grid/xc_kernel_many.hpp"
 #include "qcx/integrals/fock_build.hpp"
 #include "qcx/integrals/jk_many.hpp"
+#include "qcx/integrals/two_electron_kernel.hpp"
 #include "qcx/memory/tensor.hpp"
 #include "qcx/response/refusals.hpp"
 
@@ -84,6 +85,7 @@ struct DirectPairedResponse::State {
     RotationSpace space;
     std::size_t numBasis = 0;
     double exchangeFraction = 1.0;
+    std::optional<integrals::TwoElectronKernel> exchangeKernel;
     SpinBlocks alpha; ///< Alpha (or the closed-shell spatial) blocks.
     std::optional<SpinBlocks> beta; ///< Beta blocks; present only for kUnrestricted.
     std::optional<integrals::DirectJkFockBuilder> builder;
@@ -152,13 +154,6 @@ qcx::Result<DirectPairedResponse> DirectPairedResponse::Create(
         }
     }
 
-    if (reference.exchange.longRange != 0.0)
-    {
-        return std::unexpected(qcx::Refuse(refusal::kRangeSeparatedExchangeUnserved,
-                                           "direct paired response: the long-range exchange "
-                                           "kernel is not built"));
-    }
-
     const double exchangeFraction = reference.exchange.fullRange;
 
     if (!(exchangeFraction >= 0.0 && exchangeFraction <= 1.0))
@@ -166,6 +161,31 @@ qcx::Result<DirectPairedResponse> DirectPairedResponse::Create(
         return std::unexpected(
             qcx::Error{qcx::ErrorCode::kInvalidArgument,
                        "direct paired response: the exact-exchange fraction must be in [0, 1]"});
+    }
+
+    std::optional<integrals::TwoElectronKernel> exchangeKernel;
+
+    if (reference.exchange.longRange != 0.0)
+    {
+        std::vector<integrals::KernelTerm> terms;
+
+        if (reference.exchange.fullRange != 0.0)
+        {
+            terms.push_back(integrals::KernelTerm{
+                integrals::KernelKind::kCoulomb, reference.exchange.fullRange, 0.0});
+        }
+
+        terms.push_back(integrals::KernelTerm{
+            integrals::KernelKind::kErf, reference.exchange.longRange, reference.exchange.omega});
+        auto created = integrals::TwoElectronKernel::Create(std::move(terms));
+
+        if (!created.has_value())
+        {
+            return std::unexpected(
+                qcx::WithContext(created.error(), "direct paired response exact exchange: "));
+        }
+
+        exchangeKernel = std::move(*created);
     }
 
     const Eigen::Index numBasis = reference.alpha.occupied.rows();
@@ -280,6 +300,7 @@ qcx::Result<DirectPairedResponse> DirectPairedResponse::Create(
     state->space = space;
     state->numBasis = basis;
     state->exchangeFraction = exchangeFraction;
+    state->exchangeKernel = std::move(exchangeKernel);
     state->alpha = reference.alpha;
     state->beta = reference.beta;
     state->builder.emplace(std::move(*builder));
@@ -424,7 +445,9 @@ qcx::Result<PairedApplyStats> DirectPairedResponse::ApplyMany(
     const std::size_t dimension = space.Dimension();
     const std::size_t numBasis = _state->numBasis;
     const double exchangeFraction = _state->exchangeFraction;
-    const bool wantExchange = exchangeFraction > 0.0;
+    const bool weightedExchange = _state->exchangeKernel.has_value();
+    const bool wantExchange = weightedExchange || exchangeFraction > 0.0;
+    const double exchangeScale = weightedExchange ? 1.0 : exchangeFraction;
     const bool plus = symmetry == ResponseSymmetry::kPlus;
     const bool unrestricted = _state->unrestricted;
     const bool singlet = space.coupling == SpinCoupling::kSinglet;
@@ -751,7 +774,8 @@ qcx::Result<PairedApplyStats> DirectPairedResponse::ApplyMany(
                 }
             }
 
-            auto built = _state->builder->BuildJkMany(requests);
+            auto built = _state->builder->BuildJkMany(
+                requests, weightedExchange ? &*_state->exchangeKernel : nullptr);
 
             if (!built.has_value())
             {
@@ -801,7 +825,7 @@ qcx::Result<PairedApplyStats> DirectPairedResponse::ApplyMany(
                         }
 
                         potentialsAlpha[local] -=
-                            exchangeFraction * MatrixOf(*matrices.exchange, numBasis);
+                            exchangeScale * MatrixOf(*matrices.exchange, numBasis);
                     }
 
                     if (_state->kernel != nullptr)
@@ -823,7 +847,7 @@ qcx::Result<PairedApplyStats> DirectPairedResponse::ApplyMany(
                     }
 
                     potentialsAlpha[local] =
-                        -exchangeFraction * MatrixOf(*matrices.exchange, numBasis);
+                        -exchangeScale * MatrixOf(*matrices.exchange, numBasis);
 
                     if (_state->kernel != nullptr)
                     {
@@ -851,11 +875,11 @@ qcx::Result<PairedApplyStats> DirectPairedResponse::ApplyMany(
 
                         const Eigen::MatrixXd coulomb = MatrixOf(*jMatrices.coulomb, numBasis);
                         potentialsAlpha[local] =
-                            coulomb - exchangeFraction *
-                                          MatrixOf(*built->matrices[base + 1].exchange, numBasis);
+                            coulomb -
+                            exchangeScale * MatrixOf(*built->matrices[base + 1].exchange, numBasis);
                         potentialsBeta[local] =
-                            coulomb - exchangeFraction *
-                                          MatrixOf(*built->matrices[base + 2].exchange, numBasis);
+                            coulomb -
+                            exchangeScale * MatrixOf(*built->matrices[base + 2].exchange, numBasis);
                     } else
                     {
                         const integrals::JkMatrices& jMatrices = built->matrices[local];
@@ -891,7 +915,7 @@ qcx::Result<PairedApplyStats> DirectPairedResponse::ApplyMany(
                     }
 
                     potentialsAlpha[local] =
-                        -exchangeFraction * MatrixOf(*built->matrices[local].exchange, numBasis);
+                        -exchangeScale * MatrixOf(*built->matrices[local].exchange, numBasis);
                 }
             } else if (!plus && unrestricted)
             {
@@ -907,10 +931,9 @@ qcx::Result<PairedApplyStats> DirectPairedResponse::ApplyMany(
                     }
 
                     potentialsAlpha[local] =
-                        -exchangeFraction *
-                        MatrixOf(*built->matrices[2 * local].exchange, numBasis);
+                        -exchangeScale * MatrixOf(*built->matrices[2 * local].exchange, numBasis);
                     potentialsBeta[local] =
-                        -exchangeFraction *
+                        -exchangeScale *
                         MatrixOf(*built->matrices[2 * local + 1].exchange, numBasis);
                 }
             }

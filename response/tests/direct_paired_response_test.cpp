@@ -248,9 +248,9 @@ TEST(DirectPairedResponseTest, TheUnservedCombinationsAreRefusedByName) {
     ASSERT_FALSE(diagonalTamm.has_value());
     EXPECT_EQ(diagonalTamm.error().id, refusal::kCombinationUnserved.id);
 
-    // A frozen core, an irrep-restricted space without its list, a long-range
-    // exchange split, a beta reference on a closed-shell space and a missing
-    // beta reference on an unrestricted space are refused by their own names.
+    // A frozen core, an irrep-restricted space without its list, a beta
+    // reference on a closed-shell space and a missing beta reference on an
+    // unrestricted space are refused by their own names.
     RotationSpace frozen = fixture.space;
     frozen.frozenCore = 1;
     auto withFrozen = DirectPairedResponse::Create(*molecule, *basis, fixture.reference, frozen);
@@ -263,12 +263,13 @@ TEST(DirectPairedResponseTest, TheUnservedCombinationsAreRefusedByName) {
     ASSERT_FALSE(withIrrep.has_value());
     EXPECT_EQ(withIrrep.error().id, refusal::kIrrepBlocking.id);
 
-    ResponseReference longRange = fixture.reference;
-    longRange.exchange.longRange = 0.25;
-    longRange.exchange.omega = 0.3;
-    auto withLongRange = DirectPairedResponse::Create(*molecule, *basis, longRange, fixture.space);
-    ASSERT_FALSE(withLongRange.has_value());
-    EXPECT_EQ(withLongRange.error().id, refusal::kRangeSeparatedExchangeUnserved.id);
+    ResponseReference invalidLongRange = fixture.reference;
+    invalidLongRange.exchange.longRange = 0.25;
+    invalidLongRange.exchange.omega = 0.0;
+    auto withInvalidLongRange =
+        DirectPairedResponse::Create(*molecule, *basis, invalidLongRange, fixture.space);
+    ASSERT_FALSE(withInvalidLongRange.has_value());
+    EXPECT_EQ(withInvalidLongRange.error().code, qcx::ErrorCode::kInvalidArgument);
 
     ResponseReference betaOnClosedShell = fixture.reference;
     betaOnClosedShell.beta = fixture.reference.alpha;
@@ -307,6 +308,59 @@ TEST(DirectPairedResponseTest, TheUnservedCombinationsAreRefusedByName) {
         DirectPairedResponse::Create(*molecule, *basis, fixture.reference, spinFlip);
     ASSERT_FALSE(withSpinFlip.has_value());
     EXPECT_EQ(withSpinFlip.error().id, refusal::kCombinationUnserved.id);
+}
+
+TEST(DirectPairedResponseTest, RangeSeparatedActionMatchesTheDenseLimits) {
+    const Fixture fixture = MakeFixture();
+    ASSERT_TRUE(fixture.ok);
+    const auto basis = qcx::testing::MakeSto3gBasis();
+    const auto molecule = qcx::testing::MakeH2Sto3g();
+    ASSERT_TRUE(basis.has_value() && molecule.has_value());
+
+    const double fOcc = fixture.fockOcc(0, 0);
+    const double fVir = fixture.fockVir(0, 0);
+    const double ja = Eri(fixture.moEri, 0, 1, 0, 1);
+    const double exchangeSelf = Eri(fixture.moEri, 0, 0, 1, 1);
+    const double exchangeOther = Eri(fixture.moEri, 0, 1, 1, 0);
+
+    ResponseReference longRange = fixture.reference;
+
+    // omega -> infinity turns the erf kernel into the Coulomb kernel, so the
+    // combined coefficient is fullRange + longRange and the zero full-range
+    // case must not read the full-range fraction as a scaling factor.
+    longRange.exchange = ExactExchangeSplit{0.0, 0.5, 1.0e4};
+    RotationSpace tripletSpace = fixture.space;
+    tripletSpace.coupling = SpinCoupling::kTriplet;
+    auto erfOnly = DirectPairedResponse::Create(*molecule, *basis, longRange, fixture.space);
+    ASSERT_TRUE(erfOnly.has_value()) << erfOnly.error().message;
+    auto erfOnlyTriplet = DirectPairedResponse::Create(*molecule, *basis, longRange, tripletSpace);
+    ASSERT_TRUE(erfOnlyTriplet.has_value()) << erfOnlyTriplet.error().message;
+
+    std::vector<std::vector<double>> trials = {{1.0}};
+    std::vector<std::vector<double>> sigma(1);
+    auto plus = erfOnly->ApplyMany(ResponseSymmetry::kPlus, trials, sigma);
+    ASSERT_TRUE(plus.has_value()) << plus.error().message;
+    const double densePlus = fVir - fOcc + 4.0 * ja - 0.5 * (exchangeSelf + exchangeOther);
+    EXPECT_NEAR(sigma[0][0], densePlus, 1e-7);
+
+    auto tripletPlus = erfOnlyTriplet->ApplyMany(ResponseSymmetry::kPlus, trials, sigma);
+    ASSERT_TRUE(tripletPlus.has_value()) << tripletPlus.error().message;
+    const double denseTripletPlus = fVir - fOcc - 0.5 * (exchangeSelf + exchangeOther);
+    EXPECT_NEAR(sigma[0][0], denseTripletPlus, 1e-7);
+
+    auto minus = erfOnly->ApplyMany(ResponseSymmetry::kMinus, trials, sigma);
+    ASSERT_TRUE(minus.has_value()) << minus.error().message;
+    const double denseMinus = fVir - fOcc - 0.5 * exchangeSelf + 0.5 * exchangeOther;
+    EXPECT_NEAR(sigma[0][0], denseMinus, 1e-7);
+
+    // omega -> 0 leaves the full-range coefficient only.
+    longRange.exchange = ExactExchangeSplit{0.5, 0.25, 1.0e-8};
+    auto smallOmega = DirectPairedResponse::Create(*molecule, *basis, longRange, fixture.space);
+    ASSERT_TRUE(smallOmega.has_value()) << smallOmega.error().message;
+    auto smallPlus = smallOmega->ApplyMany(ResponseSymmetry::kPlus, trials, sigma);
+    ASSERT_TRUE(smallPlus.has_value()) << smallPlus.error().message;
+    const double denseSmallPlus = fVir - fOcc + 4.0 * ja - 0.5 * (exchangeSelf + exchangeOther);
+    EXPECT_NEAR(sigma[0][0], denseSmallPlus, 1e-6);
 }
 
 TEST(DirectPairedResponseTest, MalformedBatchShapesAreRefused) {

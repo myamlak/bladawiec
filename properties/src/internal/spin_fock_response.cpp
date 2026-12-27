@@ -74,14 +74,6 @@ qcx::Result<SpinFockResponse> SpinFockResponse::Create(
     const qcx::response::ExactExchangeSplit& exchange,
     const qcx::grid::XcKernelMany* kernel,
     const qcx::integrals::FockBuildOptions& buildOptions) {
-    if (exchange.longRange != 0.0)
-    {
-        return std::unexpected(qcx::Refuse(
-            qcx::properties::refusal::kHessianSpinRangeSeparatedUnserved,
-            "spin Fock response: the spin-resolved Hessian does not yet differentiate the "
-            "attenuated long-range exchange kernel"));
-    }
-
     if (!(exchange.fullRange >= 0.0 && exchange.fullRange <= 1.0))
     {
         return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
@@ -90,8 +82,32 @@ qcx::Result<SpinFockResponse> SpinFockResponse::Create(
     }
 
     SpinFockResponse response;
-    response._exchangeFraction = exchange.fullRange;
+    response._exchange = exchange;
     response._kernel = kernel;
+
+    if (exchange.longRange != 0.0)
+    {
+        std::vector<qcx::integrals::KernelTerm> terms;
+
+        if (exchange.fullRange != 0.0)
+        {
+            terms.push_back(qcx::integrals::KernelTerm{
+                qcx::integrals::KernelKind::kCoulomb, exchange.fullRange, 0.0});
+        }
+
+        terms.push_back(qcx::integrals::KernelTerm{
+            qcx::integrals::KernelKind::kErf, exchange.longRange, exchange.omega});
+        auto created = qcx::integrals::TwoElectronKernel::Create(std::move(terms));
+
+        if (!created.has_value())
+        {
+            return std::unexpected(
+                qcx::WithContext(created.error(), "spin Fock response exact exchange: "));
+        }
+
+        response._exchangeKernel = std::move(*created);
+    }
+
     const Eigen::Index basis = static_cast<Eigen::Index>(numBasis);
 
     auto zeroCore = MatrixTensor(Eigen::MatrixXd::Zero(basis, basis));
@@ -135,7 +151,8 @@ SpinFockResponse::Apply(std::size_t basis,
         return std::make_pair(std::move(resultAlpha), std::move(resultBeta));
     }
 
-    const bool wantExchange = _exchangeFraction > 0.0;
+    const bool weightedExchange = _exchangeKernel.has_value();
+    const bool wantExchange = weightedExchange || _exchange.fullRange > 0.0;
     const std::size_t requestsPerTrial = wantExchange ? 3 : 1;
     const std::size_t trialsPerBuild =
         std::max<std::size_t>(1, kMaxRequestsPerBuild / requestsPerTrial);
@@ -212,7 +229,8 @@ SpinFockResponse::Apply(std::size_t basis,
             }
         }
 
-        auto built = _builder->BuildJkMany(requests);
+        auto built =
+            _builder->BuildJkMany(requests, weightedExchange ? &*_exchangeKernel : nullptr);
 
         if (!built.has_value())
         {
@@ -235,10 +253,11 @@ SpinFockResponse::Apply(std::size_t basis,
                 }
 
                 const Eigen::MatrixXd coulomb = MatrixOf(*built->matrices[base].coulomb);
+                const double exchangeScale = weightedExchange ? 1.0 : _exchange.fullRange;
                 resultAlpha[start + local] =
-                    coulomb - _exchangeFraction * MatrixOf(*built->matrices[base + 1].exchange);
+                    coulomb - exchangeScale * MatrixOf(*built->matrices[base + 1].exchange);
                 resultBeta[start + local] =
-                    coulomb - _exchangeFraction * MatrixOf(*built->matrices[base + 2].exchange);
+                    coulomb - exchangeScale * MatrixOf(*built->matrices[base + 2].exchange);
             } else
             {
                 if (!built->matrices[local].coulomb.has_value())

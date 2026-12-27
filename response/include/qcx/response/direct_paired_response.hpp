@@ -77,11 +77,12 @@ struct DirectPairedResponseOptions {
 /// orbital energies. The XC kernel action runs once per batch for (A + B) and
 /// is never called for (A - B).
 ///
-/// The Tamm-Dancoff combination, spin-flip rotations, a frozen core, an
-/// irrep-restricted space without its active-index list and a long-range
-/// exchange split are refused by name. An irrep-restricted space is served
-/// when `RotationSpace::activeIndices` names its active pairs: the operator
-/// then acts on the entries of that list in order.
+/// The Tamm-Dancoff combination, spin-flip rotations, a frozen core and an
+/// irrep-restricted space without its active-index list are refused by name.
+/// A long-range exchange split is served on each spin's own density by the
+/// weighted combined kernel. An irrep-restricted space is served when
+/// `RotationSpace::activeIndices` names its active pairs: the operator then
+/// acts on the entries of that list in order.
 class DirectPairedResponse final : public PairedResponseOperator {
 public:
     /// Builds the operator.
@@ -99,10 +100,10 @@ public:
     /// coupling (spin-flip), a beta reference on a singlet or triplet space, a
     /// missing or zero-dimension beta block on an unrestricted space (an empty
     /// or fully occupied beta block is `response.empty-beta-block`), a frozen
-    /// core, an irrep restriction without an active-index list or a long-range
-    /// exchange split; kInvalidArgument for a shape mismatch, a kernel of another AO
-    /// count or a fraction outside [0, 1]; the Fock builder's own error
-    /// otherwise.
+    /// core or an irrep restriction without an active-index list;
+    /// kInvalidArgument for a shape mismatch, a kernel of another AO count, a
+    /// fraction outside [0, 1] or an invalid long-range split; the Fock
+    /// builder's own error otherwise.
     static qcx::Result<DirectPairedResponse> Create(
         const qcx::molecule::Molecule& molecule,
         const qcx::basisset::BasisSet& basisSet,

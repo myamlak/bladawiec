@@ -13,11 +13,13 @@
 
 #include "qcx/error.hpp"
 #include "qcx/integrals/fock_build.hpp"
+#include "qcx/integrals/two_electron_kernel.hpp"
 #include "qcx/response/paired_response.hpp"
 
 #include <Eigen/Core>
 #include <cstddef>
 #include <memory>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -42,8 +44,8 @@ public:
     /// \param basisSet The basis set.
     /// \param numBasis The number of basis functions.
     /// \param exchange The full exact-exchange split; a nonzero long-range
-    ///        part is refused by `properties.hessian-spin-range-separated-unserved`
-    ///        until the attenuated kernel is threaded through the response.
+    ///        part builds the weighted combined kernel and acts on each spin's
+    ///        own density.
     /// \param kernel The XC kernel action, or null for Hartree-Fock.
     /// \param buildOptions The J/K builder options (screening and accuracy).
     /// \returns The helper, or the builder's refusal.
@@ -68,7 +70,8 @@ public:
         const std::vector<Eigen::MatrixXd>& betaDirections) const;
 
 private:
-    double _exchangeFraction = 1.0;
+    qcx::response::ExactExchangeSplit _exchange{1.0, 0.0, 0.0};
+    std::optional<qcx::integrals::TwoElectronKernel> _exchangeKernel;
     const qcx::grid::XcKernelMany* _kernel = nullptr;
     std::unique_ptr<qcx::integrals::DirectJkFockBuilder> _builder;
 };
