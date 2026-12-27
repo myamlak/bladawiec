@@ -1450,7 +1450,8 @@ qcx::Result<F1Midpoint> BuildF1Midpoint(const qcx::molecule::Molecule& molecule,
                     }
                 }
 
-                auto densityBox = internal::ContractDensitySigmaBox(midpoint.frame, o, *enclosure);
+                auto densityBox = internal::ContractDensitySigmaBox(
+                    midpoint.frame, o, *enclosure, midpoint.frame.coefficientsEntryRadius);
 
                 if (!densityBox.has_value())
                 {
@@ -2809,7 +2810,7 @@ std::string JsonString(std::string_view text) {
 std::string JsonNumber(double value) {
     if (!std::isfinite(value))
     {
-        return "null";
+        return "\"nonfinite\"";
     }
 
     std::ostringstream stream;
@@ -2833,6 +2834,20 @@ std::string StatusName(F1CertificateStatus status) {
 
 std::string ScopeName(F1CertificateScope scope) {
     return scope == F1CertificateScope::kDeclaredTables ? "declared_tables" : "qcx_model";
+}
+
+std::string MuKindName(F1MuCertificateKind kind) {
+    switch (kind)
+    {
+    case F1MuCertificateKind::kCertifiedInertia:
+        return "certified_inertia";
+    case F1MuCertificateKind::kCertifiedWeyl:
+        return "certified_weyl";
+    case F1MuCertificateKind::kConditionalDavidson:
+        return "conditional_davidson";
+    }
+
+    return "certified_inertia";
 }
 
 } // namespace
@@ -2934,6 +2949,44 @@ std::string F1CertificateRecordToJson(const F1CertificateRecord& record) {
                 ? JsonNumber(*ledger.eriExactGaussianErrorBound)
                 : "null");
     out << ",\"eri_reference_values\":" << JsonString(ledger.eriReferenceValues);
+    out << ",\"mu_lower\":" << JsonNumber(record.muLower);
+    out << ",\"gamma_upper\":" << JsonNumber(record.gammaUpper);
+    out << ",\"xc_c3_upper\":" << JsonNumber(record.xcC3Upper);
+    out << ",\"xc_c2_upper\":" << JsonNumber(record.xcC2Upper);
+    out << ",\"xc_curvature_upper\":" << JsonNumber(record.xcCurvatureUpper);
+    out << ",\"s1\":" << JsonNumber(record.s1);
+    out << ",\"s_box\":" << JsonNumber(record.sBox);
+    out << ",\"density_error_upper\":" << JsonNumber(record.densityErrorUpper);
+    out << ",\"energy_error_upper\":" << JsonNumber(record.energyErrorUpper);
+    out << ",\"path_jet_points\":" << record.pathJetPoints;
+    out << ",\"fallback_points\":" << record.fallbackPoints;
+    out << ",\"refused_points\":" << record.refusedPoints;
+    out << ",\"mu_certificate_kind\":" << JsonString(MuKindName(record.muCertificateKind));
+    out << ",\"gamma_jk_upper\":" << JsonNumber(record.gammaJkUpper);
+    out << ",\"hessian_build_error_upper\":" << JsonNumber(record.hessianBuildErrorUpper);
+    out << ",\"fp64_evaluation_error_upper\":" << JsonNumber(record.fp64EvaluationErrorUpper);
+    out << ",\"relaxation_error_upper\":" << JsonNumber(record.relaxationErrorUpper);
+    out << ",\"jk_fock_assembly_error_upper\":" << JsonNumber(record.jkFockAssemblyErrorUpper);
+    out << ",\"xc_fock_assembly_error_upper\":" << JsonNumber(record.xcFockAssemblyErrorUpper);
+    out << ",\"jk_energy_assembly_error_upper\":" << JsonNumber(record.jkEnergyAssemblyErrorUpper);
+    out << ",\"xc_energy_assembly_error_upper\":" << JsonNumber(record.xcEnergyAssemblyErrorUpper);
+    out << ",\"xc_to_mu_ratio\":" << JsonNumber(record.xcToMuRatio);
+    out << ",\"production_margin_passed\":" << (record.productionMarginPassed ? "true" : "false");
+    out << ",\"density_projector_difference_upper\":"
+        << JsonNumber(record.densityProjectorDifferenceUpper);
+    out << ",\"xc_interval_program_version\":"
+        << JsonString(record.xcProvenance.intervalProgramVersion);
+    out << ",\"xc_transcendental_backend\":"
+        << JsonString(record.xcProvenance.transcendentalBackend);
+    out << ",\"xc_transcendental_library_version\":"
+        << JsonString(record.xcProvenance.transcendentalLibraryVersion);
+    out << ",\"xc_transcendental_precision_bits\":" << record.xcProvenance.precisionBits;
+    out << ",\"xc_correctly_rounded_transcendentals\":"
+        << (record.xcProvenance.correctlyRoundedTranscendentals ? "true" : "false");
+    out << ",\"xc_ieee_arithmetic_contract_verified\":"
+        << (record.xcProvenance.ieeeArithmeticContractVerified ? "true" : "false");
+    out << ",\"xc_certificate_capable\":"
+        << (record.xcProvenance.certificateCapable ? "true" : "false");
     out << "}";
     return out.str();
 }

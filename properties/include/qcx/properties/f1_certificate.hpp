@@ -240,6 +240,20 @@ struct F1RecordSemantics {
     std::string numericalEnvironment; ///< numerical_environment.
 };
 
+/// The strict XC box/provenance declarations carried by an F1 certificate
+/// record (empty/false until a strict excgrid box evaluation is consumed).
+/// Public aggregate: the fields are the API (aggregate-struct exemption).
+/// \ingroup qcx-properties
+struct F1XcProvenance {
+    std::string intervalProgramVersion; ///< xc_interval_program_version.
+    std::string transcendentalBackend; ///< xc_transcendental_backend.
+    std::string transcendentalLibraryVersion; ///< xc_transcendental_library_version.
+    std::uint32_t precisionBits = 0; ///< xc_transcendental_precision_bits.
+    bool correctlyRoundedTranscendentals = false; ///< xc_correctly_rounded_transcendentals.
+    bool ieeeArithmeticContractVerified = false; ///< xc_ieee_arithmetic_contract_verified.
+    bool certificateCapable = false; ///< xc_certificate_capable.
+};
+
 /// The input-enclosure ledger of an F1 certificate record. The JSON
 /// serialization uses the canonical snake_case keys lambda_min_s_lower,
 /// epsilon_x_upper, occupied_frame_error_upper, projector_error_upper,
@@ -326,6 +340,7 @@ struct F1CertificateRecord {
     F1InputProvenance inputProvenance; ///< Canonical input provenance fields.
     F1RecordSemantics semantics; ///< Canonical semantic declarations.
     F1InputEnclosureLedger inputLedger; ///< Canonical input-enclosure ledger.
+    F1XcProvenance xcProvenance; ///< Strict XC box provenance fields.
     bool inputEnclosureCertified = false; ///< True only when every input-ledger term is certified.
 };
 

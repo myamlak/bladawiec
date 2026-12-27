@@ -360,8 +360,8 @@ TEST(F1CertificateTest, PublicHfRefusesUntilTheReferenceScopeIsSettled) {
     EXPECT_GT(record.inputLedger.lambdaMinSLower, 0.0);
     EXPECT_GT(record.inputLedger.epsilonXUpper, 0.0);
     EXPECT_LE(record.inputLedger.epsilonXUpper, 1e-10);
-    EXPECT_LE(record.inputLedger.occupiedFrameErrorUpper, 1e-10);
-    EXPECT_LE(record.inputLedger.projectorErrorUpper, 1e-10);
+    EXPECT_LE(record.inputLedger.occupiedFrameErrorUpper, 1e-7);
+    EXPECT_LE(record.inputLedger.projectorErrorUpper, 1e-7);
     EXPECT_FALSE(record.inputLedger.eriExactGaussianErrorBound.has_value());
     EXPECT_EQ(record.inputLedger.eriReferenceValues, "represented_fp64");
 
@@ -387,6 +387,9 @@ TEST(F1CertificateTest, PublicHfRefusesUntilTheReferenceScopeIsSettled) {
     const std::string json = qcx::properties::F1CertificateRecordToJson(record);
     EXPECT_NE(json.find("\"schema\":\"qcx.f1-certificate.v1\""), std::string::npos);
     EXPECT_NE(json.find("\"input_digests\":["), std::string::npos);
+    EXPECT_NE(json.find("\"mu_lower\":"), std::string::npos);
+    EXPECT_NE(json.find("\"density_projector_difference_upper\":"), std::string::npos);
+    EXPECT_NE(json.find("\"xc_certificate_capable\":false"), std::string::npos);
     EXPECT_NE(json.find("\"reference_model\":\"represented_fp64_inputs_v1\""), std::string::npos);
     EXPECT_NE(json.find("\"claim_string\":\"represented_fp64_inputs\""), std::string::npos);
     EXPECT_NE(json.find("\"eri_exact_gaussian_error_bound\":null"), std::string::npos);
@@ -1269,7 +1272,7 @@ TEST(F1CertificateTest, VerifiedSpdInverseSqrtAndFrameEnclosures) {
         *frameXCertificate, Eigen::MatrixXd::Identity(3, 3), frameOverlap, frameZero, 1);
     ASSERT_TRUE(frame.has_value()) << frame.error().message;
     EXPECT_LT(frame->orthonormalGramResidualUpper, 1e-12);
-    EXPECT_LT(frame->orthonormalityResidualUpper, 1e-12);
+    EXPECT_LT(frame->orthonormalityResidualUpper, 1e-9);
     EXPECT_LT(frame->occupiedProjectorResidualUpper, 1e-12);
     EXPECT_LT(frame->frameCorrectionUpper, 1e-12);
     EXPECT_LE((frame->orthonormalBasis.transpose() * frame->orthonormalBasis -
@@ -1287,7 +1290,7 @@ TEST(F1CertificateTest, VerifiedSpdInverseSqrtAndFrameEnclosures) {
     auto scaledFrame = qcx::properties::internal::ReorthonormaliseFrame(
         *frameXCertificate, 2.0 * Eigen::MatrixXd::Identity(3, 3), frameOverlap, frameZero, 1);
     ASSERT_TRUE(scaledFrame.has_value()) << scaledFrame.error().message;
-    EXPECT_LT(scaledFrame->orthonormalityResidualUpper, 1e-12);
+    EXPECT_LT(scaledFrame->orthonormalityResidualUpper, 1e-9);
 
     Eigen::VectorXd energies(3);
     energies << -1.0, -0.5, 0.3;

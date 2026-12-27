@@ -1091,16 +1091,26 @@ qcx::Result<CertifiedOrbitalFrame> ReorthonormaliseFrame(const InverseSqrtCertif
     // Full S-metric Cholesky-QR: C = X Uhat, G = C^T S C = L L^T, Q = C L^{-T}.
     // The upper-triangular L^{-T} preserves the occupied subspace (first
     // occupied columns of Q depend only on the first occupied columns of C).
-    const Eigen::MatrixXd aoCoefficients = xCertificate.inverseSquareRoot * moVectorsOrth;
+    Eigen::MatrixXd xRadius(n, n);
+    xRadius.setConstant(xCertificate.epsilonXUpper);
 
-    if (!MatrixFinite(aoCoefficients))
+    if (!MatrixFiniteNonnegativeRadius(xRadius))
     {
         return std::unexpected(
             qcx::Refuse(refusal::kF1FrameNotOrthonormal,
-                        "F1 enclosure: the transformed frame candidate is non-finite"));
+                        "F1 enclosure: the overlap inverse-square-root error radius is invalid"));
     }
 
-    const IntervalMatrix cIntervals = PointMatrix(aoCoefficients);
+    const IntervalMatrix xIntervals = BoxMatrix(xCertificate.inverseSquareRoot, xRadius);
+    const IntervalMatrix cIntervals = MultiplyIntervals(xIntervals, PointMatrix(moVectorsOrth));
+
+    if (!IntervalMatrixFinite(cIntervals))
+    {
+        return std::unexpected(
+            qcx::Refuse(refusal::kF1FrameNotOrthonormal,
+                        "F1 enclosure: the transformed frame interval is non-finite"));
+    }
+
     const IntervalMatrix overlapIntervals = BoxMatrix(overlapMidpoint, overlapRadius);
     const IntervalMatrix gramIntervals = MultiplyIntervals(
         TransposeIntervals(cIntervals), MultiplyIntervals(overlapIntervals, cIntervals));
@@ -1227,6 +1237,20 @@ qcx::Result<CertifiedOrbitalFrame> ReorthonormaliseFrame(const InverseSqrtCertif
     frame.orthonormalBasis = IntervalMidpoints(uIntervals);
     frame.coefficientsAo = IntervalMidpoints(qIntervals);
     frame.occupiedProjectorAo = IntervalMidpoints(projector);
+
+    frame.coefficientsEntryRadius.resize(n, n);
+
+    for (Eigen::Index row = 0; row < n; ++row)
+    {
+        for (Eigen::Index col = 0; col < n; ++col)
+        {
+            const F1Interval& entry = qIntervals.At(row, col);
+            const double midpoint = 0.5 * entry.lo + 0.5 * entry.hi;
+            frame.coefficientsEntryRadius(row, col) =
+                std::max(AbsDiffUpper(midpoint, entry.lo), AbsDiffUpper(midpoint, entry.hi));
+        }
+    }
+
     frame.frameCorrectionUpper = frameCorrection;
     frame.orthonormalGramResidualUpper = orthonormalGramResidual;
     frame.orthonormalityResidualUpper = orthonormalityResidual;
@@ -1708,13 +1732,24 @@ double DensityProjectorDifferenceUpper(const CertifiedOrbitalFrame& frame,
 
     const Eigen::Index n = frame.coefficientsAo.rows();
     const Eigen::Index occ = static_cast<Eigen::Index>(frame.occupied);
+    const bool hasRadius =
+        frame.coefficientsEntryRadius.rows() == n && frame.coefficientsEntryRadius.cols() == n;
+
+    if (hasRadius && !MatrixFiniteNonnegativeRadius(frame.coefficientsEntryRadius))
+    {
+        return std::numeric_limits<double>::infinity();
+    }
+
     IntervalMatrix occupiedFrame(n, occ);
 
     for (Eigen::Index row = 0; row < n; ++row)
     {
         for (Eigen::Index col = 0; col < occ; ++col)
         {
-            occupiedFrame.At(row, col) = F1PointInterval(frame.coefficientsAo(row, col));
+            occupiedFrame.At(row, col) = hasRadius
+                                             ? EntryBox(frame.coefficientsAo(row, col),
+                                                        frame.coefficientsEntryRadius(row, col))
+                                             : F1PointInterval(frame.coefficientsAo(row, col));
         }
     }
 
