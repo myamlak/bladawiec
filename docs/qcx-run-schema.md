@@ -1421,10 +1421,12 @@ The errors below are what a user actually sees when a limit is tripped.
   lane or certified-bound enforcement are refused
   (`driver.range-separated.precision-request-unserved`, the kernel walk runs
   fp64), and properties that still consume only the full-range scalar -
-  ETS-NOCV (`driver.range-separated.nocv-unserved`) and analytic gradients
-  (`driver.range-separated.gradient-unserved`, including the fixed-density
-  `properties.xc_gradient` block) - are refused before SCF rather than built
-  with the long-range part dropped.
+  ETS-NOCV (`driver.range-separated.nocv-unserved`) and the analytic
+  `properties.xc_gradient` block (`driver.range-separated.gradient-unserved`) -
+  are refused before SCF rather than built with the long-range part dropped.
+  The closed-shell and spin-resolved `properties.total_gradient` assemblies are
+  served for range-separated functionals on the direct FastPath, and on the
+  closed-shell `ri_j_link` route.
 
 - `ri_jk` runs on RHF (`integrals RiFullFockBuilder`, the composed `F = H
   + 2 J_RI - K_RI` with no nested direct-exchange call), on UHF through its

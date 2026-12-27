@@ -17,6 +17,7 @@
 #include "qcx/grid/xc_kernel_gradient.hpp"
 #include "qcx/integrals/eri_dense.hpp"
 #include "qcx/integrals/fock_build.hpp"
+#include "qcx/integrals/jk_many.hpp"
 #include "qcx/integrals/one_electron.hpp"
 #include "qcx/integrals/ri_engine.hpp"
 #include "qcx/integrals/ri_exchange_gradient.hpp"
@@ -25,9 +26,12 @@
 #include "qcx/integrals/screening.hpp"
 #include "qcx/integrals/shell_pairs.hpp"
 #include "qcx/integrals/two_electron.hpp"
+#include "qcx/integrals/two_electron_kernel.hpp"
 #include "qcx/molecule/mass_properties.hpp"
 #include "qcx/properties/refusals.hpp"
 #include "qcx/properties/xc_symmetry.hpp"
+#include "qcx/response/paired_response.hpp"
+#include "qcx/response/refusals.hpp"
 #include "qcx/response/response_gradient.hpp"
 #include "qcx/response/response_operator.hpp"
 #include "qcx/scf/density_energy.hpp"
@@ -357,10 +361,75 @@ double LargestMagnitude(std::span<const double> values) {
     return largest;
 }
 
+// The exact-exchange treatment of one Kohn-Sham gradient: the functional's
+// split, the weighted combined kernel when the long-range channel is active,
+// and the scalar factor the legacy unit-Coulomb paths multiply by.
+struct GradientExchange {
+    response::ExactExchangeSplit split{1.0, 0.0, 0.0};
+    std::optional<integrals::TwoElectronKernel> kernel;
+    double fraction = 1.0;
+};
+
+qcx::Result<GradientExchange> MakeGradientExchange(const excgrid::ExactExchange& parts) {
+    GradientExchange exchange;
+    exchange.split = response::ExactExchangeSplit{parts.fullRange, parts.longRange, parts.omega};
+
+    if (parts.longRange == 0.0)
+    {
+        exchange.fraction = parts.fullRange;
+        return exchange;
+    }
+
+    std::vector<integrals::KernelTerm> terms;
+
+    if (parts.fullRange != 0.0)
+    {
+        terms.push_back(
+            integrals::KernelTerm{integrals::KernelKind::kCoulomb, parts.fullRange, 0.0});
+    }
+
+    terms.push_back(
+        integrals::KernelTerm{integrals::KernelKind::kErf, parts.longRange, parts.omega});
+    auto kernel = integrals::TwoElectronKernel::Create(std::move(terms));
+
+    if (!kernel.has_value())
+    {
+        return std::unexpected(qcx::WithContext(kernel.error(), "total gradient exact exchange: "));
+    }
+
+    exchange.kernel = std::move(*kernel);
+    exchange.fraction = 1.0;
+    return exchange;
+}
+
+qcx::Result<GradientExchange> ResolveGradientExchange(const qcx::grid::XcGridEngine& engine) {
+    return MakeGradientExchange(engine.Functional().ExactExchangeParts());
+}
+
+qcx::Result<GradientExchange> ResolveGradientExchange(const TotalGradientOptions& options) {
+    if (!options.xc.has_value())
+    {
+        return GradientExchange{};
+    }
+
+    auto resolved = excgrid::ResolveFunctional(options.xc->functional,
+                                               excgrid::ConsumerSupport{/*rangeSeparatedExchange=*/
+                                                                        true});
+
+    if (!resolved.has_value())
+    {
+        return std::unexpected(Invalid("total gradient: cannot resolve the exchange-correlation "
+                                       "functional '" +
+                                       options.xc->functional + "'"));
+    }
+
+    return MakeGradientExchange((*resolved)->ExactExchangeParts());
+}
+
 // One restricted Kohn-Sham gradient's exchange-correlation half: the run's
 // grid engine, that grid's geometric derivative provider, the fixed-density
 // potential at the reference density, and the thresholds every walk screens
-// under. The gradient needs no kernel action: nothing solves a response.
+// under.
 //
 // The engine, the provider and the thresholds are built from ONE settings
 // object and ONE tolerance - the same pair the energy path was handed. A
@@ -372,6 +441,7 @@ struct KohnShamContext {
     std::unique_ptr<excgrid::GridDerivativeProvider> provider;
     Eigen::MatrixXd potential;
     qcx::grid::XcIntegrationThresholds thresholds;
+    GradientExchange exchange;
 };
 
 // The same half resolved by spin: one potential per spin density.
@@ -381,6 +451,7 @@ struct SpinKohnShamContext {
     Eigen::MatrixXd potentialAlpha;
     Eigen::MatrixXd potentialBeta;
     qcx::grid::XcIntegrationThresholds thresholds;
+    GradientExchange exchange;
 };
 
 qcx::Result<SpinKohnShamContext> BuildSpinKohnShamContext(const qcx::molecule::Molecule& molecule,
@@ -436,8 +507,11 @@ qcx::Result<KohnShamContext> BuildKohnShamContext(const qcx::molecule::Molecule&
     }
 
     Eigen::MatrixXd potential = 0.5 * (spin->potentialAlpha + spin->potentialBeta);
-    return KohnShamContext{
-        std::move(spin->engine), std::move(spin->provider), std::move(potential), spin->thresholds};
+    return KohnShamContext{std::move(spin->engine),
+                           std::move(spin->provider),
+                           std::move(potential),
+                           spin->thresholds,
+                           std::move(spin->exchange)};
 }
 
 // The spin-resolved form of the exchange-correlation half: the same engine,
@@ -453,8 +527,13 @@ qcx::Result<SpinKohnShamContext> BuildSpinKohnShamContext(const qcx::molecule::M
     // provider answers for a block only when it was built from the parameters
     // that produced the block, so a second derivation of them would let the
     // two disagree about which points exist.
-    auto engine = CreateXcGridEngine(
-        molecule, basisSet, xcOptions.functional, xcOptions.grid, densityAlpha, densityBeta);
+    auto engine = CreateXcGridEngine(molecule,
+                                     basisSet,
+                                     xcOptions.functional,
+                                     xcOptions.grid,
+                                     densityAlpha,
+                                     densityBeta,
+                                     excgrid::ConsumerSupport{/*rangeSeparatedExchange=*/true});
 
     if (!engine.has_value())
     {
@@ -500,12 +579,20 @@ qcx::Result<SpinKohnShamContext> BuildSpinKohnShamContext(const qcx::molecule::M
             "not be built"));
     }
 
+    auto exchange = ResolveGradientExchange(*sharedEngine);
+
+    if (!exchange.has_value())
+    {
+        return std::unexpected(exchange.error());
+    }
+
     return SpinKohnShamContext{std::move(sharedEngine),
                                std::move(*provider),
                                std::move(evaluation->potentialAlpha),
                                std::move(evaluation->potentialBeta),
                                qcx::grid::XcIntegrationThresholds::FromEnergyPath(
-                                   xcOptions.grid, xcOptions.screeningTolerance)};
+                                   xcOptions.grid, xcOptions.screeningTolerance),
+                               std::move(*exchange)};
 }
 
 // A rank-2 CPU tensor holding an Eigen matrix: the shape the direct builder
@@ -532,6 +619,23 @@ qcx::Result<qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>> MatrixTensor(
 
     tensor->MarkHostDirty();
     return std::move(*tensor);
+}
+
+Eigen::MatrixXd MatrixOfTensor(const qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>& tensor) {
+    const std::size_t rows = tensor.Shape()[0];
+    const std::size_t columns = tensor.Shape()[1];
+    Eigen::MatrixXd matrix(static_cast<Eigen::Index>(rows), static_cast<Eigen::Index>(columns));
+
+    for (std::size_t row = 0; row < rows; ++row)
+    {
+        for (std::size_t column = 0; column < columns; ++column)
+        {
+            matrix(static_cast<Eigen::Index>(row), static_cast<Eigen::Index>(column)) =
+                tensor(row, column);
+        }
+    }
+
+    return matrix;
 }
 
 // One direct build of the closed-shell Fock at the spatial density rho = D/2,
@@ -643,7 +747,7 @@ qcx::Result<Eigen::MatrixXd> BuildReferenceFock(const qcx::molecule::Molecule& m
                                                 const qcx::scf::ScfGradientReference& reference,
                                                 const integrals::EriDenseOptions& eriOptions,
                                                 const Eigen::MatrixXd* potential,
-                                                double exchangeFraction,
+                                                const GradientExchange& exchange,
                                                 const Eigen::MatrixXd* oneBody) {
     const std::size_t numBasis = reference.numBasisFunctions;
     auto core = BuildCoreTensor(molecule, basisSet, numBasis, oneBody);
@@ -665,9 +769,10 @@ qcx::Result<Eigen::MatrixXd> BuildReferenceFock(const qcx::molecule::Molecule& m
     const integrals::FockBuildOptions buildOptions = DirectBuildOptions(eriOptions);
 
     const bool kohnSham = potential != nullptr;
+    const bool weightedExchange = exchange.kernel.has_value();
     std::optional<Eigen::MatrixXd> fullFock;
 
-    if (!kohnSham || exchangeFraction != 0.0)
+    if (!kohnSham || (!weightedExchange && exchange.fraction != 0.0))
     {
         auto full = integrals::DirectJkFockBuilder::Create(molecule, basisSet, *core, buildOptions);
 
@@ -710,10 +815,37 @@ qcx::Result<Eigen::MatrixXd> BuildReferenceFock(const qcx::molecule::Molecule& m
 
     Eigen::MatrixXd fock = *coulombOnly + *potential;
 
-    if (exchangeFraction != 0.0)
+    if (weightedExchange)
     {
-        fock -= exchangeFraction * (*coulombOnly - *fullFock);
-    }
+        auto exchangeBuilder =
+            integrals::DirectJkFockBuilder::Create(molecule, basisSet, *core, buildOptions);
+
+        if (!exchangeBuilder.has_value())
+        {
+            return std::unexpected(exchangeBuilder.error());
+        }
+
+        const integrals::JkRequest request{
+            &*spatialDensity, integrals::DensitySymmetry::kSymmetric, false, true};
+        auto built = exchangeBuilder->BuildJkMany(
+            std::span<const integrals::JkRequest>(&request, 1), &*exchange.kernel);
+
+        if (!built.has_value())
+        {
+            return std::unexpected(built.error());
+        }
+
+        if (!built->matrices[0].exchange.has_value())
+        {
+            return std::unexpected(
+                qcx::Error{qcx::ErrorCode::kInternalError,
+                           "total gradient: the exchange kernel build returned no exchange "
+                           "matrix"});
+        }
+
+        fock -= MatrixOfTensor(*built->matrices[0].exchange);
+    } else if (exchange.fraction != 0.0)
+    { fock -= exchange.fraction * (*coulombOnly - *fullFock); }
 
     return fock;
 }
@@ -731,8 +863,15 @@ qcx::Result<Eigen::MatrixXd> BuildFittedReferenceFock(
     const qcx::scf::ScfGradientReference& reference,
     const TotalGradientOptions& options,
     const Eigen::MatrixXd* potential,
-    double exchangeFraction,
+    const GradientExchange& exchange,
     const Eigen::MatrixXd* oneBody) {
+    if (options.route == TwoElectronGradientRoute::kRiJk && exchange.kernel.has_value())
+    {
+        return std::unexpected(qcx::Error{
+            qcx::ErrorCode::kUnimplemented,
+            "total gradient: range-separated exact exchange is not served on the ri_jk route"});
+    }
+
     const std::size_t numBasis = reference.numBasisFunctions;
     auto core = BuildCoreTensor(molecule, basisSet, numBasis, oneBody);
 
@@ -752,6 +891,7 @@ qcx::Result<Eigen::MatrixXd> BuildFittedReferenceFock(
     engine.accuracy = options.eri.accuracy;
     engine.maxBatchBytes = options.eri.maxBatchBytes;
     engine.metricFloorEpsilon = options.ri->metricFloorEpsilon;
+    engine.exchangeKernel = exchange.kernel;
     Eigen::MatrixXd hamiltonian(static_cast<Eigen::Index>(numBasis),
                                 static_cast<Eigen::Index>(numBasis));
 
@@ -779,7 +919,7 @@ qcx::Result<Eigen::MatrixXd> BuildFittedReferenceFock(
     };
 
     Eigen::MatrixXd twoCoulomb;
-    Eigen::MatrixXd exchange;
+    Eigen::MatrixXd exchangeMatrix;
 
     if (options.route == TwoElectronGradientRoute::kRiJLink)
     {
@@ -812,7 +952,7 @@ qcx::Result<Eigen::MatrixXd> BuildFittedReferenceFock(
 
         twoCoulomb = toMatrix(*coulomb);
 
-        if (exchangeFraction != 0.0)
+        if (exchange.fraction != 0.0)
         {
             auto exchangeOnly = builder->BuildExchangeOnly(*spatialDensity);
 
@@ -821,7 +961,7 @@ qcx::Result<Eigen::MatrixXd> BuildFittedReferenceFock(
                 return std::unexpected(exchangeOnly.error());
             }
 
-            exchange = hamiltonian - toMatrix(*exchangeOnly);
+            exchangeMatrix = hamiltonian - toMatrix(*exchangeOnly);
         }
     } else
     {
@@ -851,7 +991,7 @@ qcx::Result<Eigen::MatrixXd> BuildFittedReferenceFock(
         }
 
         twoCoulomb = 2.0 * toMatrix(halves->coulomb);
-        exchange = toMatrix(halves->exchange);
+        exchangeMatrix = toMatrix(halves->exchange);
     }
 
     Eigen::MatrixXd fock = hamiltonian + twoCoulomb;
@@ -860,13 +1000,13 @@ qcx::Result<Eigen::MatrixXd> BuildFittedReferenceFock(
     {
         fock += *potential;
 
-        if (exchangeFraction != 0.0)
+        if (exchange.fraction != 0.0)
         {
-            fock -= exchangeFraction * exchange;
+            fock -= exchange.fraction * exchangeMatrix;
         }
     } else
     {
-        fock -= exchange;
+        fock -= exchangeMatrix;
     }
 
     return fock;
@@ -880,7 +1020,15 @@ qcx::Result<integrals::TwoElectronSkeletonGradient> FittedSkeleton(
     const qcx::basisset::BasisSet& basisSet,
     const qcx::scf::ScfGradientReference& reference,
     const TotalGradientOptions& options,
-    const qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>& densityTensor) {
+    const qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>& densityTensor,
+    const GradientExchange& exchange) {
+    if (options.route == TwoElectronGradientRoute::kRiJk && exchange.kernel.has_value())
+    {
+        return std::unexpected(qcx::Error{
+            qcx::ErrorCode::kUnimplemented,
+            "total gradient: range-separated exact exchange is not served on the ri_jk route"});
+    }
+
     integrals::RiEngineOptions engine;
     engine.accuracy = options.eri.accuracy;
     engine.maxBatchBytes = options.eri.maxBatchBytes;
@@ -902,6 +1050,7 @@ qcx::Result<integrals::TwoElectronSkeletonGradient> FittedSkeleton(
         integrals::TwoElectronFockDerivativeOptions twoElectronOptions;
         twoElectronOptions.accuracy = options.eri.accuracy;
         twoElectronOptions.useDensityScreening = options.useDensityScreening;
+        twoElectronOptions.exchangeKernel = exchange.kernel;
         auto exact = integrals::ComputeTwoElectronSkeletonGradient(molecule,
                                                                    basisSet,
                                                                    densityTensor,
@@ -923,16 +1072,16 @@ qcx::Result<integrals::TwoElectronSkeletonGradient> FittedSkeleton(
     integrals::RiExchangeGradientOptions exchangeOptions;
     exchangeOptions.accuracy = options.eri.accuracy;
     exchangeOptions.metricFloorEpsilon = options.ri->metricFloorEpsilon;
-    auto exchange = integrals::ComputeRiExchangeGradient(
+    auto riExchange = integrals::ComputeRiExchangeGradient(
         molecule, basisSet, *options.ri->auxBasis, densityTensor, exchangeOptions);
 
-    if (!exchange.has_value())
+    if (!riExchange.has_value())
     {
-        return std::unexpected(exchange.error());
+        return std::unexpected(riExchange.error());
     }
 
-    skeleton.exchangeSkeleton = std::move(exchange->gradient);
-    skeleton.exchangeEnergy = exchange->energy;
+    skeleton.exchangeSkeleton = std::move(riExchange->gradient);
+    skeleton.exchangeEnergy = riExchange->energy;
     return skeleton;
 }
 
@@ -1484,10 +1633,7 @@ qcx::Result<TotalGradient> ComputeTotalGradient(const qcx::molecule::Molecule& m
     // The Kohn-Sham half comes before the Fock, because the reference Fock
     // of a Kohn-Sham reference carries its potential.
     std::optional<KohnShamContext> kohnSham;
-    // The exact-exchange fraction the exchange skeleton is scaled by: 1.0 is
-    // the Hartree-Fock route's unscaled exchange, and multiplying by it is
-    // exact.
-    double exchangeFraction = 1.0;
+    GradientExchange exchange;
 
     if (options.xc.has_value())
     {
@@ -1499,7 +1645,7 @@ qcx::Result<TotalGradient> ComputeTotalGradient(const qcx::molecule::Molecule& m
         }
 
         kohnSham = std::move(*context);
-        exchangeFraction = kohnSham->engine->ExchangeFraction();
+        exchange = kohnSham->exchange;
     }
 
     const std::size_t numBasis = reference.numBasisFunctions;
@@ -1534,14 +1680,14 @@ qcx::Result<TotalGradient> ComputeTotalGradient(const qcx::molecule::Molecule& m
                                                reference,
                                                options,
                                                potential,
-                                               exchangeFraction,
+                                               exchange,
                                                oneBody.has_value() ? &oneBody->termMatrix : nullptr)
                     : BuildReferenceFock(molecule,
                                          basisSet,
                                          reference,
                                          options.eri,
                                          potential,
-                                         exchangeFraction,
+                                         exchange,
                                          oneBody.has_value() ? &oneBody->termMatrix : nullptr);
 
     if (!fock.has_value())
@@ -1621,8 +1767,9 @@ qcx::Result<TotalGradient> ComputeTotalGradient(const qcx::molecule::Molecule& m
     integrals::TwoElectronFockDerivativeOptions twoElectronOptions;
     twoElectronOptions.accuracy = options.eri.accuracy;
     twoElectronOptions.useDensityScreening = options.useDensityScreening;
+    twoElectronOptions.exchangeKernel = exchange.kernel;
     auto twoElectron =
-        fitted ? FittedSkeleton(molecule, basisSet, reference, options, *densityTensor)
+        fitted ? FittedSkeleton(molecule, basisSet, reference, options, *densityTensor, exchange)
                : integrals::ComputeTwoElectronSkeletonGradient(molecule,
                                                                basisSet,
                                                                *densityTensor,
@@ -1663,7 +1810,7 @@ qcx::Result<TotalGradient> ComputeTotalGradient(const qcx::molecule::Molecule& m
     // terms - a mismatch is a reference (or a term) that belongs elsewhere.
     double reconstructedElectronic = oneElectron->kineticContraction +
                                      oneElectron->nuclearContraction + twoElectron->coulombEnergy -
-                                     0.5 * exchangeFraction * twoElectron->exchangeEnergy;
+                                     0.5 * exchange.fraction * twoElectron->exchangeEnergy;
 
     if (xcGradient.has_value())
     {
@@ -1692,7 +1839,7 @@ qcx::Result<TotalGradient> ComputeTotalGradient(const qcx::molecule::Molecule& m
     result.terms.oneElectron = oneElectron->kineticGradient + oneElectron->nuclearGradient;
     result.terms.nuclearRepulsion = NuclearRepulsionGradient(molecule);
     result.terms.coulomb = twoElectron->coulombSkeleton;
-    result.terms.exchange = -0.5 * exchangeFraction * twoElectron->exchangeSkeleton;
+    result.terms.exchange = -0.5 * exchange.fraction * twoElectron->exchangeSkeleton;
 
     // The exchange-correlation skeleton is present exactly when a functional
     // was integrated: an absent term stays absent rather than being a zero a
@@ -1847,12 +1994,15 @@ qcx::Result<response::ResponseReference> BuildResponseReference(
         potential = &kohnSham->potential;
     }
 
+    GradientExchange exchange;
+    exchange.fraction = exchangeFraction;
+    exchange.split = response::ExactExchangeSplit{exchangeFraction, 0.0, 0.0};
     auto fock = BuildReferenceFock(molecule,
                                    basisSet,
                                    reference,
                                    options.eri,
                                    potential,
-                                   exchangeFraction,
+                                   exchange,
                                    oneBody.has_value() ? &oneBody->termMatrix : nullptr);
 
     if (!fock.has_value())
@@ -1905,7 +2055,7 @@ qcx::Result<response::ResponseReference> BuildResponseReference(
     built.alpha = std::move(blocks);
     built.densityAlpha = 0.5 * reference.density;
     built.densityBeta = 0.5 * reference.density;
-    built.exchange = response::ExactExchangeSplit{exchangeFraction, 0.0, 0.0};
+    built.exchange = exchange.split;
     built.stationarityResidual = stationarityResidual;
     built.identity = *identity;
     return built;
@@ -1926,7 +2076,7 @@ qcx::Result<std::array<Eigen::MatrixXd, 2>> BuildSpinReferenceFock(
     const qcx::scf::SpinGradientReference& reference,
     const integrals::EriDenseOptions& eriOptions,
     const SpinKohnShamContext* kohnSham,
-    double exchangeFraction,
+    const GradientExchange& exchange,
     const Eigen::MatrixXd* oneBody) {
     const std::size_t numBasis = reference.numBasisFunctions;
     auto core = BuildCoreTensor(molecule, basisSet, numBasis, oneBody);
@@ -1975,16 +2125,64 @@ qcx::Result<std::array<Eigen::MatrixXd, 2>> BuildSpinReferenceFock(
 
     std::array<Eigen::MatrixXd, 2> focks = {*coulombOnly, *coulombOnly};
 
-    if (exchangeFraction != 0.0)
+    if (exchange.kernel.has_value())
+    {
+        auto exchangeBuilder =
+            integrals::DirectJkFockBuilder::Create(molecule, basisSet, *core, buildOptions);
+
+        if (!exchangeBuilder.has_value())
+        {
+            return std::unexpected(exchangeBuilder.error());
+        }
+
+        const Eigen::MatrixXd* spinDensities[2] = {&reference.densityAlpha, &reference.densityBeta};
+        std::vector<qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>> tensors;
+        tensors.reserve(2);
+
+        for (std::size_t spin = 0; spin < 2; ++spin)
+        {
+            auto density = MatrixTensor(*spinDensities[spin]);
+
+            if (!density.has_value())
+            {
+                return std::unexpected(density.error());
+            }
+
+            tensors.push_back(std::move(*density));
+        }
+
+        const std::array<integrals::JkRequest, 2> requests = {
+            integrals::JkRequest{&tensors[0], integrals::DensitySymmetry::kSymmetric, false, true},
+            integrals::JkRequest{&tensors[1], integrals::DensitySymmetry::kSymmetric, false, true}};
+        auto built = exchangeBuilder->BuildJkMany(requests, &*exchange.kernel);
+
+        if (!built.has_value())
+        {
+            return std::unexpected(built.error());
+        }
+
+        for (std::size_t spin = 0; spin < 2; ++spin)
+        {
+            if (!built->matrices[spin].exchange.has_value())
+            {
+                return std::unexpected(
+                    qcx::Error{qcx::ErrorCode::kInternalError,
+                               "total gradient: the exchange kernel build returned no exchange "
+                               "matrix"});
+            }
+
+            focks[spin] -= MatrixOfTensor(*built->matrices[spin].exchange);
+        }
+    } else if (exchange.fraction != 0.0)
     {
         auto exchangeOptions = buildOptions;
         exchangeOptions.buildExchangeOnly = true;
-        auto exchange =
+        auto exchangeBuilder =
             integrals::DirectJkFockBuilder::Create(molecule, basisSet, *core, exchangeOptions);
 
-        if (!exchange.has_value())
+        if (!exchangeBuilder.has_value())
         {
-            return std::unexpected(exchange.error());
+            return std::unexpected(exchangeBuilder.error());
         }
 
         const Eigen::MatrixXd* spinDensities[2] = {&reference.densityAlpha, &reference.densityBeta};
@@ -1998,14 +2196,14 @@ qcx::Result<std::array<Eigen::MatrixXd, 2>> BuildSpinReferenceFock(
                 return std::unexpected(density.error());
             }
 
-            auto exchangeOnly = BuildDirectFock(*exchange, *density, numBasis);
+            auto exchangeOnly = BuildDirectFock(*exchangeBuilder, *density, numBasis);
 
             if (!exchangeOnly.has_value())
             {
                 return std::unexpected(exchangeOnly.error());
             }
 
-            focks[spin] += exchangeFraction * (*exchangeOnly - coreMatrix);
+            focks[spin] += exchange.fraction * (*exchangeOnly - coreMatrix);
         }
     }
 
@@ -2153,7 +2351,7 @@ qcx::Result<TotalGradient> ComputeTotalGradient(const qcx::molecule::Molecule& m
 
     const std::size_t numBasis = reference.numBasisFunctions;
     std::optional<SpinKohnShamContext> kohnSham;
-    double exchangeFraction = 1.0;
+    GradientExchange exchange;
 
     if (options.xc.has_value())
     {
@@ -2170,7 +2368,7 @@ qcx::Result<TotalGradient> ComputeTotalGradient(const qcx::molecule::Molecule& m
         }
 
         kohnSham = std::move(*context);
-        exchangeFraction = kohnSham->engine->ExchangeFraction();
+        exchange = kohnSham->exchange;
     }
 
     const std::size_t atoms = molecule.AtomCount();
@@ -2196,7 +2394,7 @@ qcx::Result<TotalGradient> ComputeTotalGradient(const qcx::molecule::Molecule& m
                                         reference,
                                         options.eri,
                                         kohnSham.has_value() ? &*kohnSham : nullptr,
-                                        exchangeFraction,
+                                        exchange,
                                         oneBody.has_value() ? &oneBody->termMatrix : nullptr);
 
     if (!focks.has_value())
@@ -2287,7 +2485,7 @@ qcx::Result<TotalGradient> ComputeTotalGradient(const qcx::molecule::Molecule& m
     // sum_s 1/2 Tr(D_s K[D_s]), so the exchange enters with -c_HF.
     double reconstructedElectronic = oneElectron->kineticContraction +
                                      oneElectron->nuclearContraction + twoElectron->coulombEnergy -
-                                     exchangeFraction * twoElectron->exchangeEnergy;
+                                     exchange.fraction * twoElectron->exchangeEnergy;
 
     if (xcGradient.has_value())
     {
@@ -2316,7 +2514,7 @@ qcx::Result<TotalGradient> ComputeTotalGradient(const qcx::molecule::Molecule& m
     result.terms.oneElectron = oneElectron->kineticGradient + oneElectron->nuclearGradient;
     result.terms.nuclearRepulsion = NuclearRepulsionGradient(molecule);
     result.terms.coulomb = twoElectron->coulombSkeleton;
-    result.terms.exchange = -exchangeFraction * twoElectron->exchangeSkeleton;
+    result.terms.exchange = -exchange.fraction * twoElectron->exchangeSkeleton;
 
     if (xcGradient.has_value())
     {
@@ -2412,6 +2610,14 @@ qcx::Result<qcx::integrals::TwoElectronSkeletonGradient> ComputeTwoElectronGradi
     integrals::TwoElectronFockDerivativeOptions twoElectronOptions;
     twoElectronOptions.accuracy = options.eri.accuracy;
     twoElectronOptions.useDensityScreening = options.useDensityScreening;
+    auto exchange = ResolveGradientExchange(options);
+
+    if (!exchange.has_value())
+    {
+        return std::unexpected(exchange.error());
+    }
+
+    twoElectronOptions.exchangeKernel = std::move(exchange->kernel);
     return integrals::ComputeTwoElectronPairSkeletonGradient(
         molecule, basisSet, pairs, screenCoefficients, screenColumns, twoElectronOptions);
 }

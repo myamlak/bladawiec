@@ -10,11 +10,17 @@
 #include "qcx/io/result_json.hpp"
 #include "qcx/io/run_input.hpp"
 #include "qcx/io/validate_input.hpp"
+#include "qcx/molecule/molecule.hpp"
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <sstream>
 #include <string>
 #include <string_view>
 
@@ -97,6 +103,74 @@ orbital = "sto-3g"
 energy_tolerance = 1e-10
 density_tolerance = 1e-8
 max_iterations = 100
+)" + std::string(trailing);
+}
+
+std::string CanonicalRshWaterToml(const std::array<std::array<double, 3>, 3>& positions,
+                                  std::string_view trailing = {}) {
+    std::ostringstream atoms;
+    atoms << std::setprecision(17);
+    const std::array<std::string_view, 3> symbols{"H", "H", "O"};
+
+    for (std::size_t atom = 0; atom < symbols.size(); ++atom)
+    {
+        atoms << (atom == 0 ? "[\"" : ", [\"") << symbols[atom] << "\", " << positions[atom][0]
+              << ", " << positions[atom][1] << ", " << positions[atom][2] << "]";
+    }
+
+    return std::string(R"(
+[molecule]
+charge = 0
+multiplicity = 1
+atoms = [)") +
+           atoms.str() + R"(]
+
+[basis]
+orbital = "sto-3g"
+
+[method]
+type = "rks"
+functional = "cam_b3lyp"
+fock_builder = "direct"
+accuracy = "kTight"
+[scf]
+energy_tolerance = 1e-10
+density_tolerance = 1e-8
+max_iterations = 100
+)" + std::string(trailing);
+}
+
+std::string OhToml(const std::array<std::array<double, 3>, 2>& positions,
+                   std::string_view trailing = {}) {
+    std::ostringstream atoms;
+    atoms << std::setprecision(17);
+    const std::array<std::string_view, 2> symbols{"H", "O"};
+
+    for (std::size_t atom = 0; atom < symbols.size(); ++atom)
+    {
+        atoms << (atom == 0 ? "[\"" : ", [\"") << symbols[atom] << "\", " << positions[atom][0]
+              << ", " << positions[atom][1] << ", " << positions[atom][2] << "]";
+    }
+
+    return std::string(R"(
+[molecule]
+charge = 0
+multiplicity = 2
+atoms = [)") +
+           atoms.str() + R"(]
+
+[basis]
+orbital = "sto-3g"
+
+[method]
+type = "uks"
+functional = "cam_b3lyp"
+fock_builder = "direct"
+accuracy = "kTight"
+[scf]
+energy_tolerance = 1e-10
+density_tolerance = 1e-8
+max_iterations = 150
 )" + std::string(trailing);
 }
 
@@ -222,17 +296,6 @@ fock_builder = "direct"
 }
 
 TEST(RshScfTest, RangeSeparatedPropertyAndPrecisionRequestsRefuseByName) {
-    const auto gradientPath = TempInputPath("water-rs-gradient");
-    auto gradient = RunFile(gradientPath,
-                            WaterToml(R"(type = "rks"
-functional = "cam_b3lyp"
-fock_builder = "direct"
-)",
-                                      "[properties]\ntotal_gradient = true\n"));
-    ASSERT_FALSE(gradient.has_value());
-    EXPECT_EQ(gradient.error().code, qcx::ErrorCode::kUnimplemented);
-    EXPECT_EQ(gradient.error().id, qcx::driver::refusal::kRangeSeparatedGradientUnserved.id);
-
     const auto xcPath = TempInputPath("water-rs-xc-gradient");
     auto xc = RunFile(xcPath,
                       WaterToml(R"(type = "rks"
@@ -389,6 +452,111 @@ fock_builder = "ri_jk"
 )"));
     ASSERT_FALSE(riJk.has_value());
     EXPECT_EQ(riJk.error().id, qcx::driver::refusal::kRangeSeparatedBuilderUnserved.id);
+}
+
+TEST(RshScfTest, CamB3LypWaterTotalGradientMatchesFiniteDifference) {
+    constexpr std::array<std::array<double, 3>, 3> kPositions = {
+        {{-1.430428808474167, 1.107157044080814, 0.0}, {1.50, 1.02, 0.15}, {0.0, 0.0, 0.02}}};
+    const auto gradientPath = TempInputPath("water-rs-gradient");
+    auto gradientRun = RunFile(
+        gradientPath, CanonicalRshWaterToml(kPositions, "[properties]\ntotal_gradient = true\n"));
+    ASSERT_TRUE(gradientRun.has_value()) << gradientRun.error().message;
+    const qcx::io::RunResult& result = gradientRun->result;
+    ASSERT_TRUE(result.properties.has_value());
+    ASSERT_TRUE(result.properties->totalGradient.has_value());
+    const qcx::io::RunTotalGradient& total = *result.properties->totalGradient;
+    constexpr std::size_t kCoordinates = 9;
+    ASSERT_EQ(total.gradient.size(), kCoordinates);
+    ASSERT_TRUE(total.terms.xc.has_value());
+    ASSERT_EQ(total.terms.xc->size(), kCoordinates);
+
+    double exchangeMagnitude = 0.0;
+
+    for (const double value : total.terms.exchange)
+    {
+        exchangeMagnitude += std::abs(value);
+    }
+
+    EXPECT_GT(exchangeMagnitude, 1e-4);
+
+    constexpr double kStep = 1e-3;
+    constexpr double kAgreement = 2e-6;
+    double worst = 0.0;
+
+    for (std::size_t atom = 0; atom < kPositions.size(); ++atom)
+    {
+        for (std::size_t direction = 0; direction < 3; ++direction)
+        {
+            double energies[2] = {};
+
+            for (std::size_t side = 0; side < 2; ++side)
+            {
+                auto displaced = kPositions;
+                displaced[atom][direction] += side == 0 ? kStep : -kStep;
+                auto energy = RunFile(TempInputPath("water-rs-energy-displaced"),
+                                      CanonicalRshWaterToml(displaced));
+                ASSERT_TRUE(energy.has_value()) << energy.error().message;
+                energies[side] = energy->result.totalEnergyHartree;
+            }
+
+            const double difference =
+                (energies[0] - energies[1]) / (2.0 * kStep * qcx::molecule::kAngstromToBohr);
+            const std::size_t entry = 3 * atom + direction;
+            worst = std::max(worst, std::abs(total.gradient[entry] - difference));
+            EXPECT_NEAR(total.gradient[entry], difference, kAgreement)
+                << "atom " << atom << ", direction " << direction;
+        }
+    }
+
+    std::cout << "[cam-b3lyp gradient] h = " << kStep
+              << " Angstrom worst |analytic - finite| = " << worst << " Hartree/Bohr\n";
+}
+
+TEST(RshScfTest, CamB3LypOhUksTotalGradientMatchesFiniteDifference) {
+    constexpr std::array<std::array<double, 3>, 2> kPositions = {
+        {{0.28, 0.11, 0.94}, {0.0, 0.0, 0.0}}};
+    auto gradientRun = RunFile(TempInputPath("oh-rs-gradient"),
+                               OhToml(kPositions, "[properties]\ntotal_gradient = true\n"));
+    ASSERT_TRUE(gradientRun.has_value()) << gradientRun.error().message;
+    const qcx::io::RunResult& result = gradientRun->result;
+    ASSERT_TRUE(result.properties.has_value());
+    ASSERT_TRUE(result.properties->totalGradient.has_value());
+    const qcx::io::RunTotalGradient& total = *result.properties->totalGradient;
+    constexpr std::size_t kCoordinates = 6;
+    ASSERT_EQ(total.gradient.size(), kCoordinates);
+    ASSERT_TRUE(total.terms.xc.has_value());
+    ASSERT_EQ(total.terms.xc->size(), kCoordinates);
+
+    constexpr double kStep = 1e-3;
+    constexpr double kAgreement = 2e-5;
+    double worst = 0.0;
+
+    for (std::size_t atom = 0; atom < kPositions.size(); ++atom)
+    {
+        for (std::size_t direction = 0; direction < 3; ++direction)
+        {
+            double energies[2] = {};
+
+            for (std::size_t side = 0; side < 2; ++side)
+            {
+                auto displaced = kPositions;
+                displaced[atom][direction] += side == 0 ? kStep : -kStep;
+                auto energy = RunFile(TempInputPath("oh-rs-energy-displaced"), OhToml(displaced));
+                ASSERT_TRUE(energy.has_value()) << energy.error().message;
+                energies[side] = energy->result.totalEnergyHartree;
+            }
+
+            const double difference =
+                (energies[0] - energies[1]) / (2.0 * kStep * qcx::molecule::kAngstromToBohr);
+            const std::size_t entry = 3 * atom + direction;
+            worst = std::max(worst, std::abs(total.gradient[entry] - difference));
+            EXPECT_NEAR(total.gradient[entry], difference, kAgreement)
+                << "atom " << atom << ", direction " << direction;
+        }
+    }
+
+    std::cout << "[cam-b3lyp OH UKS gradient] h = " << kStep
+              << " Angstrom worst |analytic - finite| = " << worst << " Hartree/Bohr\n";
 }
 
 } // namespace

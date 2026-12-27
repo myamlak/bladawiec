@@ -2,7 +2,9 @@
 
 #include "qcx/grid/xc_grid_engine.hpp"
 #include "qcx/integrals/fock_build.hpp"
+#include "qcx/integrals/jk_many.hpp"
 #include "qcx/integrals/one_electron.hpp"
+#include "qcx/integrals/two_electron_kernel.hpp"
 #include "qcx/memory/tensor.hpp"
 #include "qcx/molecule/molecule.hpp"
 #include "qcx/properties/refusals.hpp"
@@ -15,6 +17,7 @@
 #include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace qcx::properties::internal {
 namespace {
@@ -118,7 +121,7 @@ qcx::Result<std::array<Eigen::MatrixXd, 2>> BuildFocks(
     const qcx::basisset::BasisSet& basisSet,
     const qcx::scf::SpinGradientReference& reference,
     const qcx::integrals::EriDenseOptions& eriOptions,
-    double exchangeFraction,
+    const qcx::response::ExactExchangeSplit& exchange,
     const std::optional<Eigen::MatrixXd>& potentialAlpha,
     const std::optional<Eigen::MatrixXd>& potentialBeta) {
     const std::size_t numBasis = reference.numBasisFunctions;
@@ -164,7 +167,75 @@ qcx::Result<std::array<Eigen::MatrixXd, 2>> BuildFocks(
 
     std::array<Eigen::MatrixXd, 2> focks = {*coulombOnly, *coulombOnly};
 
-    if (exchangeFraction != 0.0)
+    if (exchange.longRange != 0.0)
+    {
+        std::vector<qcx::integrals::KernelTerm> terms;
+
+        if (exchange.fullRange != 0.0)
+        {
+            terms.push_back(qcx::integrals::KernelTerm{
+                qcx::integrals::KernelKind::kCoulomb, exchange.fullRange, 0.0});
+        }
+
+        terms.push_back(qcx::integrals::KernelTerm{
+            qcx::integrals::KernelKind::kErf, exchange.longRange, exchange.omega});
+        auto kernel = qcx::integrals::TwoElectronKernel::Create(std::move(terms));
+
+        if (!kernel.has_value())
+        {
+            return std::unexpected(
+                qcx::WithContext(kernel.error(), "spin reference exact exchange: "));
+        }
+
+        auto exchangeBuilder =
+            qcx::integrals::DirectJkFockBuilder::Create(molecule, basisSet, *core, buildOptions);
+
+        if (!exchangeBuilder.has_value())
+        {
+            return std::unexpected(exchangeBuilder.error());
+        }
+
+        const Eigen::MatrixXd* densities[2] = {&reference.densityAlpha, &reference.densityBeta};
+        std::vector<CpuTensor2> tensors;
+        tensors.reserve(2);
+
+        for (std::size_t spin = 0; spin < 2; ++spin)
+        {
+            auto density = MatrixTensor(*densities[spin]);
+
+            if (!density.has_value())
+            {
+                return std::unexpected(density.error());
+            }
+
+            tensors.push_back(std::move(*density));
+        }
+
+        const std::array<qcx::integrals::JkRequest, 2> requests = {
+            qcx::integrals::JkRequest{
+                &tensors[0], qcx::integrals::DensitySymmetry::kSymmetric, false, true},
+            qcx::integrals::JkRequest{
+                &tensors[1], qcx::integrals::DensitySymmetry::kSymmetric, false, true}};
+        auto built = exchangeBuilder->BuildJkMany(requests, &*kernel);
+
+        if (!built.has_value())
+        {
+            return std::unexpected(built.error());
+        }
+
+        for (std::size_t spin = 0; spin < 2; ++spin)
+        {
+            if (!built->matrices[spin].exchange.has_value())
+            {
+                return std::unexpected(
+                    qcx::Error{qcx::ErrorCode::kInternalError,
+                               "spin reference: the exchange kernel build returned no exchange "
+                               "matrix"});
+            }
+
+            focks[spin] -= MatrixOf(*built->matrices[spin].exchange);
+        }
+    } else if (exchange.fullRange != 0.0)
     {
         auto exchangeOptions = buildOptions;
         exchangeOptions.buildExchangeOnly = true;
@@ -194,7 +265,7 @@ qcx::Result<std::array<Eigen::MatrixXd, 2>> BuildFocks(
                 return std::unexpected(exchangeOnly.error());
             }
 
-            focks[spin] += exchangeFraction * (*exchangeOnly - coreMatrix);
+            focks[spin] += exchange.fullRange * (*exchangeOnly - coreMatrix);
         }
     }
 
@@ -327,12 +398,14 @@ qcx::Result<SpinReferenceData> BuildSpinReferenceData(
     if (options.xc.has_value())
     {
         const TotalGradientXcOptions& xcOptions = *options.xc;
-        auto created = CreateXcGridEngine(molecule,
-                                          basisSet,
-                                          xcOptions.functional,
-                                          xcOptions.grid,
-                                          reference.densityAlpha,
-                                          reference.densityBeta);
+        auto created = CreateXcGridEngine(
+            molecule,
+            basisSet,
+            xcOptions.functional,
+            xcOptions.grid,
+            reference.densityAlpha,
+            reference.densityBeta,
+            excgrid::ConsumerSupport{/*rangeSeparatedExchange=*/options.rangeSeparatedExchange});
 
         if (!created.has_value())
         {
@@ -367,13 +440,8 @@ qcx::Result<SpinReferenceData> BuildSpinReferenceData(
         data.exchangeFraction = parts.fullRange;
     }
 
-    auto focks = BuildFocks(molecule,
-                            basisSet,
-                            reference,
-                            options.eri,
-                            data.exchangeFraction,
-                            potentialAlpha,
-                            potentialBeta);
+    auto focks = BuildFocks(
+        molecule, basisSet, reference, options.eri, data.exchange, potentialAlpha, potentialBeta);
 
     if (!focks.has_value())
     {

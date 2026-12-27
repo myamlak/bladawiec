@@ -90,7 +90,7 @@ QcxRefusal(RangeSeparatedPrecisionRequestUnserved,
            "the certified fp32 lane and certified-bound enforcement requests are not wired on the range-separated kernel walk")
 QcxRefusal(RangeSeparatedGradientUnserved, "driver.range-separated.gradient-unserved", kUnimplemented,
            kPhase2,
-           "analytic gradients and Hessians of a range-separated functional are not wired yet")
+           "analytic xc gradients and Hessians of a range-separated functional are not wired yet")
 QcxRefusal(GpuBuilderCudaBuildAbsent, "driver.builder.gpu-cuda-build-absent", kUnimplemented, kPhase5,
            "fock_builder = gpu requires a build with the CUDA implementation")
 QcxRefusal(StorageModuleAbsent, "driver.storage.module-absent", kUnimplemented, kPhase2,

@@ -13129,13 +13129,13 @@ qcx::Result<RunOutcome> RunAsGiven(const qcx::io::RunInput& input,
                             "or use a global hybrid"));
                 }
 
-                if (input.properties.xcGradient || input.properties.totalGradient)
+                if (input.properties.xcGradient)
                 {
                     return refuse(qcx::Refuse(
                         refusal::kRangeSeparatedGradientUnserved,
-                        "analytic gradients of a range-separated functional are not wired yet: "
-                        "the long-range exchange kernel's derivative terms are deferred, so the "
-                        "run is refused before SCF rather than built with them dropped"));
+                        "properties.xc_gradient on a range-separated functional is not wired yet: "
+                        "the long-range exchange kernel's derivative terms are not carried in the "
+                        "xc-gradient walk, so the run is refused before SCF"));
                 }
 
                 if (input.method.enforceCertifiedBound || input.method.forceCertifiedLane)

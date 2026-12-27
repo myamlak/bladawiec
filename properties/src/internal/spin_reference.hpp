@@ -46,6 +46,9 @@ struct SpinReferenceBuildOptions {
         nullptr; ///< Refusal for a restricted open-shell reference.
     const qcx::RefusalInfo* stationarityRefusal =
         nullptr; ///< Refusal for a non-stationary reference.
+    /// Whether the caller builds the long-range exact-exchange operator and
+    /// admits a range-separated functional.
+    bool rangeSeparatedExchange = false;
 };
 
 /// The built spin reference: the two Focks, their MO blocks in a paired

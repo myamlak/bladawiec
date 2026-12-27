@@ -37,6 +37,8 @@ qcx::Result<qcx::grid::XcSymmetry> BuildXcSymmetry(const qcx::molecule::Molecule
 /// \param settings The grid settings.
 /// \param densityAlpha The alpha spin density.
 /// \param densityBeta The beta spin density.
+/// \param support What the consuming run can build; a range-separated
+/// functional resolves only when it carries rangeSeparatedExchange = true.
 /// \returns The engine, or an Error of BuildXcSymmetry or XcGridEngine::Create.
 /// \ingroup qcx-properties
 qcx::Result<qcx::grid::XcGridEngine> CreateXcGridEngine(const qcx::molecule::Molecule& molecule,
@@ -44,6 +46,7 @@ qcx::Result<qcx::grid::XcGridEngine> CreateXcGridEngine(const qcx::molecule::Mol
                                                         std::string_view functionalName,
                                                         const qcx::grid::XcGridSettings& settings,
                                                         const Eigen::MatrixXd& densityAlpha,
-                                                        const Eigen::MatrixXd& densityBeta);
+                                                        const Eigen::MatrixXd& densityBeta,
+                                                        const excgrid::ConsumerSupport& support = {});
 
 } // namespace qcx::properties
