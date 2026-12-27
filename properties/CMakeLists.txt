@@ -27,6 +27,7 @@ add_library(qcx-properties ${QCX_MODULE_LIBRARY_TYPE}
   src/internal/spin_fock_response.cpp
   src/internal/spin_reference.cpp
   src/f1_certificate.cpp
+  src/internal/f1_enclosures.cpp
   src/internal/f1_forward_error.cpp
   src/internal/f1_xc_interval.cpp
   src/internal/fock_response.cpp

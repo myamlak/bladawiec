@@ -112,3 +112,21 @@ QcxRefusal(F1MuConditionalNotAllowed, "properties.f1-mu-conditional-not-allowed"
            "a conditional lowest-mode curvature estimate requires allowConditionalDavidson")
 QcxRefusal(F1GammaJkInvalid, "properties.f1-gamma-jk-invalid", kInvalidArgument, kContract,
            "the J/K Gamma bound is not finite and non-negative")
+QcxRefusal(F1ReferenceModelMissing, "properties.f1-reference-model-missing", kInvalidArgument,
+           kContract, "the F1 certificate options do not declare a reference model")
+QcxRefusal(F1InputDigestMissing, "properties.f1-input-digest-missing", kInvalidArgument,
+           kContract, "the represented input stream or the required provenance metadata is missing")
+QcxRefusal(F1AoEnclosureUnavailable, "properties.f1-ao-enclosure-unavailable", kInvalidArgument,
+           kContract, "the requested AO value and gradient enclosure is unavailable")
+QcxRefusal(F1AoLowDensityUnresolved, "properties.f1-ao-low-density-unresolved", kInvalidArgument,
+           kContract, "a nonzero AO vector yields a density box that touches zero")
+QcxRefusal(F1OverlapNotPositive, "properties.f1-overlap-not-positive", kInvalidArgument,
+           kContract, "the verified lower bound for lambda_min(S) is not positive")
+QcxRefusal(F1InverseSqrtUnverified, "properties.f1-inverse-sqrt-unverified", kInvalidArgument,
+           kContract, "the inverse-square-root enclosure epsilon_X cannot be verified")
+QcxRefusal(F1FrameNotOrthonormal, "properties.f1-frame-not-orthonormal", kInvalidArgument,
+           kContract, "the full S-metric orbital frame or projector enclosure failed")
+QcxRefusal(F1OccupiedGapUnresolved, "properties.f1-occupied-gap-unresolved", kInvalidArgument,
+           kContract, "the occupied and virtual subspaces are not separated from zero")
+QcxRefusal(F1DensityBoxInvalid, "properties.f1-density-box-invalid", kInvalidArgument, kContract,
+           "the density or sigma box is non-finite, invalid or unresolved at the boundary")

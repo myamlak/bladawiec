@@ -59,6 +59,14 @@ enum class F1CertificateScope : std::uint8_t {
     kQcxModel = 1, ///< The qcx model.
 };
 
+/// The reference problem a certificate row evaluates. The two models carry
+/// distinct identifiers and claim strings and must never be conflated.
+/// \ingroup qcx-properties
+enum class F1ReferenceModel : std::uint8_t {
+    kRepresentedFp64Inputs = 0, ///< Exact-real evaluation over represented FP64 input arrays.
+    kExactGaussianFiniteBasis = 1, ///< Exact finite-basis Gaussian reference.
+};
+
 /// How the reported curvature lower bound was certified.
 /// \ingroup qcx-properties
 enum class F1MuCertificateKind : std::uint8_t {
@@ -116,6 +124,14 @@ struct F1RunProvenance {
     /// F1CertificateRecord::inputDigests and hashed into the builder digest;
     /// it is opaque to the certificate.
     std::string inputDigest;
+    std::string qcxRevision; ///< Revision of the qcx library used for the run.
+    std::string excgridRevision; ///< Revision of the linked excgrid library.
+    std::string boysRevision; ///< Revision of the Boys-function backend.
+    std::string compilerAndVersion; ///< Compiler and version string.
+    std::string libmAndVersion; ///< Math library and version string.
+    std::string floatingPointMode; ///< Rounding, underflow and FMA mode description.
+    std::string integralFamilyAndScreen; ///< Integral family and screening description.
+    std::string xcMathBackend; ///< XC transcendental math backend description.
 };
 
 /// Dense inertia / interval settings for F1.
@@ -135,6 +151,7 @@ struct F1CertificateOptions {
     bool allowConditionalDavidson = false; ///< Permit a conditional lowest-mode estimate.
     double stationarityTolerance = 1e-7; ///< The max|2 F_ai| stationarity gate.
     bool requireProductionMargin = true; ///< Require C_xc <= muLower / 2.
+    std::optional<F1ReferenceModel> referenceModel; ///< Must be declared explicitly.
     F1RunProvenance provenance; ///< Supplied builder and input provenance.
 };
 
@@ -177,6 +194,80 @@ struct F1ProjectorPathEvidence {
     double occupiedProjectorResidualUpper = 0.0; ///< Occupied-frame/projector residual upper bound.
     std::size_t occupiedRank = 0; ///< Occupied spatial orbitals.
     std::string proofVersion; ///< The radius proof identifier bound to the record.
+};
+
+/// The represented-input provenance fields of an F1 certificate record.
+/// The JSON serialization uses the canonical snake_case keys
+/// basis_digest, geometry_digest, grid_digest, ao_value_gradient_stream_digest,
+/// overlap_digest, eri_stream_digest, density_or_projector_digest,
+/// qcx_revision, excgrid_revision, boys_revision, compiler_and_version,
+/// libm_and_version, floating_point_mode, integral_family_and_screen and
+/// xc_math_backend.
+/// Public aggregate: the fields are the API (aggregate-struct exemption).
+/// \ingroup qcx-properties
+struct F1InputProvenance {
+    F1ReferenceModel referenceModel =
+        F1ReferenceModel::kRepresentedFp64Inputs; ///< Reference model.
+    std::string basisDigest; ///< basis_digest.
+    std::string geometryDigest; ///< geometry_digest.
+    std::string gridDigest; ///< grid_digest.
+    std::string aoValueGradientStreamDigest; ///< ao_value_gradient_stream_digest.
+    std::string overlapDigest; ///< overlap_digest.
+    std::string eriStreamDigest; ///< eri_stream_digest.
+    std::string densityOrProjectorDigest; ///< density_or_projector_digest.
+    std::string qcxRevision; ///< qcx_revision.
+    std::string excgridRevision; ///< excgrid_revision.
+    std::string boysRevision; ///< boys_revision.
+    std::string compilerAndVersion; ///< compiler_and_version.
+    std::string libmAndVersion; ///< libm_and_version.
+    std::string floatingPointMode; ///< floating_point_mode.
+    std::string integralFamilyAndScreen; ///< integral_family_and_screen.
+    std::string xcMathBackend; ///< xc_math_backend.
+};
+
+/// The semantic declarations of an F1 certificate record. The JSON
+/// serialization uses the canonical snake_case keys basis_convention,
+/// grid_semantics, exact_integral_semantics, overlap_semantics, xc_semantics
+/// and numerical_environment.
+/// Public aggregate: the fields are the API (aggregate-struct exemption).
+/// \ingroup qcx-properties
+struct F1RecordSemantics {
+    std::string basisConvention; ///< basis_convention.
+    std::string gridSemantics; ///< grid_semantics.
+    std::string exactIntegralSemantics; ///< exact_integral_semantics.
+    std::string overlapSemantics; ///< overlap_semantics.
+    std::string xcSemantics; ///< xc_semantics.
+    std::string numericalEnvironment; ///< numerical_environment.
+};
+
+/// The input-enclosure ledger of an F1 certificate record. The JSON
+/// serialization uses the canonical snake_case keys lambda_min_s_lower,
+/// epsilon_x_upper, occupied_frame_error_upper, projector_error_upper,
+/// ao_value_radius_max, ao_gradient_radius_max, eri_e0_max, eri_weighted_e0,
+/// rho_width_max, sigma_width_max, xc_potential_error_norm,
+/// xc_action_error_norm, one_electron_error_norm, contraction_rounding_norm,
+/// hessian_input_error_norm, eri_exact_gaussian_error_bound and
+/// eri_reference_values.
+/// Public aggregate: the fields are the API (aggregate-struct exemption).
+/// \ingroup qcx-properties
+struct F1InputEnclosureLedger {
+    double lambdaMinSLower = 0.0; ///< lambda_min_s_lower.
+    double epsilonXUpper = 0.0; ///< epsilon_x_upper.
+    double occupiedFrameErrorUpper = 0.0; ///< occupied_frame_error_upper.
+    double projectorErrorUpper = 0.0; ///< projector_error_upper.
+    double aoValueRadiusMax = 0.0; ///< ao_value_radius_max.
+    double aoGradientRadiusMax = 0.0; ///< ao_gradient_radius_max.
+    double eriE0Max = 0.0; ///< eri_e0_max.
+    double eriWeightedE0 = 0.0; ///< eri_weighted_e0.
+    double rhoWidthMax = 0.0; ///< rho_width_max.
+    double sigmaWidthMax = 0.0; ///< sigma_width_max.
+    double xcPotentialErrorNorm = 0.0; ///< xc_potential_error_norm.
+    double xcActionErrorNorm = 0.0; ///< xc_action_error_norm.
+    double oneElectronErrorNorm = 0.0; ///< one_electron_error_norm.
+    double contractionRoundingNorm = 0.0; ///< contraction_rounding_norm.
+    double hessianInputErrorNorm = 0.0; ///< hessian_input_error_norm.
+    std::optional<double> eriExactGaussianErrorBound; ///< null for Model B; E0 bound otherwise.
+    std::string eriReferenceValues = "represented_fp64"; ///< eri_reference_values.
 };
 
 /// Immutable values emitted by the F1 certificate. All energies and
@@ -228,6 +319,13 @@ struct F1CertificateRecord {
     F1ProjectorPathEvidence projectorPath; ///< Fail-closed geodesic and frame evidence.
     bool hessianBuildEnvelopeCertified =
         false; ///< True only when every envelope term is certified.
+    F1ReferenceModel referenceModel =
+        F1ReferenceModel::kRepresentedFp64Inputs; ///< Reference model.
+    std::string claimString; ///< Model B or Model A claim string.
+    F1InputProvenance inputProvenance; ///< Canonical input provenance fields.
+    F1RecordSemantics semantics; ///< Canonical semantic declarations.
+    F1InputEnclosureLedger inputLedger; ///< Canonical input-enclosure ledger.
+    bool inputEnclosureCertified = false; ///< True only when every input-ledger term is certified.
 };
 
 /// Certifies the F1 curvature and relaxation bound at a converged closed-shell
@@ -252,5 +350,24 @@ qcx::Result<F1CertificateRecord> CertifyXcCurvature(const qcx::molecule::Molecul
                                                     const Eigen::MatrixXd& overlap,
                                                     const Eigen::MatrixXd& coreHamiltonian,
                                                     const F1CertificateOptions& options);
+
+/// The canonical reference_model string for a reference model.
+/// \param model The reference model.
+/// \returns "represented_fp64_inputs_v1" or "exact_finite_basis_gaussian".
+/// \ingroup qcx-properties
+std::string F1ReferenceModelName(F1ReferenceModel model);
+
+/// The canonical claim_string for a reference model.
+/// \param model The reference model.
+/// \returns "represented_fp64_inputs" or "exact_finite_basis_gaussian".
+/// \ingroup qcx-properties
+std::string F1ClaimString(F1ReferenceModel model);
+
+/// Serializes a certificate record as a JSON object with the canonical
+/// reference_model, claim_string, provenance, semantics and ledger keys.
+/// \param record The certificate record.
+/// \returns The UTF-8 JSON object text.
+/// \ingroup qcx-properties
+std::string F1CertificateRecordToJson(const F1CertificateRecord& record);
 
 } // namespace qcx::properties

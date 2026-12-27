@@ -4,6 +4,7 @@
 // and weighting tests, and the named refusals.
 
 #include "h2o_sto3g.hpp"
+#include "internal/f1_enclosures.hpp"
 #include "internal/f1_forward_error.hpp"
 #include "internal/f1_xc_interval.hpp"
 #include "qcx/basisset/basis_set.hpp"
@@ -33,6 +34,7 @@
 #include <limits>
 #include <memory>
 #include <random>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -50,6 +52,7 @@ using qcx::properties::F1CertificateScope;
 using qcx::properties::F1CertificateStatus;
 using qcx::properties::F1IterationPrecision;
 using qcx::properties::F1MuCertificateKind;
+using qcx::properties::F1ReferenceModel;
 using qcx::scf::ScfGradientReference;
 using qcx::testing::MakeH2oSto3g;
 using qcx::testing::MakeH2oSto3gBasis;
@@ -285,9 +288,18 @@ F1CertificateOptions HfOptions() {
     F1CertificateOptions options;
     options.scope = F1CertificateScope::kQcxModel;
     options.functional = "hf";
+    options.referenceModel = F1ReferenceModel::kRepresentedFp64Inputs;
     options.provenance.builder = F1BuilderRoute::kDirectExact;
     options.provenance.iterationPrecision = F1IterationPrecision::kFp64;
     options.provenance.basisName = "sto-3g";
+    options.provenance.qcxRevision = "qcx-test";
+    options.provenance.excgridRevision = "excgrid-test";
+    options.provenance.boysRevision = "boys-test";
+    options.provenance.compilerAndVersion = "compiler-test";
+    options.provenance.libmAndVersion = "libm-test";
+    options.provenance.floatingPointMode = "binary64_rn;no_ftz;no_fma";
+    options.provenance.integralFamilyAndScreen = "direct_exact_unscreened";
+    options.provenance.xcMathBackend = "excgrid_interval_tier_2";
     return options;
 }
 
@@ -341,6 +353,77 @@ TEST(F1CertificateTest, PublicHfRefusesUntilTheReferenceScopeIsSettled) {
     EXPECT_EQ(record.muLower, 0.0);
     EXPECT_EQ(record.sBox, 0.0);
     EXPECT_EQ(record.s1, 0.0);
+    EXPECT_EQ(record.referenceModel, F1ReferenceModel::kRepresentedFp64Inputs);
+    EXPECT_EQ(record.claimString, "represented_fp64_inputs");
+    EXPECT_FALSE(record.inputEnclosureCertified);
+    EXPECT_GT(record.inputLedger.lambdaMinSLower, 0.0);
+    EXPECT_GT(record.inputLedger.epsilonXUpper, 0.0);
+    EXPECT_LE(record.inputLedger.epsilonXUpper, 1e-10);
+    EXPECT_LE(record.inputLedger.occupiedFrameErrorUpper, 1e-10);
+    EXPECT_LE(record.inputLedger.projectorErrorUpper, 1e-10);
+    EXPECT_FALSE(record.inputLedger.eriExactGaussianErrorBound.has_value());
+    EXPECT_EQ(record.inputLedger.eriReferenceValues, "represented_fp64");
+    EXPECT_FALSE(record.inputProvenance.basisDigest.empty());
+    EXPECT_FALSE(record.inputProvenance.geometryDigest.empty());
+    EXPECT_FALSE(record.inputProvenance.gridDigest.empty());
+    EXPECT_FALSE(record.inputProvenance.aoValueGradientStreamDigest.empty());
+    EXPECT_FALSE(record.inputProvenance.overlapDigest.empty());
+    EXPECT_FALSE(record.inputProvenance.eriStreamDigest.empty());
+    EXPECT_FALSE(record.inputProvenance.densityOrProjectorDigest.empty());
+    EXPECT_EQ(record.inputProvenance.qcxRevision, "qcx-test");
+    EXPECT_EQ(record.inputProvenance.xcMathBackend, "excgrid_interval_tier_2");
+    EXPECT_EQ(record.projectorPath.overlapMinEigenvalueLower, record.inputLedger.lambdaMinSLower);
+    EXPECT_EQ(record.projectorPath.overlapInverseSqrtResidualUpper,
+              record.inputLedger.epsilonXUpper);
+    EXPECT_EQ(record.projectorPath.occupiedProjectorResidualUpper,
+              record.inputLedger.projectorErrorUpper);
+    const std::string json = qcx::properties::F1CertificateRecordToJson(record);
+    EXPECT_NE(json.find("\"reference_model\":\"represented_fp64_inputs_v1\""), std::string::npos);
+    EXPECT_NE(json.find("\"claim_string\":\"represented_fp64_inputs\""), std::string::npos);
+    EXPECT_NE(json.find("\"eri_exact_gaussian_error_bound\":null"), std::string::npos);
+    EXPECT_NE(json.find("\"eri_reference_values\":\"represented_fp64\""), std::string::npos);
+
+    for (const char* key : {"basis_digest",
+                            "geometry_digest",
+                            "grid_digest",
+                            "ao_value_gradient_stream_digest",
+                            "overlap_digest",
+                            "eri_stream_digest",
+                            "density_or_projector_digest",
+                            "qcx_revision",
+                            "excgrid_revision",
+                            "boys_revision",
+                            "compiler_and_version",
+                            "libm_and_version",
+                            "floating_point_mode",
+                            "integral_family_and_screen",
+                            "xc_math_backend",
+                            "basis_convention",
+                            "grid_semantics",
+                            "exact_integral_semantics",
+                            "overlap_semantics",
+                            "xc_semantics",
+                            "numerical_environment",
+                            "lambda_min_s_lower",
+                            "epsilon_x_upper",
+                            "occupied_frame_error_upper",
+                            "projector_error_upper",
+                            "ao_value_radius_max",
+                            "ao_gradient_radius_max",
+                            "eri_e0_max",
+                            "eri_weighted_e0",
+                            "rho_width_max",
+                            "sigma_width_max",
+                            "xc_potential_error_norm",
+                            "xc_action_error_norm",
+                            "one_electron_error_norm",
+                            "contraction_rounding_norm",
+                            "hessian_input_error_norm"})
+    {
+        const std::string needle = std::string("\"") + key + "\":";
+        EXPECT_NE(json.find(needle), std::string::npos) << key;
+    }
+
     ASSERT_EQ(record.inputDigests.size(), 8U);
     EXPECT_EQ(record.inputDigests[0].rfind("geometry=fnv1a64:", 0), 0U);
     EXPECT_EQ(record.inputDigests[6].rfind("grid=fnv1a64:", 0), 0U);
@@ -516,6 +599,18 @@ TEST(F1CertificateTest, PbeCertificateRefusesWithTheIncompleteBuildEnvelope) {
     EXPECT_EQ(certified->sBox, 0.0);
     EXPECT_EQ(certified->s1, 0.0);
     EXPECT_EQ(certified->pathJetPoints, 0U);
+    EXPECT_EQ(certified->referenceModel, F1ReferenceModel::kRepresentedFp64Inputs);
+    EXPECT_EQ(certified->claimString, "represented_fp64_inputs");
+    EXPECT_GT(certified->inputLedger.lambdaMinSLower, 0.0);
+    EXPECT_GT(certified->inputLedger.epsilonXUpper, 0.0);
+    EXPECT_GE(certified->inputLedger.rhoWidthMax, 0.0);
+    EXPECT_GE(certified->inputLedger.sigmaWidthMax, 0.0);
+    EXPECT_EQ(certified->inputLedger.aoValueRadiusMax, 0.0);
+    EXPECT_EQ(certified->inputLedger.aoGradientRadiusMax, 0.0);
+    EXPECT_FALSE(certified->inputProvenance.aoValueGradientStreamDigest.empty());
+    EXPECT_FALSE(certified->inputProvenance.eriStreamDigest.empty());
+    EXPECT_NE(certified->inputProvenance.aoValueGradientStreamDigest,
+              certified->inputProvenance.gridDigest);
 }
 
 TEST(F1CertificateTest, NamedRefusalsAreReturnedAsRefusedRecords) {
@@ -977,6 +1072,306 @@ TEST(F1CertificateTest, FourHalfTransformPerturbationStaysInsideForwardEnvelope)
     }
 
     EXPECT_GE(qcx::properties::internal::F1ErrorFrobeniusUpper(errorRadius), actualError.norm());
+}
+
+TEST(F1CertificateTest, ReferenceModelProvenanceAndJsonControls) {
+    auto fixtureResult = MakeWaterFixture();
+    ASSERT_TRUE(fixtureResult.has_value()) << fixtureResult.error().message;
+    WaterFixture& fixture = **fixtureResult;
+    EXPECT_EQ(qcx::properties::F1ReferenceModelName(F1ReferenceModel::kRepresentedFp64Inputs),
+              "represented_fp64_inputs_v1");
+    EXPECT_EQ(qcx::properties::F1ClaimString(F1ReferenceModel::kRepresentedFp64Inputs),
+              "represented_fp64_inputs");
+    EXPECT_EQ(qcx::properties::F1ReferenceModelName(F1ReferenceModel::kExactGaussianFiniteBasis),
+              "exact_finite_basis_gaussian");
+    EXPECT_EQ(qcx::properties::F1ClaimString(F1ReferenceModel::kExactGaussianFiniteBasis),
+              "exact_finite_basis_gaussian");
+
+    F1CertificateOptions options = HfOptions();
+    options.referenceModel.reset();
+    auto missing = CertifyXcCurvature(fixture.molecule,
+                                      fixture.basis,
+                                      fixture.rhf,
+                                      fixture.geometry.overlap,
+                                      fixture.geometry.core,
+                                      options);
+    ASSERT_TRUE(missing.has_value()) << missing.error().message;
+    EXPECT_EQ(missing->status, F1CertificateStatus::kRefused);
+    EXPECT_EQ(missing->refusalId, qcx::properties::refusal::kF1ReferenceModelMissing.id);
+    EXPECT_EQ(missing->claimString, "");
+
+    options = HfOptions();
+    options.referenceModel = F1ReferenceModel::kExactGaussianFiniteBasis;
+    auto exact = CertifyXcCurvature(fixture.molecule,
+                                    fixture.basis,
+                                    fixture.rhf,
+                                    fixture.geometry.overlap,
+                                    fixture.geometry.core,
+                                    options);
+    ASSERT_TRUE(exact.has_value()) << exact.error().message;
+    EXPECT_EQ(exact->status, F1CertificateStatus::kRefused);
+    EXPECT_EQ(exact->refusalId, qcx::properties::refusal::kF1AoEnclosureUnavailable.id);
+    EXPECT_EQ(exact->referenceModel, F1ReferenceModel::kExactGaussianFiniteBasis);
+    EXPECT_EQ(exact->claimString, "exact_finite_basis_gaussian");
+
+    options = HfOptions();
+    options.provenance.qcxRevision.clear();
+    auto incomplete = CertifyXcCurvature(fixture.molecule,
+                                         fixture.basis,
+                                         fixture.rhf,
+                                         fixture.geometry.overlap,
+                                         fixture.geometry.core,
+                                         options);
+    ASSERT_TRUE(incomplete.has_value()) << incomplete.error().message;
+    EXPECT_EQ(incomplete->status, F1CertificateStatus::kRefused);
+    EXPECT_EQ(incomplete->refusalId, qcx::properties::refusal::kF1InputDigestMissing.id);
+}
+
+TEST(F1CertificateTest, VerifiedSpdInverseSqrtAndFrameEnclosures) {
+    Eigen::MatrixXd lower(4, 4);
+    lower << 2.0, 0.0, 0.0, 0.0, 0.3, 1.5, 0.0, 0.0, -0.2, 0.4, 1.2, 0.0, 0.1, -0.3, 0.5, 1.1;
+    const Eigen::MatrixXd overlap = lower * lower.transpose();
+    const Eigen::MatrixXd zero = Eigen::MatrixXd::Zero(4, 4);
+    auto spd = qcx::properties::internal::CertifyPositiveDefinite(overlap, zero);
+    ASSERT_TRUE(spd.has_value()) << spd.error().message;
+    const Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> solver(overlap);
+    ASSERT_EQ(solver.info(), Eigen::Success);
+    EXPECT_GT(spd->lambdaMinLower, 0.0);
+    EXPECT_LE(spd->lambdaMinLower, solver.eigenvalues().minCoeff() + 1e-13);
+    EXPECT_LT(spd->factorResidualFrobeniusUpper, 1e-12);
+    EXPECT_GT(spd->factorInverseFrobeniusUpper, 0.0);
+
+    const Eigen::MatrixXd xHat = solver.eigenvectors() *
+                                 solver.eigenvalues().cwiseInverse().cwiseSqrt().asDiagonal() *
+                                 solver.eigenvectors().transpose();
+    auto xCertificate = qcx::properties::internal::CertifyInverseSquareRoot(overlap, zero, xHat);
+    ASSERT_TRUE(xCertificate.has_value()) << xCertificate.error().message;
+    const Eigen::MatrixXd trueX = solver.eigenvectors() *
+                                  solver.eigenvalues().cwiseInverse().cwiseSqrt().asDiagonal() *
+                                  solver.eigenvectors().transpose();
+    EXPECT_GT(xCertificate->epsilonXUpper, 0.0);
+    EXPECT_LT(xCertificate->epsilonXUpper, 1e-10);
+    EXPECT_LT((xCertificate->inverseSquareRoot - trueX).norm(),
+              xCertificate->epsilonXUpper + 1e-14);
+    EXPECT_LT(xCertificate->residualFrobeniusUpper, 1e-12);
+    EXPECT_LT(xCertificate->symmetrisationErrorUpper, 1e-14);
+
+    Eigen::MatrixXd skew = xHat;
+    skew(0, 1) += 1e-13;
+    auto skewCertificate = qcx::properties::internal::CertifyInverseSquareRoot(overlap, zero, skew);
+    ASSERT_TRUE(skewCertificate.has_value()) << skewCertificate.error().message;
+    EXPECT_GT(skewCertificate->symmetrisationErrorUpper, 5e-14);
+    const Eigen::MatrixXd symmetricSkew = 0.5 * (skew + skew.transpose());
+    EXPECT_LE((skew - symmetricSkew).norm(), skewCertificate->symmetrisationErrorUpper + 1e-15);
+
+    auto negativeCandidate =
+        qcx::properties::internal::CertifyInverseSquareRoot(overlap, zero, -xHat);
+    ASSERT_FALSE(negativeCandidate.has_value());
+    EXPECT_EQ(negativeCandidate.error().id, qcx::properties::refusal::kF1InverseSqrtUnverified.id);
+
+    Eigen::MatrixXd indefinite = Eigen::MatrixXd::Identity(3, 3);
+    indefinite(1, 1) = -1e-18;
+    auto badSpd =
+        qcx::properties::internal::CertifyPositiveDefinite(indefinite, Eigen::MatrixXd::Zero(3, 3));
+    ASSERT_FALSE(badSpd.has_value());
+    EXPECT_EQ(badSpd.error().id, qcx::properties::refusal::kF1OverlapNotPositive.id);
+
+    auto wideBlock = qcx::properties::internal::CertifyPositiveDefinite(
+        overlap, Eigen::MatrixXd::Constant(4, 4, 1.0));
+    ASSERT_FALSE(wideBlock.has_value());
+    EXPECT_EQ(wideBlock.error().id, qcx::properties::refusal::kF1OverlapNotPositive.id);
+
+    Eigen::MatrixXd frameLower(3, 3);
+    frameLower << 1.7, 0.0, 0.0, 0.25, 1.3, 0.0, -0.15, 0.2, 1.1;
+    const Eigen::MatrixXd frameOverlap = frameLower * frameLower.transpose();
+    const Eigen::MatrixXd frameZero = Eigen::MatrixXd::Zero(3, 3);
+    const Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> frameSolver(frameOverlap);
+    ASSERT_EQ(frameSolver.info(), Eigen::Success);
+    const Eigen::MatrixXd frameXHat =
+        frameSolver.eigenvectors() *
+        frameSolver.eigenvalues().cwiseInverse().cwiseSqrt().asDiagonal() *
+        frameSolver.eigenvectors().transpose();
+    auto frameXCertificate =
+        qcx::properties::internal::CertifyInverseSquareRoot(frameOverlap, frameZero, frameXHat);
+    ASSERT_TRUE(frameXCertificate.has_value()) << frameXCertificate.error().message;
+    auto frame = qcx::properties::internal::ReorthonormaliseFrame(
+        *frameXCertificate, Eigen::MatrixXd::Identity(3, 3), frameOverlap, frameZero, 1);
+    ASSERT_TRUE(frame.has_value()) << frame.error().message;
+    EXPECT_LT(frame->orthonormalGramResidualUpper, 1e-12);
+    EXPECT_LT(frame->orthonormalityResidualUpper, 1e-12);
+    EXPECT_LT(frame->occupiedProjectorResidualUpper, 1e-12);
+    EXPECT_LT(frame->frameCorrectionUpper, 1e-12);
+    EXPECT_LE((frame->orthonormalBasis.transpose() * frame->orthonormalBasis -
+               Eigen::MatrixXd::Identity(3, 3))
+                  .norm(),
+              1e-10);
+    EXPECT_LE((frame->coefficientsAo.transpose() * frameOverlap * frame->coefficientsAo -
+               Eigen::MatrixXd::Identity(3, 3))
+                  .norm(),
+              1e-10);
+    const Eigen::MatrixXd& projector = frame->occupiedProjectorAo;
+    EXPECT_LE((projector - projector.transpose()).norm(), 1e-12);
+    EXPECT_LE((projector * frameOverlap * projector - projector).norm(), 1e-10);
+
+    auto scaledFrame = qcx::properties::internal::ReorthonormaliseFrame(
+        *frameXCertificate, 2.0 * Eigen::MatrixXd::Identity(3, 3), frameOverlap, frameZero, 1);
+    ASSERT_TRUE(scaledFrame.has_value()) << scaledFrame.error().message;
+    EXPECT_LT(scaledFrame->orthonormalityResidualUpper, 1e-12);
+
+    Eigen::VectorXd energies(3);
+    energies << -1.0, -0.5, 0.3;
+    auto gap = qcx::properties::internal::CertifyOccupiedGapLower(energies, 2);
+    ASSERT_TRUE(gap.has_value()) << gap.error().message;
+    EXPECT_GT(*gap, 0.0);
+    EXPECT_NEAR(*gap, 0.8, 1e-12);
+    Eigen::VectorXd crossing(2);
+    crossing << -0.1, -0.2;
+    auto badGap = qcx::properties::internal::CertifyOccupiedGapLower(crossing, 1);
+    ASSERT_FALSE(badGap.has_value());
+    EXPECT_EQ(badGap.error().id, qcx::properties::refusal::kF1OccupiedGapUnresolved.id);
+}
+
+TEST(F1CertificateTest, AoPointWrapperAndDensitySigmaBoxes) {
+    auto fixtureResult = MakeWaterFixture();
+    ASSERT_TRUE(fixtureResult.has_value()) << fixtureResult.error().message;
+    WaterFixture& fixture = **fixtureResult;
+    auto evaluator = qcx::grid::AoEvaluator::Create(fixture.molecule, fixture.basis);
+    ASSERT_TRUE(evaluator.has_value()) << evaluator.error().message;
+
+    const std::array<double, 3> point{0.08, 0.12, -0.18};
+    std::vector<double> values(kNumBasis, 0.0);
+    std::vector<double> gradients(3 * kNumBasis, 0.0);
+    evaluator->EvaluateGradients(point, std::span<double>(values), std::span<double>(gradients));
+    auto ao = qcx::properties::internal::EvaluateGradientsEnclosed(
+        *evaluator, point, qcx::properties::internal::AoBoundDomain::kRepresentedFp64Output);
+    ASSERT_TRUE(ao.has_value()) << ao.error().message;
+    ASSERT_EQ(ao->values.size(), kNumBasis);
+    ASSERT_EQ(ao->gradients.size(), kNumBasis);
+
+    for (std::size_t mu = 0; mu < kNumBasis; ++mu)
+    {
+        EXPECT_DOUBLE_EQ(ao->values[mu].lo, values[mu]);
+        EXPECT_DOUBLE_EQ(ao->values[mu].hi, values[mu]);
+
+        for (std::size_t axis = 0; axis < 3; ++axis)
+        {
+            EXPECT_DOUBLE_EQ(ao->gradients[mu][axis].lo, gradients[3 * mu + axis]);
+            EXPECT_DOUBLE_EQ(ao->gradients[mu][axis].hi, gradients[3 * mu + axis]);
+        }
+    }
+
+    auto exactAo = qcx::properties::internal::EvaluateGradientsEnclosed(
+        *evaluator, point, qcx::properties::internal::AoBoundDomain::kExactGaussian);
+    ASSERT_FALSE(exactAo.has_value());
+    EXPECT_EQ(exactAo.error().id, qcx::properties::refusal::kF1AoEnclosureUnavailable.id);
+    auto badPoint = qcx::properties::internal::EvaluateGradientsEnclosed(
+        *evaluator,
+        {std::numeric_limits<double>::quiet_NaN(), 0.0, 0.0},
+        qcx::properties::internal::AoBoundDomain::kRepresentedFp64Output);
+    ASSERT_FALSE(badPoint.has_value());
+    EXPECT_EQ(badPoint.error().id, qcx::properties::refusal::kF1AoEnclosureUnavailable.id);
+
+    const Eigen::MatrixXd zeroRadius = Eigen::MatrixXd::Zero(kNumBasis, kNumBasis);
+    const Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> overlapSolver(fixture.geometry.overlap);
+    ASSERT_EQ(overlapSolver.info(), Eigen::Success);
+    const Eigen::MatrixXd xHat =
+        overlapSolver.eigenvectors() *
+        overlapSolver.eigenvalues().cwiseInverse().cwiseSqrt().asDiagonal() *
+        overlapSolver.eigenvectors().transpose();
+    auto xCertificate = qcx::properties::internal::CertifyInverseSquareRoot(
+        fixture.geometry.overlap, zeroRadius, xHat);
+    ASSERT_TRUE(xCertificate.has_value()) << xCertificate.error().message;
+    const Eigen::MatrixXd squareRoot = overlapSolver.eigenvectors() *
+                                       overlapSolver.eigenvalues().cwiseSqrt().asDiagonal() *
+                                       overlapSolver.eigenvectors().transpose();
+    auto frame =
+        qcx::properties::internal::ReorthonormaliseFrame(*xCertificate,
+                                                         squareRoot * fixture.rhf.coefficients,
+                                                         fixture.geometry.overlap,
+                                                         zeroRadius,
+                                                         kOccupied);
+    ASSERT_TRUE(frame.has_value()) << frame.error().message;
+
+    auto box = qcx::properties::internal::ContractDensitySigmaBox(*frame, kOccupied, *ao);
+    ASSERT_TRUE(box.has_value()) << box.error().message;
+    EXPECT_FALSE(box->exactZeroAoVector);
+    EXPECT_EQ(box->occupiedTerms, kOccupied);
+
+    long double rhoReference = 0.0L;
+    std::array<long double, 3> gradientReference{0.0L, 0.0L, 0.0L};
+
+    for (std::size_t orbital = 0; orbital < kOccupied; ++orbital)
+    {
+        long double projection = 0.0L;
+        std::array<long double, 3> gradientProjection{0.0L, 0.0L, 0.0L};
+
+        for (std::size_t mu = 0; mu < kNumBasis; ++mu)
+        {
+            const long double coefficient = static_cast<long double>(frame->coefficientsAo(
+                static_cast<Eigen::Index>(mu), static_cast<Eigen::Index>(orbital)));
+            projection += coefficient * static_cast<long double>(values[mu]);
+
+            for (std::size_t axis = 0; axis < 3; ++axis)
+            {
+                gradientProjection[axis] +=
+                    coefficient * static_cast<long double>(gradients[3 * mu + axis]);
+            }
+        }
+
+        rhoReference += 2.0L * projection * projection;
+
+        for (std::size_t axis = 0; axis < 3; ++axis)
+        {
+            gradientReference[axis] += 4.0L * projection * gradientProjection[axis];
+        }
+    }
+
+    long double sigmaReference = 0.0L;
+
+    for (std::size_t axis = 0; axis < 3; ++axis)
+    {
+        sigmaReference += gradientReference[axis] * gradientReference[axis];
+    }
+
+    EXPECT_LE(static_cast<long double>(box->rho.lo), rhoReference);
+    EXPECT_GE(static_cast<long double>(box->rho.hi), rhoReference);
+
+    for (std::size_t axis = 0; axis < 3; ++axis)
+    {
+        EXPECT_LE(static_cast<long double>(box->gradRho[axis].lo), gradientReference[axis]);
+        EXPECT_GE(static_cast<long double>(box->gradRho[axis].hi), gradientReference[axis]);
+    }
+
+    EXPECT_LE(static_cast<long double>(box->sigma.lo), sigmaReference);
+    EXPECT_GE(static_cast<long double>(box->sigma.hi), sigmaReference);
+
+    auto zeroAo = *ao;
+
+    for (auto& value : zeroAo.values)
+    {
+        value = qcx::properties::internal::F1PointInterval(0.0);
+    }
+
+    for (auto& gradient : zeroAo.gradients)
+    {
+        for (auto& axis : gradient)
+        {
+            axis = qcx::properties::internal::F1PointInterval(0.0);
+        }
+    }
+
+    auto zeroBox = qcx::properties::internal::ContractDensitySigmaBox(*frame, kOccupied, zeroAo);
+    ASSERT_TRUE(zeroBox.has_value()) << zeroBox.error().message;
+    EXPECT_TRUE(zeroBox->exactZeroAoVector);
+    EXPECT_EQ(zeroBox->rho.lo, 0.0);
+    EXPECT_EQ(zeroBox->rho.hi, 0.0);
+
+    qcx::properties::internal::CertifiedOrbitalFrame zeroFrame = *frame;
+    zeroFrame.coefficientsAo = Eigen::MatrixXd::Zero(static_cast<Eigen::Index>(kNumBasis),
+                                                     static_cast<Eigen::Index>(kNumBasis));
+    auto lowDensity = qcx::properties::internal::ContractDensitySigmaBox(zeroFrame, kOccupied, *ao);
+    ASSERT_FALSE(lowDensity.has_value());
+    EXPECT_EQ(lowDensity.error().id, qcx::properties::refusal::kF1AoLowDensityUnresolved.id);
 }
 
 TEST(F1CertificateTest, SmetricRadiiCoverSampledOrbitalRotationPaths) {

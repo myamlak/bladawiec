@@ -1,5 +1,6 @@
 #include "qcx/properties/f1_certificate.hpp"
 
+#include "internal/f1_enclosures.hpp"
 #include "internal/f1_forward_error.hpp"
 #include "internal/f1_xc_interval.hpp"
 #include "internal/reference_validation.hpp"
@@ -26,6 +27,7 @@
 #include <excgrid/grid.hpp>
 #include <excgrid/kernel.hpp>
 #include <excgrid/xc_remainder.hpp>
+#include <iomanip>
 #include <limits>
 #include <memory>
 #include <sstream>
@@ -87,6 +89,10 @@ struct F1Midpoint {
     double basisOrthonormalityDefect = 0.0;
     std::unique_ptr<qcx::grid::XcGridEngine> engine;
     bool hasXc = false;
+    F1InputEnclosureLedger inputLedger;
+    std::string eriStreamDigest;
+    std::string aoStreamDigest;
+    internal::CertifiedOrbitalFrame frame;
 };
 
 // A stable 64-bit FNV-1a content digest over canonical bytes. Doubles are
@@ -793,50 +799,51 @@ qcx::Result<F1Midpoint> BuildF1Midpoint(const qcx::molecule::Molecule& molecule,
         return std::unexpected(transform.error());
     }
 
-    midpoint.inverseSquareRoot = transform->inverseSquareRoot;
+    const Eigen::MatrixXd zeroOverlapRadius = Eigen::MatrixXd::Zero(basis, basis);
+    auto xCertificate = internal::CertifyInverseSquareRoot(
+        overlap, zeroOverlapRadius, transform->inverseSquareRoot);
 
-    // The occupied orbitals in the orthonormal basis (C' = S^(1/2) C_ao),
-    // re-orthonormalised in the occupied span: C~_o = C' (C'^T C')^(-1/2).
-    const Eigen::MatrixXd occupiedOrth =
-        transform->squareRoot * reference.coefficients.leftCols(static_cast<Eigen::Index>(o));
-    const Eigen::MatrixXd gram = occupiedOrth.transpose() * occupiedOrth;
-    const Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> gramSolver(gram);
-
-    if (gramSolver.info() != Eigen::Success)
+    if (!xCertificate.has_value())
     {
-        return std::unexpected(
-            qcx::Error{qcx::ErrorCode::kInternalError,
-                       "F1 certificate: the occupied Gram matrix could not be diagonalised"});
+        return std::unexpected(xCertificate.error());
     }
 
-    const Eigen::VectorXd& gramEigenvalues = gramSolver.eigenvalues();
+    midpoint.inverseSquareRoot = xCertificate->inverseSquareRoot;
+    midpoint.inputLedger.lambdaMinSLower = xCertificate->overlap.lambdaMinLower;
+    midpoint.inputLedger.epsilonXUpper = xCertificate->epsilonXUpper;
 
-    if (gramEigenvalues.minCoeff() <=
-        kOccupiedGramFloor * std::max(1.0, gramEigenvalues.maxCoeff()))
+    const Eigen::MatrixXd orthonormalSeed = transform->squareRoot * reference.coefficients;
+    auto certifiedFrame = internal::ReorthonormaliseFrame(
+        *xCertificate, orthonormalSeed, overlap, zeroOverlapRadius, o);
+
+    if (!certifiedFrame.has_value())
     {
-        return std::unexpected(qcx::Refuse(
-            refusal::kF1ReferenceMismatch,
-            "F1 certificate: the occupied orbitals are linearly dependent in the overlap metric"));
+        return std::unexpected(certifiedFrame.error());
     }
 
-    const Eigen::VectorXd gramInverseRoots = gramEigenvalues.cwiseInverse().cwiseSqrt();
-    midpoint.occupiedBasis = occupiedOrth * gramSolver.eigenvectors() *
-                             gramInverseRoots.asDiagonal() * gramSolver.eigenvectors().transpose();
-
-    // A full orthonormal basis with the virtual complement from a Householder
-    // QR of the occupied block.
-    const Eigen::HouseholderQR<Eigen::MatrixXd> qr(midpoint.occupiedBasis);
-    const Eigen::MatrixXd qFull = qr.householderQ() * Eigen::MatrixXd::Identity(basis, basis);
-    midpoint.virtualBasis = qFull.rightCols(static_cast<Eigen::Index>(v));
-    midpoint.fullBasisOrth.resize(basis, basis);
-    midpoint.fullBasisOrth.leftCols(static_cast<Eigen::Index>(o)) = midpoint.occupiedBasis;
-    midpoint.fullBasisOrth.rightCols(static_cast<Eigen::Index>(v)) = midpoint.virtualBasis;
+    midpoint.frame = *certifiedFrame;
+    midpoint.fullBasisOrth = certifiedFrame->orthonormalBasis;
+    midpoint.occupiedBasis = midpoint.fullBasisOrth.leftCols(static_cast<Eigen::Index>(o));
+    midpoint.virtualBasis = midpoint.fullBasisOrth.rightCols(static_cast<Eigen::Index>(v));
 
     const Eigen::MatrixXd& x = midpoint.inverseSquareRoot;
-    midpoint.occupiedAo = x * midpoint.occupiedBasis;
-    midpoint.fullBasisAo = x * midpoint.fullBasisOrth;
+    midpoint.fullBasisAo = certifiedFrame->coefficientsAo;
+    midpoint.occupiedAo = midpoint.fullBasisAo.leftCols(static_cast<Eigen::Index>(o));
     midpoint.densityOrth = 2.0 * midpoint.occupiedBasis * midpoint.occupiedBasis.transpose();
     midpoint.spinSummedDensityAo = 2.0 * midpoint.occupiedAo * midpoint.occupiedAo.transpose();
+
+    midpoint.inputLedger.occupiedFrameErrorUpper =
+        std::max({certifiedFrame->frameCorrectionUpper,
+                  certifiedFrame->orthonormalGramResidualUpper,
+                  certifiedFrame->orthonormalityResidualUpper});
+    midpoint.inputLedger.projectorErrorUpper = certifiedFrame->occupiedProjectorResidualUpper;
+
+    auto occupiedGap = internal::CertifyOccupiedGapLower(reference.orbitalEnergies, o);
+
+    if (!occupiedGap.has_value())
+    {
+        return std::unexpected(occupiedGap.error());
+    }
 
     const Eigen::MatrixXd overlapDefect = x * overlap * x - Eigen::MatrixXd::Identity(basis, basis);
     midpoint.overlapTransformDefect = overlapDefect.norm();
@@ -899,6 +906,26 @@ qcx::Result<F1Midpoint> BuildF1Midpoint(const qcx::molecule::Molecule& molecule,
                         "F1 certificate: the basis has " + std::to_string(eriAo->Shape()[0]) +
                             " functions but the reference states " + std::to_string(n)));
     }
+
+    Fnv1a64 eriDigest;
+    eriDigest.String("represented_fp64_eri_stream_v1");
+    eriDigest.U64(static_cast<std::uint64_t>(n));
+
+    for (std::size_t p = 0; p < n; ++p)
+    {
+        for (std::size_t q = 0; q < n; ++q)
+        {
+            for (std::size_t r = 0; r < n; ++r)
+            {
+                for (std::size_t s = 0; s < n; ++s)
+                {
+                    eriDigest.Double((*eriAo)(p, q, r, s));
+                }
+            }
+        }
+    }
+
+    midpoint.eriStreamDigest = eriDigest.PrefixedHex();
 
     double eriAoFrobenius = 0.0;
     auto eriOrth = TransformEriToOrthonormal(*eriAo, x, eriAoFrobenius);
@@ -1034,6 +1061,107 @@ qcx::Result<F1Midpoint> BuildF1Midpoint(const qcx::molecule::Molecule& molecule,
     midpoint.lambdaMaxExchange = exchangeSolver.eigenvalues()(static_cast<Eigen::Index>(n * n - 1));
     midpoint.gammaJkUpper = std::max(2.0 * midpoint.lambdaMaxCoulomb, midpoint.lambdaMaxExchange);
     midpoint.nuclearRepulsion = qcx::molecule::NuclearRepulsionEnergy(molecule);
+
+    if (midpoint.hasXc)
+    {
+        const auto& blocks = midpoint.engine->Grid().Blocks();
+        const auto& evaluator = midpoint.engine->Evaluator();
+        Fnv1a64 aoDigest;
+        aoDigest.String("represented_fp64_ao_value_gradient_stream_v1");
+        aoDigest.U64(static_cast<std::uint64_t>(n));
+        double valueRadiusMax = 0.0;
+        double gradientRadiusMax = 0.0;
+        double rhoWidthMax = 0.0;
+        double sigmaWidthMax = 0.0;
+
+        for (const excgrid::Block& block : blocks)
+        {
+            for (std::size_t pointIndex = 0; pointIndex < block.pointCount; ++pointIndex)
+            {
+                const double weight = block.weights[pointIndex];
+
+                if (weight == 0.0)
+                {
+                    continue;
+                }
+
+                for (std::size_t axis = 0; axis < 3; ++axis)
+                {
+                    aoDigest.Double(block.points[pointIndex][axis]);
+                }
+
+                aoDigest.Double(weight);
+                auto enclosure = internal::EvaluateGradientsEnclosed(
+                    evaluator,
+                    block.points[pointIndex],
+                    internal::AoBoundDomain::kRepresentedFp64Output);
+
+                if (!enclosure.has_value())
+                {
+                    return std::unexpected(enclosure.error());
+                }
+
+                aoDigest.U64(static_cast<std::uint64_t>(enclosure->values.size()));
+
+                for (std::size_t mu = 0; mu < enclosure->values.size(); ++mu)
+                {
+                    const auto& value = enclosure->values[mu];
+                    aoDigest.Double(value.lo);
+                    aoDigest.Double(value.hi);
+                    valueRadiusMax = std::max(valueRadiusMax, internal::F1Up(value.hi - value.lo));
+
+                    for (std::size_t axis = 0; axis < 3; ++axis)
+                    {
+                        const auto& gradient = enclosure->gradients[mu][axis];
+                        aoDigest.Double(gradient.lo);
+                        aoDigest.Double(gradient.hi);
+                        gradientRadiusMax =
+                            std::max(gradientRadiusMax, internal::F1Up(gradient.hi - gradient.lo));
+                    }
+                }
+
+                auto densityBox = internal::ContractDensitySigmaBox(midpoint.frame, o, *enclosure);
+
+                if (!densityBox.has_value())
+                {
+                    return std::unexpected(densityBox.error());
+                }
+
+                if (densityBox->exactZeroAoVector)
+                {
+                    continue;
+                }
+
+                const double rhoWidth = internal::F1Up(densityBox->rho.hi - densityBox->rho.lo);
+                const double sigmaWidth =
+                    internal::F1Up(densityBox->sigma.hi - densityBox->sigma.lo);
+
+                if (!std::isfinite(rhoWidth) || !std::isfinite(sigmaWidth))
+                {
+                    return std::unexpected(
+                        qcx::Refuse(refusal::kF1DensityBoxInvalid,
+                                    "F1 certificate: a density or sigma box width is non-finite"));
+                }
+
+                rhoWidthMax = std::max(rhoWidthMax, rhoWidth);
+                sigmaWidthMax = std::max(sigmaWidthMax, sigmaWidth);
+            }
+        }
+
+        midpoint.aoStreamDigest = aoDigest.PrefixedHex();
+        midpoint.inputLedger.aoValueRadiusMax = valueRadiusMax;
+        midpoint.inputLedger.aoGradientRadiusMax = gradientRadiusMax;
+        midpoint.inputLedger.rhoWidthMax = rhoWidthMax;
+        midpoint.inputLedger.sigmaWidthMax = sigmaWidthMax;
+    } else
+    {
+        Fnv1a64 aoDigest;
+        aoDigest.String("represented_fp64_ao_value_gradient_stream_v1");
+        aoDigest.U64(static_cast<std::uint64_t>(n));
+        aoDigest.Bool(false);
+        midpoint.aoStreamDigest = aoDigest.PrefixedHex();
+    }
+
     return midpoint;
 }
 
@@ -1734,6 +1862,49 @@ qcx::Result<F1CertificateRecord> CertifyXcCurvature(const qcx::molecule::Molecul
         return std::unexpected(error);
     };
 
+    if (!options.referenceModel.has_value())
+    {
+        return fail(qcx::Refuse(refusal::kF1ReferenceModelMissing,
+                                "F1 certificate: the options do not declare a reference model"));
+    }
+
+    out.referenceModel = *options.referenceModel;
+    out.claimString = F1ClaimString(out.referenceModel);
+
+    if (out.referenceModel == F1ReferenceModel::kExactGaussianFiniteBasis)
+    {
+        return fail(qcx::Refuse(
+            refusal::kF1AoEnclosureUnavailable,
+            "F1 certificate: the exact finite-basis Gaussian reference requires interval AO, "
+            "overlap, one-electron and ERI enclosures that are not implemented"));
+    }
+
+    const F1RunProvenance& runProvenance = options.provenance;
+
+    if (runProvenance.qcxRevision.empty() || runProvenance.excgridRevision.empty() ||
+        runProvenance.boysRevision.empty() || runProvenance.compilerAndVersion.empty() ||
+        runProvenance.libmAndVersion.empty() || runProvenance.floatingPointMode.empty() ||
+        runProvenance.integralFamilyAndScreen.empty() || runProvenance.xcMathBackend.empty())
+    {
+        return fail(
+            qcx::Refuse(refusal::kF1InputDigestMissing,
+                        "F1 certificate: the represented input provenance metadata is incomplete"));
+    }
+
+    out.semantics.basisConvention =
+        "stored_post_parser_contractions; spherical_renormalized; solid_harmonic_schlegel; "
+        "cartesian_plain_2zeta_over_pi_3over4";
+    out.semantics.gridSemantics =
+        "fixed_represented_nodes_and_weights; dense_unscreened; active_weight_nonzero";
+    out.semantics.exactIntegralSemantics =
+        "represented_fp64_arrays_exact_dyadic; eri_exact_gaussian_error_bound=null";
+    out.semantics.overlapSemantics =
+        "represented_fp64_overlap_exact_dyadic; verified_lambda_min_and_inverse_sqrt";
+    out.semantics.xcSemantics =
+        "excgrid_interval_tier_2; closed_shell_spin_summed; path_jet_top_order_6";
+    out.semantics.numericalEnvironment =
+        "binary64_rn; no_fast_math; no_reassociation; " + runProvenance.floatingPointMode;
+
     if (out.intervalTierVersion.empty())
     {
         return fail(qcx::Refuse(
@@ -1824,6 +1995,29 @@ qcx::Result<F1CertificateRecord> CertifyXcCurvature(const qcx::molecule::Molecul
     out.inputDigests = ComputeInputDigests(
         molecule, basisSet, reference, overlap, coreHamiltonian, midpoint, options);
     out.gridFingerprint = DigestGrid(midpoint, options);
+    out.inputProvenance.referenceModel = out.referenceModel;
+    out.inputProvenance.basisDigest = DigestBasis(basisSet);
+    out.inputProvenance.geometryDigest = DigestGeometry(molecule);
+    out.inputProvenance.gridDigest = out.gridFingerprint;
+    out.inputProvenance.aoValueGradientStreamDigest = midpoint.aoStreamDigest;
+    out.inputProvenance.overlapDigest = DigestMatrix(overlap);
+    out.inputProvenance.eriStreamDigest = midpoint.eriStreamDigest;
+    out.inputProvenance.densityOrProjectorDigest = DigestMatrix(reference.density);
+    out.inputProvenance.qcxRevision = runProvenance.qcxRevision;
+    out.inputProvenance.excgridRevision = runProvenance.excgridRevision;
+    out.inputProvenance.boysRevision = runProvenance.boysRevision;
+    out.inputProvenance.compilerAndVersion = runProvenance.compilerAndVersion;
+    out.inputProvenance.libmAndVersion = runProvenance.libmAndVersion;
+    out.inputProvenance.floatingPointMode = runProvenance.floatingPointMode;
+    out.inputProvenance.integralFamilyAndScreen = runProvenance.integralFamilyAndScreen;
+    out.inputProvenance.xcMathBackend = runProvenance.xcMathBackend;
+    out.inputLedger = midpoint.inputLedger;
+    out.inputLedger.eriExactGaussianErrorBound = std::nullopt;
+    out.inputLedger.eriReferenceValues = "represented_fp64";
+    out.inputEnclosureCertified = false;
+    out.projectorPath.overlapMinEigenvalueLower = out.inputLedger.lambdaMinSLower;
+    out.projectorPath.overlapInverseSqrtResidualUpper = out.inputLedger.epsilonXUpper;
+    out.projectorPath.occupiedProjectorResidualUpper = out.inputLedger.projectorErrorUpper;
 
     auto orbitalResult = BuildF1OrbitalHessian(midpoint, options);
 
@@ -2014,6 +2208,184 @@ qcx::Result<F1CertificateRecord> CertifyXcCurvature(const qcx::molecule::Molecul
                      ? F1CertificateStatus::kPrototype
                      : F1CertificateStatus::kOffered;
     return out;
+}
+
+namespace {
+
+std::string JsonEscape(std::string_view text) {
+    std::string escaped;
+    escaped.reserve(text.size() + 8);
+
+    for (const char character : text)
+    {
+        switch (character)
+        {
+        case '\"':
+            escaped += "\\\"";
+            break;
+        case '\\':
+            escaped += "\\\\";
+            break;
+        case '\b':
+            escaped += "\\b";
+            break;
+        case '\f':
+            escaped += "\\f";
+            break;
+        case '\n':
+            escaped += "\\n";
+            break;
+        case '\r':
+            escaped += "\\r";
+            break;
+        case '\t':
+            escaped += "\\t";
+            break;
+        default:
+
+            if (static_cast<unsigned char>(character) < 0x20U)
+            {
+                char buffer[7] = {};
+                std::snprintf(buffer,
+                              sizeof(buffer),
+                              "\\u%04x",
+                              static_cast<unsigned int>(static_cast<unsigned char>(character)));
+                escaped += buffer;
+            } else
+            {
+                escaped += character;
+            }
+
+            break;
+        }
+    }
+
+    return escaped;
+}
+
+std::string JsonString(std::string_view text) {
+    return "\"" + JsonEscape(text) + "\"";
+}
+
+std::string JsonNumber(double value) {
+    if (!std::isfinite(value))
+    {
+        return "null";
+    }
+
+    std::ostringstream stream;
+    stream << std::setprecision(17) << value;
+    return stream.str();
+}
+
+std::string StatusName(F1CertificateStatus status) {
+    switch (status)
+    {
+    case F1CertificateStatus::kOffered:
+        return "offered";
+    case F1CertificateStatus::kRefused:
+        return "refused";
+    case F1CertificateStatus::kPrototype:
+        return "prototype";
+    }
+
+    return "refused";
+}
+
+std::string ScopeName(F1CertificateScope scope) {
+    return scope == F1CertificateScope::kDeclaredTables ? "declared_tables" : "qcx_model";
+}
+
+} // namespace
+
+std::string F1ReferenceModelName(F1ReferenceModel model) {
+    switch (model)
+    {
+    case F1ReferenceModel::kRepresentedFp64Inputs:
+        return "represented_fp64_inputs_v1";
+    case F1ReferenceModel::kExactGaussianFiniteBasis:
+        return "exact_finite_basis_gaussian";
+    }
+
+    return "represented_fp64_inputs_v1";
+}
+
+std::string F1ClaimString(F1ReferenceModel model) {
+    switch (model)
+    {
+    case F1ReferenceModel::kRepresentedFp64Inputs:
+        return "represented_fp64_inputs";
+    case F1ReferenceModel::kExactGaussianFiniteBasis:
+        return "exact_finite_basis_gaussian";
+    }
+
+    return "represented_fp64_inputs";
+}
+
+std::string F1CertificateRecordToJson(const F1CertificateRecord& record) {
+    const F1InputProvenance& provenance = record.inputProvenance;
+    const F1RecordSemantics& semantics = record.semantics;
+    const F1InputEnclosureLedger& ledger = record.inputLedger;
+
+    std::ostringstream out;
+    out << "{";
+    out << "\"reference_model\":" << JsonString(F1ReferenceModelName(record.referenceModel));
+    out << ",\"claim_string\":" << JsonString(record.claimString);
+    out << ",\"status\":" << JsonString(StatusName(record.status));
+    out << ",\"scope\":" << JsonString(ScopeName(record.scope));
+    out << ",\"functional\":" << JsonString(record.functional);
+    out << ",\"basis_name\":" << JsonString(record.basisName);
+    out << ",\"interval_tier_version\":" << JsonString(record.intervalTierVersion);
+    out << ",\"grid_fingerprint\":" << JsonString(record.gridFingerprint);
+    out << ",\"refusal_id\":" << JsonString(record.refusalId);
+    out << ",\"refusal_message\":" << JsonString(record.refusalMessage);
+    out << ",\"provenance\":{";
+    out << "\"basis_digest\":" << JsonString(provenance.basisDigest);
+    out << ",\"geometry_digest\":" << JsonString(provenance.geometryDigest);
+    out << ",\"grid_digest\":" << JsonString(provenance.gridDigest);
+    out << ",\"ao_value_gradient_stream_digest\":"
+        << JsonString(provenance.aoValueGradientStreamDigest);
+    out << ",\"overlap_digest\":" << JsonString(provenance.overlapDigest);
+    out << ",\"eri_stream_digest\":" << JsonString(provenance.eriStreamDigest);
+    out << ",\"density_or_projector_digest\":" << JsonString(provenance.densityOrProjectorDigest);
+    out << ",\"qcx_revision\":" << JsonString(provenance.qcxRevision);
+    out << ",\"excgrid_revision\":" << JsonString(provenance.excgridRevision);
+    out << ",\"boys_revision\":" << JsonString(provenance.boysRevision);
+    out << ",\"compiler_and_version\":" << JsonString(provenance.compilerAndVersion);
+    out << ",\"libm_and_version\":" << JsonString(provenance.libmAndVersion);
+    out << ",\"floating_point_mode\":" << JsonString(provenance.floatingPointMode);
+    out << ",\"integral_family_and_screen\":" << JsonString(provenance.integralFamilyAndScreen);
+    out << ",\"xc_math_backend\":" << JsonString(provenance.xcMathBackend);
+    out << "},\"semantics\":{";
+    out << "\"basis_convention\":" << JsonString(semantics.basisConvention);
+    out << ",\"grid_semantics\":" << JsonString(semantics.gridSemantics);
+    out << ",\"exact_integral_semantics\":" << JsonString(semantics.exactIntegralSemantics);
+    out << ",\"overlap_semantics\":" << JsonString(semantics.overlapSemantics);
+    out << ",\"xc_semantics\":" << JsonString(semantics.xcSemantics);
+    out << ",\"numerical_environment\":" << JsonString(semantics.numericalEnvironment);
+    out << "},\"ledger\":{";
+    out << "\"lambda_min_s_lower\":" << JsonNumber(ledger.lambdaMinSLower);
+    out << ",\"epsilon_x_upper\":" << JsonNumber(ledger.epsilonXUpper);
+    out << ",\"occupied_frame_error_upper\":" << JsonNumber(ledger.occupiedFrameErrorUpper);
+    out << ",\"projector_error_upper\":" << JsonNumber(ledger.projectorErrorUpper);
+    out << ",\"ao_value_radius_max\":" << JsonNumber(ledger.aoValueRadiusMax);
+    out << ",\"ao_gradient_radius_max\":" << JsonNumber(ledger.aoGradientRadiusMax);
+    out << ",\"eri_e0_max\":" << JsonNumber(ledger.eriE0Max);
+    out << ",\"eri_weighted_e0\":" << JsonNumber(ledger.eriWeightedE0);
+    out << ",\"rho_width_max\":" << JsonNumber(ledger.rhoWidthMax);
+    out << ",\"sigma_width_max\":" << JsonNumber(ledger.sigmaWidthMax);
+    out << ",\"xc_potential_error_norm\":" << JsonNumber(ledger.xcPotentialErrorNorm);
+    out << ",\"xc_action_error_norm\":" << JsonNumber(ledger.xcActionErrorNorm);
+    out << ",\"one_electron_error_norm\":" << JsonNumber(ledger.oneElectronErrorNorm);
+    out << ",\"contraction_rounding_norm\":" << JsonNumber(ledger.contractionRoundingNorm);
+    out << ",\"hessian_input_error_norm\":" << JsonNumber(ledger.hessianInputErrorNorm);
+    out << ",\"eri_exact_gaussian_error_bound\":"
+        << (ledger.eriExactGaussianErrorBound.has_value()
+                ? JsonNumber(*ledger.eriExactGaussianErrorBound)
+                : "null");
+    out << ",\"eri_reference_values\":" << JsonString(ledger.eriReferenceValues);
+    out << "}}";
+    return out.str();
 }
 
 } // namespace qcx::properties
