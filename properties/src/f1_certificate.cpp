@@ -2,6 +2,7 @@
 
 #include "internal/f1_enclosures.hpp"
 #include "internal/f1_forward_error.hpp"
+#include "internal/f1_hessian_build_error.hpp"
 #include "internal/f1_sha256.hpp"
 #include "internal/f1_xc_interval.hpp"
 #include "internal/reference_validation.hpp"
@@ -94,6 +95,19 @@ struct F1Midpoint {
     std::string eriStreamDigest;
     std::string aoStreamDigest;
     internal::CertifiedOrbitalFrame frame;
+    std::vector<double> eriOrthError;
+    internal::MatrixError coreOrthError;
+    internal::MatrixError coulombSuperError;
+    internal::MatrixError exchangeSuperError;
+    internal::MatrixError hfFockError;
+    Eigen::MatrixXd hfFockOrth;
+    double hfEriTransformUpper = 0.0;
+    double hfCoreTransformUpper = 0.0;
+    double hfFockContractionUpper = 0.0;
+    double hfMoBlockUpper = 0.0;
+    double hfHessianActionUpper = 0.0;
+    double hfOrbitalGradientErrorUpper = 0.0;
+    std::size_t gridPoints = 0;
 };
 
 // Canonical logical content streams for the F1 certificate digests. Doubles
@@ -409,10 +423,25 @@ void UnpackRotationIndex(std::size_t index,
 qcx::Result<qcx::memory::Tensor<double, 4, qcx::backend::CpuTag>> TransformEriToOrthonormal(
     const qcx::memory::Tensor<double, 4, qcx::backend::CpuTag>& eri,
     const Eigen::MatrixXd& transform,
-    double& inputFrobenius) {
+    double& inputFrobenius,
+    const internal::MatrixError& transformError,
+    std::vector<double>& outputError,
+    double& transformUpper) {
     const std::size_t n = static_cast<std::size_t>(transform.rows());
     const Eigen::Index n3 = static_cast<Eigen::Index>(n * n * n);
     const Eigen::MatrixXd transpose = transform.transpose();
+
+    if (!internal::MatrixErrorValid(transformError) ||
+        transformError.component.rows() != static_cast<Eigen::Index>(n) ||
+        transformError.component.cols() != static_cast<Eigen::Index>(n))
+    {
+        return std::unexpected(
+            qcx::Refuse(refusal::kF1HessianBuildBoundMissing,
+                        "F1 certificate: the ERI transform operand error matrix is invalid"));
+    }
+
+    internal::MatrixError transposeError = internal::ZeroError(n, n);
+    transposeError.component = transformError.component.transpose();
 
     // Step 1: out1(i, q, r, s) = sum_p X(p, i) eri(p, q, r, s).
     Eigen::MatrixXd packed(static_cast<Eigen::Index>(n), n3);
@@ -447,6 +476,16 @@ qcx::Result<qcx::memory::Tensor<double, 4, qcx::backend::CpuTag>> TransformEriTo
                        "F1 certificate: orthonormal ERI transform failed: " + t1.error().message});
     }
 
+    internal::MatrixError t1Error =
+        internal::ProductError(transpose, transposeError, packed, internal::ZeroError(n, n3), n);
+
+    if (!internal::MatrixErrorValid(t1Error))
+    {
+        return std::unexpected(
+            qcx::Refuse(refusal::kF1HessianBuildBoundMissing,
+                        "F1 certificate: the first ERI half-transform error matrix is invalid"));
+    }
+
     // Step 2: out2(i, j, r, s) = sum_q X(q, j) out1(i, q, r, s).
     Eigen::MatrixXd fromFirst(static_cast<Eigen::Index>(n), n3);
 
@@ -467,6 +506,25 @@ qcx::Result<qcx::memory::Tensor<double, 4, qcx::backend::CpuTag>> TransformEriTo
         }
     }
 
+    internal::MatrixError fromFirstError = internal::ZeroError(n, n3);
+
+    for (std::size_t q = 0; q < n; ++q)
+    {
+        for (std::size_t i = 0; i < n; ++i)
+        {
+            for (std::size_t r = 0; r < n; ++r)
+            {
+                for (std::size_t s = 0; s < n; ++s)
+                {
+                    fromFirstError.component(static_cast<Eigen::Index>(q),
+                                             static_cast<Eigen::Index>((i * n + r) * n + s)) =
+                        t1Error.component(static_cast<Eigen::Index>(i),
+                                          static_cast<Eigen::Index>((q * n + r) * n + s));
+                }
+            }
+        }
+    }
+
     auto t2 = qcx::linalg::DenseMultiply(transpose, fromFirst);
 
     if (!t2.has_value())
@@ -474,6 +532,16 @@ qcx::Result<qcx::memory::Tensor<double, 4, qcx::backend::CpuTag>> TransformEriTo
         return std::unexpected(
             qcx::Error{qcx::ErrorCode::kInternalError,
                        "F1 certificate: orthonormal ERI transform failed: " + t2.error().message});
+    }
+
+    internal::MatrixError t2Error =
+        internal::ProductError(transpose, transposeError, fromFirst, fromFirstError, n);
+
+    if (!internal::MatrixErrorValid(t2Error))
+    {
+        return std::unexpected(
+            qcx::Refuse(refusal::kF1HessianBuildBoundMissing,
+                        "F1 certificate: the second ERI half-transform error matrix is invalid"));
     }
 
     // Step 3: out3(i, j, k, s) = sum_r X(r, k) out2(i, j, r, s).
@@ -496,6 +564,25 @@ qcx::Result<qcx::memory::Tensor<double, 4, qcx::backend::CpuTag>> TransformEriTo
         }
     }
 
+    internal::MatrixError fromSecondError = internal::ZeroError(n, n3);
+
+    for (std::size_t r = 0; r < n; ++r)
+    {
+        for (std::size_t i = 0; i < n; ++i)
+        {
+            for (std::size_t j = 0; j < n; ++j)
+            {
+                for (std::size_t s = 0; s < n; ++s)
+                {
+                    fromSecondError.component(static_cast<Eigen::Index>(r),
+                                              static_cast<Eigen::Index>((i * n + j) * n + s)) =
+                        t2Error.component(static_cast<Eigen::Index>(j),
+                                          static_cast<Eigen::Index>((i * n + r) * n + s));
+                }
+            }
+        }
+    }
+
     auto t3 = qcx::linalg::DenseMultiply(transpose, fromSecond);
 
     if (!t3.has_value())
@@ -503,6 +590,16 @@ qcx::Result<qcx::memory::Tensor<double, 4, qcx::backend::CpuTag>> TransformEriTo
         return std::unexpected(
             qcx::Error{qcx::ErrorCode::kInternalError,
                        "F1 certificate: orthonormal ERI transform failed: " + t3.error().message});
+    }
+
+    internal::MatrixError t3Error =
+        internal::ProductError(transpose, transposeError, fromSecond, fromSecondError, n);
+
+    if (!internal::MatrixErrorValid(t3Error))
+    {
+        return std::unexpected(
+            qcx::Refuse(refusal::kF1HessianBuildBoundMissing,
+                        "F1 certificate: the third ERI half-transform error matrix is invalid"));
     }
 
     // Step 4: out(i, j, k, l) = sum_s X(s, l) out3(i, j, k, s).
@@ -525,6 +622,25 @@ qcx::Result<qcx::memory::Tensor<double, 4, qcx::backend::CpuTag>> TransformEriTo
         }
     }
 
+    internal::MatrixError fromThirdError = internal::ZeroError(n, n3);
+
+    for (std::size_t s = 0; s < n; ++s)
+    {
+        for (std::size_t i = 0; i < n; ++i)
+        {
+            for (std::size_t j = 0; j < n; ++j)
+            {
+                for (std::size_t k = 0; k < n; ++k)
+                {
+                    fromThirdError.component(static_cast<Eigen::Index>(s),
+                                             static_cast<Eigen::Index>((i * n + j) * n + k)) =
+                        t3Error.component(static_cast<Eigen::Index>(k),
+                                          static_cast<Eigen::Index>((i * n + j) * n + s));
+                }
+            }
+        }
+    }
+
     auto t4 = qcx::linalg::DenseMultiply(transpose, fromThird);
 
     if (!t4.has_value())
@@ -532,6 +648,16 @@ qcx::Result<qcx::memory::Tensor<double, 4, qcx::backend::CpuTag>> TransformEriTo
         return std::unexpected(
             qcx::Error{qcx::ErrorCode::kInternalError,
                        "F1 certificate: orthonormal ERI transform failed: " + t4.error().message});
+    }
+
+    internal::MatrixError t4Error =
+        internal::ProductError(transpose, transposeError, fromThird, fromThirdError, n);
+
+    if (!internal::MatrixErrorValid(t4Error))
+    {
+        return std::unexpected(
+            qcx::Refuse(refusal::kF1HessianBuildBoundMissing,
+                        "F1 certificate: the fourth ERI half-transform error matrix is invalid"));
     }
 
     auto result = qcx::memory::Tensor<double, 4, qcx::backend::CpuTag>::Create({n, n, n, n});
@@ -554,6 +680,33 @@ qcx::Result<qcx::memory::Tensor<double, 4, qcx::backend::CpuTag>> TransformEriTo
                 }
             }
         }
+    }
+
+    outputError.assign(static_cast<std::size_t>(n) * n * n * n, 0.0);
+
+    for (std::size_t i = 0; i < n; ++i)
+    {
+        for (std::size_t j = 0; j < n; ++j)
+        {
+            for (std::size_t k = 0; k < n; ++k)
+            {
+                for (std::size_t l = 0; l < n; ++l)
+                {
+                    outputError[((i * n + j) * n + k) * n + l] =
+                        t4Error.component(static_cast<Eigen::Index>(l),
+                                          static_cast<Eigen::Index>((i * n + j) * n + k));
+                }
+            }
+        }
+    }
+
+    transformUpper = internal::SpectralUpperFromFrobenius(t4Error);
+
+    if (!std::isfinite(transformUpper))
+    {
+        return std::unexpected(
+            qcx::Refuse(refusal::kF1HessianBuildBoundMissing,
+                        "F1 certificate: the ERI half-transform error norm is non-finite"));
     }
 
     result->MarkHostDirty();
@@ -607,6 +760,7 @@ struct F1OrbitalHessian {
     double gradientNorm = 0.0;
     double gammaJkUpper = 0.0;
     double hessianBuildErrorUpper = 0.0;
+    std::string hessianBuildMissingTerm;
     F1HessianBuildEnvelope envelope;
 };
 
@@ -932,7 +1086,12 @@ qcx::Result<F1Midpoint> BuildF1Midpoint(const qcx::molecule::Molecule& molecule,
     midpoint.eriStreamDigest = eriDigest.PrefixedHex();
 
     double eriAoFrobenius = 0.0;
-    auto eriOrth = TransformEriToOrthonormal(*eriAo, x, eriAoFrobenius);
+    internal::MatrixError xError = internal::ZeroError(basis, basis);
+    xError.component.setConstant(xCertificate->epsilonXUpper);
+    std::vector<double> eriOrthError;
+    double hfEriTransformUpper = 0.0;
+    auto eriOrth = TransformEriToOrthonormal(
+        *eriAo, x, eriAoFrobenius, xError, eriOrthError, hfEriTransformUpper);
 
     if (!eriOrth.has_value())
     {
@@ -940,13 +1099,64 @@ qcx::Result<F1Midpoint> BuildF1Midpoint(const qcx::molecule::Molecule& molecule,
     }
 
     midpoint.eriAoFrobenius = eriAoFrobenius;
+    midpoint.eriOrthError = std::move(eriOrthError);
+    midpoint.hfEriTransformUpper = hfEriTransformUpper;
 
     midpoint.hcoreFrobenius = coreHamiltonian.norm();
-    midpoint.coreOrth = x * coreHamiltonian * x;
+    const Eigen::MatrixXd hx = x * coreHamiltonian;
+    midpoint.coreOrth = hx * x;
+    auto hxError =
+        internal::ProductError(x, xError, coreHamiltonian, internal::ZeroError(basis, basis), n);
+
+    if (!internal::MatrixErrorValid(hxError))
+    {
+        return std::unexpected(
+            qcx::Refuse(refusal::kF1HessianBuildBoundMissing,
+                        "F1 certificate: the core-Hamiltonian first-transform error is invalid"));
+    }
+
+    auto coreError = internal::ProductError(hx, hxError, x, xError, n);
+
+    if (!internal::MatrixErrorValid(coreError))
+    {
+        return std::unexpected(
+            qcx::Refuse(refusal::kF1HessianBuildBoundMissing,
+                        "F1 certificate: the core-Hamiltonian transform error is invalid"));
+    }
+
+    midpoint.coreOrthError = std::move(coreError);
+    midpoint.hfCoreTransformUpper = internal::SpectralUpperFromFrobenius(midpoint.coreOrthError);
     const JkSupermatrices super = BuildJkSupermatrices(*eriOrth, n);
     midpoint.eriFrobenius = super.eriFrobenius;
     midpoint.superCoulomb = super.coulomb;
     midpoint.superExchange = super.exchange;
+
+    const Eigen::Index n2 = static_cast<Eigen::Index>(n * n);
+    internal::MatrixError superCoulombError = internal::ZeroError(n2, n2);
+    internal::MatrixError superExchangeError = internal::ZeroError(n2, n2);
+
+    for (std::size_t mu = 0; mu < n; ++mu)
+    {
+        for (std::size_t nu = 0; nu < n; ++nu)
+        {
+            const Eigen::Index row = static_cast<Eigen::Index>(mu * n + nu);
+
+            for (std::size_t l = 0; l < n; ++l)
+            {
+                for (std::size_t sIndex = 0; sIndex < n; ++sIndex)
+                {
+                    const Eigen::Index col = static_cast<Eigen::Index>(l * n + sIndex);
+                    superCoulombError.component(row, col) =
+                        midpoint.eriOrthError[((mu * n + nu) * n + l) * n + sIndex];
+                    superExchangeError.component(row, col) =
+                        midpoint.eriOrthError[((mu * n + l) * n + sIndex) * n + nu];
+                }
+            }
+        }
+    }
+
+    midpoint.coulombSuperError = std::move(superCoulombError);
+    midpoint.exchangeSuperError = std::move(superExchangeError);
 
     // The exchange fraction and the XC potential come from the functional's
     // own kernel; "hf" is the no-functional pure Hartree-Fock route.
@@ -996,7 +1206,97 @@ qcx::Result<F1Midpoint> BuildF1Midpoint(const qcx::molecule::Molecule& molecule,
 
     const Eigen::MatrixXd jValues = Unvectorise(*jResult, n);
     const Eigen::MatrixXd kValues = Unvectorise(*kResult, n);
-    midpoint.fockOrth = midpoint.coreOrth + jValues - 0.5 * midpoint.exchangeFraction * kValues;
+    midpoint.hfFockOrth = midpoint.coreOrth + jValues - 0.5 * midpoint.exchangeFraction * kValues;
+    midpoint.fockOrth = midpoint.hfFockOrth;
+
+    const internal::MatrixError densityErrorProduct =
+        internal::ProductError(midpoint.occupiedBasis,
+                               internal::ZeroError(basis, static_cast<Eigen::Index>(o)),
+                               midpoint.occupiedBasis.transpose(),
+                               internal::ZeroError(static_cast<Eigen::Index>(o), basis),
+                               o);
+
+    if (!internal::MatrixErrorValid(densityErrorProduct))
+    {
+        return std::unexpected(
+            qcx::Refuse(refusal::kF1HessianBuildBoundMissing,
+                        "F1 certificate: the density contraction error matrix is invalid"));
+    }
+
+    internal::MatrixError densityVectorError = internal::ZeroError(n2, 1);
+
+    for (std::size_t element = 0; element < n * n; ++element)
+    {
+        const Eigen::Index row = static_cast<Eigen::Index>(element / n);
+        const Eigen::Index col = static_cast<Eigen::Index>(element % n);
+        densityVectorError.component(static_cast<Eigen::Index>(element), 0) =
+            internal::HessianBuildMulUp(2.0, densityErrorProduct.component(row, col));
+    }
+
+    auto jError = internal::ProductError(
+        midpoint.superCoulomb, midpoint.coulombSuperError, densityVector, densityVectorError, n2);
+    auto kError = internal::ProductError(
+        midpoint.superExchange, midpoint.exchangeSuperError, densityVector, densityVectorError, n2);
+
+    if (!internal::MatrixErrorValid(jError) || !internal::MatrixErrorValid(kError))
+    {
+        return std::unexpected(
+            qcx::Refuse(refusal::kF1HessianBuildBoundMissing,
+                        "F1 certificate: the J/K contraction error matrix is invalid"));
+    }
+
+    internal::MatrixError jMatrixError = internal::ZeroError(basis, basis);
+    internal::MatrixError kMatrixError = internal::ZeroError(basis, basis);
+
+    for (std::size_t element = 0; element < n * n; ++element)
+    {
+        const Eigen::Index row = static_cast<Eigen::Index>(element / n);
+        const Eigen::Index col = static_cast<Eigen::Index>(element % n);
+        jMatrixError.component(row, col) = jError.component(static_cast<Eigen::Index>(element), 0);
+        kMatrixError.component(row, col) = kError.component(static_cast<Eigen::Index>(element), 0);
+    }
+
+    internal::MatrixError scaledKError = internal::ZeroError(basis, basis);
+
+    for (Eigen::Index row = 0; row < basis; ++row)
+    {
+        for (Eigen::Index col = 0; col < basis; ++col)
+        {
+            scaledKError.component(row, col) = internal::HessianBuildMulUp(
+                0.5 * std::abs(midpoint.exchangeFraction), kMatrixError.component(row, col));
+        }
+    }
+
+    internal::MatrixError fockError =
+        internal::AddError(midpoint.coreOrthError, internal::AddError(jMatrixError, scaledKError));
+
+    if (!internal::MatrixErrorValid(fockError))
+    {
+        return std::unexpected(
+            qcx::Refuse(refusal::kF1HessianBuildBoundMissing,
+                        "F1 certificate: the Fock construction error matrix is invalid"));
+    }
+
+    for (Eigen::Index row = 0; row < basis; ++row)
+    {
+        for (Eigen::Index col = 0; col < basis; ++col)
+        {
+            fockError.component(row, col) = internal::HessianBuildAddUp(
+                fockError.component(row, col),
+                internal::HessianBuildMulUp(internal::HessianBuildGammaUp(4),
+                                            std::abs(midpoint.hfFockOrth(row, col))));
+        }
+    }
+
+    if (!internal::MatrixErrorValid(fockError))
+    {
+        return std::unexpected(
+            qcx::Refuse(refusal::kF1HessianBuildBoundMissing,
+                        "F1 certificate: the Fock construction error matrix is non-finite"));
+    }
+
+    midpoint.hfFockError = std::move(fockError);
+    midpoint.hfFockContractionUpper = internal::SpectralUpperFromFrobenius(midpoint.hfFockError);
 
     if (midpoint.hasXc)
     {
@@ -1089,6 +1389,8 @@ qcx::Result<F1Midpoint> BuildF1Midpoint(const qcx::molecule::Molecule& molecule,
                 {
                     continue;
                 }
+
+                ++midpoint.gridPoints;
 
                 if (!aoDigest.Double(weight))
                 {
@@ -1256,137 +1558,310 @@ qcx::Result<internal::F1XcSums> EvaluateF1XcBuildEnvelope(
     return sums;
 }
 
-// The operation-counted forward-envelope components of the represented
-// HF/JK orbital Hessian at the midpoint. Each dense product carries its own
-// gamma_(2k-1) bound, and the nonnegative scalar sums are rounded upward.
-// The ERI-value, S^{-1/2}, occupied-frame, AO and XC action propagation
-// enclosures are not yet certified, so allTermsCertified stays false and the
-// caller refuses with properties.f1-hessian-build-bound-missing.
-F1HessianBuildEnvelope ComputeHfHessianEnvelope(const F1Midpoint& midpoint,
-                                                const Eigen::MatrixXd& hfHessian,
-                                                double gradientNorm) {
+internal::MatrixError ProjectBlockError(const Eigen::MatrixXd& leftBasis,
+                                        const Eigen::MatrixXd& rightBasis,
+                                        const Eigen::MatrixXd& matrix,
+                                        const internal::MatrixError& matrixError) {
+    const Eigen::Index n = matrix.rows();
+    const Eigen::Index p = leftBasis.cols();
+    const Eigen::Index q = rightBasis.cols();
+    auto first = internal::ProductError(leftBasis.transpose(),
+                                        internal::ZeroError(p, n),
+                                        matrix,
+                                        matrixError,
+                                        static_cast<std::uint64_t>(n));
+
+    if (!internal::MatrixErrorValid(first))
+    {
+        return internal::MatrixError{};
+    }
+
+    const Eigen::MatrixXd temporary = leftBasis.transpose() * matrix;
+    return internal::ProductError(
+        temporary, first, rightBasis, internal::ZeroError(n, q), static_cast<std::uint64_t>(n));
+}
+
+internal::MatrixError ScaleErrorUp(const internal::MatrixError& error, double scale) {
+    if (!internal::MatrixErrorValid(error) || !std::isfinite(scale))
+    {
+        return internal::MatrixError{};
+    }
+
+    internal::MatrixError result =
+        internal::ZeroError(error.component.rows(), error.component.cols());
+
+    for (Eigen::Index row = 0; row < error.component.rows(); ++row)
+    {
+        for (Eigen::Index col = 0; col < error.component.cols(); ++col)
+        {
+            result.component(row, col) =
+                internal::HessianBuildMulUp(std::abs(scale), error.component(row, col));
+        }
+    }
+
+    return result;
+}
+
+internal::HessianBuildTerms ComputeF1HessianTerms(const F1Midpoint& midpoint) {
     const std::size_t n = midpoint.n;
     const std::size_t o = midpoint.o;
     const std::size_t v = midpoint.v;
-    const std::size_t m = o * v;
+    const std::size_t dimension = o * v;
+    const Eigen::Index basis = static_cast<Eigen::Index>(n);
+    const Eigen::Index n2 = static_cast<Eigen::Index>(n * n);
 
-    F1HessianBuildEnvelope env;
-    env.rotationDimension = m;
-    env.allTermsCertified = false;
+    internal::HessianBuildTerms terms;
+    terms.rotationDimension = dimension;
+    terms.gridPoints = midpoint.gridPoints;
+    terms.unitActions = 0;
 
-    const double gTransform = internal::F1GammaRounding(2 * n - 1);
-    const double gContraction = internal::F1GammaRounding(2 * n * n - 1);
-    const double gTwo = internal::F1GammaRounding(2);
-    const double gThree = internal::F1GammaRounding(3);
+    const auto missing = [](const char* reason) {
+        internal::TermBound term;
+        term.certified = false;
+        term.missingReason = reason;
+        return term;
+    };
 
-    if (!std::isfinite(gTransform) || !std::isfinite(gContraction) || !std::isfinite(gTwo) ||
-        !std::isfinite(gThree))
+    terms.hfEriTransform = {midpoint.hfEriTransformUpper,
+                            std::isfinite(midpoint.hfEriTransformUpper) &&
+                                midpoint.hfEriTransformUpper >= 0.0,
+                            ""};
+    terms.hfFockContraction = {midpoint.hfFockContractionUpper,
+                               std::isfinite(midpoint.hfFockContractionUpper) &&
+                                   midpoint.hfFockContractionUpper >= 0.0,
+                               ""};
+    terms.hfMoBlock = missing("non-canonical MO block ledger is not available");
+    terms.hfHessianAction = missing("Hessian action ledger is not available");
+    terms.hfOrbitalGradient = missing("HF orbital-gradient error is not available");
+    terms.overlapTransform = missing("occupied-frame residual and projector difference are not "
+                                     "propagated into the Hessian envelope");
+    terms.aoEvaluation = {0.0, true, ""};
+
+    if (!midpoint.hasXc)
     {
-        env.totalUpper = std::numeric_limits<double>::infinity();
-        return env;
+        terms.xcDerivativeInterval = {0.0, true, ""};
+        terms.xcPotentialBlock = {0.0, true, ""};
+        terms.xcKernelAction = {0.0, true, ""};
+        terms.xcGridAccumulation = {0.0, true, ""};
+        terms.xcOrbitalGradient = {0.0, true, ""};
+    } else
+    {
+        terms.xcDerivativeInterval =
+            missing("Q-789 XC input-box derivative enclosure is not available");
+        terms.xcPotentialBlock =
+            missing("Q-789 XC box evaluation and potential propagation are not available");
+        terms.xcKernelAction =
+            missing("certified XcEvaluationBoundsBox action propagation is not available");
+        terms.xcGridAccumulation =
+            missing("signed-weight grid accumulation ledger is not certified");
+        terms.xcOrbitalGradient = missing("XC orbital-gradient error is not certified");
     }
 
-    const auto normUp = [](const Eigen::MatrixXd& matrix) {
-        double sum = 0.0;
+    if (!midpoint.hfFockError.valid || !midpoint.coreOrthError.valid ||
+        !midpoint.coulombSuperError.valid || !midpoint.exchangeSuperError.valid)
+    {
+        terms.hfFockContraction.certified = false;
+        terms.hfFockContraction.upper = 0.0;
+        terms.hfFockContraction.missingReason = "HF Fock input error matrices are missing";
+        return terms;
+    }
 
-        for (Eigen::Index row = 0; row < matrix.rows(); ++row)
+    auto fooError = ProjectBlockError(
+        midpoint.occupiedBasis, midpoint.occupiedBasis, midpoint.hfFockOrth, midpoint.hfFockError);
+    auto fvvError = ProjectBlockError(
+        midpoint.virtualBasis, midpoint.virtualBasis, midpoint.hfFockOrth, midpoint.hfFockError);
+    auto gaiError = ProjectBlockError(
+        midpoint.occupiedBasis, midpoint.virtualBasis, midpoint.hfFockOrth, midpoint.hfFockError);
+
+    if (!internal::MatrixErrorValid(fooError) || !internal::MatrixErrorValid(fvvError) ||
+        !internal::MatrixErrorValid(gaiError))
+    {
+        return terms;
+    }
+
+    const double fooUpper = internal::FrobeniusUpper(fooError);
+    const double fvvUpper = internal::FrobeniusUpper(fvvError);
+    const double gaiUpper = internal::FrobeniusUpper(gaiError);
+    const double moUpper = internal::SumSpectralUpper({fooUpper, fvvUpper, gaiUpper});
+
+    if (std::isfinite(moUpper))
+    {
+        terms.hfMoBlock = {moUpper, true, ""};
+    } else
+    {
+        terms.hfMoBlock = missing("non-canonical MO block error norm is non-finite");
+    }
+
+    if (std::isfinite(gaiUpper))
+    {
+        terms.hfOrbitalGradient = {gaiUpper, true, ""};
+    } else
+    {
+        terms.hfOrbitalGradient = missing("HF orbital-gradient error norm is non-finite");
+    }
+
+    const Eigen::MatrixXd gSuper =
+        2.0 * midpoint.superCoulomb - midpoint.exchangeFraction * midpoint.superExchange;
+    internal::MatrixError gSuperError = internal::ZeroError(n2, n2);
+
+    for (Eigen::Index row = 0; row < n2; ++row)
+    {
+        for (Eigen::Index col = 0; col < n2; ++col)
         {
-            for (Eigen::Index col = 0; col < matrix.cols(); ++col)
+            const double scaledCoulomb =
+                internal::HessianBuildMulUp(2.0, midpoint.coulombSuperError.component(row, col));
+            const double scaledExchange =
+                internal::HessianBuildMulUp(std::abs(midpoint.exchangeFraction),
+                                            midpoint.exchangeSuperError.component(row, col));
+            const double combined = internal::HessianBuildAddUp(scaledCoulomb, scaledExchange);
+            gSuperError.component(row, col) = internal::HessianBuildAddUp(
+                combined,
+                internal::HessianBuildMulUp(internal::HessianBuildGammaUp(3),
+                                            std::abs(gSuper(row, col))));
+        }
+    }
+
+    Eigen::MatrixXd deltaVectors(n2, static_cast<Eigen::Index>(dimension));
+    internal::MatrixError deltaError =
+        internal::ZeroError(n2, static_cast<Eigen::Index>(dimension));
+
+    for (std::size_t k = 0; k < dimension; ++k)
+    {
+        std::size_t i = 0;
+        std::size_t a = 0;
+        UnpackRotationIndex(k, v, i, a);
+        const Eigen::VectorXd u = midpoint.occupiedBasis.col(static_cast<Eigen::Index>(i));
+        const Eigen::VectorXd w = midpoint.virtualBasis.col(static_cast<Eigen::Index>(a));
+
+        for (std::size_t p = 0; p < n; ++p)
+        {
+            for (std::size_t q = 0; q < n; ++q)
             {
-                const double value = std::abs(matrix(row, col));
-                sum = internal::F1UpAdd(sum, internal::F1UpMul(value, value));
+                const Eigen::Index row = static_cast<Eigen::Index>(p * n + q);
+                const double first =
+                    u(static_cast<Eigen::Index>(p)) * w(static_cast<Eigen::Index>(q));
+                const double second =
+                    w(static_cast<Eigen::Index>(p)) * u(static_cast<Eigen::Index>(q));
+                deltaVectors(row, static_cast<Eigen::Index>(k)) = first + second;
+                const double magnitude = internal::HessianBuildAddUp(
+                    internal::HessianBuildMulUp(std::abs(u(static_cast<Eigen::Index>(p))),
+                                                std::abs(w(static_cast<Eigen::Index>(q)))),
+                    internal::HessianBuildMulUp(std::abs(w(static_cast<Eigen::Index>(p))),
+                                                std::abs(u(static_cast<Eigen::Index>(q)))));
+                deltaError.component(row, static_cast<Eigen::Index>(k)) =
+                    internal::HessianBuildMulUp(internal::HessianBuildGammaUp(3), magnitude);
+            }
+        }
+    }
+
+    auto columnsError = internal::ProductError(
+        gSuper, gSuperError, deltaVectors, deltaError, static_cast<std::uint64_t>(n2));
+
+    if (!internal::MatrixErrorValid(columnsError))
+    {
+        return terms;
+    }
+
+    internal::MatrixError hessianError = internal::ZeroError(static_cast<Eigen::Index>(dimension),
+                                                             static_cast<Eigen::Index>(dimension));
+
+    if (!hessianError.valid)
+    {
+        return terms;
+    }
+
+    for (std::size_t k = 0; k < dimension; ++k)
+    {
+        std::size_t i = 0;
+        std::size_t a = 0;
+        UnpackRotationIndex(k, v, i, a);
+        internal::MatrixError gaoError = internal::ZeroError(basis, basis);
+
+        for (std::size_t p = 0; p < n; ++p)
+        {
+            for (std::size_t q = 0; q < n; ++q)
+            {
+                gaoError.component(static_cast<Eigen::Index>(p), static_cast<Eigen::Index>(q)) =
+                    columnsError.component(static_cast<Eigen::Index>(p * n + q),
+                                           static_cast<Eigen::Index>(k));
             }
         }
 
-        return internal::F1UpSqrt(sum);
-    };
+        const Eigen::MatrixXd columnVector =
+            gSuper * deltaVectors.col(static_cast<Eigen::Index>(k));
+        const Eigen::MatrixXd gao = Unvectorise(columnVector, n);
+        auto exchangeError =
+            ProjectBlockError(midpoint.occupiedBasis, midpoint.virtualBasis, gao, gaoError);
 
-    const double normX = normUp(midpoint.inverseSquareRoot);
-    const double normCoulomb = internal::F1Up(midpoint.eriFrobenius);
-    const double normExchange = normCoulomb;
-    const double normHcore = internal::F1Up(midpoint.hcoreFrobenius);
-    const double normDensity = normUp(midpoint.densityOrth);
-    const double normFock = normUp(midpoint.fockOrth);
-    const double normHessian = normUp(hfHessian);
-    const double normCo = internal::F1UpSqrt(static_cast<double>(o));
-    const double normCv = internal::F1UpSqrt(static_cast<double>(v));
+        if (!internal::MatrixErrorValid(exchangeError))
+        {
+            return terms;
+        }
 
-    // Four ERI half-transforms: T_j = X^T T_{j-1}, each dot length n.
-    double eriNorm = internal::F1Up(midpoint.eriAoFrobenius);
-    double eriError = 0.0;
+        internal::MatrixError columnError = ScaleErrorUp(exchangeError, 2.0);
+        const Eigen::Index ei = static_cast<Eigen::Index>(i);
+        const Eigen::Index ea = static_cast<Eigen::Index>(a);
 
-    for (int stage = 0; stage < 4; ++stage)
-    {
-        const double nextNorm = internal::F1UpMul(normX, eriNorm);
-        eriError = internal::F1UpAdd(internal::F1UpMul(gTransform, nextNorm),
-                                     internal::F1UpMul(normX, eriError));
-        eriNorm = nextNorm;
+        for (std::size_t virtualIndex = 0; virtualIndex < v; ++virtualIndex)
+        {
+            const Eigen::Index vi = static_cast<Eigen::Index>(virtualIndex);
+            columnError.component(ei, vi) = internal::HessianBuildAddUp(
+                columnError.component(ei, vi),
+                internal::HessianBuildMulUp(2.0, fvvError.component(ea, vi)));
+        }
+
+        for (std::size_t occupiedIndex = 0; occupiedIndex < o; ++occupiedIndex)
+        {
+            const Eigen::Index oi = static_cast<Eigen::Index>(occupiedIndex);
+            columnError.component(oi, ea) = internal::HessianBuildAddUp(
+                columnError.component(oi, ea),
+                internal::HessianBuildMulUp(2.0, fooError.component(oi, ei)));
+        }
+
+        for (std::size_t row = 0; row < o; ++row)
+        {
+            for (std::size_t virtualIndex = 0; virtualIndex < v; ++virtualIndex)
+            {
+                const Eigen::Index flat = static_cast<Eigen::Index>(row * v + virtualIndex);
+                hessianError.component(flat, static_cast<Eigen::Index>(k)) =
+                    internal::HessianBuildAddUp(
+                        columnError.component(static_cast<Eigen::Index>(row),
+                                              static_cast<Eigen::Index>(virtualIndex)),
+                        internal::HessianBuildMulUp(
+                            internal::HessianBuildGammaUp(4),
+                            std::abs(midpoint.fockOrth(static_cast<Eigen::Index>(row),
+                                                       static_cast<Eigen::Index>(virtualIndex)))));
+            }
+        }
     }
 
-    env.hfEriTransformUpper = eriError;
+    internal::MatrixError symmetricError = internal::ZeroError(
+        static_cast<Eigen::Index>(dimension), static_cast<Eigen::Index>(dimension));
 
-    // Core Hamiltonian transform X H X and the J/K supermatrix contractions.
-    const double normX2 = internal::F1UpMul(normX, normX);
-    const double coreStage = internal::F1UpMul(gTransform, internal::F1UpMul(normX2, normHcore));
-    const double eCore = internal::F1UpAdd(coreStage, coreStage);
-    const double eSuperJ = eriError;
-    const double eSuperK = eriError;
-    const double eJ = internal::F1UpAdd(
-        internal::F1UpMul(eSuperJ, normDensity),
-        internal::F1UpMul(gContraction, internal::F1UpMul(normCoulomb, normDensity)));
-    const double eK = internal::F1UpAdd(
-        internal::F1UpMul(eSuperK, normDensity),
-        internal::F1UpMul(gContraction, internal::F1UpMul(normExchange, normDensity)));
-    const double exchangeScale = internal::F1Up(std::abs(midpoint.exchangeFraction));
-    const double eFock = internal::F1UpAdd(
-        eCore, internal::F1UpAdd(eJ, internal::F1UpMul(exchangeScale, internal::F1UpMul(0.5, eK))));
-    env.hfFockContractionUpper = eFock;
+    for (std::size_t row = 0; row < dimension; ++row)
+    {
+        for (std::size_t col = 0; col < dimension; ++col)
+        {
+            const Eigen::Index r = static_cast<Eigen::Index>(row);
+            const Eigen::Index c = static_cast<Eigen::Index>(col);
+            const double both = internal::HessianBuildAddUp(hessianError.component(r, c),
+                                                            hessianError.component(c, r));
+            symmetricError.component(r, c) = internal::HessianBuildMulUp(0.5, both);
+        }
+    }
 
-    // Full non-canonical MO blocks F_oo, F_vv and G_ai (two length-n products
-    // per block); the coefficient/frame error terms are missing and keep the
-    // envelope uncertified.
-    const double blockAmplification = internal::F1UpAdd(normCo, normCv);
-    const double projectedRounding = internal::F1UpMul(
-        gTransform, internal::F1UpMul(normFock, internal::F1UpMul(blockAmplification, normX)));
-    const double eFockProjected =
-        internal::F1UpAdd(internal::F1UpMul(eFock, blockAmplification), projectedRounding);
-    env.hfMoBlockUpper = internal::F1UpMul(2.0, eFockProjected);
-    env.hfOrbitalGradientErrorUpper = eFockProjected;
+    const double actionUpper = internal::FrobeniusUpper(symmetricError);
 
-    // Hessian action: Delta construction (two products and an addition),
-    // G(Delta) contraction of length n^2, the left/right MO projections of
-    // length n, the column assembly and the final symmetrisation.
-    const double normDelta = internal::F1UpSqrt(2.0 * static_cast<double>(m));
-    const double eDelta = internal::F1UpMul(gThree, internal::F1UpMul(2.0, normDelta));
-    const double normGSuper = internal::F1UpAdd(internal::F1UpMul(2.0, normCoulomb),
-                                                internal::F1UpMul(exchangeScale, normExchange));
-    const double eGSuper =
-        internal::F1UpAdd(internal::F1UpAdd(internal::F1UpMul(2.0, eSuperJ),
-                                            internal::F1UpMul(exchangeScale, eSuperK)),
-                          internal::F1UpMul(gTwo, normGSuper));
-    const double normAction = internal::F1UpMul(normGSuper, normDelta);
-    const double eApply =
-        internal::F1UpAdd(internal::F1UpAdd(internal::F1UpMul(eGSuper, normDelta),
-                                            internal::F1UpMul(gContraction, normAction)),
-                          internal::F1UpMul(normGSuper, eDelta));
-    const double eProjectedAction = internal::F1UpAdd(
-        internal::F1UpMul(eApply, blockAmplification),
-        internal::F1UpMul(
-            gTransform,
-            internal::F1UpMul(normAction, internal::F1UpMul(blockAmplification, normX))));
-    const double eTwoElectron = internal::F1UpMul(2.0, eProjectedAction);
-    env.hfHessianActionUpper =
-        internal::F1UpAdd(eTwoElectron, internal::F1UpMul(gTwo, normHessian));
+    if (std::isfinite(actionUpper))
+    {
+        terms.hfHessianAction = {actionUpper, true, ""};
+    } else
+    {
+        terms.hfHessianAction = missing("Hessian action error norm is non-finite");
+    }
 
-    // The missing ERI-value, S^{-1/2}, occupied-frame and AO terms are not
-    // certified: only the arithmetic rounding components above are recorded.
-    env.overlapTransformUpper = 0.0;
-    env.aoEvaluationUpper = 0.0;
-    env.totalUpper =
-        internal::F1UpAdd(internal::F1UpAdd(env.hfEriTransformUpper, env.hfFockContractionUpper),
-                          internal::F1UpAdd(env.hfMoBlockUpper, env.hfHessianActionUpper));
-    (void)gradientNorm;
-    return env;
+    (void)basis;
+    return terms;
 }
 
 qcx::Result<F1OrbitalHessian> BuildF1OrbitalHessian(
@@ -1473,8 +1948,7 @@ qcx::Result<F1OrbitalHessian> BuildF1OrbitalHessian(
     }
 
     Eigen::MatrixXd symmetricHessian = 0.5 * (hessian + hessian.transpose());
-    F1HessianBuildEnvelope buildEnvelope =
-        ComputeHfHessianEnvelope(midpoint, symmetricHessian, midpoint.gradientNorm);
+    internal::HessianBuildTerms terms = ComputeF1HessianTerms(midpoint);
 
     if (midpoint.hasXc)
     {
@@ -1518,20 +1992,27 @@ qcx::Result<F1OrbitalHessian> BuildF1OrbitalHessian(
                 "F1 certificate: the XC Hessian derivative-interval envelope is not finite"));
         }
 
-        buildEnvelope.xcDerivativeIntervalUpper = derivativePart;
-        buildEnvelope.xcPotentialBlockUpper = potentialPart;
-        buildEnvelope.xcOrbitalGradientErrorUpper = potentialPart;
-        buildEnvelope.xcKernelActionUpper = 0.0;
-        buildEnvelope.xcGridAccumulationUpper = 0.0;
-        buildEnvelope.gridPoints = envelope->livePoints;
-        buildEnvelope.unitActions = 0;
-        buildEnvelope.allTermsCertified = false;
-        buildEnvelope.totalUpper = internal::F1UpAdd(
-            internal::F1UpAdd(buildEnvelope.hfEriTransformUpper,
-                              buildEnvelope.hfFockContractionUpper),
-            internal::F1UpAdd(
-                internal::F1UpAdd(buildEnvelope.hfMoBlockUpper, buildEnvelope.hfHessianActionUpper),
-                internal::F1UpAdd(derivativePart, potentialPart)));
+        terms.xcDerivativeInterval.upper = derivativePart;
+        terms.xcDerivativeInterval.certified = false;
+        terms.xcDerivativeInterval.missingReason =
+            "Q-789 XC input-box derivative enclosure is not available";
+        terms.xcPotentialBlock.upper = potentialPart;
+        terms.xcPotentialBlock.certified = false;
+        terms.xcPotentialBlock.missingReason =
+            "Q-789 XC box evaluation and potential propagation are not available";
+        terms.xcOrbitalGradient.upper = potentialPart;
+        terms.xcOrbitalGradient.certified = false;
+        terms.xcOrbitalGradient.missingReason = "XC orbital-gradient error is not certified";
+        terms.xcKernelAction.upper = 0.0;
+        terms.xcKernelAction.certified = false;
+        terms.xcKernelAction.missingReason =
+            "certified XcEvaluationBoundsBox action propagation is not available";
+        terms.xcGridAccumulation.upper = 0.0;
+        terms.xcGridAccumulation.certified = false;
+        terms.xcGridAccumulation.missingReason =
+            "signed-weight grid accumulation ledger is not certified";
+        terms.gridPoints = envelope->livePoints;
+        terms.unitActions = 0;
 
         auto action = qcx::grid::XcKernelAction::Create(
             *midpoint.engine,
@@ -1569,13 +2050,27 @@ qcx::Result<F1OrbitalHessian> BuildF1OrbitalHessian(
         }
 
         symmetricHessian = 0.5 * (symmetricHessian + symmetricHessian.transpose());
-    } else
-    {
-        buildEnvelope.allTermsCertified = false;
-        buildEnvelope.xcOrbitalGradientErrorUpper = 0.0;
-        buildEnvelope.gridPoints = 0;
-        buildEnvelope.unitActions = 0;
     }
+
+    const auto assembled = internal::AssembleHessianBuildEnvelope(terms);
+    F1HessianBuildEnvelope buildEnvelope;
+    buildEnvelope.hfEriTransformUpper = assembled.envelope.hfEriTransformUpper;
+    buildEnvelope.hfFockContractionUpper = assembled.envelope.hfFockContractionUpper;
+    buildEnvelope.hfMoBlockUpper = assembled.envelope.hfMoBlockUpper;
+    buildEnvelope.hfHessianActionUpper = assembled.envelope.hfHessianActionUpper;
+    buildEnvelope.xcDerivativeIntervalUpper = assembled.envelope.xcDerivativeIntervalUpper;
+    buildEnvelope.xcPotentialBlockUpper = assembled.envelope.xcPotentialBlockUpper;
+    buildEnvelope.xcKernelActionUpper = assembled.envelope.xcKernelActionUpper;
+    buildEnvelope.xcGridAccumulationUpper = assembled.envelope.xcGridAccumulationUpper;
+    buildEnvelope.aoEvaluationUpper = assembled.envelope.aoEvaluationUpper;
+    buildEnvelope.overlapTransformUpper = assembled.envelope.overlapTransformUpper;
+    buildEnvelope.totalUpper = assembled.envelope.totalUpper;
+    buildEnvelope.hfOrbitalGradientErrorUpper = assembled.envelope.hfOrbitalGradientErrorUpper;
+    buildEnvelope.xcOrbitalGradientErrorUpper = assembled.envelope.xcOrbitalGradientErrorUpper;
+    buildEnvelope.rotationDimension = dimension;
+    buildEnvelope.gridPoints = terms.gridPoints;
+    buildEnvelope.unitActions = terms.unitActions;
+    buildEnvelope.allTermsCertified = assembled.envelope.allTermsCertified;
 
     const double hessianBuildErrorUpper = buildEnvelope.totalUpper;
 
@@ -1592,6 +2087,7 @@ qcx::Result<F1OrbitalHessian> BuildF1OrbitalHessian(
     result.gradientNorm = midpoint.gradientNorm;
     result.gammaJkUpper = midpoint.gammaJkUpper;
     result.hessianBuildErrorUpper = hessianBuildErrorUpper;
+    result.hessianBuildMissingTerm = assembled.missingTerm;
     result.envelope = buildEnvelope;
     return result;
 }
@@ -2087,9 +2583,10 @@ qcx::Result<F1CertificateRecord> CertifyXcCurvature(const qcx::molecule::Molecul
     {
         return fail(qcx::Refuse(
             refusal::kF1HessianBuildBoundMissing,
-            "F1 certificate: the assembled-Hessian build envelope is incomplete because "
-            "certified ERI, overlap inverse-square-root, AO, input-point and XC action "
-            "propagation enclosures are not yet available"));
+            "F1 certificate: the assembled-Hessian build envelope is incomplete at term '" +
+                orbital.hessianBuildMissingTerm +
+                "'; certified ERI, overlap inverse-square-root, AO, input-point and XC action "
+                "propagation enclosures are not yet complete"));
     }
 
     qcx::scf::CurvatureCertificateOptions curvatureOptions;

@@ -887,6 +887,14 @@ qcx::Result<VerifiedSpdCertificate> CertifyPositiveDefinite(const Eigen::MatrixX
     }
 
     const Eigen::LLT<Eigen::MatrixXd> cholesky(midpoint);
+
+    if (cholesky.info() != Eigen::Success)
+    {
+        return std::unexpected(
+            qcx::Refuse(refusal::kF1OverlapNotPositive,
+                        "F1 enclosure: Eigen reported a failed Cholesky candidate"));
+    }
+
     const Eigen::MatrixXd factor = LowerTriangular(cholesky.matrixL());
 
     if (!factor.allFinite())

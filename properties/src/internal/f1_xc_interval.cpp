@@ -63,7 +63,17 @@ qcx::Result<F1GeodesicScale> MakeF1GeodesicScale(double sChordUpper) {
             "undefined"));
     }
 
-    scale.geodesicLengthUpper = scale.sChordUpper == 0.0 ? 0.0 : F1Up(std::asin(scale.sChordUpper));
+    double length = scale.sChordUpper == 0.0 ? 0.0 : std::asin(scale.sChordUpper);
+
+    if (scale.sChordUpper != 0.0)
+    {
+        for (int extra = 0; extra < 8; ++extra)
+        {
+            length = std::nextafter(length, std::numeric_limits<double>::infinity());
+        }
+    }
+
+    scale.geodesicLengthUpper = length;
 
     if (!std::isfinite(scale.geodesicLengthUpper) || scale.geodesicLengthUpper < 0.0)
     {
@@ -170,8 +180,8 @@ qcx::Result<void> AccumulateErrorEnvelopes(double weight,
 } // namespace
 
 bool IsSupportedF1Functional(std::string_view functional) noexcept {
-    static constexpr std::array<std::string_view, 10> kSupported{
-        "hf", "slater", "vwn5", "vwn3", "pw92", "svwn", "spw92", "pbe", "pbe_x", "pbe_c"};
+    static constexpr std::array<std::string_view, 9> kSupported{
+        "hf", "slater", "vwn5", "vwn3", "pw92", "svwn", "spw92", "pbe", "pbe_c"};
 
     return std::find(kSupported.begin(), kSupported.end(), functional) != kSupported.end();
 }
@@ -210,15 +220,14 @@ F1PointRadii MakeF1PointRadii(const Eigen::VectorXd& phi,
     //   y2grad = 4 sqrt(2) L^2 ||psi|| ||grad psi||_F.
     // ||D''||_F <= 4 sqrt(2) gives the second-order Taylor constants.
     const double L = scale.geodesicLengthUpper;
-    const double L2 = F1UpMul(L, L);
     const double twoSqrtTwo = F1Up(2.0 * kSqrtTwo);
     const double fourSqrtTwo = F1Up(kFour * kSqrtTwo);
     out.a = F1UpMul(F1UpMul(twoSqrtTwo, L), psiNorm2);
     out.b = F1UpMul(F1UpMul(fourSqrtTwo, L), F1UpMul(psiNorm, gradPsiNorm));
     out.y1Rho = out.a;
     out.y1Grad = out.b;
-    out.y2Rho = F1UpMul(F1UpMul(twoSqrtTwo, L2), psiNorm2);
-    out.y2Grad = F1UpMul(F1UpMul(fourSqrtTwo, L2), F1UpMul(psiNorm, gradPsiNorm));
+    out.y2Rho = F1UpMul(L, out.a);
+    out.y2Grad = F1UpMul(L, out.b);
     return out;
 }
 

@@ -658,6 +658,14 @@ TEST(F1CertificateTest, NamedRefusalsAreReturnedAsRefusedRecords) {
                   qcx::properties::refusal::kF1XcIntervalFunctionalUnserved.id);
 
     options = HfOptions();
+    options.functional = "pbe_x";
+    expectRefusal(fixture.rhf,
+                  fixture.geometry.overlap,
+                  fixture.geometry.core,
+                  options,
+                  qcx::properties::refusal::kF1XcIntervalFunctionalUnserved.id);
+
+    options = HfOptions();
     options.provenance.builder = F1BuilderRoute::kRiJ;
     expectRefusal(fixture.rhf,
                   fixture.geometry.overlap,
@@ -934,6 +942,22 @@ TEST(F1CertificateTest, GeodesicScaleAndRadiiUseAsinOfChord) {
     EXPECT_NEAR(radii.rho, phi.dot(density * phi), 1e-14);
     EXPECT_NEAR(radii.sigma, expectedGradRho.squaredNorm(), 1e-12);
     EXPECT_NEAR(radii.gradNorm, std::sqrt(radii.sigma), 1e-14);
+
+    const excgrid::XcFunctional* slater = excgrid::FindFunctional("slater");
+    ASSERT_NE(slater, nullptr);
+    excgrid::RemainderBoundOptions intervalOptions;
+    intervalOptions.topOrder = 6;
+    intervalOptions.method = excgrid::kRemainderMethodPathJet;
+    auto smallScale = qcx::properties::internal::MakeF1GeodesicScale(0.01);
+    ASSERT_TRUE(smallScale.has_value());
+    const auto smallRadii =
+        qcx::properties::internal::MakeF1PointRadii(phi, gradPhi, overlap, density, *smallScale);
+    qcx::properties::internal::F1XcSums sums;
+    auto accumulated = qcx::properties::internal::AccumulateF1XcPoint(
+        "slater", *slater, 1.0, smallRadii, *smallScale, intervalOptions, nullptr, sums);
+    ASSERT_TRUE(accumulated.has_value()) << accumulated.error().message;
+    EXPECT_EQ(sums.refusedPoints, 0U);
+    EXPECT_GT(sums.c3Numerator, 0.0);
 }
 
 TEST(F1CertificateTest, ForwardProductErrorUpperBoundsPlantedPerturbations) {
