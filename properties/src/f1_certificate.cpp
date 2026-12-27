@@ -2166,11 +2166,6 @@ qcx::Result<F1OrbitalHessian> BuildF1OrbitalHessian(
 // The polynomial f(s) = mu s - 4 |g| - 4 Gamma s^2 - 6 Gamma s^3 whose first
 // positive root is the certified radius s1.
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
-double RadiusBracket(double s, double gradientNorm, double mu, double gamma) {
-    return mu * s - 4.0 * gradientNorm - 4.0 * gamma * s * s - 6.0 * gamma * s * s * s;
-}
-
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 double BasicIntegrandDerivative(double s, double gradientNorm, double mu, double gamma) {
     const double s2 = s * s;
     return 4.0 * gradientNorm - 2.0 * mu * s + 12.0 * gamma * s2 + 24.0 * gamma * s2 * s;
@@ -2197,6 +2192,50 @@ double DownMul(double left, double right) noexcept {
     }
 
     return std::nextafter(product, -std::numeric_limits<double>::infinity());
+}
+
+// Lower-rounded addition of finite non-negative quantities.
+double DownAdd(double left, double right) noexcept {
+    if (!std::isfinite(left) || !std::isfinite(right) || left < 0.0 || right < 0.0)
+    {
+        return -std::numeric_limits<double>::infinity();
+    }
+
+    if (left == 0.0)
+    {
+        return right;
+    }
+
+    if (right == 0.0)
+    {
+        return left;
+    }
+
+    const double sum = left + right;
+
+    if (!std::isfinite(sum))
+    {
+        return -std::numeric_limits<double>::infinity();
+    }
+
+    return std::nextafter(sum, -std::numeric_limits<double>::infinity());
+}
+
+// Lower-rounded subtraction of finite quantities.
+double DownSub(double left, double right) noexcept {
+    if (!std::isfinite(left) || !std::isfinite(right))
+    {
+        return -std::numeric_limits<double>::infinity();
+    }
+
+    const double difference = left - right;
+
+    if (!std::isfinite(difference))
+    {
+        return -std::numeric_limits<double>::infinity();
+    }
+
+    return std::nextafter(difference, -std::numeric_limits<double>::infinity());
 }
 
 // Upper-rounded subtraction of finite quantities.
@@ -2237,6 +2276,51 @@ double BasicIntegrandUpper(double s, double gradientNorm, double mu, double gamm
 
     const double upper = UpSub(positive, negative);
     return upper > 0.0 ? upper : 0.0;
+}
+
+// Enclosing interval [lower, upper] for f(s) at the represented non-negative
+// abscissa s. Every product, sum and subtraction is rounded outward, and any
+// invalid operand fails closed to [-inf, +inf].
+struct RadiusBracketEnclosure {
+    double lower = -std::numeric_limits<double>::infinity();
+    double upper = std::numeric_limits<double>::infinity();
+};
+
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
+RadiusBracketEnclosure RadiusBracketBounds(double s,
+                                           double gradientNorm,
+                                           double mu,
+                                           double gamma) noexcept {
+    if (!std::isfinite(s) || !std::isfinite(gradientNorm) || !std::isfinite(mu) ||
+        !std::isfinite(gamma) || s < 0.0 || gradientNorm < 0.0 || mu < 0.0 || gamma < 0.0)
+    {
+        return {};
+    }
+
+    const double positiveLower = DownMul(mu, s);
+    const double positiveUpper = internal::F1UpMul(mu, s);
+    const double s2Lower = DownMul(s, s);
+    const double s2Upper = internal::F1UpMul(s, s);
+    const double s3Lower = DownMul(s2Lower, s);
+    const double s3Upper = internal::F1UpMul(s2Upper, s);
+    const double linearLower = DownMul(4.0, gradientNorm);
+    const double linearUpper = internal::F1UpMul(4.0, gradientNorm);
+    const double quadraticLower = DownMul(DownMul(4.0, gamma), s2Lower);
+    const double quadraticUpper = internal::F1UpMul(internal::F1UpMul(4.0, gamma), s2Upper);
+    const double cubicLower = DownMul(DownMul(6.0, gamma), s3Lower);
+    const double cubicUpper = internal::F1UpMul(internal::F1UpMul(6.0, gamma), s3Upper);
+    const double negativeLower = DownAdd(linearLower, DownAdd(quadraticLower, cubicLower));
+    const double negativeUpper =
+        internal::F1UpAdd(linearUpper, internal::F1UpAdd(quadraticUpper, cubicUpper));
+    const double lower = DownSub(positiveLower, negativeUpper);
+    const double upper = UpSub(positiveUpper, negativeLower);
+
+    if (!std::isfinite(lower) || !std::isfinite(upper))
+    {
+        return {};
+    }
+
+    return {lower, upper};
 }
 
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
@@ -2283,15 +2367,57 @@ qcx::Result<double> F1Radius(double mu, double gradientNorm, double gamma) {
 
     if (gamma == 0.0)
     {
-        return 4.0 * gradientNorm / mu;
+        const double root =
+            internal::HessianBuildDivUp(internal::HessianBuildMulUp(4.0, gradientNorm), mu);
+
+        if (!std::isfinite(root))
+        {
+            return std::unexpected(
+                qcx::Refuse(refusal::kF1RelaxationBoundUnavailable,
+                            "F1 certificate: the zero-curvature radius is non-finite"));
+        }
+
+        return root;
     }
 
     // f maximizes at sStar from f'(s) = mu - 8 Gamma s - 18 Gamma s^2 = 0.
+    // The stable form 2 mu / (sqrt(64 Gamma^2 + 72 Gamma mu) + 8 Gamma)
+    // avoids cancellation; the exact value is only a starting point for the
+    // outward bracket search below.
     const double discriminant = std::sqrt(64.0 * gamma * gamma + 72.0 * gamma * mu);
-    const double sStar = (-8.0 * gamma + discriminant) / (36.0 * gamma);
-    const double fAtStar = RadiusBracket(sStar, gradientNorm, mu, gamma);
+    const double denominator = discriminant + 8.0 * gamma;
+    const double sStar = denominator > 0.0 ? 2.0 * mu / denominator : 0.0;
+    double high = 0.0;
 
-    if (!(fAtStar > 0.0))
+    if (std::isfinite(sStar) && sStar > 0.0)
+    {
+        double upward = sStar;
+        double downward = sStar;
+
+        for (int offset = 0; offset < 64 && !(high > 0.0); ++offset)
+        {
+            if (offset > 0)
+            {
+                upward = std::nextafter(upward, std::numeric_limits<double>::infinity());
+                downward = std::nextafter(downward, 0.0);
+            }
+
+            if (RadiusBracketBounds(upward, gradientNorm, mu, gamma).lower > 0.0)
+            {
+                high = upward;
+                break;
+            }
+
+            if (downward > 0.0 &&
+                RadiusBracketBounds(downward, gradientNorm, mu, gamma).lower > 0.0)
+            {
+                high = downward;
+                break;
+            }
+        }
+    }
+
+    if (!(high > 0.0) || !std::isfinite(high))
     {
         return std::unexpected(
             qcx::Refuse(refusal::kF1RelaxationBoundUnavailable,
@@ -2301,8 +2427,33 @@ qcx::Result<double> F1Radius(double mu, double gradientNorm, double gamma) {
                             ", Gamma = " + FormatNumber(gamma) + ")"));
     }
 
-    return BisectSignChange(
-        [&](double s) { return RadiusBracket(s, gradientNorm, mu, gamma); }, 0.0, sStar, true);
+    double low = 0.0;
+
+    for (int iteration = 0; iteration < 200; ++iteration)
+    {
+        const double middle = 0.5 * (low + high);
+
+        if (middle == low || middle == high)
+        {
+            break;
+        }
+
+        const RadiusBracketEnclosure enclosure =
+            RadiusBracketBounds(middle, gradientNorm, mu, gamma);
+
+        if (enclosure.lower > 0.0)
+        {
+            high = middle;
+        } else if (enclosure.upper < 0.0)
+        {
+            low = middle;
+        } else
+        {
+            break;
+        }
+    }
+
+    return high;
 }
 
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
