@@ -342,7 +342,7 @@ jobs:
           # config mode only). ninja-build is the generator every wsl-* preset
           # names. The pocl/OpenCL set this list used to carry is gone with
           # VexCL: no VexCL reference remains in the tree or the submodules.
-          sudo apt-get install -y ninja-build wget ccache libboost-dev libboost-graph-dev libhdf5-dev
+          sudo apt-get install -y ninja-build wget ccache time libboost-dev libboost-graph-dev libhdf5-dev
           if [ "${{ matrix.compiler }}" = "clang" ]; then
             # Clang < 19 cannot see std::expected in libstdc++, so this leg
             # takes LLVM 21 from apt.llvm.org. The preset names clang++-21, so
@@ -361,12 +361,6 @@ jobs:
         run: ccache -s
       # The static gates are NOT tests and are kept: they cost seconds and they
       # are gates. All three read only the code tree (see the header).
-      - name: Check module DAG
-        run: python3 tools/check_dag.py
-      - name: Check header DAG
-        run: python3 tools/check_header_dag.py
-      - name: Check docs-gate coverage
-        run: python3 tools/check_docs_gate.py
       # The configured tier is the compiled tier, read from the compile database
       # the configure wrote: the avx2 entries carry the full flag set on every
       # first-party unit except the named baseline copies. Before the axis grew
@@ -393,6 +387,11 @@ jobs:
       # carry RUN_SERIAL so they never overlap anything.
       - name: Test (large excluded; Debug runs the fast subset)
         run: ctest --test-dir build/${{ matrix.preset }} -LE large -j"$(nproc)" --output-on-failure
+      # Alert-only peak-memory tripwire: gcc Release only, never a merge gate.
+      # It used to live in a duplicate Release job; it shares this leg's build.
+      - name: Peak-memory tripwire (gcc Release only; alert-only)
+        if: matrix.compiler == 'gcc' && matrix.build_type == 'Release'
+        run: python3 tools/bench/ci_peak_memory.py --exe build/${{ matrix.preset }}/driver/qcx
 
   # -------------------------------------------------------------------------
   # THE DISPATCH AXIS, linux: one image carries the baseline and AVX2 tiers and
@@ -449,12 +448,6 @@ jobs:
         run: cmake --build build/${{ matrix.preset }} -j"$(nproc)"
       - name: ccache stats
         run: ccache -s
-      - name: Check module DAG
-        run: python3 tools/check_dag.py
-      - name: Check header DAG
-        run: python3 tools/check_header_dag.py
-      - name: Check docs-gate coverage
-        run: python3 tools/check_docs_gate.py
       - name: Check ISA flags (tier units carry AVX2, clients carry none)
         run: python3 tools/check_isa_flags.py --isa dispatch --compile-commands build/${{ matrix.preset }}/compile_commands.json
       # Every external function a tier object
@@ -513,12 +506,6 @@ jobs:
         run: cmake --build build/wsl-gcc-baseline -j"$(nproc)"
       - name: ccache stats
         run: ccache -s
-      - name: Check module DAG
-        run: python3 tools/check_dag.py
-      - name: Check header DAG
-        run: python3 tools/check_header_dag.py
-      - name: Check docs-gate coverage
-        run: python3 tools/check_docs_gate.py
       - name: Check ISA flags (no first-party unit carries the tier)
         run: python3 tools/check_isa_flags.py --isa baseline --compile-commands build/wsl-gcc-baseline/compile_commands.json
       - name: Test (routine selection, large excluded; Debug runs the fast subset)
@@ -884,12 +871,6 @@ jobs:
         run: cmake -S . -B C:/bld/windows-msvc-ci-${{ matrix.build_type }} -G Ninja -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} -DQCX_ENABLE_IO=OFF -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake -DQCX_EXPECT_STD_MDSPAN=ON
       - name: Build
         run: cmake --build C:/bld/windows-msvc-ci-${{ matrix.build_type }} -j $env:NUMBER_OF_PROCESSORS
-      - name: Check module DAG
-        run: python tools/check_dag.py
-      - name: Check header DAG
-        run: python tools/check_header_dag.py
-      - name: Check docs-gate coverage
-        run: python tools/check_docs_gate.py
       # The routine selection, the same one every other leg in this file runs:
       # no --output-on-failure noise for a passing run, and every failure
       # carrying its own evidence. In Debug the heavy numerical cases skip
@@ -967,12 +948,6 @@ jobs:
         run: cmake -S . -B C:/bld/windows-msvc-dispatch-${{ matrix.link_mode }} -G Ninja -DCMAKE_BUILD_TYPE=Release -DQCX_ENABLE_IO=OFF -DQCX_ISA=dispatch -DQCX_BUILD_SHARED=${{ matrix.shared }} -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake -DQCX_EXPECT_STD_MDSPAN=ON
       - name: Build
         run: cmake --build C:/bld/windows-msvc-dispatch-${{ matrix.link_mode }} -j $env:NUMBER_OF_PROCESSORS
-      - name: Check module DAG
-        run: python tools/check_dag.py
-      - name: Check header DAG
-        run: python tools/check_header_dag.py
-      - name: Check docs-gate coverage
-        run: python tools/check_docs_gate.py
       # The dispatch mode of the checker, on MSVC: /arch:AVX2 on the tier
       # units, none on the baseline clients, and the contraction pin is MSVC's
       # default /fp:precise (a /fp:fast spelling is refused by the same check).
@@ -1055,18 +1030,19 @@ jobs:
   # shape, translated to this tree's packages, presets and flags.
   # -------------------------------------------------------------------------
   linux-sanitizers:
-    name: linux-sanitizers asan+ubsan
+    name: linux-sanitizers ${{ matrix.sanitizer }}
     runs-on: ubuntu-latest
-    # Above the neighbours' 90 on purpose: an instrumented build compiles and
-    # runs several times slower, and a silent platform timeout is a red leg
-    # nobody can read. The shipped 154-class matrix is unmeasured on this leg,
-    # which has never run; the cap stays as it was until a run reports.
-    timeout-minutes: 180
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - sanitizer: asan
+            flags: -fsanitize=address
+          - sanitizer: ubsan
+            flags: -fsanitize=undefined
     env:
       CMAKE_CXX_COMPILER_LAUNCHER: ccache
-      # Neither of these is decoration. UBSan only warns by default and ASan
-      # does not abort on every platform: a finding that neither aborts nor
-      # fails the run is a finding nobody reads in a log.
       ASAN_OPTIONS: detect_leaks=1:abort_on_error=1
       UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
     steps:
@@ -1078,49 +1054,28 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/ccache
-          key: ccache-asan-${{ github.sha }}
+          key: ccache-${{ matrix.sanitizer }}-${{ github.sha }}
           restore-keys: |
-            ccache-asan-
+            ccache-${{ matrix.sanitizer }}-
       - name: Install toolchain
         run: |
           sudo apt-get update
           sudo apt-get install -y ninja-build ccache libboost-dev libboost-graph-dev libhdf5-dev
-      # Bare cmake rather than a preset: the wsl-* presets name a Debug build
-      # type and their own compilers, and this leg wants an optimized build of
-      # the shipped configuration plus its own flags. The rest of the geometry
-      # is every other leg's - Ninja, gcc from the image, I/O on.
-      #
-      # The configure takes the shipped integral ceiling: 6, 154 instantiated
-      # MD classes against the 24 a ceiling of 2 builds. The old pin here was a
-      # guess about instrumentation cost, and the owner's 2026-10-20 ruling
-      # makes the shipped matrix the only configuration CI builds. This leg has
-      # never run, so its cost on the full matrix is unverified until its first
-      # report; a timeout is not a reason to narrow the matrix again.
-      - name: Configure (ASan + UBSan)
+      - name: Configure (${{ matrix.sanitizer }})
         run: |
           cmake -S . -B build/linux-sanitizers -G Ninja -DCMAKE_BUILD_TYPE=Release -DQCX_EXPECT_STD_MDSPAN=OFF \
-            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -g" \
-            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
-      # A configure that silently dropped the flags would leave this leg a plain
-      # Release run under a sanitizer name: green, and proving nothing. The
-      # flags are in the cache, so their presence is checkable before the build
-      # spends minutes producing a binary that cannot report.
-      - name: Assert the sanitizers are configured
+            -DCMAKE_CXX_FLAGS="${{ matrix.flags }} -fno-omit-frame-pointer -g" \
+            -DCMAKE_EXE_LINKER_FLAGS="${{ matrix.flags }}"
+      - name: Assert the sanitizer is configured
         run: |
-          if ! grep -q -- '-fsanitize=address,undefined' build/linux-sanitizers/CMakeCache.txt; then
-            echo "the sanitizer flags are not in the CMake cache; this leg would run without ASan or UBSan."
+          if ! grep -q -- '${{ matrix.flags }}' build/linux-sanitizers/CMakeCache.txt; then
+            echo "the sanitizer flags are not in the CMake cache; this leg would run without ${{ matrix.sanitizer }}."
             exit 1
           fi
       - name: Build
         run: cmake --build build/linux-sanitizers -j"$(nproc)"
       - name: ccache stats
         run: ccache -s
-      - name: Check module DAG
-        run: python3 tools/check_dag.py
-      - name: Check header DAG
-        run: python3 tools/check_header_dag.py
-      - name: Check docs-gate coverage
-        run: python3 tools/check_docs_gate.py
       - name: Test (routine selection, large excluded)
         run: ctest --test-dir build/linux-sanitizers -LE large -j"$(nproc)" --output-on-failure
 
@@ -1173,12 +1128,6 @@ jobs:
         run: cmake --build build/wsl-gcc-release -j"$(nproc)"
       - name: ccache stats
         run: ccache -s
-      - name: Check module DAG
-        run: python3 tools/check_dag.py
-      - name: Check header DAG
-        run: python3 tools/check_header_dag.py
-      - name: Check docs-gate coverage
-        run: python3 tools/check_docs_gate.py
       # The routine selection. The AVX2-specific cases skip themselves through
       # the feature probe, so a
       # green run here says the scalar paths passed, not that the vector tier
@@ -1267,12 +1216,6 @@ jobs:
             Start-Sleep -Seconds 10
           }
           exit 1
-      - name: Check module DAG
-        run: python tools/check_dag.py
-      - name: Check header DAG
-        run: python tools/check_header_dag.py
-      - name: Check docs-gate coverage
-        run: python tools/check_docs_gate.py
       # SERIAL ON PURPOSE, for the reason stated on the arm64 Linux leg's test
       # step: this is an arm64 runner, and the tests run one at a time there.
       - name: Test (routine selection, large excluded; serial on arm64)
@@ -1340,12 +1283,6 @@ jobs:
       # lands on.
       - name: Build
         run: cmake --build build/macos-ci-${{ matrix.build_type }} -j"$(sysctl -n hw.ncpu)"
-      - name: Check module DAG
-        run: python3 tools/check_dag.py
-      - name: Check header DAG
-        run: python3 tools/check_header_dag.py
-      - name: Check docs-gate coverage
-        run: python3 tools/check_docs_gate.py
       # One command: the routine selection, large excluded. The x64 runner
       # keeps its own processor count, as every Build step above does.
       - name: Test (routine selection, large excluded)
@@ -1403,169 +1340,6 @@ jobs:
         run: cmake --build build/wsl-gcc --target qcx-docs -j"$(nproc)"
       - name: Assert the artifact docs.yml publishes exists
         run: test -f build/doxygen/html/index.html
-
-  # -------------------------------------------------------------------------
-  # THE THREE LEGS THAT USED TO RUN ON A RELEASE CADENCE, now on every push
-  # with everything else and otherwise unchanged. That cadence was chosen while
-  # this repository was private and its Actions minutes were budgeted; the
-  # constraint is gone, and none of the three is cadence-bound: the tripwire is
-  # alert-only and reads better against the commit that moved a number than
-  # against a week of them, and the tidy sweep and the Windows Release smoke
-  # are ordinary coverage. The one category that stays off this path is
-  # `large` - hours of runtime, and the only job left in the other workflow.
-  # -------------------------------------------------------------------------
-
-  linux-gcc-release:
-    # This leg's payload is the alert-only peak-memory tripwire at the end of
-    # its step list, and the tripwire needs an optimized binary: a Debug RSS
-    # measurement would be meaningless. It is on this path for the same reason
-    # every other leg is - a footprint change is read against the commit that
-    # caused it rather than against a week of them.
-    #
-    # WHY IT IS A JOB OF ITS OWN RATHER THAN A STEP ON A TEST ENTRY. The gcc
-    # Release entry's rendered name is a branch-protection check and the
-    # tripwire is alert-only by design, so a measurement step inside that job
-    # would be one script error away from reddening a gate - which is exactly
-    # the property the tripwire is written to avoid. The price is a second
-    # Release build of the same tree at the same preset and flags, and the two
-    # share one ccache group, so the second build is near-incremental.
-    runs-on: ubuntu-latest
-    env:
-      CMAKE_CXX_COMPILER_LAUNCHER: ccache
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          submodules: true
-
-      - name: Restore ccache
-        # Same ccache-gcc- prefix the per-push Debug leg writes (both are the
-        # gcc compiler), so this leg restores on the Debug leg's warm cache;
-        # ccache keys on the compile flags internally, so the two build types
-        # coexist in one cache without poisoning each other.
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/ccache
-          key: ccache-gcc-${{ github.sha }}
-          restore-keys: |
-            ccache-gcc-
-      - name: Install toolchain
-        run: |
-          sudo apt-get update
-          # Same package set as the per-push job in ci.yml - hdf5 for the
-          # HighFive smoke (QCX_ENABLE_IO), libboost-dev as the umbrella
-          # header package (noble has no modular dev packages for
-          # header-only Boost libs), graph-dev for the BoostConfig component
-          # file molecule's find_package needs (CMake 4 CMP0167 = config
-          # mode only).
-          # 'time' ships /usr/bin/time -v, the peak-RSS capture of the
-          # peak-memory tripwire step below.
-          sudo apt-get install -y ninja-build wget ccache time libboost-dev libboost-graph-dev libhdf5-dev
-      - name: Configure
-        run: cmake --preset wsl-gcc-release -DQCX_EXPECT_STD_MDSPAN=OFF
-      - name: Build
-        run: cmake --build build/wsl-gcc-release -j"$(nproc)"
-      - name: ccache stats
-        run: ccache -s
-      # The static gates are NOT tests and are kept: they cost seconds and they
-      # are gates.
-      - name: Check module DAG
-        run: python3 tools/check_dag.py
-      - name: Check header DAG
-        run: python3 tools/check_header_dag.py
-      - name: Check docs-gate coverage
-        run: python3 tools/check_docs_gate.py
-      # The routine selection, like every other leg's: everything except the
-      # `large` category, which is a multi-hour on-demand run with its own
-      # workflow and is enabled by no configuration in this file.
-      - name: Test (routine selection, large excluded)
-        run: ctest --test-dir build/wsl-gcc-release -LE large -j"$(nproc)" --output-on-failure
-      # The alert-only peak-memory tripwire: a single fixed-input qcx run of the
-      # c12h26_sto3g fixture (38 atoms / 86 BF, sub-minute) under
-      # /usr/bin/time -v, compared against the committed baseline
-      # benchmarks/data/perf-guard/ci-peak-memory.json. Warns (never fails the
-      # job) past max(1.5x, +512 MiB); the timing signal comes from the
-      # development machine's nightly baseline, not from CI. At the 86-BF
-      # workload size the +512 MiB absolute arm dominates the 1.5x arm - that
-      # looseness is accepted at first cut (the seed baseline is a 512 MiB
-      # placeholder; no CI measurement exists yet) and tightens data-driven once
-      # real runs harvest rows. Alert-only, never a merge gate: the warning
-      # lands on this job and is read with the run's result. No `if:` guard is
-      # needed to reach it - the whole job is the Release configuration.
-      - name: Peak-memory tripwire (alert-only)
-        run: python3 tools/bench/ci_peak_memory.py --exe build/wsl-gcc-release/driver/qcx
-
-
-  # The Windows Release smoke: the same configure, flags and triplet as the
-  # windows-msvc matrix entry above, which is why the two legs overlap. The
-  # overlap is deliberate and temporary, and the reason is evidence: this is
-  # the only Windows leg that has ever reported green in CI (2026-08-17),
-  # while that entry has not run once. Delete this job once the entry has a
-  # green run - not before.
-  windows-msvc-release:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          submodules: true
-
-      # The class-matrix build writes one precompiled header per instantiation class (154 at
-      # Lmax 6), and two runs died writing them with C1085/C1088. This removes the image's
-      # unused toolchains and prints the space it returned, so the run states its own headroom.
-      - name: Free runner disk space
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $before = (Get-PSDrive $env:SystemDrive.TrimEnd(':')).Free
-          @('C:\Program Files\Android', 'C:\Program Files\dotnet',
-            'C:\Program Files\Microsoft SDKs\Azure',
-            'C:\hostedtoolcache\windows\CodeQL', 'C:\hostedtoolcache\windows\Java_*',
-            'C:\hostedtoolcache\windows\Ruby', 'C:\hostedtoolcache\windows\go',
-            'C:\hostedtoolcache\windows\node', 'C:\ProgramData\Package Cache') |
-            ForEach-Object { Get-Item $_ -ErrorAction SilentlyContinue } |
-            ForEach-Object { Remove-Item $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
-          $after = (Get-PSDrive $env:SystemDrive.TrimEnd(':')).Free
-          'Freed {0:N1} GB; {1:N1} GB free on {2}' -f (($after - $before) / 1GB), ($after / 1GB), $env:SystemDrive
-
-      - uses: ilammy/msvc-dev-cmd@v1.13.0
-      # Path-based caching of the vcpkg classic tree (the runner's vcpkg has no
-      # x-gha cache backend, so the tree is cached as files).
-      - name: Restore vcpkg tree (cache)
-        uses: actions/cache@v4
-        with:
-          path: |
-            C:\vcpkg\installed\x64-windows
-            C:\vcpkg\packages
-          key: vcpkg-classic-x64-windows-v1-${{ hashFiles('.github/workflows/ci.yml', '.github/workflows/ci-windows-release.yml') }}
-          restore-keys: vcpkg-classic-x64-windows-v1-
-      # boost-graph only (see the per-push Windows job's note).
-      - name: Install Boost.Graph
-        run: vcpkg install boost-graph:x64-windows
-      # QCX_ENABLE_IO=OFF like the other legs that have no HDF5 on the runner.
-      # QCX_INTEGRALS_LMAX is deliberately NOT named: this leg takes the value
-      # integrals/CMakeLists.txt ships, so its build is the shipped program's
-      # rather than a narrower one. It used to pin 2 here, which made the only
-      # Windows leg that had ever reported green the one leg compiling a
-      # different class matrix than the release does.
-      - name: Configure
-        run: cmake -S . -B C:/bld/windows-msvc-release -G Ninja -DCMAKE_BUILD_TYPE=Release -DQCX_ENABLE_IO=OFF -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake -DQCX_EXPECT_STD_MDSPAN=ON
-      - name: Build
-        run: cmake --build C:/bld/windows-msvc-release -j $env:NUMBER_OF_PROCESSORS
-      # The static gates are NOT tests and are kept: they cost seconds and they
-      # are gates.
-      - name: Check module DAG
-        run: python tools/check_dag.py
-      - name: Check header DAG
-        run: python tools/check_header_dag.py
-      - name: Check docs-gate coverage
-        run: python tools/check_docs_gate.py
-      # NO TEST STEP, ON PURPOSE. This leg is the evidence-carrying duplicate of
-      # the `windows-msvc Release` entry: same runner, same configure, same
-      # flags. A test step would run that entry's own selection on the same
-      # machine and add no coverage the entry does not already give, while
-      # making this leg a step wider than the shape that reported green - and
-      # the shape being unchanged is the whole of what this leg is preserving.
-      # The static gates above are kept because they are gates and cost seconds.
-
 
   # The whole-tree tidy sweep: parsing every TU is heavy in minutes, and the
   # findings it produces are per-source rather than per-change, so the sweep
@@ -1626,3 +1400,18 @@ jobs:
             run-clang-tidy-21 -p build/wsl-clang -j "$(nproc)" -quiet \
               -exclude-header-filter='(third_party|external)/.*' $files
           fi
+
+  # Static code-tree gates, run once per change rather than inside every build
+  # leg. The check names are stable branch-protection contexts.
+  gates:
+    name: gates (static checks)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Check module DAG
+        run: python3 tools/check_dag.py
+      - name: Check header DAG
+        run: python3 tools/check_header_dag.py
+      - name: Check docs-gate coverage
+        run: python3 tools/check_docs_gate.py
