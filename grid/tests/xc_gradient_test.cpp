@@ -200,6 +200,56 @@ public:
         return excgrid::DerivativeStatus::kOk;
     }
 
+    [[nodiscard]] excgrid::DerivativeStatus EvaluateSparseWeights(
+        const excgrid::Block& block,
+        std::size_t nuclearCoordinateCount,
+        excgrid::BlockSparseWeightDerivatives& derivatives) const override {
+        if (nuclearCoordinateCount != 3U * _geometry.atoms.size() || _refuse)
+        {
+            return excgrid::DerivativeStatus::kRefusedUndifferentiableGrid;
+        }
+
+        derivatives.pointOffsets.assign(block.pointCount + 1, 0);
+        derivatives.atomIndices.clear();
+        derivatives.values.clear();
+
+        for (std::size_t point = 0; point < block.pointCount; ++point)
+        {
+            const std::size_t owner = block.atomIndex[point];
+            const std::size_t other = OtherAtom(_geometry, owner);
+
+            if (PointWeight(_geometry, owner, block.points[point]) != block.weights[point])
+            {
+                return excgrid::DerivativeStatus::kRefusedUndifferentiableGrid;
+            }
+
+            const std::array<double, 3> derivative =
+                WeightDerivative(_geometry, owner, block.points[point]);
+            const std::array<std::size_t, 2> atoms = owner < other
+                                                         ? std::array<std::size_t, 2>{owner, other}
+                                                         : std::array<std::size_t, 2>{other, owner};
+
+            for (const std::size_t atom : atoms)
+            {
+                const double sign = atom == owner ? -1.0 : 1.0;
+
+                if (derivative[0] == 0.0 && derivative[1] == 0.0 && derivative[2] == 0.0)
+                {
+                    continue;
+                }
+
+                derivatives.atomIndices.push_back(atom);
+                derivatives.values.push_back(sign * derivative[0]);
+                derivatives.values.push_back(sign * derivative[1]);
+                derivatives.values.push_back(sign * derivative[2]);
+            }
+
+            derivatives.pointOffsets[point + 1] = derivatives.atomIndices.size();
+        }
+
+        return excgrid::DerivativeStatus::kOk;
+    }
+
 private:
     excgrid::Geometry _geometry;
     bool _refuse = false;

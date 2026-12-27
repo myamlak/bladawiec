@@ -183,6 +183,13 @@ public:
         return status;
     }
 
+    [[nodiscard]] excgrid::DerivativeStatus EvaluateSparseWeights(
+        const excgrid::Block& block,
+        std::size_t nuclearCoordinateCount,
+        excgrid::BlockSparseWeightDerivatives& derivatives) const override {
+        return _inner.EvaluateSparseWeights(block, nuclearCoordinateCount, derivatives);
+    }
+
 private:
     const excgrid::GridDerivativeProvider& _inner;
     double _scale;

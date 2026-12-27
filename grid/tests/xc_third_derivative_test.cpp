@@ -1,6 +1,6 @@
 // The excgrid kernel seam as this consumer pins it: the contract version, the
 // third-derivative entry point's signature, its default refusal, and the wire
-// values of Request and KernelStatus. excgrid 0.30.0 ships the third-derivative
+// values of Request and KernelStatus. excgrid 0.36.0 ships the third-derivative
 // tier for a named tranche; the seam tests pin that tranche and the default
 // refusal for every other name, and the pins are what make a seam change move
 // this tree instead of silently reinterpreting it.
@@ -147,22 +147,21 @@ TEST(ExcgridKernelContractTest, TheSeamRefusesByDefaultAndLeavesTheOutputsUntouc
     }
 }
 
-// excgrid 0.15.0 ships the third tier as a per-functional tranche: these
-// names publish a non-empty ThirdDerivativeMask and answer; every other
-// registry name keeps the default refusal. A name joining or leaving the
-// tranche in a later pin fails here by name, never silently.
-constexpr std::array<std::string_view, 12> kThirdTierTranche = {"slater",
-                                                                "vwn5",
-                                                                "svwn",
-                                                                "becke88",
-                                                                "sr_becke88_w033",
-                                                                "pbe_x",
-                                                                "pbe_c",
-                                                                "lyp",
-                                                                "pbe",
-                                                                "pbe0",
-                                                                "b3lyp",
-                                                                "cam_b3lyp"};
+// excgrid ships the third tier as a per-functional tranche: these names
+// publish a non-empty ThirdDerivativeMask and answer; every other registry
+// name keeps the default refusal. The 0.36.0 tranche is the 31 names served by
+// the 0.15.0 tranche, sr_becke88_w033 and the 0.31.0 tranche-2 kernels and
+// composites; the four kinetic-energy entries remain refused. A name joining
+// or leaving the tranche in a later pin fails here by name, never silently.
+constexpr std::array<std::string_view, 31> kThirdTierTranche = {
+    "slater",   "vwn5",      "vwn3",     "pw92",
+    "svwn",     "spw92",     "becke88",  "sr_becke88_w033",
+    "pw91_x",   "pbe_x",     "revpbe_x", "rpbe_x",
+    "mpw91_x",  "pbesol_x",  "lyp",      "pbe_c",
+    "pw91_c",   "p86",       "pbe",      "pw91",
+    "revpbe",   "rpbe",      "mpw91",    "pbesol",
+    "b3lyp",    "cam_b3lyp", "pbe0",     "b3pw91",
+    "mpw1pw91", "bhandhlyp", "b3p86"};
 
 TEST(ExcgridKernelContractTest, OnlyTheTrancheAnswersTheThirdTier) {
     const std::span<const std::string_view> names = excgrid::FunctionalNames();
