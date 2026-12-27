@@ -526,20 +526,39 @@ TEST(SpinHessianTest, ARangeSeparatedFunctionalIsRefusedByName) {
         << refused.error().message;
 }
 
-TEST(SpinHessianTest, ARangeSeparatedSpinHessianSplitIsRefusedByName) {
+TEST(SpinHessianTest, TheSpinFockResponseActsOnTheLongRangeKernel) {
     const auto basis = qcx::testing::MakeH2oSto3gBasis();
     ASSERT_TRUE(basis.has_value()) << basis.error().message;
     const auto molecule = MakeDistortedWater();
     ASSERT_TRUE(molecule.has_value()) << molecule.error().message;
-    const auto refused = qcx::properties::internal::SpinFockResponse::Create(
+    const Eigen::MatrixXd alpha = Eigen::MatrixXd::Constant(7, 7, 0.02);
+    const Eigen::MatrixXd beta = Eigen::MatrixXd::Constant(7, 7, -0.01);
+    const std::vector<Eigen::MatrixXd> alphaDirections = {alpha};
+    const std::vector<Eigen::MatrixXd> betaDirections = {beta};
+    const auto legacy = qcx::properties::internal::SpinFockResponse::Create(
         *molecule,
         *basis,
         7,
-        qcx::response::ExactExchangeSplit{1.0, 0.5, 0.3},
+        qcx::response::ExactExchangeSplit{0.5, 0.0, 0.0},
         nullptr,
         qcx::integrals::FockBuildOptions{});
-    ASSERT_FALSE(refused.has_value());
-    EXPECT_EQ(refused.error().id, qcx::properties::refusal::kHessianSpinRangeSeparatedUnserved.id);
+    ASSERT_TRUE(legacy.has_value()) << legacy.error().message;
+    const auto legacyApplied = legacy->Apply(7, alphaDirections, betaDirections);
+    ASSERT_TRUE(legacyApplied.has_value()) << legacyApplied.error().message;
+    const auto largeOmega = qcx::properties::internal::SpinFockResponse::Create(
+        *molecule,
+        *basis,
+        7,
+        qcx::response::ExactExchangeSplit{0.0, 0.5, 1.0e4},
+        nullptr,
+        qcx::integrals::FockBuildOptions{});
+    ASSERT_TRUE(largeOmega.has_value()) << largeOmega.error().message;
+    const auto largeApplied = largeOmega->Apply(7, alphaDirections, betaDirections);
+    ASSERT_TRUE(largeApplied.has_value()) << largeApplied.error().message;
+    EXPECT_NEAR(
+        (largeApplied->first[0] - legacyApplied->first[0]).cwiseAbs().maxCoeff(), 0.0, 1e-7);
+    EXPECT_NEAR(
+        (largeApplied->second[0] - legacyApplied->second[0]).cwiseAbs().maxCoeff(), 0.0, 1e-7);
 }
 
 } // namespace

@@ -18,6 +18,7 @@
 #include "qcx/integrals/fock_build.hpp"
 #include "qcx/integrals/one_electron.hpp"
 #include "qcx/integrals/two_electron.hpp"
+#include "qcx/integrals/two_electron_kernel.hpp"
 #include "qcx/memory/tensor.hpp"
 #include "qcx/molecule/molecule.hpp"
 #include "qcx/properties/hessian.hpp"
@@ -93,6 +94,43 @@ struct DerivativeBlocks {
     std::vector<std::vector<double>> skeletonRhs; ///< F_s^x,vo in the response layout.
 };
 
+struct ExchangeTreatment {
+    double fraction = 0.0;
+    std::optional<qcx::integrals::TwoElectronKernel> kernel;
+};
+
+qcx::Result<ExchangeTreatment> ResolveExchangeTreatment(
+    const qcx::response::ExactExchangeSplit& exchange) {
+    ExchangeTreatment treatment;
+    treatment.fraction = exchange.fullRange;
+
+    if (exchange.longRange == 0.0)
+    {
+        return treatment;
+    }
+
+    std::vector<qcx::integrals::KernelTerm> terms;
+
+    if (exchange.fullRange != 0.0)
+    {
+        terms.push_back(qcx::integrals::KernelTerm{
+            qcx::integrals::KernelKind::kCoulomb, exchange.fullRange, 0.0});
+    }
+
+    terms.push_back(qcx::integrals::KernelTerm{
+        qcx::integrals::KernelKind::kErf, exchange.longRange, exchange.omega});
+    auto created = qcx::integrals::TwoElectronKernel::Create(std::move(terms));
+
+    if (!created.has_value())
+    {
+        return std::unexpected(qcx::WithContext(created.error(), "total hessian exact exchange: "));
+    }
+
+    treatment.kernel = std::move(*created);
+    treatment.fraction = 1.0;
+    return treatment;
+}
+
 qcx::Result<DerivativeBlocks> BuildSpinDerivativeBlocks(
     const qcx::molecule::Molecule& molecule,
     const qcx::basisset::BasisSet& basisSet,
@@ -102,7 +140,7 @@ qcx::Result<DerivativeBlocks> BuildSpinDerivativeBlocks(
     std::size_t numOccupied,
     // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): fixed count, exchange order.
     std::size_t numVirtual,
-    double exchangeFraction,
+    const ExchangeTreatment& exchange,
     const CpuTensor2& totalDensity,
     const qcx::grid::XcSpinKernelDerivativeBlocks* xcBlocks,
     const TotalHessianOptions& options) {
@@ -134,7 +172,7 @@ qcx::Result<DerivativeBlocks> BuildSpinDerivativeBlocks(
     }
 
     std::optional<qcx::integrals::TwoElectronFockDerivative> exchangeDerivative;
-    const bool wantExchange = exchangeFraction != 0.0;
+    const bool wantExchange = exchange.kernel.has_value() || exchange.fraction != 0.0;
 
     if (wantExchange)
     {
@@ -145,13 +183,15 @@ qcx::Result<DerivativeBlocks> BuildSpinDerivativeBlocks(
             return std::unexpected(densityTensor.error());
         }
 
+        auto exchangeOptions = coulombOptions;
+        exchangeOptions.exchangeKernel = exchange.kernel;
         auto built = qcx::integrals::ComputeTwoElectronFockDerivative(molecule,
                                                                       basisSet,
                                                                       *densityTensor,
                                                                       coefficientFlat,
                                                                       numOccupied,
                                                                       numVirtual,
-                                                                      coulombOptions);
+                                                                      exchangeOptions);
 
         if (!built.has_value())
         {
@@ -199,8 +239,8 @@ qcx::Result<DerivativeBlocks> BuildSpinDerivativeBlocks(
 
                 if (wantExchange)
                 {
-                    value -= exchangeFraction * exchangeDerivative->exchangeOccupiedOccupied(
-                                                    row, static_cast<Eigen::Index>(j));
+                    value -= exchange.fraction * exchangeDerivative->exchangeOccupiedOccupied(
+                                                     row, static_cast<Eigen::Index>(j));
                 }
 
                 if (xcBlocks != nullptr)
@@ -226,8 +266,8 @@ qcx::Result<DerivativeBlocks> BuildSpinDerivativeBlocks(
 
                 if (wantExchange)
                 {
-                    value -= exchangeFraction * exchangeDerivative->exchangeOccupiedVirtual(
-                                                    row, static_cast<Eigen::Index>(i));
+                    value -= exchange.fraction * exchangeDerivative->exchangeOccupiedVirtual(
+                                                     row, static_cast<Eigen::Index>(i));
                 }
 
                 if (xcBlocks != nullptr)
@@ -275,9 +315,10 @@ qcx::Result<TotalHessian> ComputeTotalHessian(const qcx::molecule::Molecule& mol
     }
 
     // The spin-resolved nuclear derivative repairs the two-electron derivative
-    // and response walks for full-range exchange only. A range-separated
-    // functional reaches this entry before the grid engine refuses it, so the
-    // refusal names the Hessian row rather than looking like a grid failure.
+    // and response walks. A range-separated functional reaches this entry
+    // before the grid engine refuses it, so the refusal names the Hessian row
+    // rather than looking like a grid failure; the range-separated path below
+    // is retained for the follow-up validation gate.
     if (options.xc.has_value())
     {
         const auto resolved = excgrid::ResolveFunctional(
@@ -299,6 +340,7 @@ qcx::Result<TotalHessian> ComputeTotalHessian(const qcx::molecule::Molecule& mol
     buildOptions.entry = "total hessian";
     buildOptions.restrictedRefusal = &refusal::kHessianRestrictedOpenShell;
     buildOptions.stationarityRefusal = &refusal::kHessianReferenceNotStationary;
+    buildOptions.rangeSeparatedExchange = true;
     auto data = internal::BuildSpinReferenceData(molecule, basisSet, reference, buildOptions);
 
     if (!data.has_value())
@@ -328,7 +370,12 @@ qcx::Result<TotalHessian> ComputeTotalHessian(const qcx::molecule::Molecule& mol
     std::unique_ptr<excgrid::GridDerivativeProvider> provider;
     std::optional<qcx::grid::XcSpinKernelDerivativeBlocks> xcBlocks;
     std::optional<qcx::grid::XcKernelMany> kernel;
-    const double exchangeFraction = data->exchangeFraction;
+    auto exchangeTreatment = ResolveExchangeTreatment(data->exchange);
+
+    if (!exchangeTreatment.has_value())
+    {
+        return std::unexpected(exchangeTreatment.error());
+    }
 
     if (options.xc.has_value())
     {
@@ -392,6 +439,7 @@ qcx::Result<TotalHessian> ComputeTotalHessian(const qcx::molecule::Molecule& mol
     qcx::integrals::TwoElectronHessianOptions twoElectronOptions;
     twoElectronOptions.accuracy = options.eri.accuracy;
     twoElectronOptions.useDensityScreening = options.useDensityScreening;
+    twoElectronOptions.exchangeKernel = exchangeTreatment->kernel;
     auto twoElectron = qcx::integrals::ComputeTwoElectronPairHessian(
         molecule,
         basisSet,
@@ -407,7 +455,7 @@ qcx::Result<TotalHessian> ComputeTotalHessian(const qcx::molecule::Molecule& mol
 
     Eigen::MatrixXd explicitHessian = oneElectron->kineticHessian + oneElectron->nuclearHessian -
                                       oneElectron->overlapHessian + twoElectron->coulombHessian -
-                                      exchangeFraction * twoElectron->exchangeHessian +
+                                      exchangeTreatment->fraction * twoElectron->exchangeHessian +
                                       internal::NuclearRepulsionHessian(molecule);
 
     if (options.xc.has_value())
@@ -472,7 +520,7 @@ qcx::Result<TotalHessian> ComputeTotalHessian(const qcx::molecule::Molecule& mol
                                                  0,
                                                  numOccupiedAlpha,
                                                  numVirtualAlpha,
-                                                 exchangeFraction,
+                                                 *exchangeTreatment,
                                                  *densityTensor,
                                                  xcBlocks.has_value() ? &*xcBlocks : nullptr,
                                                  options);
@@ -488,7 +536,7 @@ qcx::Result<TotalHessian> ComputeTotalHessian(const qcx::molecule::Molecule& mol
                                                 1,
                                                 numOccupiedBeta,
                                                 numVirtualBeta,
-                                                exchangeFraction,
+                                                *exchangeTreatment,
                                                 *densityTensor,
                                                 xcBlocks.has_value() ? &*xcBlocks : nullptr,
                                                 options);
