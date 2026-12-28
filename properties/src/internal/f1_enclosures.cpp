@@ -911,10 +911,12 @@ qcx::Result<VerifiedSpdCertificate> CertifyPositiveDefinite(const Eigen::MatrixX
     return CertifySpdEnclosure(symmetricExact, factor);
 }
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
-qcx::Result<InverseSqrtCertificate> CertifyInverseSquareRoot(const Eigen::MatrixXd& overlapMidpoint,
-                                                             const Eigen::MatrixXd& overlapRadius,
-                                                             const Eigen::MatrixXd& xHat) {
+qcx::Result<InverseSqrtCertificate> CertifyInverseSquareRoot(
+    const Eigen::MatrixXd& overlapMidpoint,
+    // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
+    const Eigen::MatrixXd& overlapRadius,
+    // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
+    const Eigen::MatrixXd& xHat) {
     auto overlap = CertifyPositiveDefinite(overlapMidpoint, overlapRadius);
 
     if (!overlap.has_value())
