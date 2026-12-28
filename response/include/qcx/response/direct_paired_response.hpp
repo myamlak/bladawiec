@@ -51,17 +51,19 @@ struct DirectPairedResponseOptions {
     std::size_t maxParallelChunks = 0;
     /// The fitted RI-J builder the reference and this action share, or null for
     /// the direct two-electron action. Set, the Coulomb term is the builder's
-    /// batched RI-J Coulomb action (2 J_RI(Q)) and the exact-exchange term,
-    /// when the reference's fraction is nonzero, is the builder's nested direct
-    /// exchange in one batched call; the direct builder is not created. Not
-    /// owned: it must outlive the operator, and the builder's basis must be the
-    /// basis set Create was given.
+    /// batched RI-J Coulomb action (the closed-shell singlet carries 2 J_RI(Q),
+    /// the unrestricted coupling the halved spin-summed density's J_RI) and the
+    /// exact-exchange term, when the reference's fraction is nonzero, is the
+    /// builder's nested direct exchange on each density block; the direct
+    /// builder is not created. Not owned: it must outlive the operator, and the
+    /// builder's basis must be the basis set Create was given.
     const integrals::RiJkFockBuilder* fittedBuilder = nullptr;
 };
 
 /// The direct paired response operator: the batched (A + B) and (A - B)
-/// actions of the orbital-rotation Hessian, answered by one many-density
-/// two-electron build per batch and the reference's own Fock blocks.
+/// actions of the orbital-rotation Hessian, answered by the direct builder's
+/// many-density two-electron build or the shared fitted RI-J builder, and the
+/// reference's own Fock blocks.
 ///
 /// Supported couplings are the closed-shell singlet and triplet couplings
 /// (one spatial orbital set, no beta blocks) and the unrestricted coupling

@@ -587,8 +587,7 @@ qcx::Result<PairedApplyStats> DirectPairedResponse::ApplyMany(
             // The fitted RI-J-link route: BuildCoulombMany returns 2 J_RI(Q)
             // and BuildExchangeMany the nested direct exchange K(Q), so the
             // direct route's potentials are assembled from those two calls.
-            const auto fittedCoulomb =
-                [&](const std::vector<Eigen::MatrixXd>& densities)
+            const auto fittedCoulomb = [&](const std::vector<Eigen::MatrixXd>& densities)
                 -> qcx::Result<std::vector<Eigen::MatrixXd>> {
                 std::vector<CpuTensor2> tensors;
                 tensors.reserve(densities.size());
@@ -633,9 +632,8 @@ qcx::Result<PairedApplyStats> DirectPairedResponse::ApplyMany(
 
                 return matrices;
             };
-            const auto fittedExchange =
-                [&](const std::vector<Eigen::MatrixXd>& densities,
-                    integrals::DensitySymmetry densitySymmetry)
+            const auto fittedExchange = [&](const std::vector<Eigen::MatrixXd>& densities,
+                                            integrals::DensitySymmetry densitySymmetry)
                 -> qcx::Result<std::vector<Eigen::MatrixXd>> {
                 std::vector<CpuTensor2> tensors;
                 tensors.reserve(densities.size());
@@ -657,8 +655,7 @@ qcx::Result<PairedApplyStats> DirectPairedResponse::ApplyMany(
 
                 for (const CpuTensor2& tensor : tensors)
                 {
-                    requests.push_back(
-                        integrals::JkRequest{&tensor, densitySymmetry, false, true});
+                    requests.push_back(integrals::JkRequest{&tensor, densitySymmetry, false, true});
                 }
 
                 auto built = _state->fittedBuilder->BuildExchangeMany(requests);
@@ -796,8 +793,12 @@ qcx::Result<PairedApplyStats> DirectPairedResponse::ApplyMany(
                 }
             } else if (plus && unrestricted)
             {
+                // The RI-J builder returns 2 J_RI(rho) and its unrestricted
+                // Fock convention takes the spin-summed density halved; the
+                // unrestricted (A + B) potential carries J(Q_alpha + Q_beta)
+                // once, so the halved sum is the argument here.
                 const std::vector<Eigen::MatrixXd> packed =
-                    densitiesFrom([](const TrialData& entry) { return entry.sumDensity; });
+                    densitiesFrom([](const TrialData& entry) { return 0.5 * entry.sumDensity; });
                 auto coulomb = fittedCoulomb(packed);
 
                 if (!coulomb.has_value())
