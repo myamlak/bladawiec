@@ -627,7 +627,7 @@ TEST(F1CertificateTest, PbeCertificateRefusesWithTheIncompleteBuildEnvelope) {
     EXPECT_FALSE(certified->hessianEnvelope.allTermsCertified);
     EXPECT_EQ(certified->hessianEnvelope.rotationDimension, kOccupied * kVirtual);
     EXPECT_GT(certified->hessianEnvelope.gridPoints, 0U);
-    EXPECT_EQ(certified->hessianEnvelope.unitActions, 0U);
+    EXPECT_EQ(certified->hessianEnvelope.unitActions, certified->hessianEnvelope.rotationDimension);
     EXPECT_GT(certified->hessianEnvelope.hfEriTransformUpper, 0.0);
     EXPECT_GT(certified->hessianEnvelope.hfFockContractionUpper, 0.0);
     EXPECT_GT(certified->hessianEnvelope.hfMoBlockUpper, 0.0);
@@ -1620,6 +1620,14 @@ TEST(F1CertificateTest, Q788InverseRootDeltaCriterionAndSpinDensitySeams) {
     ASSERT_TRUE(zeroClosed.has_value()) << zeroClosed.error().message;
     EXPECT_TRUE(zeroClosed->exactZeroAoVector);
     EXPECT_EQ(zeroClosed->sigma.lo, 0.0);
+    auto zeroCombined = qcx::properties::internal::CombineTwoSpinChannels(*zeroSpin, *zeroSpin);
+    ASSERT_TRUE(zeroCombined.has_value()) << zeroCombined.error().message;
+    EXPECT_TRUE(zeroCombined->exactZeroAoVector);
+    EXPECT_EQ(zeroCombined->rho.lo, 0.0);
+    EXPECT_EQ(zeroCombined->sigma.lo, 0.0);
+    auto emptyChannel = qcx::properties::internal::ContractOneSpin(*ao, frame, 0);
+    ASSERT_TRUE(emptyChannel.has_value()) << emptyChannel.error().message;
+    EXPECT_TRUE(emptyChannel->exactZeroAoVector);
 
     qcx::properties::internal::CertifiedOrbitalFrame emptyFrame = frame;
     emptyFrame.coefficientsAo = Eigen::MatrixXd::Zero(static_cast<Eigen::Index>(kNumBasis),

@@ -956,6 +956,14 @@ qcx::Result<InverseSqrtCertificate> CertifyInverseSquareRoot(const Eigen::Matrix
     }
 
     const Eigen::LLT<Eigen::MatrixXd> mLlt(m0);
+
+    if (mLlt.info() != Eigen::Success)
+    {
+        return std::unexpected(qcx::Refuse(
+            refusal::kF1InverseSqrtUnverified,
+            "F1 enclosure: the symmetrised inverse-square-root candidate failed factorisation"));
+    }
+
     const Eigen::MatrixXd mLower = LowerTriangular(mLlt.matrixL());
 
     if (!mLower.allFinite())
@@ -1456,6 +1464,7 @@ qcx::Result<SpinDensityBox> ContractOneSpinImpl(const AoPointEnclosure& ao,
         SpinDensityBox zero;
         zero.rho = F1PointInterval(0.0);
         zero.gradient = {F1PointInterval(0.0), F1PointInterval(0.0), F1PointInterval(0.0)};
+        zero.exactZeroAoVector = true;
         return zero;
     }
 
@@ -1579,6 +1588,16 @@ qcx::Result<ClosedShellDensityBox> CombineTwoSpinChannels(const SpinDensityBox& 
     }
 
     ClosedShellDensityBox box;
+
+    if (alpha.exactZeroAoVector && beta.exactZeroAoVector)
+    {
+        box.rho = F1PointInterval(0.0);
+        box.gradient = {F1PointInterval(0.0), F1PointInterval(0.0), F1PointInterval(0.0)};
+        box.sigma = F1PointInterval(0.0);
+        box.exactZeroAoVector = true;
+        return box;
+    }
+
     box.rho = F1IntervalAdd(alpha.rho, beta.rho);
 
     for (std::size_t axis = 0; axis < 3; ++axis)
@@ -1613,7 +1632,7 @@ qcx::Result<ClosedShellDensityBox> CombineTwoSpinChannels(const SpinDensityBox& 
                                            "F1 enclosure: the combined density box touches zero"));
     }
 
-    box.exactZeroAoVector = alpha.exactZeroAoVector && beta.exactZeroAoVector;
+    box.exactZeroAoVector = false;
     return box;
 }
 

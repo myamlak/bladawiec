@@ -1350,10 +1350,15 @@ qcx::Result<F1Midpoint> BuildF1Midpoint(const qcx::molecule::Molecule& molecule,
     {
         for (Eigen::Index col = 0; col < basis; ++col)
         {
+            // Use the sum of term magnitudes, not the cancelled Fock entry.
+            const double magnitude = internal::HessianBuildAddUp(
+                std::abs(midpoint.coreOrth(row, col)), std::abs(jValues(row, col)));
+            const double exchangeMagnitude = internal::HessianBuildMulUp(
+                0.5 * std::abs(midpoint.exchangeFraction), std::abs(kValues(row, col)));
+            const double totalMagnitude = internal::HessianBuildAddUp(magnitude, exchangeMagnitude);
             fockError.component(row, col) = internal::HessianBuildAddUp(
                 fockError.component(row, col),
-                internal::HessianBuildMulUp(internal::HessianBuildGammaUp(4),
-                                            std::abs(midpoint.hfFockOrth(row, col))));
+                internal::HessianBuildMulUp(internal::HessianBuildGammaUp(4), totalMagnitude));
         }
     }
 
@@ -1423,8 +1428,20 @@ qcx::Result<F1Midpoint> BuildF1Midpoint(const qcx::molecule::Molecule& molecule,
     // Eigen eigenvalue read from the curvature operator norm and covers the
     // exchange-fraction coefficient instead of taking max(2 lambda_max(J),
     // lambda_max(K)).
-    midpoint.lambdaMaxCoulomb = SymmetricSpectralUpper(midpoint.superCoulomb);
-    midpoint.lambdaMaxExchange = SymmetricSpectralUpper(midpoint.superExchange);
+    const double coulombErrorUpper = internal::FrobeniusUpper(midpoint.coulombSuperError);
+    const double exchangeErrorUpper = internal::FrobeniusUpper(midpoint.exchangeSuperError);
+
+    if (!std::isfinite(coulombErrorUpper) || !std::isfinite(exchangeErrorUpper))
+    {
+        return std::unexpected(
+            qcx::Refuse(refusal::kF1HessianBuildBoundMissing,
+                        "F1 certificate: a two-electron supermatrix error norm is non-finite"));
+    }
+
+    midpoint.lambdaMaxCoulomb = internal::HessianBuildAddUp(
+        SymmetricSpectralUpper(midpoint.superCoulomb), coulombErrorUpper);
+    midpoint.lambdaMaxExchange = internal::HessianBuildAddUp(
+        SymmetricSpectralUpper(midpoint.superExchange), exchangeErrorUpper);
     midpoint.gammaJkUpper = internal::HessianBuildAddUp(
         internal::HessianBuildMulUp(2.0, midpoint.lambdaMaxCoulomb),
         internal::HessianBuildMulUp(midpoint.exchangeFraction, midpoint.lambdaMaxExchange));
@@ -1702,6 +1719,12 @@ internal::HessianBuildTerms ComputeF1HessianTerms(const F1Midpoint& midpoint) {
                                      "propagated into the Hessian envelope");
     terms.aoEvaluation = {0.0, true, ""};
 
+    if (midpoint.hasXc)
+    {
+        terms.aoEvaluation = missing("Q-789 AO value and gradient input box enclosure is not "
+                                     "available");
+    }
+
     if (!midpoint.hasXc)
     {
         terms.xcDerivativeInterval = {0.0, true, ""};
@@ -1747,11 +1770,18 @@ internal::HessianBuildTerms ComputeF1HessianTerms(const F1Midpoint& midpoint) {
     const double fooUpper = internal::FrobeniusUpper(fooError);
     const double fvvUpper = internal::FrobeniusUpper(fvvError);
     const double gaiUpper = internal::FrobeniusUpper(gaiError);
-    const double moUpper = internal::SumSpectralUpper({fooUpper, fvvUpper, gaiUpper});
+    const double moUpper = internal::SumSpectralUpper({fooUpper, fvvUpper});
 
     if (std::isfinite(moUpper))
     {
         terms.hfMoBlock = {moUpper, true, ""};
+
+        if (midpoint.hasXc)
+        {
+            terms.hfMoBlock.certified = false;
+            terms.hfMoBlock.missingReason =
+                "XC potential error is not propagated into the non-canonical MO blocks";
+        }
     } else
     {
         terms.hfMoBlock = missing("non-canonical MO block error norm is non-finite");
@@ -1779,10 +1809,13 @@ internal::HessianBuildTerms ComputeF1HessianTerms(const F1Midpoint& midpoint) {
                 internal::HessianBuildMulUp(std::abs(midpoint.exchangeFraction),
                                             midpoint.exchangeSuperError.component(row, col));
             const double combined = internal::HessianBuildAddUp(scaledCoulomb, scaledExchange);
+            // Sum of the two term magnitudes, not the possibly cancelled 2J - cK.
+            const double magnitude = internal::HessianBuildAddUp(
+                internal::HessianBuildMulUp(2.0, std::abs(midpoint.superCoulomb(row, col))),
+                internal::HessianBuildMulUp(std::abs(midpoint.exchangeFraction),
+                                            std::abs(midpoint.superExchange(row, col))));
             gSuperError.component(row, col) = internal::HessianBuildAddUp(
-                combined,
-                internal::HessianBuildMulUp(internal::HessianBuildGammaUp(3),
-                                            std::abs(gSuper(row, col))));
+                combined, internal::HessianBuildMulUp(internal::HessianBuildGammaUp(3), magnitude));
         }
     }
 
@@ -1855,6 +1888,8 @@ internal::HessianBuildTerms ComputeF1HessianTerms(const F1Midpoint& midpoint) {
         const Eigen::MatrixXd columnVector =
             gSuper * deltaVectors.col(static_cast<Eigen::Index>(k));
         const Eigen::MatrixXd gao = Unvectorise(columnVector, n);
+        const Eigen::MatrixXd exchangeActual =
+            midpoint.occupiedBasis.transpose() * gao * midpoint.virtualBasis;
         auto exchangeError =
             ProjectBlockError(midpoint.occupiedBasis, midpoint.virtualBasis, gao, gaoError);
 
@@ -1888,14 +1923,26 @@ internal::HessianBuildTerms ComputeF1HessianTerms(const F1Midpoint& midpoint) {
             for (std::size_t virtualIndex = 0; virtualIndex < v; ++virtualIndex)
             {
                 const Eigen::Index flat = static_cast<Eigen::Index>(row * v + virtualIndex);
+                const auto rowIndex = static_cast<Eigen::Index>(row);
+                const auto virtualIndexSigned = static_cast<Eigen::Index>(virtualIndex);
+                double magnitude = 2.0 * std::abs(exchangeActual(rowIndex, virtualIndexSigned));
+
+                if (rowIndex == ei)
+                {
+                    magnitude = internal::HessianBuildAddUp(
+                        magnitude, 2.0 * std::abs(midpoint.fockVir(ea, virtualIndexSigned)));
+                }
+
+                if (virtualIndexSigned == ea)
+                {
+                    magnitude = internal::HessianBuildAddUp(
+                        magnitude, 2.0 * std::abs(midpoint.fockOcc(rowIndex, ei)));
+                }
+
                 hessianError.component(flat, static_cast<Eigen::Index>(k)) =
                     internal::HessianBuildAddUp(
-                        columnError.component(static_cast<Eigen::Index>(row),
-                                              static_cast<Eigen::Index>(virtualIndex)),
-                        internal::HessianBuildMulUp(
-                            internal::HessianBuildGammaUp(4),
-                            std::abs(midpoint.fockOrth(static_cast<Eigen::Index>(row),
-                                                       static_cast<Eigen::Index>(virtualIndex)))));
+                        columnError.component(rowIndex, virtualIndexSigned),
+                        internal::HessianBuildMulUp(internal::HessianBuildGammaUp(4), magnitude));
             }
         }
     }
@@ -1920,6 +1967,13 @@ internal::HessianBuildTerms ComputeF1HessianTerms(const F1Midpoint& midpoint) {
     if (std::isfinite(actionUpper))
     {
         terms.hfHessianAction = {actionUpper, true, ""};
+
+        if (midpoint.hasXc)
+        {
+            terms.hfHessianAction.certified = false;
+            terms.hfHessianAction.missingReason =
+                "XC potential error is not propagated into the Hessian action";
+        }
     } else
     {
         terms.hfHessianAction = missing("Hessian action error norm is non-finite");
@@ -2114,6 +2168,7 @@ qcx::Result<F1OrbitalHessian> BuildF1OrbitalHessian(
             }
         }
 
+        terms.unitActions = dimension;
         symmetricHessian = 0.5 * (symmetricHessian + symmetricHessian.transpose());
     }
 
@@ -2544,6 +2599,22 @@ qcx::Result<double> ComputeF1RelaxationEnergyUpper(const Eigen::MatrixXd& hessia
     const Eigen::VectorXd z = lu.solve(gradientVector);
     const Eigen::VectorXd residual = hessian * z - gradientVector;
     const Eigen::VectorXd hessianZ = hessian * z;
+    const internal::VectorError hessianZError =
+        internal::ProductErrorVector(hessian,
+                                     internal::ZeroError(hessian.rows(), hessian.cols()),
+                                     z,
+                                     Eigen::VectorXd::Zero(z.size()),
+                                     static_cast<std::uint64_t>(hessian.cols()));
+
+    if (!hessianZError.valid || hessianZError.component.size() != z.size())
+    {
+        return std::unexpected(
+            qcx::Refuse(refusal::kF1RelaxationBoundUnavailable,
+                        "F1 certificate: the relaxation residual error envelope is invalid"));
+    }
+
+    const double subtractionRounding = internal::HessianBuildGammaUp(1);
+    const double subnormalAllowance = std::nextafter(0.0, std::numeric_limits<double>::infinity());
     double zHzUpper = 0.0;
     double zResidualUpper = 0.0;
     double residualSquaresUpper = 0.0;
@@ -2551,13 +2622,24 @@ qcx::Result<double> ComputeF1RelaxationEnergyUpper(const Eigen::MatrixXd& hessia
     for (Eigen::Index index = 0; index < z.size(); ++index)
     {
         const double zMagnitude = std::abs(z(index));
+        const double hessianZMagnitude =
+            internal::HessianBuildAddUp(std::abs(hessianZ(index)), hessianZError.component(index));
+        const double residualRounding = internal::HessianBuildAddUp(
+            internal::HessianBuildMulUp(
+                subtractionRounding,
+                internal::HessianBuildAddUp(std::abs(hessianZ(index)),
+                                            std::abs(gradientVector(index)))),
+            internal::HessianBuildMulUp(3.0, subnormalAllowance));
+        const double residualMagnitude = internal::HessianBuildAddUp(
+            std::abs(residual(index)),
+            internal::HessianBuildAddUp(hessianZError.component(index), residualRounding));
         zHzUpper = internal::HessianBuildAddUp(
-            zHzUpper, internal::HessianBuildMulUp(zMagnitude, std::abs(hessianZ(index))));
+            zHzUpper, internal::HessianBuildMulUp(zMagnitude, hessianZMagnitude));
         zResidualUpper = internal::HessianBuildAddUp(
-            zResidualUpper, internal::HessianBuildMulUp(zMagnitude, std::abs(residual(index))));
+            zResidualUpper, internal::HessianBuildMulUp(zMagnitude, residualMagnitude));
         residualSquaresUpper = internal::HessianBuildAddUp(
             residualSquaresUpper,
-            internal::HessianBuildMulUp(std::abs(residual(index)), std::abs(residual(index))));
+            internal::HessianBuildMulUp(residualMagnitude, residualMagnitude));
     }
 
     const double quadraticInner = internal::HessianBuildAddUp(
@@ -2607,11 +2689,11 @@ double ComputeF1EnergyRoundingBound(const F1Midpoint& midpoint) {
             const double densityMagnitude = std::abs(absoluteDensity(inner));
             absJ = internal::HessianBuildAddUp(
                 absJ,
-                internal::HessianBuildMulUp(std::abs(midpoint.superCoulomb(row, inner)),
+                internal::HessianBuildMulUp(std::abs(midpoint.superCoulomb(index, inner)),
                                             densityMagnitude));
             absK = internal::HessianBuildAddUp(
                 absK,
-                internal::HessianBuildMulUp(std::abs(midpoint.superExchange(row, inner)),
+                internal::HessianBuildMulUp(std::abs(midpoint.superExchange(index, inner)),
                                             densityMagnitude));
         }
 
