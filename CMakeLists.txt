@@ -758,6 +758,17 @@ set(BOYS_BUILD_CUDA OFF CACHE BOOL "" FORCE)
 set(BOYS_OWN_DEFAULTS "${QCX_BOYS_DEFAULTS}" CACHE FILEPATH "" FORCE)
 add_subdirectory(external/boys EXCLUDE_FROM_ALL)
 
+# Geometry optimisation: pin the released v1 Surface/optimizer API.
+# qcx consumes the library; it does not build Procrustics' tests or let that
+# subproject FetchContent its own GoogleTest copy.
+if (NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/external/procrustics/CMakeLists.txt")
+    message(FATAL_ERROR
+        "procrustics tree missing: external/procrustics/ has no CMakeLists.txt. "
+        "Run: git submodule update --init external/procrustics")
+endif()
+set(PROCRUSTICS_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+add_subdirectory(external/procrustics EXCLUDE_FROM_ALL)
+
 # THE VENDORED TREES END HERE: every add_subdirectory() below this line is
 # first-party.
 
