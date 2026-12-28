@@ -123,6 +123,25 @@ struct CertifiedOrbitalFrame {
     std::size_t occupied = 0; ///< Occupied spatial orbitals.
 };
 
+/// An entrywise enclosure of the represented Euclidean orthonormal seed
+/// U = S^{1/2} C from the certified overlap inverse square root.
+struct OrbitalSeedEnclosure {
+    Eigen::MatrixXd midpoint; ///< Entrywise box midpoint.
+    Eigen::MatrixXd radius; ///< Non-negative entrywise box radius.
+};
+
+/// Encloses the represented seed U = S^{1/2} C as S * X * C using the certified
+/// X = S^{-1/2} box, so seed product rounding and inverse-root uncertainty
+/// enter the frame Cholesky-QR.
+/// \param xCertificate Verified overlap inverse square root.
+/// \param overlap Represented overlap matrix S.
+/// \param coefficients Represented S-orthonormal AO coefficient matrix C.
+/// \returns The seed enclosure, or properties.f1-frame-not-orthonormal.
+[[nodiscard]] qcx::Result<OrbitalSeedEnclosure> EncloseOrthonormalSeed(
+    const InverseSqrtCertificate& xCertificate,
+    const Eigen::MatrixXd& overlap,
+    const Eigen::MatrixXd& coefficients);
+
 /// Reorthonormalises a complete MO frame in the Euclidean metric and then in
 /// the S metric through a verified polar/Lowdin correction.
 /// \param xCertificate Verified overlap inverse square root.
@@ -130,13 +149,15 @@ struct CertifiedOrbitalFrame {
 /// \param overlapMidpoint Represented overlap midpoint.
 /// \param overlapRadius Non-negative entrywise absolute overlap radii.
 /// \param occupied Number of occupied spatial orbitals.
+/// \param moVectorsRadius Optional non-negative entrywise seed radius box.
 /// \returns The certified frame, or a named refusal.
 [[nodiscard]] qcx::Result<CertifiedOrbitalFrame> ReorthonormaliseFrame(
     const InverseSqrtCertificate& xCertificate,
     const Eigen::MatrixXd& moVectorsOrth,
     const Eigen::MatrixXd& overlapMidpoint,
     const Eigen::MatrixXd& overlapRadius,
-    std::size_t occupied);
+    std::size_t occupied,
+    const Eigen::MatrixXd* moVectorsRadius = nullptr);
 
 /// Upper bound on the difference between a represented SCF density and the
 /// twisted-occupation density of the certified frame.

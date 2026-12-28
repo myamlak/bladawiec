@@ -1081,11 +1081,66 @@ qcx::Result<InverseSqrtCertificate> CertifyInverseSquareRoot(const Eigen::Matrix
     return certificate;
 }
 
+qcx::Result<OrbitalSeedEnclosure> EncloseOrthonormalSeed(const InverseSqrtCertificate& xCertificate,
+                                                         const Eigen::MatrixXd& overlap,
+                                                         const Eigen::MatrixXd& coefficients) {
+    const Eigen::Index n = overlap.rows();
+
+    if (!SquareFinite(overlap) || !SquareFinite(coefficients) || n < 1 ||
+        coefficients.rows() != n || xCertificate.inverseSquareRoot.rows() != n ||
+        xCertificate.inverseSquareRoot.cols() != n || !MatrixFinite(overlap) ||
+        !MatrixFinite(coefficients) || !MatrixFinite(xCertificate.inverseSquareRoot) ||
+        !std::isfinite(xCertificate.epsilonXUpper) || xCertificate.epsilonXUpper < 0.0)
+    {
+        return std::unexpected(
+            qcx::Refuse(refusal::kF1FrameNotOrthonormal,
+                        "F1 enclosure: the orthonormal seed enclosure inputs are invalid"));
+    }
+
+    Eigen::MatrixXd xRadius(n, n);
+    xRadius.setConstant(xCertificate.epsilonXUpper);
+    const IntervalMatrix xIntervals = BoxMatrix(xCertificate.inverseSquareRoot, xRadius);
+    const IntervalMatrix sqrtIntervals = MultiplyIntervals(PointMatrix(overlap), xIntervals);
+    const IntervalMatrix seedIntervals =
+        MultiplyIntervals(sqrtIntervals, PointMatrix(coefficients));
+
+    if (!IntervalMatrixFinite(sqrtIntervals) || !IntervalMatrixFinite(seedIntervals))
+    {
+        return std::unexpected(
+            qcx::Refuse(refusal::kF1FrameNotOrthonormal,
+                        "F1 enclosure: the orthonormal seed interval is non-finite"));
+    }
+
+    OrbitalSeedEnclosure enclosure;
+    enclosure.midpoint = IntervalMidpoints(seedIntervals);
+    enclosure.radius.resize(n, n);
+
+    for (Eigen::Index row = 0; row < n; ++row)
+    {
+        for (Eigen::Index col = 0; col < n; ++col)
+        {
+            const F1Interval& entry = seedIntervals.At(row, col);
+            const double midpoint = 0.5 * entry.lo + 0.5 * entry.hi;
+            enclosure.radius(row, col) =
+                std::max(AbsDiffUpper(midpoint, entry.lo), AbsDiffUpper(midpoint, entry.hi));
+        }
+    }
+
+    if (!MatrixFiniteNonnegativeRadius(enclosure.radius))
+    {
+        return std::unexpected(qcx::Refuse(refusal::kF1FrameNotOrthonormal,
+                                           "F1 enclosure: the orthonormal seed radius is invalid"));
+    }
+
+    return enclosure;
+}
+
 qcx::Result<CertifiedOrbitalFrame> ReorthonormaliseFrame(const InverseSqrtCertificate& xCertificate,
                                                          const Eigen::MatrixXd& moVectorsOrth,
                                                          const Eigen::MatrixXd& overlapMidpoint,
                                                          const Eigen::MatrixXd& overlapRadius,
-                                                         std::size_t occupied) {
+                                                         std::size_t occupied,
+                                                         const Eigen::MatrixXd* moVectorsRadius) {
     const Eigen::Index n = moVectorsOrth.rows();
 
     if (!SquareFinite(moVectorsOrth) || n < 2 || occupied == 0 ||
@@ -1093,7 +1148,10 @@ qcx::Result<CertifiedOrbitalFrame> ReorthonormaliseFrame(const InverseSqrtCertif
         xCertificate.inverseSquareRoot.cols() != n || overlapMidpoint.rows() != n ||
         overlapMidpoint.cols() != n || overlapRadius.rows() != n || overlapRadius.cols() != n ||
         !MatrixFiniteNonnegativeRadius(overlapRadius) || !MatrixFinite(overlapMidpoint) ||
-        !MatrixFinite(xCertificate.inverseSquareRoot))
+        !MatrixFinite(xCertificate.inverseSquareRoot) ||
+        (moVectorsRadius != nullptr &&
+         (moVectorsRadius->rows() != n || moVectorsRadius->cols() != n ||
+          !MatrixFiniteNonnegativeRadius(*moVectorsRadius))))
     {
         return std::unexpected(
             qcx::Refuse(refusal::kF1FrameNotOrthonormal,
@@ -1114,7 +1172,11 @@ qcx::Result<CertifiedOrbitalFrame> ReorthonormaliseFrame(const InverseSqrtCertif
     }
 
     const IntervalMatrix xIntervals = BoxMatrix(xCertificate.inverseSquareRoot, xRadius);
-    const IntervalMatrix cIntervals = MultiplyIntervals(xIntervals, PointMatrix(moVectorsOrth));
+    Eigen::MatrixXd zeroSeedRadius(n, n);
+    zeroSeedRadius.setZero();
+    const IntervalMatrix seedIntervals =
+        BoxMatrix(moVectorsOrth, moVectorsRadius != nullptr ? *moVectorsRadius : zeroSeedRadius);
+    const IntervalMatrix cIntervals = MultiplyIntervals(xIntervals, seedIntervals);
 
     if (!IntervalMatrixFinite(cIntervals))
     {
@@ -1143,7 +1205,7 @@ qcx::Result<CertifiedOrbitalFrame> ReorthonormaliseFrame(const InverseSqrtCertif
     }
 
     const IntervalMatrix qIntervals = ForwardSolveRows(lower, cIntervals);
-    const IntervalMatrix uIntervals = ForwardSolveRows(lower, PointMatrix(moVectorsOrth));
+    const IntervalMatrix uIntervals = ForwardSolveRows(lower, seedIntervals);
 
     if (!IntervalMatrixFinite(qIntervals) || !IntervalMatrixFinite(uIntervals))
     {

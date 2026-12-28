@@ -1659,6 +1659,15 @@ TEST(F1CertificateTest, VerifiedSpdInverseSqrtAndFrameEnclosures) {
     auto frameXCertificate =
         qcx::properties::internal::CertifyInverseSquareRoot(frameOverlap, frameZero, frameXHat);
     ASSERT_TRUE(frameXCertificate.has_value()) << frameXCertificate.error().message;
+    auto seedEnclosure = qcx::properties::internal::EncloseOrthonormalSeed(
+        *frameXCertificate, frameOverlap, Eigen::MatrixXd::Identity(3, 3));
+    ASSERT_TRUE(seedEnclosure.has_value()) << seedEnclosure.error().message;
+    EXPECT_TRUE(seedEnclosure->midpoint.allFinite());
+    EXPECT_TRUE(seedEnclosure->radius.allFinite());
+    EXPECT_EQ(seedEnclosure->radius.rows(), 3);
+    EXPECT_EQ(seedEnclosure->radius.cols(), 3);
+    EXPECT_GE(seedEnclosure->radius.minCoeff(), 0.0);
+    EXPECT_GT(seedEnclosure->radius.maxCoeff(), 0.0);
     auto frame = qcx::properties::internal::ReorthonormaliseFrame(
         *frameXCertificate, Eigen::MatrixXd::Identity(3, 3), frameOverlap, frameZero, 1);
     ASSERT_TRUE(frame.has_value()) << frame.error().message;

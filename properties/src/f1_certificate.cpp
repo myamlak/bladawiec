@@ -1022,9 +1022,20 @@ qcx::Result<F1Midpoint> BuildF1Midpoint(const qcx::molecule::Molecule& molecule,
     midpoint.inputLedger.lambdaMinSLower = xCertificate->overlap.lambdaMinLower;
     midpoint.inputLedger.epsilonXUpper = xCertificate->epsilonXUpper;
 
-    const Eigen::MatrixXd orthonormalSeed = transform->squareRoot * reference.coefficients;
-    auto certifiedFrame = internal::ReorthonormaliseFrame(
-        *xCertificate, orthonormalSeed, overlap, zeroOverlapRadius, o);
+    auto seedEnclosure =
+        internal::EncloseOrthonormalSeed(*xCertificate, overlap, reference.coefficients);
+
+    if (!seedEnclosure.has_value())
+    {
+        return std::unexpected(seedEnclosure.error());
+    }
+
+    auto certifiedFrame = internal::ReorthonormaliseFrame(*xCertificate,
+                                                          seedEnclosure->midpoint,
+                                                          overlap,
+                                                          zeroOverlapRadius,
+                                                          o,
+                                                          &seedEnclosure->radius);
 
     if (!certifiedFrame.has_value())
     {
@@ -1710,7 +1721,6 @@ internal::MatrixError ProjectBlockError(const Eigen::MatrixXd& leftBasis,
 
     const Eigen::Index n = matrix.rows();
     const Eigen::Index p = leftBasis.cols();
-    const Eigen::Index q = rightBasis.cols();
     internal::MatrixError leftTransposeError = internal::ZeroError(p, n);
 
     if (!internal::MatrixErrorValid(leftTransposeError))
@@ -1787,8 +1797,8 @@ internal::HessianBuildTerms ComputeF1HessianTerms(const F1Midpoint& midpoint) {
     terms.hfMoBlock = missing("non-canonical MO block ledger is not available");
     terms.hfHessianAction = missing("Hessian action ledger is not available");
     terms.hfOrbitalGradient = missing("HF orbital-gradient error is not available");
-    terms.overlapTransform = missing("occupied-frame residual and projector difference are not "
-                                     "propagated into the Hessian envelope");
+    terms.overlapTransform = missing("the overlap-transform term is not separately isolated from "
+                                     "the transformed HF error terms");
     terms.aoEvaluation = {0.0, true, ""};
 
     if (midpoint.hasXc)
