@@ -2800,6 +2800,7 @@ qcx::Result<XcGridMotionHessian> EvaluateXcGridMotionHessian(
 
     if (evaluation.has_value())
     {
+        engine.Average().Gradient(evaluation->gradient);
         engine.Average().Hessian(evaluation->hessian);
     }
 

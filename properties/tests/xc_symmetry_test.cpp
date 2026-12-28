@@ -107,6 +107,7 @@ protected:
 
     void CompareNuclearDerivatives() {
         std::array<Eigen::VectorXd, 2> gradients;
+        std::array<Eigen::VectorXd, 2> motionGradients;
         std::array<Eigen::MatrixXd, 2> hessians;
 
         for (std::size_t k = 0; k < 2; ++k)
@@ -118,11 +119,14 @@ protected:
             const auto hessian = qcx::grid::EvaluateXcGridMotionHessian(
                 *_engines[k], _alpha, _beta, *_providers[k], _thresholds);
             ASSERT_TRUE(hessian.has_value()) << hessian.error().message;
+            motionGradients[k] = hessian->gradient;
             hessians[k] = hessian->hessian;
         }
 
         EXPECT_GT(gradients[0].norm(), 1e-3);
         EXPECT_LT((gradients[1] - gradients[0]).cwiseAbs().maxCoeff(), 1e-10);
+        EXPECT_LT((motionGradients[1] - gradients[1]).cwiseAbs().maxCoeff(), 1e-10);
+        EXPECT_LT((motionGradients[1] - motionGradients[0]).cwiseAbs().maxCoeff(), 1e-10);
         EXPECT_LT((hessians[1] - hessians[0]).cwiseAbs().maxCoeff(),
                   1e-10 * hessians[0].cwiseAbs().maxCoeff());
     }

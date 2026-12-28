@@ -15,7 +15,10 @@ namespace qcx::grid {
 /// For every atom a the raw weight is the product over b != a of the
 /// switching function s(mu_ab) with mu_ab = (r_a - r_b) / R_ab, where
 /// r_a is the distance from the point to atom a and R_ab the distance between
-/// the two nuclei.  The switch s(mu) is 1 deep
+/// the two nuclei.  The interval boundary is therefore at equal distances from
+/// the two nuclei: this local grid does not use the Bragg-Slater size shift of
+/// excgrid's default distance partition, which the exchange-correlation grid
+/// uses.  The switch s(mu) is 1 deep
 /// inside atom a's cell (mu << -1), 0 deep inside atom b's (mu >> 1),
 /// and passes through 1/2 at the cell boundary; the SSF polynomial step
 /// is applied over the |mu| <= a window (a = 0.64) and the analytic

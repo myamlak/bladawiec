@@ -338,4 +338,27 @@ TEST(OrientationTest, TurnsPositionsAndAtomPairsBack) {
     EXPECT_EQ(result.orientation->rotation[0][1], -1.0);
 }
 
+TEST(OrientationTest, TurnsTheOneBodyGradient) {
+    const Eigen::Matrix3d rotation = AnyRotation();
+    const std::vector<double> oneBody = {0.7, -0.2, 0.1, 0.3, 0.4, -0.5};
+    qcx::io::RunResult result;
+    result.properties.emplace();
+    result.properties->totalGradient.emplace();
+    result.properties->totalGradient->terms.oneBody = oneBody;
+
+    qcx::driver::internal::TurnBack(result, rotation, {0, 1});
+
+    ASSERT_TRUE(result.properties->totalGradient->terms.oneBody.has_value());
+    const std::vector<double>& turned = *result.properties->totalGradient->terms.oneBody;
+    ASSERT_EQ(turned.size(), oneBody.size());
+
+    for (std::size_t atom = 0; atom < 2; ++atom)
+    {
+        const Eigen::Vector3d given(
+            oneBody[3 * atom], oneBody[3 * atom + 1], oneBody[3 * atom + 2]);
+        const Eigen::Vector3d actual(turned[3 * atom], turned[3 * atom + 1], turned[3 * atom + 2]);
+        EXPECT_LT((actual - rotation.transpose() * given).norm(), 1e-12);
+    }
+}
+
 } // namespace

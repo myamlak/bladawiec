@@ -234,7 +234,8 @@ void TurnGradient(qcx::io::RunTotalGradient& gradient, const Back& back) {
         back.Gradient(*values);
     }
 
-    for (std::optional<std::vector<double>>* values : {&terms.xc, &terms.dispersion})
+    for (std::optional<std::vector<double>>* values :
+         {&terms.xc, &terms.dispersion, &terms.oneBody})
     {
         if (values->has_value())
         {
