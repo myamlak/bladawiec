@@ -368,59 +368,153 @@ F1PointErrorTerms MakeF1PointErrorTerms(const Eigen::VectorXd& phi,
                                         const Eigen::MatrixXd& inverseSqrtOverlap,
                                         const Eigen::MatrixXd& fullBasisOrth,
                                         std::size_t occupied) {
+    using internal::HessianBuildAddUp;
+    using internal::HessianBuildMulUp;
+    using internal::HessianBuildSqrtUp;
     F1PointErrorTerms out;
-    out.aoValueNorm2 = phi.squaredNorm();
-    out.aoGradientNormF = gradPhi.norm();
+    const Eigen::Index n = phi.size();
+    const Eigen::Index orbitals = fullBasisOrth.cols();
 
-    const Eigen::VectorXd psi = inverseSqrtOverlap * phi;
-    const Eigen::Matrix<double, 3, Eigen::Dynamic> gradPsi =
-        gradPhi * inverseSqrtOverlap.transpose();
+    if (gradPhi.cols() != n || inverseSqrtOverlap.rows() != n || inverseSqrtOverlap.cols() != n ||
+        fullBasisOrth.rows() != n)
+    {
+        const double infinite = std::numeric_limits<double>::infinity();
+        out.aoValueNorm2 = infinite;
+        out.aoGradientNormF = infinite;
+        out.occupiedValueNorm = infinite;
+        out.virtualValueNorm = infinite;
+        out.orbitalDerivativeNormF2 = infinite;
+        return out;
+    }
 
-    // Orthonormal orbital values and gradients at the point.
-    const Eigen::VectorXd moValue = fullBasisOrth.transpose() * psi;
-    const Eigen::Matrix<double, 3, Eigen::Dynamic> moGradient = gradPsi * fullBasisOrth;
+    // AO norms are outward sums over the represented point inputs.
+    double aoValueSquaresUpper = 0.0;
+
+    for (Eigen::Index index = 0; index < n; ++index)
+    {
+        const double magnitude = std::abs(phi(index));
+        aoValueSquaresUpper =
+            HessianBuildAddUp(aoValueSquaresUpper, HessianBuildMulUp(magnitude, magnitude));
+    }
+
+    out.aoValueNorm2 = aoValueSquaresUpper;
+    double aoGradientSquaresUpper = 0.0;
+
+    for (Eigen::Index axis = 0; axis < 3; ++axis)
+    {
+        for (Eigen::Index index = 0; index < n; ++index)
+        {
+            const double magnitude = std::abs(gradPhi(axis, index));
+            aoGradientSquaresUpper =
+                HessianBuildAddUp(aoGradientSquaresUpper, HessianBuildMulUp(magnitude, magnitude));
+        }
+    }
+
+    out.aoGradientNormF = HessianBuildSqrtUp(aoGradientSquaresUpper);
+
+    // Absolute contractions bound the exact orthonormal-basis orbital values
+    // and gradients from above without relying on cancellation in either
+    // matrix product.
+    Eigen::VectorXd psiAbs(n);
+    Eigen::Matrix<double, 3, Eigen::Dynamic> gradPsiAbs(3, n);
+
+    for (Eigen::Index row = 0; row < n; ++row)
+    {
+        double sum = 0.0;
+
+        for (Eigen::Index col = 0; col < n; ++col)
+        {
+            sum = HessianBuildAddUp(
+                sum, HessianBuildMulUp(std::abs(inverseSqrtOverlap(row, col)), std::abs(phi(col))));
+        }
+
+        psiAbs(row) = sum;
+
+        for (Eigen::Index axis = 0; axis < 3; ++axis)
+        {
+            double gradientSum = 0.0;
+
+            for (Eigen::Index col = 0; col < n; ++col)
+            {
+                gradientSum =
+                    HessianBuildAddUp(gradientSum,
+                                      HessianBuildMulUp(std::abs(gradPhi(axis, col)),
+                                                        std::abs(inverseSqrtOverlap(row, col))));
+            }
+
+            gradPsiAbs(axis, row) = gradientSum;
+        }
+    }
 
     double occValue2 = 0.0;
     double virtValue2 = 0.0;
     double occGrad2 = 0.0;
     double virtGrad2 = 0.0;
-    Eigen::Vector3d occValueGradient = Eigen::Vector3d::Zero();
-    Eigen::Vector3d virtValueGradient = Eigen::Vector3d::Zero();
+    double occValueGradient = 0.0;
+    double virtValueGradient = 0.0;
 
-    for (std::size_t orbital = 0; orbital < static_cast<std::size_t>(moValue.size()); ++orbital)
+    for (Eigen::Index orbital = 0; orbital < orbitals; ++orbital)
     {
-        const Eigen::Index index = static_cast<Eigen::Index>(orbital);
-        const double value = moValue(index);
-        const Eigen::Vector3d gradient = moGradient.col(index);
-        const double gradient2 = gradient.squaredNorm();
+        double valueUpper = 0.0;
+        std::array<double, 3> gradientUpper{0.0, 0.0, 0.0};
 
-        if (orbital < occupied)
+        for (Eigen::Index row = 0; row < n; ++row)
         {
-            occValue2 += value * value;
-            occGrad2 += gradient2;
-            occValueGradient += value * gradient;
+            const double coefficient = std::abs(fullBasisOrth(row, orbital));
+            valueUpper = HessianBuildAddUp(valueUpper, HessianBuildMulUp(coefficient, psiAbs(row)));
+
+            for (Eigen::Index axis = 0; axis < 3; ++axis)
+            {
+                gradientUpper[static_cast<std::size_t>(axis)] =
+                    HessianBuildAddUp(gradientUpper[static_cast<std::size_t>(axis)],
+                                      HessianBuildMulUp(coefficient, gradPsiAbs(axis, row)));
+            }
+        }
+
+        double gradientSquaredUpper = 0.0;
+
+        for (const double component : gradientUpper)
+        {
+            gradientSquaredUpper =
+                HessianBuildAddUp(gradientSquaredUpper, HessianBuildMulUp(component, component));
+        }
+
+        const double valueSquaredUpper = HessianBuildMulUp(valueUpper, valueUpper);
+
+        if (static_cast<std::size_t>(orbital) < occupied)
+        {
+            occValue2 = HessianBuildAddUp(occValue2, valueSquaredUpper);
+            occGrad2 = HessianBuildAddUp(occGrad2, gradientSquaredUpper);
+
+            for (const double component : gradientUpper)
+            {
+                occValueGradient =
+                    HessianBuildAddUp(occValueGradient, HessianBuildMulUp(valueUpper, component));
+            }
         } else
         {
-            virtValue2 += value * value;
-            virtGrad2 += gradient2;
-            virtValueGradient += value * gradient;
+            virtValue2 = HessianBuildAddUp(virtValue2, valueSquaredUpper);
+            virtGrad2 = HessianBuildAddUp(virtGrad2, gradientSquaredUpper);
+
+            for (const double component : gradientUpper)
+            {
+                virtValueGradient =
+                    HessianBuildAddUp(virtValueGradient, HessianBuildMulUp(valueUpper, component));
+            }
         }
     }
 
-    out.occupiedValueNorm = std::sqrt(std::max(0.0, occValue2));
-    out.virtualValueNorm = std::sqrt(std::max(0.0, virtValue2));
+    out.occupiedValueNorm = HessianBuildSqrtUp(occValue2);
+    out.virtualValueNorm = HessianBuildSqrtUp(virtValue2);
 
-    // sum_{ia} |grad(phi_i phi_a)|^2 expanded into the three scalar sums.
-    double derivativeNorm2 = virtValue2 * occGrad2 + occValue2 * virtGrad2 +
-                             2.0 * occValueGradient.dot(virtValueGradient);
-
-    if (derivativeNorm2 < 0.0 &&
-        derivativeNorm2 > -1e-30 * (virtValue2 * occGrad2 + occValue2 * virtGrad2 + 1.0))
-    {
-        derivativeNorm2 = 0.0;
-    }
-
-    out.orbitalDerivativeNormF2 = std::max(0.0, derivativeNorm2);
+    // Triangle upper bound on sum_{i,a} ||grad(phi_i phi_a)||^2 from the
+    // occupied and virtual value/gradient upper bounds.
+    double derivativeNorm2 = HessianBuildAddUp(HessianBuildMulUp(virtValue2, occGrad2),
+                                               HessianBuildMulUp(occValue2, virtGrad2));
+    derivativeNorm2 = HessianBuildAddUp(
+        derivativeNorm2,
+        HessianBuildMulUp(2.0, HessianBuildMulUp(occValueGradient, virtValueGradient)));
+    out.orbitalDerivativeNormF2 = derivativeNorm2;
     return out;
 }
 

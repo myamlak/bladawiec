@@ -1868,6 +1868,9 @@ internal::HessianBuildTerms ComputeF1HessianTerms(const F1Midpoint& midpoint) {
         return terms;
     }
 
+    Eigen::MatrixXd hessianValues = Eigen::MatrixXd::Zero(static_cast<Eigen::Index>(dimension),
+                                                          static_cast<Eigen::Index>(dimension));
+
     for (std::size_t k = 0; k < dimension; ++k)
     {
         std::size_t i = 0;
@@ -1939,6 +1942,19 @@ internal::HessianBuildTerms ComputeF1HessianTerms(const F1Midpoint& midpoint) {
                         magnitude, 2.0 * std::abs(midpoint.fockOcc(rowIndex, ei)));
                 }
 
+                double valueEntry = 2.0 * exchangeActual(rowIndex, virtualIndexSigned);
+
+                if (rowIndex == ei)
+                {
+                    valueEntry += 2.0 * midpoint.fockVir(ea, virtualIndexSigned);
+                }
+
+                if (virtualIndexSigned == ea)
+                {
+                    valueEntry -= 2.0 * midpoint.fockOcc(rowIndex, ei);
+                }
+
+                hessianValues(flat, static_cast<Eigen::Index>(k)) = valueEntry;
                 hessianError.component(flat, static_cast<Eigen::Index>(k)) =
                     internal::HessianBuildAddUp(
                         columnError.component(rowIndex, virtualIndexSigned),
@@ -1956,9 +1972,20 @@ internal::HessianBuildTerms ComputeF1HessianTerms(const F1Midpoint& midpoint) {
         {
             const Eigen::Index r = static_cast<Eigen::Index>(row);
             const Eigen::Index c = static_cast<Eigen::Index>(col);
-            const double both = internal::HessianBuildAddUp(hessianError.component(r, c),
-                                                            hessianError.component(c, r));
-            symmetricError.component(r, c) = internal::HessianBuildMulUp(0.5, both);
+            const double propagated = internal::HessianBuildMulUp(
+                0.5,
+                internal::HessianBuildAddUp(hessianError.component(r, c),
+                                            hessianError.component(c, r)));
+            const double symmetricMagnitude = internal::HessianBuildAddUp(
+                std::abs(hessianValues(r, c)), std::abs(hessianValues(c, r)));
+            const double symmetrisationRounding = internal::HessianBuildAddUp(
+                internal::HessianBuildMulUp(
+                    internal::HessianBuildMulUp(0.5, internal::HessianBuildGammaUp(1)),
+                    symmetricMagnitude),
+                internal::HessianBuildMulUp(
+                    3.0, std::nextafter(0.0, std::numeric_limits<double>::infinity())));
+            symmetricError.component(r, c) =
+                internal::HessianBuildAddUp(propagated, symmetrisationRounding);
         }
     }
 
@@ -1977,6 +2004,22 @@ internal::HessianBuildTerms ComputeF1HessianTerms(const F1Midpoint& midpoint) {
     } else
     {
         terms.hfHessianAction = missing("Hessian action error norm is non-finite");
+    }
+
+    if (midpoint.hasXc)
+    {
+        terms.hfFockContraction.certified = false;
+        terms.hfFockContraction.missingReason =
+            "XC potential error is not propagated into the Fock contraction";
+        terms.hfMoBlock.certified = false;
+        terms.hfMoBlock.missingReason =
+            "XC potential error is not propagated into the non-canonical MO blocks";
+        terms.hfHessianAction.certified = false;
+        terms.hfHessianAction.missingReason =
+            "XC potential error is not propagated into the Hessian action";
+        terms.hfOrbitalGradient.certified = false;
+        terms.hfOrbitalGradient.missingReason =
+            "XC potential error is not propagated into the orbital gradient";
     }
 
     (void)basis;
