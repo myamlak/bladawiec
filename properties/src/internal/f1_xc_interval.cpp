@@ -45,6 +45,261 @@ double F1UpSqrt(double value) noexcept {
     return F1Up(std::sqrt(value));
 }
 
+namespace {
+
+struct ScalarEnclosure {
+    double lo = 0.0;
+    double hi = 0.0;
+};
+
+double Upward(double value) noexcept {
+    if (!std::isfinite(value))
+    {
+        return value;
+    }
+
+    if (value == 0.0)
+    {
+        return 0.0;
+    }
+
+    return std::nextafter(value, std::numeric_limits<double>::infinity());
+}
+
+double Downward(double value) noexcept {
+    if (!std::isfinite(value))
+    {
+        return value;
+    }
+
+    if (value == 0.0)
+    {
+        return 0.0;
+    }
+
+    return std::nextafter(value, -std::numeric_limits<double>::infinity());
+}
+
+double DownMulNonnegative(double left, double right) noexcept {
+    if (!std::isfinite(left) || !std::isfinite(right) || left < 0.0 || right < 0.0)
+    {
+        return -std::numeric_limits<double>::infinity();
+    }
+
+    if (left == 0.0 || right == 0.0)
+    {
+        return 0.0;
+    }
+
+    const double product = left * right;
+    return product > 0.0 ? Downward(product) : 0.0;
+}
+
+double DownAddNonnegative(double left, double right) noexcept {
+    if (!std::isfinite(left) || !std::isfinite(right) || left < 0.0 || right < 0.0)
+    {
+        return -std::numeric_limits<double>::infinity();
+    }
+
+    if (left == 0.0)
+    {
+        return right;
+    }
+
+    if (right == 0.0)
+    {
+        return left;
+    }
+
+    return Downward(left + right);
+}
+
+double SqrtLower(double value) noexcept {
+    if (!(value > 0.0))
+    {
+        return 0.0;
+    }
+
+    const double root = std::sqrt(value);
+    return std::isfinite(root) ? std::max(0.0, Downward(root)) : 0.0;
+}
+
+double DivUpperNonnegative(double numerator, double denominator) noexcept {
+    if (!std::isfinite(numerator) || !std::isfinite(denominator) || numerator < 0.0 ||
+        !(denominator > 0.0))
+    {
+        return std::numeric_limits<double>::infinity();
+    }
+
+    if (numerator == 0.0)
+    {
+        return 0.0;
+    }
+
+    const double quotient = numerator / denominator;
+
+    if (!std::isfinite(quotient))
+    {
+        return std::numeric_limits<double>::infinity();
+    }
+
+    if (quotient == 0.0)
+    {
+        return std::nextafter(0.0, std::numeric_limits<double>::infinity());
+    }
+
+    return Upward(quotient);
+}
+
+ScalarEnclosure Add(const ScalarEnclosure& left, const ScalarEnclosure& right) noexcept {
+    return {Downward(left.lo + right.lo), Upward(left.hi + right.hi)};
+}
+
+ScalarEnclosure Sub(const ScalarEnclosure& left, const ScalarEnclosure& right) noexcept {
+    return {Downward(left.lo - right.hi), Upward(left.hi - right.lo)};
+}
+
+ScalarEnclosure Mul(const ScalarEnclosure& left, const ScalarEnclosure& right) noexcept {
+    const std::array<double, 4> products{
+        left.lo * right.lo, left.lo * right.hi, left.hi * right.lo, left.hi * right.hi};
+
+    if (!std::isfinite(products[0]) || !std::isfinite(products[1]) || !std::isfinite(products[2]) ||
+        !std::isfinite(products[3]))
+    {
+        return {-std::numeric_limits<double>::infinity(), std::numeric_limits<double>::infinity()};
+    }
+
+    double lower = products[0];
+    double upper = products[0];
+
+    for (std::size_t index = 1; index < products.size(); ++index)
+    {
+        lower = std::min(lower, products[index]);
+        upper = std::max(upper, products[index]);
+    }
+
+    if (upper == 0.0 && ((left.hi > 0.0 && right.hi > 0.0) || (left.lo < 0.0 && right.lo < 0.0)))
+    {
+        upper = std::nextafter(0.0, std::numeric_limits<double>::infinity());
+    }
+
+    if (lower == 0.0 && ((left.lo < 0.0 && right.hi > 0.0) || (left.hi > 0.0 && right.lo < 0.0)))
+    {
+        lower = std::nextafter(0.0, -std::numeric_limits<double>::infinity());
+    }
+
+    return {Downward(lower), Upward(upper)};
+}
+
+// Upper bound on f(t) = t / (1 + sqrt(1 + t^2)), the atan half-angle map.
+// f is increasing on [0, infinity), so an upper bound on the input gives an
+// upper bound on the output; every step is rounded outward.
+double HalfAngleUpper(double t) noexcept {
+    if (!std::isfinite(t) || t < 0.0)
+    {
+        return std::numeric_limits<double>::infinity();
+    }
+
+    if (t == 0.0)
+    {
+        return 0.0;
+    }
+
+    const double tSquaredLower = DownMulNonnegative(t, t);
+    const double onePlus = DownAddNonnegative(1.0, tSquaredLower);
+    const double rootLower = SqrtLower(onePlus);
+    const double denominatorLower = DownAddNonnegative(1.0, rootLower);
+    return DivUpperNonnegative(t, denominatorLower);
+}
+
+// Outward upper bound on asin(x) for 0 <= x < 1, using
+// asin(x) = 2 atan(x / (1 + sqrt(1 - x^2))), repeated half-angle
+// reduction of atan, and the alternating Taylor series with its
+// first-omitted-term remainder. Every arithmetic step is enclosed.
+double AsinUpper(double x) noexcept {
+    if (!(x > 0.0))
+    {
+        return x == 0.0 ? 0.0 : std::numeric_limits<double>::quiet_NaN();
+    }
+
+    if (!(x < 1.0))
+    {
+        return std::numeric_limits<double>::infinity();
+    }
+
+    // u = x / (1 + sqrt(1 - x^2)); here the denominator decreases as x grows,
+    // so lower-bound 1 - x^2 = (1 - x)(1 + x) and sqrt to upper-bound u.
+    // The factored form avoids cancellation near x = 1.
+    const double oneMinusX = 1.0 - x;
+    const double oneMinusXLower = (x >= 0.5 && x <= 1.0) ? oneMinusX : Downward(oneMinusX);
+    const double onePlusXLower = Downward(1.0 + x);
+    const double oneMinusSquareLower =
+        std::max(0.0, DownMulNonnegative(oneMinusXLower, onePlusXLower));
+    const double initialRootLower = SqrtLower(oneMinusSquareLower);
+    const double initialDenominatorLower = DownAddNonnegative(1.0, initialRootLower);
+    double t = DivUpperNonnegative(x, initialDenominatorLower);
+
+    if (!std::isfinite(t))
+    {
+        return std::numeric_limits<double>::infinity();
+    }
+
+    if (t > 1.0)
+    {
+        t = 1.0;
+    }
+
+    constexpr int kHalvings = 4;
+
+    for (int step = 0; step < kHalvings; ++step)
+    {
+        t = HalfAngleUpper(t);
+
+        if (!std::isfinite(t))
+        {
+            return std::numeric_limits<double>::infinity();
+        }
+    }
+
+    const ScalarEnclosure point{t, t};
+    const ScalarEnclosure tSquared = Mul(point, point);
+    ScalarEnclosure term = point;
+    ScalarEnclosure sum = point;
+    constexpr int kTaylorTerms = 10;
+
+    for (int k = 1; k <= kTaylorTerms; ++k)
+    {
+        term = Mul(term, tSquared);
+        const double divisor = static_cast<double>(2 * k + 1);
+        const ScalarEnclosure scaled{Downward(term.lo / divisor), Upward(term.hi / divisor)};
+
+        if ((k % 2) == 1)
+        {
+            sum = Sub(sum, scaled);
+        } else
+        {
+            sum = Add(sum, scaled);
+        }
+    }
+
+    // The alternating series remainder is bounded by the first omitted term.
+    const ScalarEnclosure nextPower = Mul(term, tSquared);
+    const double remainder = Upward(Upward(nextPower.hi) / (2.0 * kTaylorTerms + 3.0));
+    const ScalarEnclosure result = Add(sum, {-remainder, remainder});
+
+    if (!std::isfinite(result.hi))
+    {
+        return std::numeric_limits<double>::infinity();
+    }
+
+    // asin(x) = 2 * 2^kHalvings * atan(t); the factor is exact in binary64
+    // for normal results, and Upward covers the subnormal boundary.
+    const double scale = static_cast<double>(1ULL << (kHalvings + 1));
+    return Upward(result.hi * scale);
+}
+
+} // namespace
+
 qcx::Result<F1GeodesicScale> MakeF1GeodesicScale(double sChordUpper) {
     if (!std::isfinite(sChordUpper) || sChordUpper < 0.0 || !(sChordUpper < 1.0))
     {
@@ -65,15 +320,7 @@ qcx::Result<F1GeodesicScale> MakeF1GeodesicScale(double sChordUpper) {
             "undefined"));
     }
 
-    double length = scale.sChordUpper == 0.0 ? 0.0 : std::asin(scale.sChordUpper);
-
-    if (scale.sChordUpper != 0.0)
-    {
-        for (int extra = 0; extra < 8; ++extra)
-        {
-            length = std::nextafter(length, std::numeric_limits<double>::infinity());
-        }
-    }
+    const double length = scale.sChordUpper == 0.0 ? 0.0 : AsinUpper(scale.sChordUpper);
 
     scale.geodesicLengthUpper = length;
 

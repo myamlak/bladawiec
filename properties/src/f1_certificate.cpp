@@ -1278,11 +1278,42 @@ qcx::Result<F1Midpoint> BuildF1Midpoint(const qcx::molecule::Molecule& molecule,
     midpoint.hfFockOrth = midpoint.coreOrth + jValues - 0.5 * midpoint.exchangeFraction * kValues;
     midpoint.fockOrth = midpoint.hfFockOrth;
 
+    const Eigen::MatrixXd& basisEntryRadius = midpoint.frame.orthonormalBasisEntryRadius;
+
+    if (basisEntryRadius.rows() != basis || basisEntryRadius.cols() != basis)
+    {
+        return std::unexpected(
+            qcx::Refuse(refusal::kF1HessianBuildBoundMissing,
+                        "F1 certificate: the orthonormal basis entry radius is invalid"));
+    }
+
+    internal::MatrixError occupiedBasisError =
+        internal::ZeroError(basis, static_cast<Eigen::Index>(o));
+
+    if (!internal::MatrixErrorValid(occupiedBasisError))
+    {
+        return std::unexpected(
+            qcx::Refuse(refusal::kF1HessianBuildBoundMissing,
+                        "F1 certificate: the occupied basis error matrix is invalid"));
+    }
+
+    occupiedBasisError.component = basisEntryRadius.leftCols(static_cast<Eigen::Index>(o));
+    internal::MatrixError occupiedBasisTransposeError =
+        internal::ZeroError(static_cast<Eigen::Index>(o), basis);
+
+    if (!internal::MatrixErrorValid(occupiedBasisTransposeError))
+    {
+        return std::unexpected(
+            qcx::Refuse(refusal::kF1HessianBuildBoundMissing,
+                        "F1 certificate: the occupied basis transpose error matrix is invalid"));
+    }
+
+    occupiedBasisTransposeError.component = occupiedBasisError.component.transpose();
     const internal::MatrixError densityErrorProduct =
         internal::ProductError(midpoint.occupiedBasis,
-                               internal::ZeroError(basis, static_cast<Eigen::Index>(o)),
+                               occupiedBasisError,
                                midpoint.occupiedBasis.transpose(),
-                               internal::ZeroError(static_cast<Eigen::Index>(o), basis),
+                               occupiedBasisTransposeError,
                                o);
 
     if (!internal::MatrixErrorValid(densityErrorProduct))
@@ -1640,15 +1671,56 @@ qcx::Result<internal::F1XcSums> EvaluateF1XcBuildEnvelope(
     return sums;
 }
 
+internal::MatrixError BasisErrorBlock(const Eigen::MatrixXd& entryRadius,
+                                      Eigen::Index rows,
+                                      Eigen::Index colStart,
+                                      Eigen::Index cols) {
+    if (rows < 0 || cols < 0 || colStart < 0 || entryRadius.rows() != rows ||
+        entryRadius.cols() < colStart + cols)
+    {
+        return internal::MatrixError{};
+    }
+
+    internal::MatrixError error = internal::ZeroError(rows, cols);
+
+    if (!internal::MatrixErrorValid(error))
+    {
+        return internal::MatrixError{};
+    }
+
+    error.component = entryRadius.block(0, colStart, rows, cols);
+    return error;
+}
+
 internal::MatrixError ProjectBlockError(const Eigen::MatrixXd& leftBasis,
+                                        const internal::MatrixError& leftBasisError,
                                         const Eigen::MatrixXd& rightBasis,
+                                        const internal::MatrixError& rightBasisError,
                                         const Eigen::MatrixXd& matrix,
                                         const internal::MatrixError& matrixError) {
+    if (!internal::MatrixErrorValid(leftBasisError) ||
+        !internal::MatrixErrorValid(rightBasisError) ||
+        leftBasisError.component.rows() != leftBasis.rows() ||
+        leftBasisError.component.cols() != leftBasis.cols() ||
+        rightBasisError.component.rows() != rightBasis.rows() ||
+        rightBasisError.component.cols() != rightBasis.cols())
+    {
+        return internal::MatrixError{};
+    }
+
     const Eigen::Index n = matrix.rows();
     const Eigen::Index p = leftBasis.cols();
     const Eigen::Index q = rightBasis.cols();
+    internal::MatrixError leftTransposeError = internal::ZeroError(p, n);
+
+    if (!internal::MatrixErrorValid(leftTransposeError))
+    {
+        return internal::MatrixError{};
+    }
+
+    leftTransposeError.component = leftBasisError.component.transpose();
     auto first = internal::ProductError(leftBasis.transpose(),
-                                        internal::ZeroError(p, n),
+                                        leftTransposeError,
                                         matrix,
                                         matrixError,
                                         static_cast<std::uint64_t>(n));
@@ -1660,7 +1732,7 @@ internal::MatrixError ProjectBlockError(const Eigen::MatrixXd& leftBasis,
 
     const Eigen::MatrixXd temporary = leftBasis.transpose() * matrix;
     return internal::ProductError(
-        temporary, first, rightBasis, internal::ZeroError(n, q), static_cast<std::uint64_t>(n));
+        temporary, first, rightBasis, rightBasisError, static_cast<std::uint64_t>(n));
 }
 
 internal::MatrixError ScaleErrorUp(const internal::MatrixError& error, double scale) {
@@ -1754,12 +1826,38 @@ internal::HessianBuildTerms ComputeF1HessianTerms(const F1Midpoint& midpoint) {
         return terms;
     }
 
-    auto fooError = ProjectBlockError(
-        midpoint.occupiedBasis, midpoint.occupiedBasis, midpoint.hfFockOrth, midpoint.hfFockError);
-    auto fvvError = ProjectBlockError(
-        midpoint.virtualBasis, midpoint.virtualBasis, midpoint.hfFockOrth, midpoint.hfFockError);
-    auto gaiError = ProjectBlockError(
-        midpoint.occupiedBasis, midpoint.virtualBasis, midpoint.hfFockOrth, midpoint.hfFockError);
+    const internal::MatrixError occupiedBasisError = BasisErrorBlock(
+        midpoint.frame.orthonormalBasisEntryRadius, basis, 0, static_cast<Eigen::Index>(o));
+    const internal::MatrixError virtualBasisError =
+        BasisErrorBlock(midpoint.frame.orthonormalBasisEntryRadius,
+                        basis,
+                        static_cast<Eigen::Index>(o),
+                        static_cast<Eigen::Index>(v));
+
+    if (!internal::MatrixErrorValid(occupiedBasisError) ||
+        !internal::MatrixErrorValid(virtualBasisError))
+    {
+        return terms;
+    }
+
+    auto fooError = ProjectBlockError(midpoint.occupiedBasis,
+                                      occupiedBasisError,
+                                      midpoint.occupiedBasis,
+                                      occupiedBasisError,
+                                      midpoint.hfFockOrth,
+                                      midpoint.hfFockError);
+    auto fvvError = ProjectBlockError(midpoint.virtualBasis,
+                                      virtualBasisError,
+                                      midpoint.virtualBasis,
+                                      virtualBasisError,
+                                      midpoint.hfFockOrth,
+                                      midpoint.hfFockError);
+    auto gaiError = ProjectBlockError(midpoint.occupiedBasis,
+                                      occupiedBasisError,
+                                      midpoint.virtualBasis,
+                                      virtualBasisError,
+                                      midpoint.hfFockOrth,
+                                      midpoint.hfFockError);
 
     if (!internal::MatrixErrorValid(fooError) || !internal::MatrixErrorValid(fvvError) ||
         !internal::MatrixErrorValid(gaiError))
@@ -1841,13 +1939,27 @@ internal::HessianBuildTerms ComputeF1HessianTerms(const F1Midpoint& midpoint) {
                 const double second =
                     w(static_cast<Eigen::Index>(p)) * u(static_cast<Eigen::Index>(q));
                 deltaVectors(row, static_cast<Eigen::Index>(k)) = first + second;
+                const auto pIndex = static_cast<Eigen::Index>(p);
+                const auto qIndex = static_cast<Eigen::Index>(q);
+                const auto iIndex = static_cast<Eigen::Index>(i);
+                const auto aIndex = static_cast<Eigen::Index>(a);
                 const double magnitude = internal::HessianBuildAddUp(
-                    internal::HessianBuildMulUp(std::abs(u(static_cast<Eigen::Index>(p))),
-                                                std::abs(w(static_cast<Eigen::Index>(q)))),
-                    internal::HessianBuildMulUp(std::abs(w(static_cast<Eigen::Index>(p))),
-                                                std::abs(u(static_cast<Eigen::Index>(q)))));
+                    internal::HessianBuildMulUp(std::abs(u(pIndex)), std::abs(w(qIndex))),
+                    internal::HessianBuildMulUp(std::abs(w(pIndex)), std::abs(u(qIndex))));
+                const double firstPropagation = internal::HessianBuildAddUp(
+                    internal::HessianBuildMulUp(occupiedBasisError.component(pIndex, iIndex),
+                                                std::abs(w(qIndex))),
+                    internal::HessianBuildMulUp(std::abs(u(pIndex)),
+                                                virtualBasisError.component(qIndex, aIndex)));
+                const double secondPropagation = internal::HessianBuildAddUp(
+                    internal::HessianBuildMulUp(virtualBasisError.component(pIndex, aIndex),
+                                                std::abs(u(qIndex))),
+                    internal::HessianBuildMulUp(std::abs(w(pIndex)),
+                                                occupiedBasisError.component(qIndex, iIndex)));
                 deltaError.component(row, static_cast<Eigen::Index>(k)) =
-                    internal::HessianBuildMulUp(internal::HessianBuildGammaUp(3), magnitude);
+                    internal::HessianBuildAddUp(
+                        internal::HessianBuildMulUp(internal::HessianBuildGammaUp(3), magnitude),
+                        internal::HessianBuildAddUp(firstPropagation, secondPropagation));
             }
         }
     }
@@ -1893,8 +2005,12 @@ internal::HessianBuildTerms ComputeF1HessianTerms(const F1Midpoint& midpoint) {
         const Eigen::MatrixXd gao = Unvectorise(columnVector, n);
         const Eigen::MatrixXd exchangeActual =
             midpoint.occupiedBasis.transpose() * gao * midpoint.virtualBasis;
-        auto exchangeError =
-            ProjectBlockError(midpoint.occupiedBasis, midpoint.virtualBasis, gao, gaoError);
+        auto exchangeError = ProjectBlockError(midpoint.occupiedBasis,
+                                               occupiedBasisError,
+                                               midpoint.virtualBasis,
+                                               virtualBasisError,
+                                               gao,
+                                               gaoError);
 
         if (!internal::MatrixErrorValid(exchangeError))
         {

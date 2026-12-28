@@ -866,7 +866,7 @@ TEST(F1CertificateTest, IntervalRouteC2AndAbsoluteWeightAccumulation) {
     auto scale = qcx::properties::internal::MakeF1GeodesicScale(sChord);
     ASSERT_TRUE(scale.has_value()) << scale.error().message;
     ASSERT_GE(scale->geodesicLengthUpper, std::asin(sChord));
-    ASSERT_LT(scale->geodesicLengthUpper, std::asin(sChord) + 2e-15);
+    ASSERT_LT(scale->geodesicLengthUpper, std::asin(sChord) + 1e-14);
     const double length = scale->geodesicLengthUpper;
 
     qcx::properties::internal::F1XcSums positive;
@@ -1008,7 +1008,7 @@ TEST(F1CertificateTest, GeodesicScaleAndRadiiUseAsinOfChord) {
     EXPECT_GE(scale->sChordUpper, chord);
     EXPECT_LT(scale->sChordUpper, chord + 1e-15);
     EXPECT_GE(scale->geodesicLengthUpper, std::asin(chord));
-    EXPECT_LT(scale->geodesicLengthUpper, std::asin(chord) + 2e-15);
+    EXPECT_LT(scale->geodesicLengthUpper, std::asin(chord) + 1e-14);
     EXPECT_GT(scale->geodesicLengthUpper, chord);
 
     for (const double bad : {1.0,
@@ -1020,6 +1020,18 @@ TEST(F1CertificateTest, GeodesicScaleAndRadiiUseAsinOfChord) {
         auto refused = qcx::properties::internal::MakeF1GeodesicScale(bad);
         ASSERT_FALSE(refused.has_value());
         EXPECT_EQ(refused.error().id, qcx::properties::refusal::kF1XcCurvatureRadiusUnverified.id);
+    }
+
+    // The outward asin bound must dominate the libm value and stay tight over
+    // the admissible chord range.
+    for (const double sample : {1e-12, 1e-8, 1e-4, 0.01, 0.1, 0.3, 0.5, 0.7, 0.9, 0.99, 0.999999})
+    {
+        auto bounded = qcx::properties::internal::MakeF1GeodesicScale(sample);
+        ASSERT_TRUE(bounded.has_value()) << bounded.error().message;
+        const double reference = std::asin(sample);
+        EXPECT_GE(bounded->geodesicLengthUpper, reference);
+        EXPECT_LE(bounded->geodesicLengthUpper, reference + 1e-13) << sample;
+        EXPECT_LE(bounded->geodesicLengthUpper, 0.5 * 3.14159265358979323846 + 1e-15);
     }
 
     // For a unit occupied projector and one AO basis function, psi = phi and
@@ -1654,6 +1666,14 @@ TEST(F1CertificateTest, VerifiedSpdInverseSqrtAndFrameEnclosures) {
     EXPECT_LT(frame->orthonormalityResidualUpper, 1e-9);
     EXPECT_LT(frame->occupiedProjectorResidualUpper, 1e-12);
     EXPECT_LT(frame->frameCorrectionUpper, 1e-12);
+    EXPECT_EQ(frame->coefficientsEntryRadius.rows(), 3);
+    EXPECT_EQ(frame->coefficientsEntryRadius.cols(), 3);
+    EXPECT_EQ(frame->orthonormalBasisEntryRadius.rows(), 3);
+    EXPECT_EQ(frame->orthonormalBasisEntryRadius.cols(), 3);
+    EXPECT_TRUE(frame->coefficientsEntryRadius.allFinite());
+    EXPECT_TRUE(frame->orthonormalBasisEntryRadius.allFinite());
+    EXPECT_GE(frame->coefficientsEntryRadius.minCoeff(), 0.0);
+    EXPECT_GE(frame->orthonormalBasisEntryRadius.minCoeff(), 0.0);
     EXPECT_LE((frame->orthonormalBasis.transpose() * frame->orthonormalBasis -
                Eigen::MatrixXd::Identity(3, 3))
                   .norm(),

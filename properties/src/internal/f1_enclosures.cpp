@@ -1251,6 +1251,7 @@ qcx::Result<CertifiedOrbitalFrame> ReorthonormaliseFrame(const InverseSqrtCertif
     frame.occupiedProjectorAo = IntervalMidpoints(projector);
 
     frame.coefficientsEntryRadius.resize(n, n);
+    frame.orthonormalBasisEntryRadius.resize(n, n);
 
     for (Eigen::Index row = 0; row < n; ++row)
     {
@@ -1260,6 +1261,12 @@ qcx::Result<CertifiedOrbitalFrame> ReorthonormaliseFrame(const InverseSqrtCertif
             const double midpoint = 0.5 * entry.lo + 0.5 * entry.hi;
             frame.coefficientsEntryRadius(row, col) =
                 std::max(AbsDiffUpper(midpoint, entry.lo), AbsDiffUpper(midpoint, entry.hi));
+            const F1Interval& orthonormalEntry = uIntervals.At(row, col);
+            const double orthonormalMidpoint =
+                0.5 * orthonormalEntry.lo + 0.5 * orthonormalEntry.hi;
+            frame.orthonormalBasisEntryRadius(row, col) =
+                std::max(AbsDiffUpper(orthonormalMidpoint, orthonormalEntry.lo),
+                         AbsDiffUpper(orthonormalMidpoint, orthonormalEntry.hi));
         }
     }
 

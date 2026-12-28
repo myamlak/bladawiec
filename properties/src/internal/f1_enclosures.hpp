@@ -118,6 +118,8 @@ struct CertifiedOrbitalFrame {
         0.0; ///< Projector symmetry/idempotency residual upper bound.
     double densityProjectorDifferenceUpper = 0.0; ///< ||D_ref - 2 Q_occ Q_occ^T||_F upper bound.
     Eigen::MatrixXd coefficientsEntryRadius; ///< Entrywise radius box of the AO frame coefficients.
+    Eigen::MatrixXd
+        orthonormalBasisEntryRadius; ///< Entrywise radius box of the orthonormal MO frame.
     std::size_t occupied = 0; ///< Occupied spatial orbitals.
 };
 
