@@ -556,6 +556,7 @@ bool IsSupportedF1Functional(std::string_view functional) noexcept {
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 F1PointRadii MakeF1PointRadii(const Eigen::VectorXd& phi,
                               const Eigen::Matrix<double, 3, Eigen::Dynamic>& gradPhi,
+                              // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
                               const Eigen::MatrixXd& inverseSqrtOverlap,
                               const Eigen::MatrixXd& spinSummedDensity,
                               const F1GeodesicScale& scale) {

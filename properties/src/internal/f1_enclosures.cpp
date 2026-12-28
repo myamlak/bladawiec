@@ -911,6 +911,7 @@ qcx::Result<VerifiedSpdCertificate> CertifyPositiveDefinite(const Eigen::MatrixX
     return CertifySpdEnclosure(symmetricExact, factor);
 }
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 qcx::Result<InverseSqrtCertificate> CertifyInverseSquareRoot(const Eigen::MatrixXd& overlapMidpoint,
                                                              const Eigen::MatrixXd& overlapRadius,
                                                              const Eigen::MatrixXd& xHat) {

@@ -163,6 +163,7 @@ void F1Sha256::String(std::string_view value) noexcept {
     Bytes(value.data(), value.size());
 }
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 void F1Sha256::Header(std::string_view version, std::string_view kind) noexcept {
     String(version);
     String(kind);

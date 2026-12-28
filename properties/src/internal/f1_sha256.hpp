@@ -53,6 +53,7 @@ public:
     /// Adds a version and kind prefix followed by dimensions.
     /// \param version Stream format version.
     /// \param kind Logical stream kind.
+    // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
     void Header(std::string_view version, std::string_view kind) noexcept;
 
     /// Adds a matrix in row-major logical order.

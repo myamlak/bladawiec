@@ -100,6 +100,7 @@ struct InverseSqrtCertificate {
 /// \param overlapRadius Non-negative entrywise absolute overlap radii.
 /// \param xHat Candidate transform from the represented eigensolve.
 /// \returns The certificate, or a named refusal.
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 [[nodiscard]] qcx::Result<InverseSqrtCertificate> CertifyInverseSquareRoot(
     const Eigen::MatrixXd& overlapMidpoint,
     const Eigen::MatrixXd& overlapRadius,

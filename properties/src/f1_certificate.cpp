@@ -431,7 +431,7 @@ qcx::Result<OverlapTransform> BuildOverlapTransform(const Eigen::MatrixXd& overl
 
     const Eigen::VectorXd inverseRoots = eigenvalues.cwiseInverse().cwiseSqrt();
     const Eigen::VectorXd roots = eigenvalues.cwiseSqrt();
-    const Eigen::MatrixXd vectors = solver.eigenvectors();
+    const Eigen::MatrixXd& vectors = solver.eigenvectors();
     OverlapTransform transform;
     transform.inverseSquareRoot = vectors * inverseRoots.asDiagonal() * vectors.transpose();
     transform.squareRoot = vectors * roots.asDiagonal() * vectors.transpose();
@@ -473,6 +473,7 @@ Eigen::MatrixXd Unvectorise(const Eigen::VectorXd& vector, std::size_t n) {
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 void UnpackRotationIndex(std::size_t index,
                          std::size_t virtualCount,
+                         // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
                          std::size_t& occupied,
                          std::size_t& virtualOrbital) {
     occupied = index / virtualCount;
@@ -502,7 +503,8 @@ qcx::Result<qcx::memory::Tensor<double, 4, qcx::backend::CpuTag>> TransformEriTo
                         "F1 certificate: the ERI transform operand error matrix is invalid"));
     }
 
-    internal::MatrixError transposeError = internal::ZeroError(n, n);
+    internal::MatrixError transposeError =
+        internal::ZeroError(static_cast<Eigen::Index>(n), static_cast<Eigen::Index>(n));
     transposeError.component = transformError.component.transpose();
 
     // Step 1: out1(i, q, r, s) = sum_p X(p, i) eri(p, q, r, s).
@@ -541,7 +543,11 @@ qcx::Result<qcx::memory::Tensor<double, 4, qcx::backend::CpuTag>> TransformEriTo
     }
 
     internal::MatrixError t1Error =
-        internal::ProductError(transpose, transposeError, packed, internal::ZeroError(n, n3), n);
+        internal::ProductError(transpose,
+                               transposeError,
+                               packed,
+                               internal::ZeroError(static_cast<Eigen::Index>(n), n3),
+                               n);
 
     if (!internal::MatrixErrorValid(t1Error))
     {
@@ -570,7 +576,7 @@ qcx::Result<qcx::memory::Tensor<double, 4, qcx::backend::CpuTag>> TransformEriTo
         }
     }
 
-    internal::MatrixError fromFirstError = internal::ZeroError(n, n3);
+    internal::MatrixError fromFirstError = internal::ZeroError(static_cast<Eigen::Index>(n), n3);
 
     for (std::size_t q = 0; q < n; ++q)
     {
@@ -628,7 +634,7 @@ qcx::Result<qcx::memory::Tensor<double, 4, qcx::backend::CpuTag>> TransformEriTo
         }
     }
 
-    internal::MatrixError fromSecondError = internal::ZeroError(n, n3);
+    internal::MatrixError fromSecondError = internal::ZeroError(static_cast<Eigen::Index>(n), n3);
 
     for (std::size_t r = 0; r < n; ++r)
     {
@@ -686,7 +692,7 @@ qcx::Result<qcx::memory::Tensor<double, 4, qcx::backend::CpuTag>> TransformEriTo
         }
     }
 
-    internal::MatrixError fromThirdError = internal::ZeroError(n, n3);
+    internal::MatrixError fromThirdError = internal::ZeroError(static_cast<Eigen::Index>(n), n3);
 
     for (std::size_t s = 0; s < n; ++s)
     {
@@ -2741,12 +2747,14 @@ qcx::Result<double> F1Radius(double mu, double gradientNorm, double gamma) {
 }
 
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
-qcx::Result<double> ComputeF1RelaxationEnergyUpper(const Eigen::MatrixXd& hessian,
-                                                   const Eigen::VectorXd& gradientVector,
-                                                   double gradientNorm,
-                                                   double mu,
-                                                   double gamma,
-                                                   double radius) {
+qcx::Result<double> ComputeF1RelaxationEnergyUpper(
+    const Eigen::MatrixXd& hessian,
+    const Eigen::VectorXd& gradientVector,
+    double gradientNorm,
+    double mu,
+    // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
+    double gamma,
+    double radius) {
     if (gradientNorm == 0.0)
     {
         return 0.0;
@@ -3181,7 +3189,7 @@ qcx::Result<F1CertificateRecord> CertifyXcCurvature(const qcx::molecule::Molecul
                                 "F1 certificate: the options do not declare a reference model"));
     }
 
-    out.referenceModel = *options.referenceModel;
+    out.referenceModel = options.referenceModel;
     out.claimString = F1ClaimString(*out.referenceModel);
     out.inputProvenance.referenceModel = out.referenceModel;
 
@@ -3344,18 +3352,43 @@ qcx::Result<F1CertificateRecord> CertifyXcCurvature(const qcx::molecule::Molecul
     out.hessianBuildEnvelopeCertified = orbital.envelope.allTermsCertified;
     out.projectorPath.occupiedRank = midpoint.o;
     out.projectorPath.proofVersion = "geodesic-path-v1";
-    const auto knownOrZero = [](const std::optional<double>& value) {
-        return value.has_value() ? *value : 0.0;
-    };
-    const double hessianInputError =
-        internal::SumSpectralUpper({midpoint.frame.densityProjectorDifferenceUpper,
-                                    knownOrZero(out.inputLedger.occupiedFrameErrorUpper),
-                                    knownOrZero(out.inputLedger.projectorErrorUpper),
-                                    knownOrZero(out.inputLedger.epsilonXUpper),
-                                    knownOrZero(out.inputLedger.aoValueRadiusMax),
-                                    knownOrZero(out.inputLedger.aoGradientRadiusMax),
-                                    knownOrZero(out.inputLedger.rhoWidthMax),
-                                    knownOrZero(out.inputLedger.sigmaWidthMax)});
+
+    if (!out.inputLedger.occupiedFrameErrorUpper.has_value() ||
+        !out.inputLedger.projectorErrorUpper.has_value() ||
+        !out.inputLedger.epsilonXUpper.has_value())
+    {
+        return fail(
+            qcx::Refuse(refusal::kF1HessianBuildBoundMissing,
+                        "F1 certificate: required frame input radii are missing from the ledger"));
+    }
+
+    double hessianInputError = internal::HessianBuildAddUp(
+        midpoint.frame.densityProjectorDifferenceUpper,
+        internal::HessianBuildAddUp(*out.inputLedger.occupiedFrameErrorUpper,
+                                    *out.inputLedger.projectorErrorUpper));
+    hessianInputError =
+        internal::HessianBuildAddUp(hessianInputError, *out.inputLedger.epsilonXUpper);
+
+    if (midpoint.hasXc)
+    {
+        if (!out.inputLedger.aoValueRadiusMax.has_value() ||
+            !out.inputLedger.aoGradientRadiusMax.has_value() ||
+            !out.inputLedger.rhoWidthMax.has_value() || !out.inputLedger.sigmaWidthMax.has_value())
+        {
+            return fail(qcx::Refuse(
+                refusal::kF1HessianBuildBoundMissing,
+                "F1 certificate: required AO or density input radii are missing from the ledger"));
+        }
+
+        hessianInputError =
+            internal::HessianBuildAddUp(hessianInputError, *out.inputLedger.aoValueRadiusMax);
+        hessianInputError =
+            internal::HessianBuildAddUp(hessianInputError, *out.inputLedger.aoGradientRadiusMax);
+        hessianInputError =
+            internal::HessianBuildAddUp(hessianInputError, *out.inputLedger.rhoWidthMax);
+        hessianInputError =
+            internal::HessianBuildAddUp(hessianInputError, *out.inputLedger.sigmaWidthMax);
+    }
 
     if (!std::isfinite(hessianInputError))
     {
@@ -3778,7 +3811,7 @@ struct JsonObjectWriter {
             return;
         }
 
-        Raw(JsonString(key) + ":" + object.text);
+        Raw(JsonString(key) + ":" + object.text + "}");
     }
 
     std::string Finish() {

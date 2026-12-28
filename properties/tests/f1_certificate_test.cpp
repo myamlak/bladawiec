@@ -312,6 +312,47 @@ F1CertificateOptions PbeOptions() {
     return options;
 }
 
+bool JsonDelimitersBalanced(const std::string& text) {
+    int depth = 0;
+    bool inString = false;
+    bool escaped = false;
+
+    for (const char character : text)
+    {
+        if (inString)
+        {
+            if (escaped)
+            {
+                escaped = false;
+            } else if (character == '\\')
+            {
+                escaped = true;
+            } else if (character == '"')
+            { inString = false; }
+
+            continue;
+        }
+
+        if (character == '"')
+        {
+            inString = true;
+        } else if (character == '{' || character == '[')
+        {
+            ++depth;
+        } else if (character == '}' || character == ']')
+        {
+            --depth;
+
+            if (depth < 0)
+            {
+                return false;
+            }
+        }
+    }
+
+    return depth == 0 && !inString && !escaped;
+}
+
 TEST(F1CertificateTest, PublicHfRefusesUntilTheReferenceScopeIsSettled) {
     auto fixtureResult = MakeWaterFixture();
     ASSERT_TRUE(fixtureResult.has_value()) << fixtureResult.error().message;
@@ -403,6 +444,7 @@ TEST(F1CertificateTest, PublicHfRefusesUntilTheReferenceScopeIsSettled) {
     EXPECT_EQ(*record.projectorPath.occupiedProjectorResidualUpper,
               *record.inputLedger.projectorErrorUpper);
     const std::string json = qcx::properties::F1CertificateRecordToJson(record);
+    EXPECT_TRUE(JsonDelimitersBalanced(json));
     EXPECT_NE(json.find("\"schema\":\"qcx.f1-certificate.v1\""), std::string::npos);
     EXPECT_NE(json.find("\"input_digests\":["), std::string::npos);
     EXPECT_EQ(json.find("\"mu_lower\":"), std::string::npos);
@@ -1250,7 +1292,8 @@ TEST(F1CertificateTest, FourHalfTransformPerturbationStaysInsideForwardEnvelope)
     {
         for (Eigen::Index j = 0; j < n; ++j)
         {
-            tensor(i, j) = 0.3 * ((i + 1) * (j + 2)) / 10.0 + ((i - j) % 2 == 0 ? 0.05 : -0.07);
+            tensor(i, j) = 0.3 * static_cast<double>((i + 1) * (j + 2)) / 10.0 +
+                           ((i - j) % 2 == 0 ? 0.05 : -0.07);
         }
     }
 
@@ -1500,6 +1543,8 @@ TEST(F1CertificateTest, CheckedSerializerRejectsInvalidAndRoundTripsOfferedRecor
     auto offered = qcx::properties::TryF1CertificateRecordToJson(complete);
     ASSERT_TRUE(offered.has_value()) << offered.error().message;
     const std::string& json = *offered;
+    EXPECT_TRUE(JsonDelimitersBalanced(json));
+    EXPECT_EQ(json.back(), '}');
 
     for (const char* key : {"mu_lower",
                             "gamma_upper",
@@ -1576,10 +1621,12 @@ TEST(F1CertificateTest, CheckedSerializerRejectsInvalidAndRoundTripsOfferedRecor
     EXPECT_TRUE(qcx::properties::F1CertificateRecordToJson(nonfinite).empty());
 
     auto badStatus = complete;
+    // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
     badStatus.status = static_cast<F1CertificateStatus>(99);
     EXPECT_FALSE(qcx::properties::TryF1CertificateRecordToJson(badStatus).has_value());
 
     auto badKind = complete;
+    // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
     badKind.muCertificateKind = static_cast<F1MuCertificateKind>(99);
     EXPECT_FALSE(qcx::properties::TryF1CertificateRecordToJson(badKind).has_value());
 
