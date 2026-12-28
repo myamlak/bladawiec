@@ -1363,8 +1363,8 @@ TEST(F1CertificateTest, CheckedSerializerRejectsInvalidAndRoundTripsOfferedRecor
     complete.inputLedger.hessianInputErrorNorm = 0.0;
     complete.inputLedger.eriReferenceValues = "represented_fp64";
     complete.inputEnclosureCertified = true;
-    complete.xcProvenance =
-        qcx::properties::F1XcProvenance{"f1-xc-box-v1", "mpfr", "4.2.1", 256U, true, true, true};
+    complete.xcProvenance = qcx::properties::F1XcProvenance{
+        "f1-xc-box-v1", "mpfr-directed-v1", "4.2.1", 256U, true, true, true};
     complete.hessianEnvelopeAvailable = true;
     complete.hessianBuildEnvelopeCertified = true;
     complete.hessianEnvelope.allTermsCertified = true;
@@ -1510,6 +1510,47 @@ TEST(F1CertificateTest, CheckedSerializerRejectsInvalidAndRoundTripsOfferedRecor
     auto incompleteEnclosure = complete;
     incompleteEnclosure.inputEnclosureCertified = false;
     EXPECT_FALSE(qcx::properties::TryF1CertificateRecordToJson(incompleteEnclosure).has_value());
+
+    auto badEnvelope = complete;
+    badEnvelope.hessianEnvelope.totalUpper = std::numeric_limits<double>::infinity();
+    EXPECT_FALSE(qcx::properties::TryF1CertificateRecordToJson(badEnvelope).has_value());
+
+    auto badPath = complete;
+    badPath.projectorPath.sChordUpper = std::numeric_limits<double>::quiet_NaN();
+    EXPECT_FALSE(qcx::properties::TryF1CertificateRecordToJson(badPath).has_value());
+
+    auto badBackend = complete;
+    badBackend.xcProvenance->transcendentalBackend = "libm-8ulp-empirical";
+    EXPECT_FALSE(qcx::properties::TryF1CertificateRecordToJson(badBackend).has_value());
+
+    auto lowPrecision = complete;
+    lowPrecision.xcProvenance->precisionBits = 53U;
+    EXPECT_FALSE(qcx::properties::TryF1CertificateRecordToJson(lowPrecision).has_value());
+
+    auto conditional = complete;
+    conditional.muCertificateKind = F1MuCertificateKind::kConditionalDavidson;
+    EXPECT_FALSE(qcx::properties::TryF1CertificateRecordToJson(conditional).has_value());
+
+    auto badClaim = complete;
+    badClaim.claimString = "wrong_claim";
+    EXPECT_FALSE(qcx::properties::TryF1CertificateRecordToJson(badClaim).has_value());
+
+    auto badProvenanceModel = complete;
+    badProvenanceModel.inputProvenance.referenceModel = F1ReferenceModel::kExactGaussianFiniteBasis;
+    EXPECT_FALSE(qcx::properties::TryF1CertificateRecordToJson(badProvenanceModel).has_value());
+
+    auto badEnvelopeFlag = complete;
+    badEnvelopeFlag.hessianEnvelope.allTermsCertified = false;
+    EXPECT_FALSE(qcx::properties::TryF1CertificateRecordToJson(badEnvelopeFlag).has_value());
+
+    auto noDigests = complete;
+    noDigests.inputDigests.clear();
+    EXPECT_FALSE(qcx::properties::TryF1CertificateRecordToJson(noDigests).has_value());
+
+    auto badRefusedProvenance = *refusedResult;
+    badRefusedProvenance.xcProvenance = qcx::properties::F1XcProvenance{
+        "f1-xc-box-v1", "libm-8ulp-empirical", "platform", 64U, false, false, false};
+    EXPECT_FALSE(qcx::properties::TryF1CertificateRecordToJson(badRefusedProvenance).has_value());
 
     auto hfOffered = complete;
     hfOffered.functional = "hf";

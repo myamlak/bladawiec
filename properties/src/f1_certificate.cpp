@@ -2781,8 +2781,8 @@ std::vector<std::string> ComputeInputDigests(const qcx::molecule::Molecule& mole
 
 bool IsValidXcProvenance(const F1XcProvenance& provenance) noexcept {
     return !provenance.intervalProgramVersion.empty() &&
-           !provenance.transcendentalBackend.empty() &&
-           !provenance.transcendentalLibraryVersion.empty() && provenance.precisionBits > 0 &&
+           provenance.transcendentalBackend == "mpfr-directed-v1" &&
+           !provenance.transcendentalLibraryVersion.empty() && provenance.precisionBits >= 128U &&
            provenance.correctlyRoundedTranscendentals &&
            provenance.ieeeArithmeticContractVerified && provenance.certificateCapable;
 }
@@ -2831,8 +2831,7 @@ bool ComputeInputEnclosureCertified(const F1CertificateRecord& record) noexcept 
             !finiteNonnegative(ledger.aoGradientRadiusMax) ||
             !finiteNonnegative(ledger.rhoWidthMax) || !finiteNonnegative(ledger.sigmaWidthMax) ||
             !finiteNonnegative(ledger.xcPotentialErrorNorm) ||
-            !finiteNonnegative(ledger.xcActionErrorNorm) || !record.xcProvenance.has_value() ||
-            !IsValidXcProvenance(*record.xcProvenance))
+            !finiteNonnegative(ledger.xcActionErrorNorm))
         {
             return false;
         }
@@ -3366,13 +3365,6 @@ qcx::Result<F1CertificateRecord> CertifyXcCurvature(const qcx::molecule::Molecul
         internal::HessianBuildAddUp(out.relaxationErrorUpper, out.fp64EvaluationErrorUpper);
     out.inputEnclosureCertified = ComputeInputEnclosureCertified(out);
 
-    if (!out.inputEnclosureCertified)
-    {
-        return fail(qcx::Refuse(
-            refusal::kF1InputEnclosureIncomplete,
-            "F1 certificate: the input-enclosure ledger is incomplete for an offered record"));
-    }
-
     if (options.functional != "hf" &&
         (!out.xcProvenance.has_value() || !IsValidXcProvenance(*out.xcProvenance)))
     {
@@ -3380,6 +3372,13 @@ qcx::Result<F1CertificateRecord> CertifyXcCurvature(const qcx::molecule::Molecul
             refusal::kF1XcMathBackendUnverified,
             "F1 certificate: the linked excgrid result does not prove the strict XC backend "
             "contract"));
+    }
+
+    if (!out.inputEnclosureCertified)
+    {
+        return fail(qcx::Refuse(
+            refusal::kF1InputEnclosureIncomplete,
+            "F1 certificate: the input-enclosure ledger is incomplete for an offered record"));
     }
 
     out.status = options.scope == F1CertificateScope::kDeclaredTables
@@ -3446,6 +3445,11 @@ std::string JsonString(std::string_view text) {
 }
 
 std::string JsonNumber(double value) {
+    if (!std::isfinite(value))
+    {
+        return "";
+    }
+
     std::ostringstream stream;
     stream << std::setprecision(17) << value;
     return stream.str();
@@ -3568,6 +3572,12 @@ struct JsonObjectWriter {
     }
 
     void Object(const char* key, const JsonObjectWriter& object) {
+        if (object.failed)
+        {
+            Fail(object.failure);
+            return;
+        }
+
         Raw(JsonString(key) + ":" + object.text);
     }
 
@@ -3637,6 +3647,47 @@ qcx::Result<std::string> TryF1CertificateRecordToJson(const F1CertificateRecord&
 
     const bool refused = record.status == F1CertificateStatus::kRefused;
 
+    if (record.referenceModel.has_value() && !record.inputProvenance.referenceModel.has_value())
+    {
+        return invalid("input provenance reference_model is missing");
+    }
+
+    if (record.referenceModel.has_value() &&
+        record.claimString != F1ClaimString(*record.referenceModel))
+    {
+        return invalid("claim_string does not match reference_model");
+    }
+
+    if (!record.referenceModel.has_value() && record.inputProvenance.referenceModel.has_value())
+    {
+        return invalid("input provenance reference_model is set without a selected model");
+    }
+
+    if (record.referenceModel.has_value() && record.inputProvenance.referenceModel.has_value() &&
+        *record.referenceModel != *record.inputProvenance.referenceModel)
+    {
+        return invalid("input provenance reference_model disagrees with the selected model");
+    }
+
+    if (record.xcProvenance.has_value() && !IsValidXcProvenance(*record.xcProvenance))
+    {
+        return invalid("xcProvenance is present but does not meet the strict backend contract");
+    }
+
+    if (record.functional == "hf" && record.xcProvenance.has_value())
+    {
+        return invalid("an HF record must not carry XC provenance");
+    }
+
+    if (refused)
+    {
+        if (record.refusalId.empty() || record.refusalMessage.empty())
+        {
+            return invalid("a refused record requires a refusal_id and refusal_message");
+        }
+    } else if (!record.refusalId.empty() || !record.refusalMessage.empty())
+    { return invalid("a non-refused record must have empty refusal fields"); }
+
     if (record.status == F1CertificateStatus::kOffered &&
         record.scope != F1CertificateScope::kQcxModel)
     {
@@ -3661,9 +3712,21 @@ qcx::Result<std::string> TryF1CertificateRecordToJson(const F1CertificateRecord&
             return invalid("Model A success serialization is not supported");
         }
 
-        if (!record.hessianEnvelopeAvailable || !record.hessianBuildEnvelopeCertified)
+        if (record.muCertificateKind == F1MuCertificateKind::kConditionalDavidson)
+        {
+            return invalid("an offered record cannot use a conditional curvature estimate");
+        }
+
+        if (!record.hessianEnvelopeAvailable || !record.hessianBuildEnvelopeCertified ||
+            !record.hessianEnvelope.allTermsCertified)
         {
             return invalid("an offered record requires a certified Hessian envelope");
+        }
+
+        if (record.claimString.empty() || record.inputDigests.empty() ||
+            record.gridFingerprint.empty())
+        {
+            return invalid("an offered record requires claim, digests and grid fingerprint");
         }
 
         if (!ComputeInputEnclosureCertified(record) || !record.inputEnclosureCertified)
@@ -3671,8 +3734,7 @@ qcx::Result<std::string> TryF1CertificateRecordToJson(const F1CertificateRecord&
             return invalid("an offered record requires a complete certified input enclosure");
         }
 
-        if (record.functional != "hf" &&
-            (!record.xcProvenance.has_value() || !IsValidXcProvenance(*record.xcProvenance)))
+        if (record.functional != "hf" && !record.xcProvenance.has_value())
         {
             return invalid("an offered XC record requires verified strict XC provenance");
         }
@@ -3819,6 +3881,11 @@ qcx::Result<std::string> TryF1CertificateRecordToJson(const F1CertificateRecord&
         envelope.Bool("all_terms_certified", env.allTermsCertified);
         writer.Object("hessian_envelope", envelope);
         writer.Number("hessian_build_error_upper", record.hessianBuildErrorUpper);
+    }
+
+    if (record.hessianEnvelopeAvailable || !refused ||
+        record.inputLedger.lambdaMinSLower.has_value())
+    {
         writer.Number("density_projector_difference_upper", record.densityProjectorDifferenceUpper);
     }
 
