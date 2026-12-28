@@ -1125,6 +1125,143 @@ TEST(RiJResponseAction, MatchesDirectAtExactProductFit) {
     }
 }
 
+TEST(RiJResponseAction, FittedMatchesDirectForEveryCouplingAndCombination) {
+    auto molecule = qcx::testing::MakeH2Sto3g();
+    ASSERT_TRUE(molecule.has_value()) << molecule.error().message;
+    auto basis = qcx::basisset::ParseNwchemText(kExactFitOrbital);
+    auto aux = qcx::basisset::ParseNwchemText(kExactFitAuxiliary);
+    ASSERT_TRUE(basis.has_value() && aux.has_value()) << basis.error().message;
+
+    auto zeroCore = ToTensor(Eigen::MatrixXd::Zero(8, 8));
+    ASSERT_TRUE(zeroCore.has_value()) << zeroCore.error().message;
+    qcx::integrals::RiEngineOptions engine;
+    engine.accuracy = kAccuracy;
+    auto builder =
+        qcx::integrals::RiJkFockBuilder::Create(*molecule, *basis, *aux, *zeroCore, engine);
+    ASSERT_TRUE(builder.has_value()) << builder.error().message;
+
+    qcx::response::ResponseReference closed;
+    closed.alpha.occupied = Eigen::MatrixXd::Zero(8, 1);
+    closed.alpha.virtuals = Eigen::MatrixXd::Zero(8, 3);
+    closed.alpha.occupied(0, 0) = 1.0;
+    closed.alpha.virtuals(1, 0) = 1.0;
+    closed.alpha.virtuals(2, 1) = 1.0;
+    closed.alpha.virtuals(3, 2) = 1.0;
+    closed.alpha.fockOcc = Eigen::MatrixXd::Constant(1, 1, 0.7);
+    closed.alpha.fockVir = Eigen::MatrixXd::Zero(3, 3);
+    closed.alpha.fockVir(0, 0) = 1.3;
+    closed.alpha.fockVir(1, 1) = 1.4;
+    closed.alpha.fockVir(2, 2) = 1.5;
+    closed.densityAlpha = 0.5 * closed.alpha.occupied * closed.alpha.occupied.transpose();
+    closed.densityBeta = closed.densityAlpha;
+
+    qcx::response::SpinBlocks beta;
+    beta.occupied = Eigen::MatrixXd::Zero(8, 1);
+    beta.virtuals = Eigen::MatrixXd::Zero(8, 3);
+    beta.occupied(4, 0) = 1.0;
+    beta.virtuals(5, 0) = 1.0;
+    beta.virtuals(6, 1) = 1.0;
+    beta.virtuals(7, 2) = 1.0;
+    beta.fockOcc = closed.alpha.fockOcc;
+    beta.fockVir = closed.alpha.fockVir;
+    qcx::response::ResponseReference open = closed;
+    open.beta = beta;
+    open.densityBeta = 0.5 * beta.occupied * beta.occupied.transpose();
+
+    const std::vector<std::vector<double>> closedTrials{
+        {0.7, -0.3, 1.1}, {0.2, 0.9, -0.5}, {-1.3, 0.4, 0.8}};
+    const std::vector<std::vector<double>> openTrials{{0.7, -0.3, 1.1, 0.4, -0.8, 0.2},
+                                                      {0.2, 0.9, -0.5, -0.1, 0.6, 0.3},
+                                                      {-1.3, 0.4, 0.8, 0.5, 0.2, -0.7}};
+
+    const auto compare = [&](const qcx::response::ResponseReference& reference,
+                             qcx::response::SpinCoupling coupling,
+                             qcx::response::ResponseSymmetry symmetry,
+                             const std::vector<std::vector<double>>& trials,
+                             const std::string& label) {
+        qcx::response::RotationSpace space;
+        space.occupiedAlpha = 1;
+        space.virtualAlpha = 3;
+        space.occupiedBeta = 1;
+        space.virtualBeta = 3;
+        space.coupling = coupling;
+
+        qcx::response::DirectPairedResponseOptions directOptions;
+        directOptions.accuracy = kAccuracy;
+        directOptions.useDensityScreening = false;
+        directOptions.usePerElementScreening = false;
+        auto direct = qcx::response::DirectPairedResponse::Create(
+            *molecule, *basis, reference, space, nullptr, directOptions);
+        ASSERT_TRUE(direct.has_value()) << label << ": " << direct.error().message;
+
+        qcx::response::DirectPairedResponseOptions fittedOptions = directOptions;
+        fittedOptions.fittedBuilder = &*builder;
+        auto fitted = qcx::response::DirectPairedResponse::Create(
+            *molecule, *basis, reference, space, nullptr, fittedOptions);
+        ASSERT_TRUE(fitted.has_value()) << label << ": " << fitted.error().message;
+
+        std::vector<std::vector<double>> directSigma(trials.size());
+        std::vector<std::vector<double>> fittedSigma(trials.size());
+        auto directStats = direct->ApplyMany(symmetry, trials, directSigma);
+        auto fittedStats = fitted->ApplyMany(symmetry, trials, fittedSigma);
+        ASSERT_TRUE(directStats.has_value()) << label << ": " << directStats.error().message;
+        ASSERT_TRUE(fittedStats.has_value()) << label << ": " << fittedStats.error().message;
+
+        double worst = 0.0;
+
+        for (std::size_t trial = 0; trial < trials.size(); ++trial)
+        {
+            ASSERT_EQ(directSigma[trial].size(), trials[trial].size()) << label;
+            ASSERT_EQ(fittedSigma[trial].size(), trials[trial].size()) << label;
+
+            for (std::size_t entry = 0; entry < trials[trial].size(); ++entry)
+            {
+                worst = std::max(worst,
+                                 std::abs(directSigma[trial][entry] - fittedSigma[trial][entry]));
+            }
+        }
+
+        ::testing::Test::RecordProperty(label + "_worst", Scientific(worst));
+        EXPECT_LT(worst, 1e-9) << label;
+    };
+
+    for (const double exchangeFraction : {1.0, 0.0})
+    {
+        qcx::response::ResponseReference reference = closed;
+        reference.exchange = qcx::response::ExactExchangeSplit{exchangeFraction, 0.0, 0.0};
+
+        for (const qcx::response::SpinCoupling coupling :
+             {qcx::response::SpinCoupling::kSinglet, qcx::response::SpinCoupling::kTriplet})
+        {
+            for (const qcx::response::ResponseSymmetry symmetry :
+                 {qcx::response::ResponseSymmetry::kPlus, qcx::response::ResponseSymmetry::kMinus})
+            {
+                compare(reference,
+                        coupling,
+                        symmetry,
+                        closedTrials,
+                        "closed_ex_" + std::to_string(static_cast<int>(exchangeFraction)) +
+                            "_coupling_" + std::to_string(static_cast<int>(coupling)) + "_sym_" +
+                            std::to_string(static_cast<int>(symmetry)));
+            }
+        }
+
+        reference = open;
+        reference.exchange = qcx::response::ExactExchangeSplit{exchangeFraction, 0.0, 0.0};
+
+        for (const qcx::response::ResponseSymmetry symmetry :
+             {qcx::response::ResponseSymmetry::kPlus, qcx::response::ResponseSymmetry::kMinus})
+        {
+            compare(reference,
+                    qcx::response::SpinCoupling::kUnrestricted,
+                    symmetry,
+                    openTrials,
+                    "open_ex_" + std::to_string(static_cast<int>(exchangeFraction)) + "_sym_" +
+                        std::to_string(static_cast<int>(symmetry)));
+        }
+    }
+}
+
 TEST(RiJTotalHessian, FullHessianExactProductSpaceMatchesDirect) {
     auto molecule = qcx::testing::MakeH2Sto3g();
     ASSERT_TRUE(molecule.has_value()) << molecule.error().message;
