@@ -47,3 +47,100 @@ QcxRefusal(HessianSpinRangeSeparatedUnserved, "properties.hessian-spin-range-sep
            "the spin-resolved nuclear Hessian does not yet differentiate the attenuated long-range exchange kernel")
 QcxRefusal(HessianSpinSymmetryUnserved, "properties.hessian-spin-symmetry-unserved", kUnimplemented, kPhase2,
            "the spin-resolved Hessian currently serves the Cartesian path; the requested spin-adapted displacement path is not implemented")
+QcxRefusal(F1ReferenceNotConverged, "properties.f1-reference-not-converged", kInvalidArgument,
+           kContract, "F1 requires a converged closed-shell SCF reference")
+QcxRefusal(F1ReferenceMismatch, "properties.f1-reference-mismatch", kInvalidArgument,
+           kContract, "the density, occupied orbitals, overlap, basis and molecule do not describe one reference")
+QcxRefusal(F1ReferenceNotStationary, "properties.f1-reference-not-stationary", kInvalidArgument,
+           kContract, "the fp64 rebuilt occupied-virtual Fock residual exceeds the F1 stationarity gate")
+QcxRefusal(F1BuilderRouteUnserved, "properties.f1-builder-route-unserved", kUnimplemented,
+           kPhase2, "the requested J/K builder family is outside the first F1 production slice")
+QcxRefusal(F1IterationBuilderBoundMissing, "properties.f1-iteration-builder-bound-missing",
+           kInvalidArgument, kContract,
+           "a reduced-precision iteration builder supplied no certified J/K and XC assembly bounds")
+QcxRefusal(F1OpenShellUnserved, "properties.f1-open-shell-unserved", kUnimplemented, kPhase4,
+           "the first F1 certificate supports closed-shell RHF and RKS only")
+QcxRefusal(F1DeviceUnserved, "properties.f1-device-unserved", kUnimplemented, kPhase7,
+           "device-resident F1 certificate construction is not implemented")
+QcxRefusal(F1DiskUnserved, "properties.f1-disk-unserved", kUnimplemented, kPhase7,
+           "disk-backed F1 certificate construction is not implemented")
+QcxRefusal(F1XcIntervalTierMissing, "properties.f1-xc-interval-tier-missing", kUnimplemented,
+           kPhase2, "the linked excgrid library does not expose the F1 interval API")
+QcxRefusal(F1XcIntervalTierVersionMismatch, "properties.f1-xc-interval-tier-version-mismatch",
+           kInvalidArgument, kContract,
+           "the runtime excgrid interval tier differs from the certified tier")
+QcxRefusal(F1XcIntervalFunctionalUnserved, "properties.f1-xc-interval-functional-unserved",
+           kUnimplemented, kPhase2,
+           "the functional has no supported closed-shell interval remainder program")
+QcxRefusal(F1XcIntervalRouteNotCertified, "properties.f1-xc-interval-route-not-certified",
+           kInvalidArgument, kContract,
+           "only path-jet route 3 and certified fallback route 1 are admitted")
+QcxRefusal(F1XcIntervalRouteRefused, "properties.f1-xc-interval-route-refused", kInvalidArgument,
+           kContract, "excgrid refused one or more points in the interval remainder pass")
+QcxRefusal(F1XcIntervalBoxNonfinite, "properties.f1-xc-interval-box-nonfinite", kInvalidArgument,
+           kContract, "the point or remainder interval enclosure is non-finite")
+QcxRefusal(F1XcCurvatureExceedsMu, "properties.f1-xc-curvature-exceeds-mu", kInvalidArgument,
+           kContract,
+           "the XC curvature upper bound is not strictly below the certified mu lower bound")
+QcxRefusal(F1XcCurvatureProductionMargin, "properties.f1-xc-curvature-production-margin",
+           kInvalidArgument, kContract,
+           "the XC curvature upper bound exceeds the required mu/2 production margin")
+QcxRefusal(F1XcCurvatureRadiusNotMonotone, "properties.f1-xc-curvature-radius-not-monotone",
+           kInvalidArgument, kContract,
+           "the recomputed F1 radius exceeds the XC interval box radius")
+QcxRefusal(F1HessianBuildBoundMissing, "properties.f1-hessian-build-bound-missing",
+           kInvalidArgument, kContract,
+           "the fp64 midpoint orbital Hessian has no certified construction-error envelope")
+QcxRefusal(F1MuNotPositive, "properties.f1-mu-not-positive", kInvalidArgument, kContract,
+           "the certified occupied-virtual curvature lower bound is not positive")
+QcxRefusal(F1XcCurvatureRadiusUnverified, "properties.f1-xc-curvature-radius-unverified",
+           kInvalidArgument, kContract,
+           "the S-metric projector-path radius envelope of the XC curvature bound is not established")
+QcxRefusal(F1XcScreenedGridUnserved, "properties.f1-xc-screened-grid-unserved", kInvalidArgument,
+           kContract, "the first F1 interval pass requires the full unscreened certificate grid")
+QcxRefusal(F1XcPointNonfinite, "properties.f1-xc-point-nonfinite", kInvalidArgument, kContract,
+           "an XC grid point has non-finite values or non-positive density")
+QcxRefusal(F1XcIntervalPointNonfinite, "properties.f1-xc-interval-point-nonfinite",
+           kInvalidArgument, kContract,
+           "excgrid point evaluation returned no finite enclosure")
+QcxRefusal(F1XcPointEvaluationRefused, "properties.f1-xc-point-evaluation-refused",
+           kInvalidArgument, kContract, "excgrid refused the raw point evaluation")
+QcxRefusal(F1XcIntervalTierRefused, "properties.f1-xc-interval-tier-refused", kInvalidArgument,
+           kContract, "XcRemainderLowerBound failed its public contract")
+QcxRefusal(F1MuConditionalNotAllowed, "properties.f1-mu-conditional-not-allowed",
+           kInvalidArgument, kContract,
+           "a conditional lowest-mode curvature estimate requires allowConditionalDavidson")
+QcxRefusal(F1GammaJkInvalid, "properties.f1-gamma-jk-invalid", kInvalidArgument, kContract,
+           "the J/K Gamma bound is not finite and non-negative")
+QcxRefusal(F1ReferenceModelMissing, "properties.f1-reference-model-missing", kInvalidArgument,
+           kContract, "the F1 certificate options do not declare a reference model")
+QcxRefusal(F1InputDigestMissing, "properties.f1-input-digest-missing", kInvalidArgument,
+           kContract, "the represented input stream or the required provenance metadata is missing")
+QcxRefusal(F1AoEnclosureUnavailable, "properties.f1-ao-enclosure-unavailable", kInvalidArgument,
+           kContract, "the requested AO value and gradient enclosure is unavailable")
+QcxRefusal(F1AoLowDensityUnresolved, "properties.f1-ao-low-density-unresolved", kInvalidArgument,
+           kContract, "a nonzero AO vector yields a density box that touches zero")
+QcxRefusal(F1OverlapNotPositive, "properties.f1-overlap-not-positive", kInvalidArgument,
+           kContract, "the verified lower bound for lambda_min(S) is not positive")
+QcxRefusal(F1InverseSqrtUnverified, "properties.f1-inverse-sqrt-unverified", kInvalidArgument,
+           kContract, "the inverse-square-root enclosure epsilon_X cannot be verified")
+QcxRefusal(F1FrameNotOrthonormal, "properties.f1-frame-not-orthonormal", kInvalidArgument,
+           kContract, "the full S-metric orbital frame or projector enclosure failed")
+QcxRefusal(F1OccupiedGapUnresolved, "properties.f1-occupied-gap-unresolved", kInvalidArgument,
+           kContract, "the occupied and virtual subspaces are not separated from zero")
+QcxRefusal(F1DensityBoxInvalid, "properties.f1-density-box-invalid", kInvalidArgument, kContract,
+           "the density or sigma box is non-finite, invalid or unresolved at the boundary")
+QcxRefusal(F1DenseEriLimit, "properties.f1-dense-eri-limit", kUnimplemented, kPhase2,
+           "the dense double-precision ERI tensor exceeds the F1 byte cap and the large-system route is not implemented")
+QcxRefusal(F1CurvatureCertificateUnavailable, "properties.f1-curvature-certificate-unavailable",
+           kConvergenceFailure, kContract,
+           "the F1 curvature certificate could not establish a certified inertia lower bound")
+QcxRefusal(F1RelaxationBoundUnavailable, "properties.f1-relaxation-bound-unavailable",
+           kInvalidArgument, kContract,
+           "the F1 relaxation radius or energy bound is unavailable for the rebuilt Hessian")
+QcxRefusal(F1InputEnclosureIncomplete, "properties.f1-input-enclosure-incomplete",
+           kInvalidArgument, kContract,
+           "the F1 input-enclosure ledger is incomplete for an offered certificate")
+QcxRefusal(F1XcMathBackendUnverified, "properties.f1-xc-math-backend-unverified",
+           kInvalidArgument, kContract,
+           "the linked excgrid result does not prove the strict XC transcendental and IEEE backend contract")

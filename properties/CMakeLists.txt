@@ -26,6 +26,12 @@ add_library(qcx-properties ${QCX_MODULE_LIBRARY_TYPE}
   src/stability.cpp
   src/internal/spin_fock_response.cpp
   src/internal/spin_reference.cpp
+  src/f1_certificate.cpp
+  src/internal/f1_enclosures.cpp
+  src/internal/f1_forward_error.cpp
+  src/internal/f1_hessian_build_error.cpp
+  src/internal/f1_sha256.cpp
+  src/internal/f1_xc_interval.cpp
   src/internal/fock_response.cpp
   src/internal/hessian_symmetry.cpp
   src/internal/hessian_terms.cpp
@@ -56,6 +62,7 @@ target_precompile_headers(qcx-properties PRIVATE
     <qcx/properties/density_at_nuclei.hpp>
     <qcx/properties/qtaim.hpp>
     <qcx/properties/gradient.hpp>
+    <qcx/properties/f1_certificate.hpp>
     <qcx/properties/wavefunction_view.hpp>
     <qcx/properties/property_registry.hpp>
     <qcx/grid/molecular_grid.hpp>
@@ -85,7 +92,9 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
         tests/nuclear_repulsion_hessian_test.cpp
         tests/spin_hessian_test.cpp
         tests/stability_test.cpp
-        tests/polarizability_test.cpp)
+        tests/polarizability_test.cpp
+        tests/f1_certificate_test.cpp
+        tests/f1_hessian_build_error_test.cpp)
     target_include_directories(qcx-properties-tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     target_link_libraries(qcx-properties-tests PRIVATE ${QCX_LINK_properties} ${QCX_LINK_integrals} ${QCX_LINK_scf} ${QCX_LINK_response} ${QCX_LINK_dispersion} ${QCX_LINK_grid} qcx-test-fixtures gtest gtest_main)
 
@@ -110,6 +119,7 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
         <qcx/properties/density_at_nuclei.hpp>
         <qcx/properties/qtaim.hpp>
         <qcx/properties/gradient.hpp>
+        <qcx/properties/f1_certificate.hpp>
         <qcx/properties/wavefunction_view.hpp>
         <qcx/properties/property_registry.hpp>)
 
