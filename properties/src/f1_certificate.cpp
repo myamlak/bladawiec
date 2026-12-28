@@ -3212,15 +3212,6 @@ qcx::Result<F1CertificateRecord> CertifyXcCurvature(const qcx::molecule::Molecul
     if (curvature->kind == qcx::scf::CurvatureCertificateKind::kConditionalDavidson)
     {
         out.muCertificateKind = F1MuCertificateKind::kConditionalDavidson;
-
-        if (!options.allowConditionalDavidson)
-        {
-            return fail(qcx::Refuse(
-                refusal::kF1MuConditionalNotAllowed,
-                "F1 certificate: the selected curvature result is conditional, not a certified "
-                "inertia bound"));
-        }
-
         return fail(qcx::Refuse(
             refusal::kF1MuConditionalNotAllowed,
             "F1 certificate: a conditional lowest-mode estimate is not a certified production "
