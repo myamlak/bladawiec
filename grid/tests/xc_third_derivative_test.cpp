@@ -150,7 +150,8 @@ TEST(ExcgridKernelContractTest, EveryFunctionalAnswersTheThirdTier) {
 
     for (const std::string_view name : names)
     {
-        const auto functional = excgrid::ResolveFunctional(name, excgrid::ConsumerSupport{true});
+        const auto functional =
+            excgrid::ResolveFunctional(name, excgrid::ConsumerSupport{true, true});
         ASSERT_TRUE(functional.has_value()) << name;
         EXPECT_EQ((*functional)->ThirdDerivativeMask().bits, (*functional)->RequiredMask().bits)
             << name;

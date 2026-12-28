@@ -507,6 +507,13 @@ TEST(XcGridEngineTest, RangeSeparatedFunctionalIsRefusedByName) {
     EXPECT_NE(engine.error().message.find("range-separated"), std::string::npos);
 }
 
+TEST(XcGridEngineTest, FunctionalWithNonlocalCorrelationIsRefusedByName) {
+    const auto engine = MakeEngine("b97m_v");
+    ASSERT_FALSE(engine.has_value());
+    EXPECT_EQ(engine.error().id, refusal::kXcNonlocalCorrelation.id);
+    EXPECT_NE(engine.error().message.find("b97m_v"), std::string::npos);
+}
+
 TEST(XcGridEngineTest, DensityShapeIsChecked) {
     const auto engine = MakeEngine("slater");
     ASSERT_TRUE(engine.has_value());

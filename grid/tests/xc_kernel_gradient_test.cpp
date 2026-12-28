@@ -373,7 +373,8 @@ TEST(XcKernelGradientTest, TheBlockMatchesTheDisplacedPotentialForATauFunctional
 TEST(XcKernelGradientTest, EveryShippedFunctionalCarriesATierThatSpansItsMask) {
     for (const std::string_view name : excgrid::FunctionalNames())
     {
-        const auto resolved = excgrid::ResolveFunctional(name, excgrid::ConsumerSupport{true});
+        const auto resolved =
+            excgrid::ResolveFunctional(name, excgrid::ConsumerSupport{true, true});
         ASSERT_TRUE(resolved.has_value()) << name;
         const excgrid::XcFunctional* functional = *resolved;
 
