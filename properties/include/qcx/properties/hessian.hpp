@@ -218,10 +218,10 @@ qcx::Result<TotalHessian> ComputeTotalHessian(const qcx::molecule::Molecule& mol
 /// (`properties.hessian-restricted-open-shell`), as is a reference whose spin
 /// Fock residual exceeds `options.stationarityTolerance`
 /// (`properties.hessian-reference-not-stationary`). A range-separated hybrid
-/// (nonzero long-range exchange) is refused by
-/// `properties.hessian-spin-range-separated-unserved` until the attenuated
-/// exchange derivative is implemented. Shape, count and spin mismatches with
-/// the molecule and basis are kInvalidArgument.
+/// (nonzero long-range exchange) is served on this spin-resolved Cartesian
+/// path through the weighted combined exchange kernel in the rebuilt reference
+/// Fock, the fixed-density derivatives and the response. Shape, count and spin
+/// mismatches with the molecule and basis are kInvalidArgument.
 /// \param molecule The reference molecule, coordinates in Bohr.
 /// \param basisSet The basis set the reference was run in.
 /// \param reference The converged spin-resolved reference

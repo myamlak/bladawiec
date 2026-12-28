@@ -275,7 +275,12 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
         # finite-difference every nuclear coordinate: minutes each, so they
         # carry the large label.
         TotalGradientTest.AUhfGradientNamesItsSpinReferenceAndMatchesTheEnergy
-        TotalGradientTest.ARoksGradientNamesItsSpinReferenceAndMatchesTheEnergy)
+        TotalGradientTest.ARoksGradientNamesItsSpinReferenceAndMatchesTheEnergy
+        # The Q-785 range-separated Hessian oracles run the dense XC grid and
+        # tight SCF at every stencil point: measured 3595 s (water) and 1676 s
+        # (NH2) on the compass Windows host, 2026-12-28.
+        RshScfTest.CamB3LypWaterUksHessianMatchesGradientFiniteDifference
+        RshScfTest.CamB3LypNh2UksHessianMatchesGradientFiniteDifference)
 
     # THE CAP FAMILY: every case that spawns a capped child process
     # (qcx::testing::RunCapChild, i.e. qcx-driver-cap-child under a job-object

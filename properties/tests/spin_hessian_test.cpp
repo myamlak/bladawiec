@@ -512,20 +512,6 @@ TEST(SpinHessianTest, TheEquilibriumDiatomicHessianHasZeroRotationalMode) {
     checkFunctional("uks_pbe_h2_equilibrium", std::string("pbe"), xc);
 }
 
-TEST(SpinHessianTest, ARangeSeparatedFunctionalIsRefusedByName) {
-    const auto basis = qcx::testing::LoadSto3gBasis({"H"});
-    ASSERT_TRUE(basis.has_value()) << basis.error().message;
-    const auto molecule = MakeH2At(1.4);
-    ASSERT_TRUE(molecule.has_value()) << molecule.error().message;
-    const auto reference = qcx::testing::MakeSpinReference(*molecule, *basis);
-    ASSERT_TRUE(reference.has_value()) << reference.error().message;
-    const TotalGradientXcOptions xc{"cam_b3lyp", qcx::testing::TestGridSettings(), 0.0, {}};
-    const auto refused = ComputeTotalHessian(*molecule, *basis, *reference, MakeHessianOptions(xc));
-    ASSERT_FALSE(refused.has_value());
-    EXPECT_EQ(refused.error().id, qcx::properties::refusal::kHessianSpinRangeSeparatedUnserved.id)
-        << refused.error().message;
-}
-
 TEST(SpinHessianTest, TheSpinFockResponseActsOnTheLongRangeKernel) {
     const auto basis = qcx::testing::MakeH2oSto3gBasis();
     ASSERT_TRUE(basis.has_value()) << basis.error().message;
@@ -624,6 +610,10 @@ TEST(SpinHessianTest, TheSpinFockResponseLongRangeLimitsAndSpinIsolation) {
     ASSERT_TRUE(swapped.has_value()) << swapped.error().message;
     EXPECT_NEAR((swapped->first[0] - largeOmega->second[0]).cwiseAbs().maxCoeff(), 0.0, 1e-12);
     EXPECT_NEAR((swapped->second[0] - largeOmega->first[0]).cwiseAbs().maxCoeff(), 0.0, 1e-12);
+
+    const auto closedShell = applyWith({0.19, 0.46, 0.33}, alphaDirections, alphaDirections);
+    ASSERT_TRUE(closedShell.has_value()) << closedShell.error().message;
+    EXPECT_LE((closedShell->first[0] - closedShell->second[0]).cwiseAbs().maxCoeff(), 1e-12);
 
     const auto legacyAlphaOnly = applyWith({0.5, 0.0, 0.0}, alphaDirections, zeroDirections);
     ASSERT_TRUE(legacyAlphaOnly.has_value()) << legacyAlphaOnly.error().message;

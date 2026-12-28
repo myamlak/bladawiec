@@ -43,8 +43,6 @@ QcxRefusal(StabilityRestrictedOpenShell, "properties.stability-restricted-open-s
            "the stability analysis serves closed-shell and unrestricted references; a restricted open-shell reference is not served")
 QcxRefusal(EmptyBetaBlock, "properties.empty-beta-block", kUnimplemented, kPhase2,
            "the unrestricted spin-resolved entries need a non-empty beta occupied block; an all-alpha reference is not served")
-QcxRefusal(HessianSpinRangeSeparatedUnserved, "properties.hessian-spin-range-separated-unserved", kUnimplemented, kPhase2,
-           "the spin-resolved nuclear Hessian does not yet differentiate the attenuated long-range exchange kernel")
 QcxRefusal(HessianSpinSymmetryUnserved, "properties.hessian-spin-symmetry-unserved", kUnimplemented, kPhase2,
            "the spin-resolved Hessian currently serves the Cartesian path; the requested spin-adapted displacement path is not implemented")
 QcxRefusal(F1ReferenceNotConverged, "properties.f1-reference-not-converged", kInvalidArgument,

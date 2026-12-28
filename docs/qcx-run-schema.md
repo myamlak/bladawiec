@@ -1427,8 +1427,9 @@ The errors below are what a user actually sees when a limit is tripped.
   The closed-shell and spin-resolved `properties.total_gradient` assemblies are
   served for range-separated functionals on the direct FastPath, and on the
   closed-shell `ri_j_link` route. The spin-resolved `properties.total_hessian`
-  request is still refused by `properties.hessian-spin-range-separated-unserved`
-  until the long-range Hessian validation gate closes.
+  assembly is served through the weighted combined exchange kernel; the
+  restricted closed-shell `properties.total_hessian` route does not carry the
+  long-range split and is refused by `grid.xc.range-separated-exchange`.
 
 - `ri_jk` runs on RHF (`integrals RiFullFockBuilder`, the composed `F = H
   + 2 J_RI - K_RI` with no nested direct-exchange call), on UHF through its

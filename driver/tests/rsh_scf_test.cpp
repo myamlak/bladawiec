@@ -559,4 +559,250 @@ TEST(RshScfTest, CamB3LypOhUksTotalGradientMatchesFiniteDifference) {
               << " Angstrom worst |analytic - finite| = " << worst << " Hartree/Bohr\n";
 }
 
+std::string RshWaterUksOracleToml(const std::array<std::array<double, 3>, 3>& positions,
+                                  std::string_view trailing = {}) {
+    std::ostringstream atoms;
+    atoms << std::setprecision(17);
+    const std::array<std::string_view, 3> symbols{"H", "H", "O"};
+
+    for (std::size_t atom = 0; atom < symbols.size(); ++atom)
+    {
+        atoms << (atom == 0 ? "[\"" : ", [\"") << symbols[atom] << "\", " << positions[atom][0]
+              << ", " << positions[atom][1] << ", " << positions[atom][2] << "]";
+    }
+
+    // Q-785 Hessian oracle: the SCF must sit far below the 1e-7 FD bar, so
+    // this gate is the tighter 1e-12/1e-11 pair rather than the kTight rung.
+    return "[molecule]\ncharge = 0\nmultiplicity = 1\natoms = [" + atoms.str() +
+           R"(]
+
+[basis]
+orbital = "sto-3g"
+
+[method]
+type = "uks"
+functional = "cam_b3lyp"
+fock_builder = "direct"
+accuracy = "kTight"
+screening_tolerance = 0.0
+[scf]
+energy_tolerance = 1e-12
+density_tolerance = 1e-11
+max_iterations = 300
+)" + std::string(trailing);
+}
+
+// Q-785 oracle: the full water UKS Hessian against central gradients of the
+// analytic total gradient at h_R = 4e-4 and 2e-4 bohr, Richardson-extrapolated.
+// The XC grid runs dense (screening_tolerance = 0) and the SCF to 1e-12/1e-11.
+TEST(RshScfTest, CamB3LypWaterUksHessianMatchesGradientFiniteDifference) {
+    constexpr std::array<std::array<double, 3>, 3> kPositions = {
+        {{-1.430428808474167, 1.107157044080814, 0.0}, {1.50, 1.02, 0.15}, {0.0, 0.0, 0.02}}};
+    auto hessianRun =
+        RunFile(TempInputPath("validation-water-hessian"),
+                RshWaterUksOracleToml(kPositions, "[properties]\ntotal_hessian = true\n"));
+    ASSERT_TRUE(hessianRun.has_value()) << hessianRun.error().message;
+    const qcx::io::RunResult& result = hessianRun->result;
+    ASSERT_TRUE(result.properties.has_value());
+    ASSERT_TRUE(result.properties->totalHessian.has_value());
+    const qcx::io::RunTotalHessian& total = *result.properties->totalHessian;
+    constexpr std::size_t kCoordinates = 9;
+    ASSERT_EQ(total.hessian.size(), kCoordinates);
+
+    for (const auto& row : total.hessian)
+    {
+        ASSERT_EQ(row.size(), kCoordinates);
+    }
+
+    const auto gradientAt = [&](const std::array<std::array<double, 3>, 3>& positions) {
+        auto gradientRun =
+            RunFile(TempInputPath("validation-water-gradient"),
+                    RshWaterUksOracleToml(positions, "[properties]\ntotal_gradient = true\n"));
+
+        if (!gradientRun.has_value())
+        {
+            ADD_FAILURE() << gradientRun.error().message;
+            return std::vector<double>{};
+        }
+
+        if (!gradientRun->result.properties.has_value() ||
+            !gradientRun->result.properties->totalGradient.has_value())
+        {
+            ADD_FAILURE() << "no total gradient block";
+            return std::vector<double>{};
+        }
+
+        return gradientRun->result.properties->totalGradient->gradient;
+    };
+
+    constexpr double kCoarseBohr = 4e-4;
+    constexpr double kFineBohr = 2e-4;
+    const double coarseAngstrom = kCoarseBohr / qcx::molecule::kAngstromToBohr;
+    const double fineAngstrom = kFineBohr / qcx::molecule::kAngstromToBohr;
+    double worst = 0.0;
+
+    for (std::size_t coordinate = 0; coordinate < kCoordinates; ++coordinate)
+    {
+        const std::size_t atom = coordinate / 3;
+        const std::size_t direction = coordinate % 3;
+        auto cp = kPositions;
+        auto cm = kPositions;
+        auto fp = kPositions;
+        auto fm = kPositions;
+        cp[atom][direction] += coarseAngstrom;
+        cm[atom][direction] -= coarseAngstrom;
+        fp[atom][direction] += fineAngstrom;
+        fm[atom][direction] -= fineAngstrom;
+        const auto gcp = gradientAt(cp);
+        const auto gcm = gradientAt(cm);
+        const auto gfp = gradientAt(fp);
+        const auto gfm = gradientAt(fm);
+        ASSERT_EQ(gcp.size(), kCoordinates);
+        ASSERT_EQ(gcm.size(), kCoordinates);
+        ASSERT_EQ(gfp.size(), kCoordinates);
+        ASSERT_EQ(gfm.size(), kCoordinates);
+        double columnWorst = 0.0;
+
+        for (std::size_t column = 0; column < kCoordinates; ++column)
+        {
+            const double coarse = (gcp[column] - gcm[column]) / (2.0 * kCoarseBohr);
+            const double fine = (gfp[column] - gfm[column]) / (2.0 * kFineBohr);
+            const double difference = (4.0 * fine - coarse) / 3.0;
+            const double error = std::abs(total.hessian[coordinate][column] - difference);
+            columnWorst = std::max(columnWorst, error);
+            worst = std::max(worst, error);
+            EXPECT_LE(error, 1e-7)
+                << "coordinate " << coordinate << " column " << column << " analytic "
+                << total.hessian[coordinate][column] << " finite " << difference;
+        }
+
+        std::cout << "[cam-b3lyp water UKS hessian] coordinate " << coordinate
+                  << " worst = " << columnWorst << " Hartree/Bohr^2\n";
+    }
+
+    std::cout << "[cam-b3lyp water UKS hessian] worst = " << worst << " Hartree/Bohr^2\n";
+}
+
+std::string RshNh2UksOracleToml(const std::array<std::array<double, 3>, 3>& positions,
+                                std::string_view trailing = {}) {
+    std::ostringstream atoms;
+    atoms << std::setprecision(17);
+    const std::array<std::string_view, 3> symbols{"H", "H", "N"};
+
+    for (std::size_t atom = 0; atom < symbols.size(); ++atom)
+    {
+        atoms << (atom == 0 ? "[\"" : ", [\"") << symbols[atom] << "\", " << positions[atom][0]
+              << ", " << positions[atom][1] << ", " << positions[atom][2] << "]";
+    }
+
+    // Q-785 radical oracle: the same tighter-than-kTight gate as the water row.
+    return "[molecule]\ncharge = 0\nmultiplicity = 2\natoms = [" + atoms.str() +
+           R"(]
+
+[basis]
+orbital = "sto-3g"
+
+[method]
+type = "uks"
+functional = "cam_b3lyp"
+fock_builder = "direct"
+accuracy = "kTight"
+screening_tolerance = 0.0
+[scf]
+energy_tolerance = 1e-12
+density_tolerance = 1e-11
+max_iterations = 300
+)" + std::string(trailing);
+}
+
+// Q-785 radical oracle with the NH2 doublet surrogate: same settings as the
+// water Hessian row, including the dense grid and the 1e-7 Eh/bohr^2 bound.
+TEST(RshScfTest, CamB3LypNh2UksHessianMatchesGradientFiniteDifference) {
+    constexpr std::array<std::array<double, 3>, 3> kPositions = {
+        {{-1.20, 0.80, 0.0}, {1.30, 0.70, 0.10}, {0.0, 0.0, 0.10}}};
+    auto hessianRun =
+        RunFile(TempInputPath("validation-nh2-hessian"),
+                RshNh2UksOracleToml(kPositions, "[properties]\ntotal_hessian = true\n"));
+    ASSERT_TRUE(hessianRun.has_value()) << hessianRun.error().message;
+    const qcx::io::RunResult& result = hessianRun->result;
+    ASSERT_TRUE(result.properties.has_value());
+    ASSERT_TRUE(result.properties->totalHessian.has_value());
+    const qcx::io::RunTotalHessian& total = *result.properties->totalHessian;
+    constexpr std::size_t kCoordinates = 9;
+    ASSERT_EQ(total.hessian.size(), kCoordinates);
+
+    for (const auto& row : total.hessian)
+    {
+        ASSERT_EQ(row.size(), kCoordinates);
+    }
+
+    const auto gradientAt = [&](const std::array<std::array<double, 3>, 3>& positions) {
+        auto gradientRun =
+            RunFile(TempInputPath("validation-nh2-gradient"),
+                    RshNh2UksOracleToml(positions, "[properties]\ntotal_gradient = true\n"));
+
+        if (!gradientRun.has_value())
+        {
+            ADD_FAILURE() << gradientRun.error().message;
+            return std::vector<double>{};
+        }
+
+        if (!gradientRun->result.properties.has_value() ||
+            !gradientRun->result.properties->totalGradient.has_value())
+        {
+            ADD_FAILURE() << "no total gradient block";
+            return std::vector<double>{};
+        }
+
+        return gradientRun->result.properties->totalGradient->gradient;
+    };
+
+    constexpr double kCoarseBohr = 4e-4;
+    constexpr double kFineBohr = 2e-4;
+    const double coarseAngstrom = kCoarseBohr / qcx::molecule::kAngstromToBohr;
+    const double fineAngstrom = kFineBohr / qcx::molecule::kAngstromToBohr;
+    double worst = 0.0;
+
+    for (std::size_t coordinate = 0; coordinate < kCoordinates; ++coordinate)
+    {
+        const std::size_t atom = coordinate / 3;
+        const std::size_t direction = coordinate % 3;
+        auto cp = kPositions;
+        auto cm = kPositions;
+        auto fp = kPositions;
+        auto fm = kPositions;
+        cp[atom][direction] += coarseAngstrom;
+        cm[atom][direction] -= coarseAngstrom;
+        fp[atom][direction] += fineAngstrom;
+        fm[atom][direction] -= fineAngstrom;
+        const auto gcp = gradientAt(cp);
+        const auto gcm = gradientAt(cm);
+        const auto gfp = gradientAt(fp);
+        const auto gfm = gradientAt(fm);
+        ASSERT_EQ(gcp.size(), kCoordinates);
+        ASSERT_EQ(gcm.size(), kCoordinates);
+        ASSERT_EQ(gfp.size(), kCoordinates);
+        ASSERT_EQ(gfm.size(), kCoordinates);
+        double columnWorst = 0.0;
+
+        for (std::size_t column = 0; column < kCoordinates; ++column)
+        {
+            const double coarse = (gcp[column] - gcm[column]) / (2.0 * kCoarseBohr);
+            const double fine = (gfp[column] - gfm[column]) / (2.0 * kFineBohr);
+            const double difference = (4.0 * fine - coarse) / 3.0;
+            const double error = std::abs(total.hessian[coordinate][column] - difference);
+            columnWorst = std::max(columnWorst, error);
+            worst = std::max(worst, error);
+            EXPECT_LE(error, 1e-7)
+                << "coordinate " << coordinate << " column " << column << " analytic "
+                << total.hessian[coordinate][column] << " finite " << difference;
+        }
+
+        std::cout << "[cam-b3lyp NH2 UKS hessian] coordinate " << coordinate
+                  << " worst = " << columnWorst << " Hartree/Bohr^2" << std::endl;
+    }
+
+    std::cout << "[cam-b3lyp NH2 UKS hessian] worst = " << worst << " Hartree/Bohr^2" << std::endl;
+}
+
 } // namespace

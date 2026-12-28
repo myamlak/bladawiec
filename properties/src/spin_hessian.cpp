@@ -314,25 +314,6 @@ qcx::Result<TotalHessian> ComputeTotalHessian(const qcx::molecule::Molecule& mol
             "reference converged with them is not served"));
     }
 
-    // The spin-resolved nuclear derivative repairs the two-electron derivative
-    // and response walks. A range-separated functional reaches this entry
-    // before the grid engine refuses it, so the refusal names the Hessian row
-    // rather than looking like a grid failure; the range-separated path below
-    // is retained for the follow-up validation gate.
-    if (options.xc.has_value())
-    {
-        const auto resolved = excgrid::ResolveFunctional(
-            options.xc->functional, excgrid::ConsumerSupport{/*rangeSeparatedExchange=*/true});
-
-        if (resolved.has_value() && (*resolved)->IsRangeSeparated())
-        {
-            return std::unexpected(qcx::Refuse(
-                refusal::kHessianSpinRangeSeparatedUnserved,
-                "total hessian: the spin-resolved Hessian does not yet differentiate the "
-                "attenuated long-range exchange kernel"));
-        }
-    }
-
     internal::SpinReferenceBuildOptions buildOptions;
     buildOptions.eri = options.eri;
     buildOptions.xc = options.xc;
@@ -346,14 +327,6 @@ qcx::Result<TotalHessian> ComputeTotalHessian(const qcx::molecule::Molecule& mol
     if (!data.has_value())
     {
         return std::unexpected(data.error());
-    }
-
-    if (data->exchange.longRange != 0.0)
-    {
-        return std::unexpected(qcx::Refuse(
-            refusal::kHessianSpinRangeSeparatedUnserved,
-            "total hessian: the spin-resolved Hessian does not yet differentiate the attenuated "
-            "long-range exchange kernel"));
     }
 
     const std::size_t numBasis = reference.numBasisFunctions;
