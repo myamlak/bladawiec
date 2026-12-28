@@ -138,3 +138,9 @@ QcxRefusal(F1CurvatureCertificateUnavailable, "properties.f1-curvature-certifica
 QcxRefusal(F1RelaxationBoundUnavailable, "properties.f1-relaxation-bound-unavailable",
            kInvalidArgument, kContract,
            "the F1 relaxation radius or energy bound is unavailable for the rebuilt Hessian")
+QcxRefusal(F1InputEnclosureIncomplete, "properties.f1-input-enclosure-incomplete",
+           kInvalidArgument, kContract,
+           "the F1 input-enclosure ledger is incomplete for an offered certificate")
+QcxRefusal(F1XcMathBackendUnverified, "properties.f1-xc-math-backend-unverified",
+           kInvalidArgument, kContract,
+           "the linked excgrid result does not prove the strict XC transcendental and IEEE backend contract")

@@ -187,12 +187,13 @@ struct F1HessianBuildEnvelope {
 /// Public aggregate: the fields are the API (aggregate-struct exemption).
 /// \ingroup qcx-properties
 struct F1ProjectorPathEvidence {
-    double sChordUpper = 0.0; ///< Chord radius s_ch = ||P - P_0||_F / sqrt(2) upper bound.
-    double geodesicLengthUpper = 0.0; ///< L <= asin(sChordUpper), requiring sChordUpper < 1.
-    double overlapMinEigenvalueLower = 0.0; ///< Lower bound on lambda_min(S), when certified.
-    double overlapInverseSqrtResidualUpper = 0.0; ///< Certified S^{-1/2} enclosure, when available.
-    double occupiedProjectorResidualUpper = 0.0; ///< Occupied-frame/projector residual upper bound.
-    std::size_t occupiedRank = 0; ///< Occupied spatial orbitals.
+    std::optional<double> sChordUpper; ///< Chord radius s_ch = ||P - P_0||_F / sqrt(2).
+    std::optional<double>
+        geodesicLengthUpper; ///< L <= asin(sChordUpper), requiring sChordUpper < 1.
+    std::optional<double> overlapMinEigenvalueLower; ///< Lower bound on lambda_min(S).
+    std::optional<double> overlapInverseSqrtResidualUpper; ///< Certified S^{-1/2} enclosure.
+    std::optional<double> occupiedProjectorResidualUpper; ///< Occupied-frame/projector residual.
+    std::optional<std::size_t> occupiedRank; ///< Occupied spatial orbitals.
     std::string proofVersion; ///< The radius proof identifier bound to the record.
 };
 
@@ -206,8 +207,7 @@ struct F1ProjectorPathEvidence {
 /// Public aggregate: the fields are the API (aggregate-struct exemption).
 /// \ingroup qcx-properties
 struct F1InputProvenance {
-    F1ReferenceModel referenceModel =
-        F1ReferenceModel::kRepresentedFp64Inputs; ///< Reference model.
+    std::optional<F1ReferenceModel> referenceModel; ///< Selected reference model, if declared.
     std::string basisDigest; ///< basis_digest.
     std::string geometryDigest; ///< geometry_digest.
     std::string gridDigest; ///< grid_digest.
@@ -261,29 +261,30 @@ struct F1XcProvenance {
 /// rho_width_max, sigma_width_max, xc_potential_error_norm,
 /// xc_action_error_norm, one_electron_error_norm, contraction_rounding_norm,
 /// hessian_input_error_norm, eri_exact_gaussian_error_bound and
-/// eri_reference_values. Fields that are not reached before a refusal stay
-/// zero; inputEnclosureCertified is false whenever any term is unpopulated.
+/// eri_reference_values. Unavailable or unreached terms are std::nullopt and
+/// are omitted from the JSON rather than serialized as zero; a present value
+/// is a computed bound. inputEnclosureCertified is derived from the present
+/// required terms and is false while any required term is absent.
 /// Public aggregate: the fields are the API (aggregate-struct exemption).
 /// \ingroup qcx-properties
 struct F1InputEnclosureLedger {
-    double lambdaMinSLower = 0.0; ///< lambda_min_s_lower.
-    double epsilonXUpper = 0.0; ///< epsilon_x_upper.
-    double occupiedFrameErrorUpper = 0.0; ///< occupied_frame_error_upper.
-    double projectorErrorUpper = 0.0; ///< projector_error_upper.
-    double aoValueRadiusMax = 0.0; ///< ao_value_radius_max.
-    double aoGradientRadiusMax = 0.0; ///< ao_gradient_radius_max.
-    double eriE0Max = 0.0; ///< eri_e0_max; not claimed for Model B (zero until populated).
-    double eriWeightedE0 =
-        0.0; ///< eri_weighted_e0; not claimed for Model B (zero until populated).
-    double rhoWidthMax = 0.0; ///< rho_width_max.
-    double sigmaWidthMax = 0.0; ///< sigma_width_max.
-    double xcPotentialErrorNorm = 0.0; ///< xc_potential_error_norm.
-    double xcActionErrorNorm = 0.0; ///< xc_action_error_norm.
-    double oneElectronErrorNorm = 0.0; ///< one_electron_error_norm.
-    double contractionRoundingNorm = 0.0; ///< contraction_rounding_norm.
-    double hessianInputErrorNorm = 0.0; ///< hessian_input_error_norm.
+    std::optional<double> lambdaMinSLower; ///< lambda_min_s_lower.
+    std::optional<double> epsilonXUpper; ///< epsilon_x_upper.
+    std::optional<double> occupiedFrameErrorUpper; ///< occupied_frame_error_upper.
+    std::optional<double> projectorErrorUpper; ///< projector_error_upper.
+    std::optional<double> aoValueRadiusMax; ///< ao_value_radius_max.
+    std::optional<double> aoGradientRadiusMax; ///< ao_gradient_radius_max.
+    std::optional<double> eriE0Max; ///< eri_e0_max; not claimed for Model B.
+    std::optional<double> eriWeightedE0; ///< eri_weighted_e0; not claimed for Model B.
+    std::optional<double> rhoWidthMax; ///< rho_width_max.
+    std::optional<double> sigmaWidthMax; ///< sigma_width_max.
+    std::optional<double> xcPotentialErrorNorm; ///< xc_potential_error_norm.
+    std::optional<double> xcActionErrorNorm; ///< xc_action_error_norm.
+    std::optional<double> oneElectronErrorNorm; ///< one_electron_error_norm.
+    std::optional<double> contractionRoundingNorm; ///< contraction_rounding_norm.
+    std::optional<double> hessianInputErrorNorm; ///< hessian_input_error_norm.
     std::optional<double> eriExactGaussianErrorBound; ///< null for Model B; E0 bound otherwise.
-    std::string eriReferenceValues = "represented_fp64"; ///< eri_reference_values.
+    std::string eriReferenceValues; ///< eri_reference_values.
 };
 
 /// Immutable values emitted by the F1 certificate. All energies and
@@ -308,7 +309,7 @@ struct F1CertificateRecord {
     double xcC2Upper = 0.0; ///< Diagonal C2 upper coefficient, Eh.
     double xcCurvatureUpper = 0.0; ///< xcC3Upper + xcC2Upper, Eh.
     double s1 = 0.0; ///< Final certified projector radius.
-    double sBox = 0.0; ///< Box radius the XC intervals were evaluated on.
+    double sBox = 0.0; ///< Geodesic box length L = asin(sChordUpper) used by the XC boxes.
     double densityErrorUpper = 0.0; ///< 2 sqrt(2) s1 in the orthonormal representation.
     double energyErrorUpper = 0.0; ///< relaxationErrorUpper + fp64EvaluationErrorUpper.
     std::size_t pathJetPoints = 0; ///< Grid points whose bound took route 3.
@@ -334,16 +335,16 @@ struct F1CertificateRecord {
     std::string refusalMessage; ///< Empty on success; the refusal's human-readable message.
     F1HessianBuildEnvelope hessianEnvelope; ///< Audit breakdown of the Hessian build envelope.
     F1ProjectorPathEvidence projectorPath; ///< Fail-closed geodesic and frame evidence.
+    bool hessianEnvelopeAvailable = false; ///< True once the assembled Hessian envelope exists.
     bool hessianBuildEnvelopeCertified =
         false; ///< True only when every envelope term is certified.
-    F1ReferenceModel referenceModel =
-        F1ReferenceModel::kRepresentedFp64Inputs; ///< Reference model.
+    std::optional<F1ReferenceModel> referenceModel; ///< Selected reference model, if declared.
     std::string claimString; ///< Model B or Model A claim string.
     F1InputProvenance inputProvenance; ///< Canonical input provenance fields.
     F1RecordSemantics semantics; ///< Canonical semantic declarations.
     F1InputEnclosureLedger inputLedger; ///< Canonical input-enclosure ledger.
-    F1XcProvenance xcProvenance; ///< Strict XC box provenance fields.
-    bool inputEnclosureCertified = false; ///< True only when every input-ledger term is certified.
+    std::optional<F1XcProvenance> xcProvenance; ///< Strict XC box provenance; null for HF.
+    bool inputEnclosureCertified = false; ///< Derived from the present required ledger terms.
 };
 
 /// Certifies the F1 curvature and relaxation bound at a converged closed-shell
@@ -371,20 +372,31 @@ qcx::Result<F1CertificateRecord> CertifyXcCurvature(const qcx::molecule::Molecul
 
 /// The canonical reference_model string for a reference model.
 /// \param model The reference model.
-/// \returns "represented_fp64_inputs_v1" or "exact_finite_basis_gaussian".
+/// \returns "represented_fp64_inputs_v1", "exact_finite_basis_gaussian", or
+/// an empty string for an unknown enum value.
 /// \ingroup qcx-properties
 std::string F1ReferenceModelName(F1ReferenceModel model);
 
 /// The canonical claim_string for a reference model.
 /// \param model The reference model.
-/// \returns "represented_fp64_inputs" or "exact_finite_basis_gaussian".
+/// \returns "represented_fp64_inputs", "exact_finite_basis_gaussian", or an
+/// empty string for an unknown enum value.
 /// \ingroup qcx-properties
 std::string F1ClaimString(F1ReferenceModel model);
 
-/// Serializes a certificate record as a JSON object with the canonical
-/// reference_model, claim_string, provenance, semantics and ledger keys.
+/// Checked serialization of a certificate record as a JSON object. Rejects
+/// non-finite numeric fields, unknown enum values, missing status-dependent
+/// proof blocks and incomplete offered records instead of emitting string
+/// sentinels or default values.
 /// \param record The certificate record.
-/// \returns The UTF-8 JSON object text.
+/// \returns The UTF-8 JSON object text, or an invalid-argument error.
+/// \ingroup qcx-properties
+qcx::Result<std::string> TryF1CertificateRecordToJson(const F1CertificateRecord& record);
+
+/// Compatibility wrapper around TryF1CertificateRecordToJson.
+/// \param record The certificate record.
+/// \returns The UTF-8 JSON object text, or an empty string when the record is
+/// rejected by the checked serializer.
 /// \ingroup qcx-properties
 std::string F1CertificateRecordToJson(const F1CertificateRecord& record);
 

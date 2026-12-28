@@ -349,21 +349,32 @@ TEST(F1CertificateTest, PublicHfRefusesUntilTheReferenceScopeIsSettled) {
     EXPECT_EQ(record.hessianEnvelope.xcGridAccumulationUpper, 0.0);
     EXPECT_GT(record.hessianEnvelope.totalUpper, 0.0);
     EXPECT_DOUBLE_EQ(record.hessianBuildErrorUpper, record.hessianEnvelope.totalUpper);
-    EXPECT_EQ(record.projectorPath.occupiedRank, kOccupied);
+    ASSERT_TRUE(record.projectorPath.occupiedRank.has_value());
+    EXPECT_EQ(*record.projectorPath.occupiedRank, kOccupied);
     EXPECT_EQ(record.projectorPath.proofVersion, "geodesic-path-v1");
     EXPECT_EQ(record.muLower, 0.0);
     EXPECT_EQ(record.sBox, 0.0);
     EXPECT_EQ(record.s1, 0.0);
-    EXPECT_EQ(record.referenceModel, F1ReferenceModel::kRepresentedFp64Inputs);
+    ASSERT_TRUE(record.referenceModel.has_value());
+    EXPECT_EQ(*record.referenceModel, F1ReferenceModel::kRepresentedFp64Inputs);
     EXPECT_EQ(record.claimString, "represented_fp64_inputs");
+    EXPECT_TRUE(record.hessianEnvelopeAvailable);
     EXPECT_FALSE(record.inputEnclosureCertified);
-    EXPECT_GT(record.inputLedger.lambdaMinSLower, 0.0);
-    EXPECT_GT(record.inputLedger.epsilonXUpper, 0.0);
-    EXPECT_LE(record.inputLedger.epsilonXUpper, 1e-10);
-    EXPECT_LE(record.inputLedger.occupiedFrameErrorUpper, 1e-7);
-    EXPECT_LE(record.inputLedger.projectorErrorUpper, 1e-7);
+    ASSERT_TRUE(record.inputLedger.lambdaMinSLower.has_value());
+    ASSERT_TRUE(record.inputLedger.epsilonXUpper.has_value());
+    ASSERT_TRUE(record.inputLedger.occupiedFrameErrorUpper.has_value());
+    ASSERT_TRUE(record.inputLedger.projectorErrorUpper.has_value());
+    ASSERT_TRUE(record.inputLedger.oneElectronErrorNorm.has_value());
+    EXPECT_GT(*record.inputLedger.lambdaMinSLower, 0.0);
+    EXPECT_GT(*record.inputLedger.epsilonXUpper, 0.0);
+    EXPECT_LE(*record.inputLedger.epsilonXUpper, 1e-10);
+    EXPECT_LE(*record.inputLedger.occupiedFrameErrorUpper, 1e-7);
+    EXPECT_LE(*record.inputLedger.projectorErrorUpper, 1e-7);
     EXPECT_FALSE(record.inputLedger.eriExactGaussianErrorBound.has_value());
+    EXPECT_FALSE(record.inputLedger.eriE0Max.has_value());
+    EXPECT_FALSE(record.inputLedger.contractionRoundingNorm.has_value());
     EXPECT_EQ(record.inputLedger.eriReferenceValues, "represented_fp64");
+    EXPECT_FALSE(record.xcProvenance.has_value());
 
     for (const std::string* digest : {&record.inputProvenance.basisDigest,
                                       &record.inputProvenance.geometryDigest,
@@ -379,23 +390,45 @@ TEST(F1CertificateTest, PublicHfRefusesUntilTheReferenceScopeIsSettled) {
 
     EXPECT_EQ(record.inputProvenance.qcxRevision, "qcx-test");
     EXPECT_EQ(record.inputProvenance.xcMathBackend, "excgrid_interval_tier_2");
-    EXPECT_EQ(record.projectorPath.overlapMinEigenvalueLower, record.inputLedger.lambdaMinSLower);
-    EXPECT_EQ(record.projectorPath.overlapInverseSqrtResidualUpper,
-              record.inputLedger.epsilonXUpper);
-    EXPECT_EQ(record.projectorPath.occupiedProjectorResidualUpper,
-              record.inputLedger.projectorErrorUpper);
+    ASSERT_TRUE(record.projectorPath.overlapMinEigenvalueLower.has_value());
+    ASSERT_TRUE(record.projectorPath.overlapInverseSqrtResidualUpper.has_value());
+    ASSERT_TRUE(record.projectorPath.occupiedProjectorResidualUpper.has_value());
+    EXPECT_EQ(*record.projectorPath.overlapMinEigenvalueLower, *record.inputLedger.lambdaMinSLower);
+    EXPECT_EQ(*record.projectorPath.overlapInverseSqrtResidualUpper,
+              *record.inputLedger.epsilonXUpper);
+    EXPECT_EQ(*record.projectorPath.occupiedProjectorResidualUpper,
+              *record.inputLedger.projectorErrorUpper);
     const std::string json = qcx::properties::F1CertificateRecordToJson(record);
     EXPECT_NE(json.find("\"schema\":\"qcx.f1-certificate.v1\""), std::string::npos);
     EXPECT_NE(json.find("\"input_digests\":["), std::string::npos);
-    EXPECT_NE(json.find("\"mu_lower\":"), std::string::npos);
+    EXPECT_EQ(json.find("\"mu_lower\":"), std::string::npos);
+    EXPECT_EQ(json.find("\"s_box\":"), std::string::npos);
     EXPECT_NE(json.find("\"density_projector_difference_upper\":"), std::string::npos);
-    EXPECT_NE(json.find("\"xc_certificate_capable\":false"), std::string::npos);
+    EXPECT_NE(json.find("\"hessian_envelope\":{"), std::string::npos);
+    EXPECT_NE(json.find("\"hessian_build_envelope_certified\":false"), std::string::npos);
+    EXPECT_NE(json.find("\"projector_path\":{"), std::string::npos);
+    EXPECT_NE(json.find("\"input_enclosure_certified\":false"), std::string::npos);
+    EXPECT_NE(json.find("\"xc_provenance_status\":\"not_applicable\""), std::string::npos);
+    EXPECT_EQ(json.find("\"xc_certificate_capable\":"), std::string::npos);
+    EXPECT_EQ(json.find("nonfinite"), std::string::npos);
     EXPECT_NE(json.find("\"reference_model\":\"represented_fp64_inputs_v1\""), std::string::npos);
     EXPECT_NE(json.find("\"claim_string\":\"represented_fp64_inputs\""), std::string::npos);
     EXPECT_NE(json.find("\"eri_exact_gaussian_error_bound\":null"), std::string::npos);
     EXPECT_NE(json.find("\"eri_reference_values\":\"represented_fp64\""), std::string::npos);
 
-    for (const char* key : {"basis_digest",
+    for (const char* key : {"schema",
+                            "reference_model",
+                            "claim_string",
+                            "status",
+                            "scope",
+                            "functional",
+                            "basis_name",
+                            "interval_tier_version",
+                            "grid_fingerprint",
+                            "refusal_id",
+                            "refusal_message",
+                            "input_digests",
+                            "basis_digest",
                             "geometry_digest",
                             "grid_digest",
                             "ao_value_gradient_stream_digest",
@@ -420,47 +453,16 @@ TEST(F1CertificateTest, PublicHfRefusesUntilTheReferenceScopeIsSettled) {
                             "epsilon_x_upper",
                             "occupied_frame_error_upper",
                             "projector_error_upper",
-                            "ao_value_radius_max",
-                            "ao_gradient_radius_max",
-                            "eri_e0_max",
-                            "eri_weighted_e0",
-                            "rho_width_max",
-                            "sigma_width_max",
-                            "xc_potential_error_norm",
-                            "xc_action_error_norm",
                             "one_electron_error_norm",
-                            "contraction_rounding_norm",
-                            "hessian_input_error_norm",
-                            "mu_lower",
-                            "gamma_upper",
-                            "xc_c3_upper",
-                            "xc_c2_upper",
-                            "xc_curvature_upper",
-                            "s1",
-                            "s_box",
-                            "density_error_upper",
-                            "energy_error_upper",
-                            "path_jet_points",
-                            "fallback_points",
-                            "refused_points",
-                            "mu_certificate_kind",
-                            "gamma_jk_upper",
+                            "eri_exact_gaussian_error_bound",
+                            "eri_reference_values",
+                            "input_enclosure_certified",
+                            "hessian_build_envelope_certified",
+                            "hessian_envelope",
                             "hessian_build_error_upper",
-                            "fp64_evaluation_error_upper",
-                            "relaxation_error_upper",
-                            "jk_fock_assembly_error_upper",
-                            "xc_fock_assembly_error_upper",
-                            "jk_energy_assembly_error_upper",
-                            "xc_energy_assembly_error_upper",
-                            "xc_to_mu_ratio",
-                            "production_margin_passed",
-                            "xc_interval_program_version",
-                            "xc_transcendental_backend",
-                            "xc_transcendental_library_version",
-                            "xc_transcendental_precision_bits",
-                            "xc_correctly_rounded_transcendentals",
-                            "xc_ieee_arithmetic_contract_verified",
-                            "xc_certificate_capable"})
+                            "density_projector_difference_upper",
+                            "projector_path",
+                            "xc_provenance_status"})
     {
         const std::string needle = std::string("\"") + key + "\":";
         EXPECT_NE(json.find(needle), std::string::npos) << key;
@@ -644,14 +646,26 @@ TEST(F1CertificateTest, PbeCertificateRefusesWithTheIncompleteBuildEnvelope) {
     EXPECT_EQ(certified->sBox, 0.0);
     EXPECT_EQ(certified->s1, 0.0);
     EXPECT_EQ(certified->pathJetPoints, 0U);
-    EXPECT_EQ(certified->referenceModel, F1ReferenceModel::kRepresentedFp64Inputs);
+    ASSERT_TRUE(certified->referenceModel.has_value());
+    EXPECT_EQ(*certified->referenceModel, F1ReferenceModel::kRepresentedFp64Inputs);
     EXPECT_EQ(certified->claimString, "represented_fp64_inputs");
-    EXPECT_GT(certified->inputLedger.lambdaMinSLower, 0.0);
-    EXPECT_GT(certified->inputLedger.epsilonXUpper, 0.0);
-    EXPECT_GE(certified->inputLedger.rhoWidthMax, 0.0);
-    EXPECT_GE(certified->inputLedger.sigmaWidthMax, 0.0);
-    EXPECT_EQ(certified->inputLedger.aoValueRadiusMax, 0.0);
-    EXPECT_EQ(certified->inputLedger.aoGradientRadiusMax, 0.0);
+    ASSERT_TRUE(certified->inputLedger.lambdaMinSLower.has_value());
+    ASSERT_TRUE(certified->inputLedger.epsilonXUpper.has_value());
+    ASSERT_TRUE(certified->inputLedger.rhoWidthMax.has_value());
+    ASSERT_TRUE(certified->inputLedger.sigmaWidthMax.has_value());
+    ASSERT_TRUE(certified->inputLedger.aoValueRadiusMax.has_value());
+    ASSERT_TRUE(certified->inputLedger.aoGradientRadiusMax.has_value());
+    EXPECT_GT(*certified->inputLedger.lambdaMinSLower, 0.0);
+    EXPECT_GT(*certified->inputLedger.epsilonXUpper, 0.0);
+    EXPECT_GE(*certified->inputLedger.rhoWidthMax, 0.0);
+    EXPECT_GE(*certified->inputLedger.sigmaWidthMax, 0.0);
+    EXPECT_EQ(*certified->inputLedger.aoValueRadiusMax, 0.0);
+    EXPECT_EQ(*certified->inputLedger.aoGradientRadiusMax, 0.0);
+    EXPECT_FALSE(certified->xcProvenance.has_value());
+    const std::string pbeJson = qcx::properties::F1CertificateRecordToJson(*certified);
+    EXPECT_NE(pbeJson.find("\"xc_provenance_status\":\"unavailable\""), std::string::npos);
+    EXPECT_EQ(pbeJson.find("\"xc_certificate_capable\":"), std::string::npos);
+    EXPECT_EQ(pbeJson.find("\"mu_lower\":"), std::string::npos);
     EXPECT_FALSE(certified->inputProvenance.aoValueGradientStreamDigest.empty());
     EXPECT_FALSE(certified->inputProvenance.eriStreamDigest.empty());
     EXPECT_NE(certified->inputProvenance.aoValueGradientStreamDigest,
@@ -1262,11 +1276,19 @@ TEST(F1CertificateTest, ReferenceModelProvenanceAndJsonControls) {
     EXPECT_EQ(missing->status, F1CertificateStatus::kRefused);
     EXPECT_EQ(missing->refusalId, qcx::properties::refusal::kF1ReferenceModelMissing.id);
     EXPECT_EQ(missing->claimString, "");
+    EXPECT_FALSE(missing->referenceModel.has_value());
+    EXPECT_FALSE(missing->inputProvenance.referenceModel.has_value());
     EXPECT_EQ(missing->gridFingerprint.rfind("sha256:", 0), 0U);
     EXPECT_FALSE(missing->inputDigests.empty());
     EXPECT_EQ(missing->inputProvenance.geometryDigest.rfind("sha256:", 0), 0U);
     EXPECT_FALSE(missing->inputProvenance.basisDigest.empty());
     EXPECT_FALSE(missing->semantics.numericalEnvironment.empty());
+    const std::string missingJson = qcx::properties::F1CertificateRecordToJson(*missing);
+    EXPECT_NE(missingJson.find("\"reference_model\":null"), std::string::npos);
+    EXPECT_EQ(missingJson.find("\"reference_model\":\"represented_fp64_inputs_v1\""),
+              std::string::npos);
+    EXPECT_EQ(qcx::properties::F1ReferenceModelName(static_cast<F1ReferenceModel>(99)), "");
+    EXPECT_EQ(qcx::properties::F1ClaimString(static_cast<F1ReferenceModel>(99)), "");
 
     options = HfOptions();
     options.referenceModel = F1ReferenceModel::kExactGaussianFiniteBasis;
@@ -1279,9 +1301,11 @@ TEST(F1CertificateTest, ReferenceModelProvenanceAndJsonControls) {
     ASSERT_TRUE(exact.has_value()) << exact.error().message;
     EXPECT_EQ(exact->status, F1CertificateStatus::kRefused);
     EXPECT_EQ(exact->refusalId, qcx::properties::refusal::kF1AoEnclosureUnavailable.id);
-    EXPECT_EQ(exact->referenceModel, F1ReferenceModel::kExactGaussianFiniteBasis);
+    ASSERT_TRUE(exact->referenceModel.has_value());
+    EXPECT_EQ(*exact->referenceModel, F1ReferenceModel::kExactGaussianFiniteBasis);
     EXPECT_EQ(exact->claimString, "exact_finite_basis_gaussian");
-    EXPECT_EQ(exact->inputProvenance.referenceModel, F1ReferenceModel::kExactGaussianFiniteBasis);
+    ASSERT_TRUE(exact->inputProvenance.referenceModel.has_value());
+    EXPECT_EQ(*exact->inputProvenance.referenceModel, F1ReferenceModel::kExactGaussianFiniteBasis);
     EXPECT_EQ(exact->gridFingerprint.rfind("sha256:", 0), 0U);
 
     options = HfOptions();
@@ -1295,6 +1319,205 @@ TEST(F1CertificateTest, ReferenceModelProvenanceAndJsonControls) {
     ASSERT_TRUE(incomplete.has_value()) << incomplete.error().message;
     EXPECT_EQ(incomplete->status, F1CertificateStatus::kRefused);
     EXPECT_EQ(incomplete->refusalId, qcx::properties::refusal::kF1InputDigestMissing.id);
+}
+
+TEST(F1CertificateTest, CheckedSerializerRejectsInvalidAndRoundTripsOfferedRecord) {
+    auto fixtureResult = MakeWaterFixture();
+    ASSERT_TRUE(fixtureResult.has_value()) << fixtureResult.error().message;
+    WaterFixture& fixture = **fixtureResult;
+    auto refusedResult = CertifyXcCurvature(fixture.molecule,
+                                            fixture.basis,
+                                            fixture.rhf,
+                                            fixture.geometry.overlap,
+                                            fixture.geometry.core,
+                                            HfOptions());
+    ASSERT_TRUE(refusedResult.has_value()) << refusedResult.error().message;
+
+    // The refused record carries only present diagnostics and omits uncomputed
+    // scalar result fields.
+    auto badLedgerNonfinite = *refusedResult;
+    badLedgerNonfinite.inputLedger.epsilonXUpper = std::numeric_limits<double>::infinity();
+    EXPECT_FALSE(qcx::properties::TryF1CertificateRecordToJson(badLedgerNonfinite).has_value());
+    EXPECT_TRUE(qcx::properties::F1CertificateRecordToJson(badLedgerNonfinite).empty());
+
+    qcx::properties::F1CertificateRecord complete = *refusedResult;
+    complete.status = F1CertificateStatus::kOffered;
+    complete.refusalId.clear();
+    complete.refusalMessage.clear();
+    complete.functional = "pbe";
+    complete.referenceModel = F1ReferenceModel::kRepresentedFp64Inputs;
+    complete.claimString = "represented_fp64_inputs";
+    complete.inputProvenance.referenceModel = F1ReferenceModel::kRepresentedFp64Inputs;
+    complete.inputLedger.lambdaMinSLower = 1.0;
+    complete.inputLedger.epsilonXUpper = 0.0;
+    complete.inputLedger.occupiedFrameErrorUpper = 0.0;
+    complete.inputLedger.projectorErrorUpper = 0.0;
+    complete.inputLedger.aoValueRadiusMax = 0.0;
+    complete.inputLedger.aoGradientRadiusMax = 0.0;
+    complete.inputLedger.rhoWidthMax = 0.0;
+    complete.inputLedger.sigmaWidthMax = 0.0;
+    complete.inputLedger.xcPotentialErrorNorm = 0.0;
+    complete.inputLedger.xcActionErrorNorm = 0.0;
+    complete.inputLedger.oneElectronErrorNorm = 0.0;
+    complete.inputLedger.contractionRoundingNorm = 0.0;
+    complete.inputLedger.hessianInputErrorNorm = 0.0;
+    complete.inputLedger.eriReferenceValues = "represented_fp64";
+    complete.inputEnclosureCertified = true;
+    complete.xcProvenance =
+        qcx::properties::F1XcProvenance{"f1-xc-box-v1", "mpfr", "4.2.1", 256U, true, true, true};
+    complete.hessianEnvelopeAvailable = true;
+    complete.hessianBuildEnvelopeCertified = true;
+    complete.hessianEnvelope.allTermsCertified = true;
+    complete.hessianEnvelope.hfEriTransformUpper = 0.001;
+    complete.hessianEnvelope.hfFockContractionUpper = 0.002;
+    complete.hessianEnvelope.hfMoBlockUpper = 0.003;
+    complete.hessianEnvelope.hfHessianActionUpper = 0.004;
+    complete.hessianEnvelope.xcDerivativeIntervalUpper = 0.005;
+    complete.hessianEnvelope.xcPotentialBlockUpper = 0.006;
+    complete.hessianEnvelope.xcKernelActionUpper = 0.007;
+    complete.hessianEnvelope.xcGridAccumulationUpper = 0.008;
+    complete.hessianEnvelope.aoEvaluationUpper = 0.009;
+    complete.hessianEnvelope.overlapTransformUpper = 0.010;
+    complete.hessianEnvelope.totalUpper = 0.020;
+    complete.hessianEnvelope.hfOrbitalGradientErrorUpper = 0.011;
+    complete.hessianEnvelope.xcOrbitalGradientErrorUpper = 0.012;
+    complete.hessianEnvelope.rotationDimension = kOccupied * kVirtual;
+    complete.hessianEnvelope.gridPoints = 17U;
+    complete.hessianEnvelope.unitActions = kOccupied * kVirtual;
+    complete.hessianBuildErrorUpper = 0.020;
+    complete.densityProjectorDifferenceUpper = 0.0;
+    complete.projectorPath.sChordUpper = 0.019;
+    complete.projectorPath.geodesicLengthUpper = 0.020;
+    complete.projectorPath.overlapMinEigenvalueLower = 0.5;
+    complete.projectorPath.overlapInverseSqrtResidualUpper = 0.001;
+    complete.projectorPath.occupiedProjectorResidualUpper = 0.001;
+    complete.projectorPath.occupiedRank = kOccupied;
+    complete.projectorPath.proofVersion = "geodesic-path-v1";
+    complete.muLower = 1.0;
+    complete.gammaUpper = 0.08;
+    complete.xcC3Upper = 0.006;
+    complete.xcC2Upper = 0.004;
+    complete.xcCurvatureUpper = 0.010;
+    complete.s1 = 0.010;
+    complete.sBox = 0.020;
+    complete.densityErrorUpper = 0.020;
+    complete.energyErrorUpper = 0.025;
+    complete.pathJetPoints = 17U;
+    complete.fallbackPoints = 0U;
+    complete.refusedPoints = 0U;
+    complete.muCertificateKind = F1MuCertificateKind::kCertifiedWeyl;
+    complete.gammaJkUpper = 0.070;
+    complete.gammaUpper = 0.080;
+    complete.fp64EvaluationErrorUpper = 0.005;
+    complete.relaxationErrorUpper = 0.020;
+    complete.jkFockAssemblyErrorUpper = 0.0;
+    complete.xcFockAssemblyErrorUpper = 0.0;
+    complete.jkEnergyAssemblyErrorUpper = 0.0;
+    complete.xcEnergyAssemblyErrorUpper = 0.0;
+    complete.xcToMuRatio = 0.010;
+    complete.productionMarginPassed = true;
+
+    auto offered = qcx::properties::TryF1CertificateRecordToJson(complete);
+    ASSERT_TRUE(offered.has_value()) << offered.error().message;
+    const std::string& json = *offered;
+
+    for (const char* key : {"mu_lower",
+                            "gamma_upper",
+                            "xc_c3_upper",
+                            "xc_c2_upper",
+                            "xc_curvature_upper",
+                            "s1",
+                            "s_box",
+                            "density_error_upper",
+                            "energy_error_upper",
+                            "path_jet_points",
+                            "fallback_points",
+                            "refused_points",
+                            "mu_certificate_kind",
+                            "gamma_jk_upper",
+                            "hessian_build_error_upper",
+                            "fp64_evaluation_error_upper",
+                            "relaxation_error_upper",
+                            "jk_fock_assembly_error_upper",
+                            "xc_fock_assembly_error_upper",
+                            "jk_energy_assembly_error_upper",
+                            "xc_energy_assembly_error_upper",
+                            "xc_to_mu_ratio",
+                            "production_margin_passed",
+                            "lambda_min_s_lower",
+                            "epsilon_x_upper",
+                            "occupied_frame_error_upper",
+                            "projector_error_upper",
+                            "ao_value_radius_max",
+                            "ao_gradient_radius_max",
+                            "rho_width_max",
+                            "sigma_width_max",
+                            "xc_potential_error_norm",
+                            "xc_action_error_norm",
+                            "one_electron_error_norm",
+                            "contraction_rounding_norm",
+                            "hessian_input_error_norm",
+                            "eri_exact_gaussian_error_bound",
+                            "eri_reference_values",
+                            "input_enclosure_certified",
+                            "hessian_build_envelope_certified",
+                            "hessian_envelope",
+                            "projector_path",
+                            "s_chord_upper",
+                            "geodesic_length_upper",
+                            "overlap_min_eigenvalue_lower",
+                            "overlap_inverse_sqrt_residual_upper",
+                            "occupied_projector_residual_upper",
+                            "occupied_rank",
+                            "proof_version",
+                            "xc_provenance_status",
+                            "xc_interval_program_version",
+                            "xc_transcendental_backend",
+                            "xc_transcendental_library_version",
+                            "xc_transcendental_precision_bits",
+                            "xc_correctly_rounded_transcendentals",
+                            "xc_ieee_arithmetic_contract_verified",
+                            "xc_certificate_capable"})
+    {
+        const std::string needle = std::string("\"") + key + "\":";
+        EXPECT_NE(json.find(needle), std::string::npos) << key;
+    }
+
+    EXPECT_NE(json.find("\"claim_string\":\"represented_fp64_inputs\""), std::string::npos);
+    EXPECT_EQ(json.find("\"claim\":"), std::string::npos);
+    EXPECT_NE(json.find("\"reference_model\":\"represented_fp64_inputs_v1\""), std::string::npos);
+    EXPECT_NE(json.find("\"mu_certificate_kind\":\"certified_weyl\""), std::string::npos);
+    EXPECT_NE(json.find("\"eri_exact_gaussian_error_bound\":null"), std::string::npos);
+    EXPECT_NE(json.find("\"xc_provenance_status\":\"certified\""), std::string::npos);
+
+    auto nonfinite = complete;
+    nonfinite.muLower = std::numeric_limits<double>::infinity();
+    EXPECT_FALSE(qcx::properties::TryF1CertificateRecordToJson(nonfinite).has_value());
+    EXPECT_TRUE(qcx::properties::F1CertificateRecordToJson(nonfinite).empty());
+
+    auto badStatus = complete;
+    badStatus.status = static_cast<F1CertificateStatus>(99);
+    EXPECT_FALSE(qcx::properties::TryF1CertificateRecordToJson(badStatus).has_value());
+
+    auto badKind = complete;
+    badKind.muCertificateKind = static_cast<F1MuCertificateKind>(99);
+    EXPECT_FALSE(qcx::properties::TryF1CertificateRecordToJson(badKind).has_value());
+
+    auto noXcProvenance = complete;
+    noXcProvenance.xcProvenance.reset();
+    EXPECT_FALSE(qcx::properties::TryF1CertificateRecordToJson(noXcProvenance).has_value());
+
+    auto incompleteEnclosure = complete;
+    incompleteEnclosure.inputEnclosureCertified = false;
+    EXPECT_FALSE(qcx::properties::TryF1CertificateRecordToJson(incompleteEnclosure).has_value());
+
+    auto hfOffered = complete;
+    hfOffered.functional = "hf";
+    hfOffered.xcProvenance.reset();
+    auto hfJson = qcx::properties::TryF1CertificateRecordToJson(hfOffered);
+    ASSERT_TRUE(hfJson.has_value()) << hfJson.error().message;
+    EXPECT_NE(hfJson->find("\"xc_provenance_status\":\"not_applicable\""), std::string::npos);
+    EXPECT_EQ(hfJson->find("\"xc_certificate_capable\":"), std::string::npos);
 }
 
 TEST(F1CertificateTest, VerifiedSpdInverseSqrtAndFrameEnclosures) {

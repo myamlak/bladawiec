@@ -206,6 +206,8 @@ Catalog digest: `def47674af463682` (196 refusals)
 | `properties.f1-dense-eri-limit` | `refusal::kF1DenseEriLimit` | `kUnimplemented` | the dense double-precision ERI tensor exceeds the F1 byte cap and the large-system route is not implemented |
 | `properties.f1-curvature-certificate-unavailable` | `refusal::kF1CurvatureCertificateUnavailable` | `kConvergenceFailure` | the F1 curvature certificate could not establish a certified inertia lower bound |
 | `properties.f1-relaxation-bound-unavailable` | `refusal::kF1RelaxationBoundUnavailable` | `kInvalidArgument` | the F1 relaxation radius or energy bound is unavailable for the rebuilt Hessian |
+| `properties.f1-input-enclosure-incomplete` | `refusal::kF1InputEnclosureIncomplete` | `kInvalidArgument` | the F1 input-enclosure ledger is incomplete for an offered certificate |
+| `properties.f1-xc-math-backend-unverified` | `refusal::kF1XcMathBackendUnverified` | `kInvalidArgument` | the linked excgrid result does not prove the strict XC transcendental and IEEE backend contract |
 
 ## driver
 

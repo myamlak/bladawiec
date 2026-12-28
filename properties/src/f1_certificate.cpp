@@ -2779,6 +2779,68 @@ std::vector<std::string> ComputeInputDigests(const qcx::molecule::Molecule& mole
     return digests;
 }
 
+bool IsValidXcProvenance(const F1XcProvenance& provenance) noexcept {
+    return !provenance.intervalProgramVersion.empty() &&
+           !provenance.transcendentalBackend.empty() &&
+           !provenance.transcendentalLibraryVersion.empty() && provenance.precisionBits > 0 &&
+           provenance.correctlyRoundedTranscendentals &&
+           provenance.ieeeArithmeticContractVerified && provenance.certificateCapable;
+}
+
+bool ComputeInputEnclosureCertified(const F1CertificateRecord& record) noexcept {
+    if (!record.referenceModel.has_value())
+    {
+        return false;
+    }
+
+    const F1InputEnclosureLedger& ledger = record.inputLedger;
+    const auto finiteNonnegative = [](const std::optional<double>& value) {
+        return value.has_value() && std::isfinite(*value) && *value >= 0.0;
+    };
+
+    if (!finiteNonnegative(ledger.lambdaMinSLower) || !(*ledger.lambdaMinSLower > 0.0) ||
+        !finiteNonnegative(ledger.epsilonXUpper) ||
+        !finiteNonnegative(ledger.occupiedFrameErrorUpper) ||
+        !finiteNonnegative(ledger.projectorErrorUpper) ||
+        !finiteNonnegative(ledger.oneElectronErrorNorm) ||
+        !finiteNonnegative(ledger.contractionRoundingNorm) ||
+        !finiteNonnegative(ledger.hessianInputErrorNorm))
+    {
+        return false;
+    }
+
+    if (*record.referenceModel == F1ReferenceModel::kRepresentedFp64Inputs)
+    {
+        if (ledger.eriExactGaussianErrorBound.has_value() ||
+            ledger.eriReferenceValues != "represented_fp64")
+        {
+            return false;
+        }
+    } else
+    {
+        if (!finiteNonnegative(ledger.eriExactGaussianErrorBound) ||
+            ledger.eriReferenceValues.empty() || ledger.eriReferenceValues == "represented_fp64")
+        {
+            return false;
+        }
+    }
+
+    if (record.functional != "hf")
+    {
+        if (!finiteNonnegative(ledger.aoValueRadiusMax) ||
+            !finiteNonnegative(ledger.aoGradientRadiusMax) ||
+            !finiteNonnegative(ledger.rhoWidthMax) || !finiteNonnegative(ledger.sigmaWidthMax) ||
+            !finiteNonnegative(ledger.xcPotentialErrorNorm) ||
+            !finiteNonnegative(ledger.xcActionErrorNorm) || !record.xcProvenance.has_value() ||
+            !IsValidXcProvenance(*record.xcProvenance))
+        {
+            return false;
+        }
+    }
+
+    return true;
+}
+
 qcx::Result<void> BuildF1XcIntervalSums(const F1Midpoint& midpoint,
                                         const qcx::properties::F1CertificateOptions& options,
                                         double sChordUpper,
@@ -2945,10 +3007,10 @@ qcx::Result<F1CertificateRecord> CertifyXcCurvature(const qcx::molecule::Molecul
     }
 
     out.referenceModel = *options.referenceModel;
-    out.claimString = F1ClaimString(out.referenceModel);
+    out.claimString = F1ClaimString(*out.referenceModel);
     out.inputProvenance.referenceModel = out.referenceModel;
 
-    if (out.referenceModel == F1ReferenceModel::kExactGaussianFiniteBasis)
+    if (*out.referenceModel == F1ReferenceModel::kExactGaussianFiniteBasis)
     {
         return fail(qcx::Refuse(
             refusal::kF1AoEnclosureUnavailable,
@@ -3103,6 +3165,7 @@ qcx::Result<F1CertificateRecord> CertifyXcCurvature(const qcx::molecule::Molecul
     const F1OrbitalHessian& orbital = *orbitalResult;
     out.hessianBuildErrorUpper = orbital.hessianBuildErrorUpper;
     out.hessianEnvelope = orbital.envelope;
+    out.hessianEnvelopeAvailable = true;
     out.hessianBuildEnvelopeCertified = orbital.envelope.allTermsCertified;
     out.projectorPath.occupiedRank = midpoint.o;
     out.projectorPath.proofVersion = "geodesic-path-v1";
@@ -3160,11 +3223,9 @@ qcx::Result<F1CertificateRecord> CertifyXcCurvature(const qcx::molecule::Molecul
         }
     } else
     {
-        // The inertia certificate of the represented matrix, made a Weyl
-        // lower bound for the exact fp64 Hessian by subtracting
-        // hessianBuildErrorUpper above. The record keeps the curvature
-        // certificate's own kind; the Weyl envelope is its own field.
-        out.muCertificateKind = F1MuCertificateKind::kCertifiedInertia;
+        // The inertia certificate of the represented matrix reduced by the
+        // Hessian-construction Weyl envelope above.
+        out.muCertificateKind = F1MuCertificateKind::kCertifiedWeyl;
     }
 
     if (!(out.muLower > 0.0) || !std::isfinite(out.muLower))
@@ -3190,13 +3251,23 @@ qcx::Result<F1CertificateRecord> CertifyXcCurvature(const qcx::molecule::Molecul
         return fail(initialRadius.error());
     }
 
-    out.sBox = *initialRadius;
+    const double sBoxChordUpper = *initialRadius;
+    auto sBoxScale = internal::MakeF1GeodesicScale(sBoxChordUpper);
+
+    if (!sBoxScale.has_value())
+    {
+        return fail(sBoxScale.error());
+    }
+
+    out.projectorPath.sChordUpper = sBoxChordUpper;
+    out.projectorPath.geodesicLengthUpper = sBoxScale->geodesicLengthUpper;
+    out.sBox = sBoxScale->geodesicLengthUpper;
 
     internal::F1XcSums xcSums;
 
-    if (options.functional != "hf" && out.sBox > 0.0)
+    if (options.functional != "hf" && sBoxChordUpper > 0.0)
     {
-        auto accumulated = BuildF1XcIntervalSums(midpoint, options, out.sBox, xcSums);
+        auto accumulated = BuildF1XcIntervalSums(midpoint, options, sBoxChordUpper, xcSums);
 
         if (!accumulated.has_value())
         {
@@ -3209,9 +3280,9 @@ qcx::Result<F1CertificateRecord> CertifyXcCurvature(const qcx::molecule::Molecul
         }
 
         out.xcC3Upper = internal::HessianBuildDivUp(
-            internal::HessianBuildDivUp(xcSums.c3Numerator, out.sBox), out.sBox);
+            internal::HessianBuildDivUp(xcSums.c3Numerator, sBoxChordUpper), sBoxChordUpper);
         out.xcC2Upper = internal::HessianBuildDivUp(
-            internal::HessianBuildDivUp(xcSums.c2Numerator, out.sBox), out.sBox);
+            internal::HessianBuildDivUp(xcSums.c2Numerator, sBoxChordUpper), sBoxChordUpper);
         out.xcCurvatureUpper = internal::HessianBuildAddUp(out.xcC3Upper, out.xcC2Upper);
         out.pathJetPoints = xcSums.pathJetPoints;
         out.fallbackPoints = xcSums.fallbackPoints;
@@ -3260,7 +3331,7 @@ qcx::Result<F1CertificateRecord> CertifyXcCurvature(const qcx::molecule::Molecul
 
     out.s1 = *finalRadius;
 
-    if (!(out.s1 <= out.sBox))
+    if (!(out.s1 <= sBoxChordUpper))
     {
         return fail(qcx::Refuse(
             refusal::kF1XcCurvatureRadiusNotMonotone,
@@ -3293,6 +3364,23 @@ qcx::Result<F1CertificateRecord> CertifyXcCurvature(const qcx::molecule::Molecul
     out.densityErrorUpper = internal::HessianBuildMulUp(internal::F1Up(2.0 * kSqrtTwo), out.s1);
     out.energyErrorUpper =
         internal::HessianBuildAddUp(out.relaxationErrorUpper, out.fp64EvaluationErrorUpper);
+    out.inputEnclosureCertified = ComputeInputEnclosureCertified(out);
+
+    if (!out.inputEnclosureCertified)
+    {
+        return fail(qcx::Refuse(
+            refusal::kF1InputEnclosureIncomplete,
+            "F1 certificate: the input-enclosure ledger is incomplete for an offered record"));
+    }
+
+    if (options.functional != "hf" &&
+        (!out.xcProvenance.has_value() || !IsValidXcProvenance(*out.xcProvenance)))
+    {
+        return fail(qcx::Refuse(
+            refusal::kF1XcMathBackendUnverified,
+            "F1 certificate: the linked excgrid result does not prove the strict XC backend "
+            "contract"));
+    }
 
     out.status = options.scope == F1CertificateScope::kDeclaredTables
                      ? F1CertificateStatus::kPrototype
@@ -3358,14 +3446,24 @@ std::string JsonString(std::string_view text) {
 }
 
 std::string JsonNumber(double value) {
-    if (!std::isfinite(value))
-    {
-        return "\"nonfinite\"";
-    }
-
     std::ostringstream stream;
     stream << std::setprecision(17) << value;
     return stream.str();
+}
+
+bool ValidStatus(F1CertificateStatus status) noexcept {
+    return status == F1CertificateStatus::kOffered || status == F1CertificateStatus::kRefused ||
+           status == F1CertificateStatus::kPrototype;
+}
+
+bool ValidScope(F1CertificateScope scope) noexcept {
+    return scope == F1CertificateScope::kDeclaredTables || scope == F1CertificateScope::kQcxModel;
+}
+
+bool ValidMuKind(F1MuCertificateKind kind) noexcept {
+    return kind == F1MuCertificateKind::kCertifiedInertia ||
+           kind == F1MuCertificateKind::kCertifiedWeyl ||
+           kind == F1MuCertificateKind::kConditionalDavidson;
 }
 
 std::string StatusName(F1CertificateStatus status) {
@@ -3379,11 +3477,19 @@ std::string StatusName(F1CertificateStatus status) {
         return "prototype";
     }
 
-    return "refused";
+    return "";
 }
 
 std::string ScopeName(F1CertificateScope scope) {
-    return scope == F1CertificateScope::kDeclaredTables ? "declared_tables" : "qcx_model";
+    switch (scope)
+    {
+    case F1CertificateScope::kDeclaredTables:
+        return "declared_tables";
+    case F1CertificateScope::kQcxModel:
+        return "qcx_model";
+    }
+
+    return "";
 }
 
 std::string MuKindName(F1MuCertificateKind kind) {
@@ -3397,8 +3503,79 @@ std::string MuKindName(F1MuCertificateKind kind) {
         return "conditional_davidson";
     }
 
-    return "certified_inertia";
+    return "";
 }
+
+struct JsonObjectWriter {
+    std::string text = "{";
+    bool first = true;
+    bool failed = false;
+    std::string failure;
+
+    void Raw(const std::string& member) {
+        if (!first)
+        {
+            text.push_back(',');
+        }
+
+        first = false;
+        text += member;
+    }
+
+    void Fail(const std::string& message) {
+        if (!failed)
+        {
+            failed = true;
+            failure = message;
+        }
+    }
+
+    void String(const char* key, std::string_view value) {
+        Raw(JsonString(key) + ":" + JsonString(value));
+    }
+
+    void Number(const char* key, double value) {
+        if (!std::isfinite(value))
+        {
+            Fail(std::string("non-finite numeric field ") + key);
+            return;
+        }
+
+        Raw(JsonString(key) + ":" + JsonNumber(value));
+    }
+
+    void OptionalNumber(const char* key, const std::optional<double>& value) {
+        if (value.has_value())
+        {
+            Number(key, *value);
+        }
+    }
+
+    void Bool(const char* key, bool value) {
+        Raw(JsonString(key) + ":" + (value ? "true" : "false"));
+    }
+
+    void UInt(const char* key, std::size_t value) {
+        Raw(JsonString(key) + ":" + std::to_string(value));
+    }
+
+    void Flag(const char* key) {
+        Raw(JsonString(key) + ":true");
+    }
+
+    void Null(const char* key) {
+        Raw(JsonString(key) + ":null");
+    }
+
+    void Object(const char* key, const JsonObjectWriter& object) {
+        Raw(JsonString(key) + ":" + object.text);
+    }
+
+    std::string Finish() {
+        text.push_back('}');
+        return text;
+    }
+};
 
 } // namespace
 
@@ -3411,7 +3588,7 @@ std::string F1ReferenceModelName(F1ReferenceModel model) {
         return "exact_finite_basis_gaussian";
     }
 
-    return "represented_fp64_inputs_v1";
+    return "";
 }
 
 std::string F1ClaimString(F1ReferenceModel model) {
@@ -3423,122 +3600,314 @@ std::string F1ClaimString(F1ReferenceModel model) {
         return "exact_finite_basis_gaussian";
     }
 
-    return "represented_fp64_inputs";
+    return "";
 }
 
-std::string F1CertificateRecordToJson(const F1CertificateRecord& record) {
-    const F1InputProvenance& provenance = record.inputProvenance;
-    const F1RecordSemantics& semantics = record.semantics;
-    const F1InputEnclosureLedger& ledger = record.inputLedger;
+qcx::Result<std::string> TryF1CertificateRecordToJson(const F1CertificateRecord& record) {
+    const auto invalid = [](const std::string& message) {
+        return std::unexpected(
+            qcx::Error{qcx::ErrorCode::kInvalidArgument, "F1 certificate JSON: " + message});
+    };
 
-    std::ostringstream out;
-    out << "{";
-    out << "\"schema\":\"qcx.f1-certificate.v1\"";
-    out << ",\"reference_model\":" << JsonString(F1ReferenceModelName(record.referenceModel));
-    out << ",\"claim_string\":" << JsonString(record.claimString);
-    out << ",\"status\":" << JsonString(StatusName(record.status));
-    out << ",\"scope\":" << JsonString(ScopeName(record.scope));
-    out << ",\"functional\":" << JsonString(record.functional);
-    out << ",\"basis_name\":" << JsonString(record.basisName);
-    out << ",\"interval_tier_version\":" << JsonString(record.intervalTierVersion);
-    out << ",\"grid_fingerprint\":" << JsonString(record.gridFingerprint);
-    out << ",\"refusal_id\":" << JsonString(record.refusalId);
-    out << ",\"refusal_message\":" << JsonString(record.refusalMessage);
-    out << ",\"input_digests\":[";
+    if (!ValidStatus(record.status))
+    {
+        return invalid("unknown certificate status");
+    }
+
+    if (!ValidScope(record.scope))
+    {
+        return invalid("unknown certificate scope");
+    }
+
+    if (!ValidMuKind(record.muCertificateKind))
+    {
+        return invalid("unknown mu_certificate_kind");
+    }
+
+    if (record.referenceModel.has_value() && F1ReferenceModelName(*record.referenceModel).empty())
+    {
+        return invalid("unknown reference_model enum value");
+    }
+
+    if (record.inputProvenance.referenceModel.has_value() &&
+        F1ReferenceModelName(*record.inputProvenance.referenceModel).empty())
+    {
+        return invalid("unknown input provenance reference_model enum value");
+    }
+
+    const bool refused = record.status == F1CertificateStatus::kRefused;
+
+    if (record.status == F1CertificateStatus::kOffered &&
+        record.scope != F1CertificateScope::kQcxModel)
+    {
+        return invalid("an offered record requires the qcx_model scope");
+    }
+
+    if (record.status == F1CertificateStatus::kPrototype &&
+        record.scope != F1CertificateScope::kDeclaredTables)
+    {
+        return invalid("a prototype record requires the declared_tables scope");
+    }
+
+    if (!refused)
+    {
+        if (!record.referenceModel.has_value())
+        {
+            return invalid("an offered record requires an explicit reference model");
+        }
+
+        if (*record.referenceModel != F1ReferenceModel::kRepresentedFp64Inputs)
+        {
+            return invalid("Model A success serialization is not supported");
+        }
+
+        if (!record.hessianEnvelopeAvailable || !record.hessianBuildEnvelopeCertified)
+        {
+            return invalid("an offered record requires a certified Hessian envelope");
+        }
+
+        if (!ComputeInputEnclosureCertified(record) || !record.inputEnclosureCertified)
+        {
+            return invalid("an offered record requires a complete certified input enclosure");
+        }
+
+        if (record.functional != "hf" &&
+            (!record.xcProvenance.has_value() || !IsValidXcProvenance(*record.xcProvenance)))
+        {
+            return invalid("an offered XC record requires verified strict XC provenance");
+        }
+
+        if (record.refusedPoints != 0U)
+        {
+            return invalid("an offered record requires zero refused grid points");
+        }
+
+        const F1ProjectorPathEvidence& path = record.projectorPath;
+
+        if (!path.sChordUpper.has_value() || !path.geodesicLengthUpper.has_value() ||
+            !path.overlapMinEigenvalueLower.has_value() ||
+            !path.overlapInverseSqrtResidualUpper.has_value() ||
+            !path.occupiedProjectorResidualUpper.has_value() || !path.occupiedRank.has_value() ||
+            path.proofVersion.empty())
+        {
+            return invalid("an offered record requires a complete projector_path proof");
+        }
+
+        if (!(record.muLower > 0.0) || !(record.xcCurvatureUpper < record.muLower) ||
+            !record.productionMarginPassed)
+        {
+            return invalid("an offered record requires positive mu, C_xc < mu and the margin");
+        }
+    }
+
+    JsonObjectWriter writer;
+    writer.String("schema", "qcx.f1-certificate.v1");
+
+    if (record.referenceModel.has_value())
+    {
+        writer.String("reference_model", F1ReferenceModelName(*record.referenceModel));
+    } else
+    {
+        writer.Null("reference_model");
+    }
+
+    writer.String("claim_string", record.claimString);
+    writer.String("status", StatusName(record.status));
+    writer.String("scope", ScopeName(record.scope));
+    writer.String("functional", record.functional);
+    writer.String("basis_name", record.basisName);
+    writer.String("interval_tier_version", record.intervalTierVersion);
+    writer.String("grid_fingerprint", record.gridFingerprint);
+    writer.String("refusal_id", record.refusalId);
+    writer.String("refusal_message", record.refusalMessage);
+
+    JsonObjectWriter digestList;
+    digestList.text = "[";
+    digestList.first = false;
 
     for (std::size_t index = 0; index < record.inputDigests.size(); ++index)
     {
         if (index > 0)
         {
-            out << ",";
+            digestList.Raw(JsonString(record.inputDigests[index]));
+        } else
+        {
+            digestList.text += JsonString(record.inputDigests[index]);
         }
-
-        out << JsonString(record.inputDigests[index]);
     }
 
-    out << "]";
-    out << ",\"basis_digest\":" << JsonString(provenance.basisDigest);
-    out << ",\"geometry_digest\":" << JsonString(provenance.geometryDigest);
-    out << ",\"grid_digest\":" << JsonString(provenance.gridDigest);
-    out << ",\"ao_value_gradient_stream_digest\":"
-        << JsonString(provenance.aoValueGradientStreamDigest);
-    out << ",\"overlap_digest\":" << JsonString(provenance.overlapDigest);
-    out << ",\"eri_stream_digest\":" << JsonString(provenance.eriStreamDigest);
-    out << ",\"density_or_projector_digest\":" << JsonString(provenance.densityOrProjectorDigest);
-    out << ",\"qcx_revision\":" << JsonString(provenance.qcxRevision);
-    out << ",\"excgrid_revision\":" << JsonString(provenance.excgridRevision);
-    out << ",\"boys_revision\":" << JsonString(provenance.boysRevision);
-    out << ",\"compiler_and_version\":" << JsonString(provenance.compilerAndVersion);
-    out << ",\"libm_and_version\":" << JsonString(provenance.libmAndVersion);
-    out << ",\"floating_point_mode\":" << JsonString(provenance.floatingPointMode);
-    out << ",\"integral_family_and_screen\":" << JsonString(provenance.integralFamilyAndScreen);
-    out << ",\"xc_math_backend\":" << JsonString(provenance.xcMathBackend);
-    out << ",\"basis_convention\":" << JsonString(semantics.basisConvention);
-    out << ",\"grid_semantics\":" << JsonString(semantics.gridSemantics);
-    out << ",\"exact_integral_semantics\":" << JsonString(semantics.exactIntegralSemantics);
-    out << ",\"overlap_semantics\":" << JsonString(semantics.overlapSemantics);
-    out << ",\"xc_semantics\":" << JsonString(semantics.xcSemantics);
-    out << ",\"numerical_environment\":" << JsonString(semantics.numericalEnvironment);
-    out << ",\"lambda_min_s_lower\":" << JsonNumber(ledger.lambdaMinSLower);
-    out << ",\"epsilon_x_upper\":" << JsonNumber(ledger.epsilonXUpper);
-    out << ",\"occupied_frame_error_upper\":" << JsonNumber(ledger.occupiedFrameErrorUpper);
-    out << ",\"projector_error_upper\":" << JsonNumber(ledger.projectorErrorUpper);
-    out << ",\"ao_value_radius_max\":" << JsonNumber(ledger.aoValueRadiusMax);
-    out << ",\"ao_gradient_radius_max\":" << JsonNumber(ledger.aoGradientRadiusMax);
-    out << ",\"eri_e0_max\":" << JsonNumber(ledger.eriE0Max);
-    out << ",\"eri_weighted_e0\":" << JsonNumber(ledger.eriWeightedE0);
-    out << ",\"rho_width_max\":" << JsonNumber(ledger.rhoWidthMax);
-    out << ",\"sigma_width_max\":" << JsonNumber(ledger.sigmaWidthMax);
-    out << ",\"xc_potential_error_norm\":" << JsonNumber(ledger.xcPotentialErrorNorm);
-    out << ",\"xc_action_error_norm\":" << JsonNumber(ledger.xcActionErrorNorm);
-    out << ",\"one_electron_error_norm\":" << JsonNumber(ledger.oneElectronErrorNorm);
-    out << ",\"contraction_rounding_norm\":" << JsonNumber(ledger.contractionRoundingNorm);
-    out << ",\"hessian_input_error_norm\":" << JsonNumber(ledger.hessianInputErrorNorm);
-    out << ",\"eri_exact_gaussian_error_bound\":"
-        << (ledger.eriExactGaussianErrorBound.has_value()
-                ? JsonNumber(*ledger.eriExactGaussianErrorBound)
-                : "null");
-    out << ",\"eri_reference_values\":" << JsonString(ledger.eriReferenceValues);
-    out << ",\"mu_lower\":" << JsonNumber(record.muLower);
-    out << ",\"gamma_upper\":" << JsonNumber(record.gammaUpper);
-    out << ",\"xc_c3_upper\":" << JsonNumber(record.xcC3Upper);
-    out << ",\"xc_c2_upper\":" << JsonNumber(record.xcC2Upper);
-    out << ",\"xc_curvature_upper\":" << JsonNumber(record.xcCurvatureUpper);
-    out << ",\"s1\":" << JsonNumber(record.s1);
-    out << ",\"s_box\":" << JsonNumber(record.sBox);
-    out << ",\"density_error_upper\":" << JsonNumber(record.densityErrorUpper);
-    out << ",\"energy_error_upper\":" << JsonNumber(record.energyErrorUpper);
-    out << ",\"path_jet_points\":" << record.pathJetPoints;
-    out << ",\"fallback_points\":" << record.fallbackPoints;
-    out << ",\"refused_points\":" << record.refusedPoints;
-    out << ",\"mu_certificate_kind\":" << JsonString(MuKindName(record.muCertificateKind));
-    out << ",\"gamma_jk_upper\":" << JsonNumber(record.gammaJkUpper);
-    out << ",\"hessian_build_error_upper\":" << JsonNumber(record.hessianBuildErrorUpper);
-    out << ",\"fp64_evaluation_error_upper\":" << JsonNumber(record.fp64EvaluationErrorUpper);
-    out << ",\"relaxation_error_upper\":" << JsonNumber(record.relaxationErrorUpper);
-    out << ",\"jk_fock_assembly_error_upper\":" << JsonNumber(record.jkFockAssemblyErrorUpper);
-    out << ",\"xc_fock_assembly_error_upper\":" << JsonNumber(record.xcFockAssemblyErrorUpper);
-    out << ",\"jk_energy_assembly_error_upper\":" << JsonNumber(record.jkEnergyAssemblyErrorUpper);
-    out << ",\"xc_energy_assembly_error_upper\":" << JsonNumber(record.xcEnergyAssemblyErrorUpper);
-    out << ",\"xc_to_mu_ratio\":" << JsonNumber(record.xcToMuRatio);
-    out << ",\"production_margin_passed\":" << (record.productionMarginPassed ? "true" : "false");
-    out << ",\"density_projector_difference_upper\":"
-        << JsonNumber(record.densityProjectorDifferenceUpper);
-    out << ",\"xc_interval_program_version\":"
-        << JsonString(record.xcProvenance.intervalProgramVersion);
-    out << ",\"xc_transcendental_backend\":"
-        << JsonString(record.xcProvenance.transcendentalBackend);
-    out << ",\"xc_transcendental_library_version\":"
-        << JsonString(record.xcProvenance.transcendentalLibraryVersion);
-    out << ",\"xc_transcendental_precision_bits\":" << record.xcProvenance.precisionBits;
-    out << ",\"xc_correctly_rounded_transcendentals\":"
-        << (record.xcProvenance.correctlyRoundedTranscendentals ? "true" : "false");
-    out << ",\"xc_ieee_arithmetic_contract_verified\":"
-        << (record.xcProvenance.ieeeArithmeticContractVerified ? "true" : "false");
-    out << ",\"xc_certificate_capable\":"
-        << (record.xcProvenance.certificateCapable ? "true" : "false");
-    out << "}";
-    return out.str();
+    digestList.text.push_back(']');
+    writer.Raw("\"input_digests\":" + digestList.text);
+
+    const F1InputProvenance& provenance = record.inputProvenance;
+    writer.String("basis_digest", provenance.basisDigest);
+    writer.String("geometry_digest", provenance.geometryDigest);
+    writer.String("grid_digest", provenance.gridDigest);
+    writer.String("ao_value_gradient_stream_digest", provenance.aoValueGradientStreamDigest);
+    writer.String("overlap_digest", provenance.overlapDigest);
+    writer.String("eri_stream_digest", provenance.eriStreamDigest);
+    writer.String("density_or_projector_digest", provenance.densityOrProjectorDigest);
+    writer.String("qcx_revision", provenance.qcxRevision);
+    writer.String("excgrid_revision", provenance.excgridRevision);
+    writer.String("boys_revision", provenance.boysRevision);
+    writer.String("compiler_and_version", provenance.compilerAndVersion);
+    writer.String("libm_and_version", provenance.libmAndVersion);
+    writer.String("floating_point_mode", provenance.floatingPointMode);
+    writer.String("integral_family_and_screen", provenance.integralFamilyAndScreen);
+    writer.String("xc_math_backend", provenance.xcMathBackend);
+
+    const F1RecordSemantics& semantics = record.semantics;
+    writer.String("basis_convention", semantics.basisConvention);
+    writer.String("grid_semantics", semantics.gridSemantics);
+    writer.String("exact_integral_semantics", semantics.exactIntegralSemantics);
+    writer.String("overlap_semantics", semantics.overlapSemantics);
+    writer.String("xc_semantics", semantics.xcSemantics);
+    writer.String("numerical_environment", semantics.numericalEnvironment);
+
+    const F1InputEnclosureLedger& ledger = record.inputLedger;
+    writer.OptionalNumber("lambda_min_s_lower", ledger.lambdaMinSLower);
+    writer.OptionalNumber("epsilon_x_upper", ledger.epsilonXUpper);
+    writer.OptionalNumber("occupied_frame_error_upper", ledger.occupiedFrameErrorUpper);
+    writer.OptionalNumber("projector_error_upper", ledger.projectorErrorUpper);
+    writer.OptionalNumber("ao_value_radius_max", ledger.aoValueRadiusMax);
+    writer.OptionalNumber("ao_gradient_radius_max", ledger.aoGradientRadiusMax);
+    writer.OptionalNumber("eri_e0_max", ledger.eriE0Max);
+    writer.OptionalNumber("eri_weighted_e0", ledger.eriWeightedE0);
+    writer.OptionalNumber("rho_width_max", ledger.rhoWidthMax);
+    writer.OptionalNumber("sigma_width_max", ledger.sigmaWidthMax);
+    writer.OptionalNumber("xc_potential_error_norm", ledger.xcPotentialErrorNorm);
+    writer.OptionalNumber("xc_action_error_norm", ledger.xcActionErrorNorm);
+    writer.OptionalNumber("one_electron_error_norm", ledger.oneElectronErrorNorm);
+    writer.OptionalNumber("contraction_rounding_norm", ledger.contractionRoundingNorm);
+    writer.OptionalNumber("hessian_input_error_norm", ledger.hessianInputErrorNorm);
+
+    if (ledger.eriExactGaussianErrorBound.has_value())
+    {
+        writer.Number("eri_exact_gaussian_error_bound", *ledger.eriExactGaussianErrorBound);
+    } else if (record.referenceModel.has_value() &&
+               *record.referenceModel == F1ReferenceModel::kRepresentedFp64Inputs)
+    { writer.Null("eri_exact_gaussian_error_bound"); }
+
+    if (!ledger.eriReferenceValues.empty())
+    {
+        writer.String("eri_reference_values", ledger.eriReferenceValues);
+    }
+
+    writer.Bool("input_enclosure_certified", record.inputEnclosureCertified);
+
+    if (record.hessianEnvelopeAvailable || !refused)
+    {
+        writer.Bool("hessian_build_envelope_certified", record.hessianBuildEnvelopeCertified);
+        JsonObjectWriter envelope;
+        const F1HessianBuildEnvelope& env = record.hessianEnvelope;
+        envelope.Number("hf_eri_transform_upper", env.hfEriTransformUpper);
+        envelope.Number("hf_fock_contraction_upper", env.hfFockContractionUpper);
+        envelope.Number("hf_mo_block_upper", env.hfMoBlockUpper);
+        envelope.Number("hf_hessian_action_upper", env.hfHessianActionUpper);
+        envelope.Number("xc_derivative_interval_upper", env.xcDerivativeIntervalUpper);
+        envelope.Number("xc_potential_block_upper", env.xcPotentialBlockUpper);
+        envelope.Number("xc_kernel_action_upper", env.xcKernelActionUpper);
+        envelope.Number("xc_grid_accumulation_upper", env.xcGridAccumulationUpper);
+        envelope.Number("ao_evaluation_upper", env.aoEvaluationUpper);
+        envelope.Number("overlap_transform_upper", env.overlapTransformUpper);
+        envelope.Number("total_upper", env.totalUpper);
+        envelope.Number("hf_orbital_gradient_error_upper", env.hfOrbitalGradientErrorUpper);
+        envelope.Number("xc_orbital_gradient_error_upper", env.xcOrbitalGradientErrorUpper);
+        envelope.UInt("rotation_dimension", env.rotationDimension);
+        envelope.UInt("grid_points", env.gridPoints);
+        envelope.UInt("unit_actions", env.unitActions);
+        envelope.Bool("all_terms_certified", env.allTermsCertified);
+        writer.Object("hessian_envelope", envelope);
+        writer.Number("hessian_build_error_upper", record.hessianBuildErrorUpper);
+        writer.Number("density_projector_difference_upper", record.densityProjectorDifferenceUpper);
+    }
+
+    const F1ProjectorPathEvidence& path = record.projectorPath;
+    const bool hasProjectorPath = path.sChordUpper.has_value() ||
+                                  path.geodesicLengthUpper.has_value() ||
+                                  path.overlapMinEigenvalueLower.has_value() ||
+                                  path.overlapInverseSqrtResidualUpper.has_value() ||
+                                  path.occupiedProjectorResidualUpper.has_value() ||
+                                  path.occupiedRank.has_value() || !path.proofVersion.empty();
+
+    if (hasProjectorPath || !refused)
+    {
+        JsonObjectWriter projector;
+        projector.OptionalNumber("s_chord_upper", path.sChordUpper);
+        projector.OptionalNumber("geodesic_length_upper", path.geodesicLengthUpper);
+        projector.OptionalNumber("overlap_min_eigenvalue_lower", path.overlapMinEigenvalueLower);
+        projector.OptionalNumber("overlap_inverse_sqrt_residual_upper",
+                                 path.overlapInverseSqrtResidualUpper);
+        projector.OptionalNumber("occupied_projector_residual_upper",
+                                 path.occupiedProjectorResidualUpper);
+
+        if (path.occupiedRank.has_value())
+        {
+            projector.UInt("occupied_rank", *path.occupiedRank);
+        }
+
+        if (!path.proofVersion.empty())
+        {
+            projector.String("proof_version", path.proofVersion);
+        }
+
+        writer.Object("projector_path", projector);
+    }
+
+    if (!refused)
+    {
+        writer.Number("mu_lower", record.muLower);
+        writer.Number("gamma_upper", record.gammaUpper);
+        writer.Number("xc_c3_upper", record.xcC3Upper);
+        writer.Number("xc_c2_upper", record.xcC2Upper);
+        writer.Number("xc_curvature_upper", record.xcCurvatureUpper);
+        writer.Number("s1", record.s1);
+        writer.Number("s_box", record.sBox);
+        writer.Number("density_error_upper", record.densityErrorUpper);
+        writer.Number("energy_error_upper", record.energyErrorUpper);
+        writer.UInt("path_jet_points", record.pathJetPoints);
+        writer.UInt("fallback_points", record.fallbackPoints);
+        writer.UInt("refused_points", record.refusedPoints);
+        writer.String("mu_certificate_kind", MuKindName(record.muCertificateKind));
+        writer.Number("gamma_jk_upper", record.gammaJkUpper);
+        writer.Number("fp64_evaluation_error_upper", record.fp64EvaluationErrorUpper);
+        writer.Number("relaxation_error_upper", record.relaxationErrorUpper);
+        writer.Number("jk_fock_assembly_error_upper", record.jkFockAssemblyErrorUpper);
+        writer.Number("xc_fock_assembly_error_upper", record.xcFockAssemblyErrorUpper);
+        writer.Number("jk_energy_assembly_error_upper", record.jkEnergyAssemblyErrorUpper);
+        writer.Number("xc_energy_assembly_error_upper", record.xcEnergyAssemblyErrorUpper);
+        writer.Number("xc_to_mu_ratio", record.xcToMuRatio);
+        writer.Bool("production_margin_passed", record.productionMarginPassed);
+    }
+
+    if (record.xcProvenance.has_value())
+    {
+        writer.String("xc_provenance_status", "certified");
+        const F1XcProvenance& xc = *record.xcProvenance;
+        writer.String("xc_interval_program_version", xc.intervalProgramVersion);
+        writer.String("xc_transcendental_backend", xc.transcendentalBackend);
+        writer.String("xc_transcendental_library_version", xc.transcendentalLibraryVersion);
+        writer.UInt("xc_transcendental_precision_bits", xc.precisionBits);
+        writer.Bool("xc_correctly_rounded_transcendentals", xc.correctlyRoundedTranscendentals);
+        writer.Bool("xc_ieee_arithmetic_contract_verified", xc.ieeeArithmeticContractVerified);
+        writer.Bool("xc_certificate_capable", xc.certificateCapable);
+    } else
+    {
+        writer.String("xc_provenance_status",
+                      record.functional == "hf" ? "not_applicable" : "unavailable");
+    }
+
+    if (writer.failed)
+    {
+        return invalid(writer.failure);
+    }
+
+    return writer.Finish();
+}
+
+std::string F1CertificateRecordToJson(const F1CertificateRecord& record) {
+    auto json = TryF1CertificateRecordToJson(record);
+    return json.has_value() ? std::move(*json) : std::string{};
 }
 
 } // namespace qcx::properties
