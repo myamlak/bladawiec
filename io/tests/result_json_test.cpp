@@ -260,7 +260,9 @@ TEST(ResultJsonTest, SchemaVersionIsFiftyOne) {
     // present exactly when the run carried an electrostatic embedding.
     // v56 -> v57: `total_hessian`, `static_polarizability` and `stability`
     // are added, each present only when its `[properties]` key was requested.
-    EXPECT_EQ(qcx::io::RunResult::kSchemaVersion, 57);
+    // v57 -> v58: `orientation` is added, present only for a run in a turned
+    // orientation.
+    EXPECT_EQ(qcx::io::RunResult::kSchemaVersion, 58);
 }
 
 TEST(ResultJsonTest, TheBuildBlockStatesTheImagesIsaIdentity) {

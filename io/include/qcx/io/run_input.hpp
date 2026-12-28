@@ -615,6 +615,10 @@ struct RunSymmetryInput {
     /// untouched); false restores the pre-stage behavior bit-identically
     /// (the run output loses the symmetry block, nothing else changes).
     bool fullGroup = true;
+    /// `reorient`; whether a molecule whose symmetry axes are not along the
+    /// coordinate axes is calculated in a turned orientation, in which all of
+    /// its symmetry can be used. Results are turned back.
+    bool reorient = true;
 };
 
 /// The [memory_instrument] block: the per-term allocation

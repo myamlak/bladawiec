@@ -20,6 +20,7 @@
 
 #include <Eigen/Dense>
 #include <cstddef>
+#include <optional>
 #include <vector>
 
 namespace qcx::scf::internal {
@@ -81,6 +82,11 @@ struct SymmetryBlocks {
 qcx::Result<SymmetryBlocks> BuildSymmetryBlocks(const qcx::molecule::Molecule& molecule,
                                                 const qcx::basisset::BasisSet& basisSet,
                                                 const qcx::symmetry::SymmetryAnalysis& analysis);
+
+// The rotation that brings the elements of the computational group onto the
+// coordinate axes; see qcx::scf::FindSymmetryFrame.
+std::optional<Eigen::Matrix3d> FindSymmetryFrame(const qcx::molecule::Molecule& molecule,
+                                                 const qcx::symmetry::SymmetryAnalysis& analysis);
 
 // The AO-space symmetry reduction for the petite list: the
 // action of the computational group on the basis functions as a signed

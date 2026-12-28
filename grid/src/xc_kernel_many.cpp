@@ -2,6 +2,7 @@
 
 #include "internal/xc_kernel_common.hpp"
 #include "internal/xc_point_assembly.hpp"
+#include "qcx/grid/refusals.hpp"
 
 #include <algorithm>
 #include <array>
@@ -13,6 +14,9 @@
 namespace qcx::grid {
 
 namespace {
+
+// Parts of a trial below this fraction of its largest element are rounding.
+constexpr double kEmptyPart = 1e-15;
 
 using internal::ContractSelectedSpinDensity;
 using internal::PointDensity;
@@ -240,13 +244,38 @@ qcx::Result<XcKernelMany> XcKernelMany::Create(const XcGridEngine& engine,
                                                const Eigen::MatrixXd& densityAlpha,
                                                const Eigen::MatrixXd& densityBeta,
                                                const XcKernelSettings& settings) {
-    return Create(engine.Grid().Blocks(),
-                  engine.Evaluator(),
-                  engine.Functional(),
-                  engine.ShellEnvelopes(),
-                  densityAlpha,
-                  densityBeta,
-                  settings);
+    auto symmetric = engine.CheckSymmetry("XcKernelMany::Create", densityAlpha, densityBeta);
+
+    if (!symmetric.has_value())
+    {
+        return std::unexpected(symmetric.error());
+    }
+
+    std::vector<std::vector<int>> representations = engine.Average().SignRepresentations();
+
+    if (engine.IsReduced() && representations.empty())
+    {
+        return std::unexpected(qcx::Refuse(
+            refusal::kXcReducedGrid,
+            "XcKernelMany::Create: the grid is reduced by an operation that is not its own "
+            "inverse; use an engine without symmetry"));
+    }
+
+    auto action = Create(engine.Grid().Blocks(),
+                         engine.Evaluator(),
+                         engine.Functional(),
+                         engine.ShellEnvelopes(),
+                         densityAlpha,
+                         densityBeta,
+                         settings);
+
+    if (action.has_value() && engine.IsReduced())
+    {
+        action->_average = &engine.Average();
+        action->_representations = std::move(representations);
+    }
+
+    return action;
 }
 
 qcx::Result<XcKernelMany> XcKernelMany::Create(std::span<const excgrid::Block> blocks,
@@ -400,6 +429,127 @@ qcx::Result<KernelManyStats> XcKernelMany::ApplyMany(KernelSpinPattern pattern,
         }
     }
 
+    if (_average != nullptr && !trials.empty())
+    {
+        return ApplyBySymmetry(pattern, trials, fockAlpha, fockBeta);
+    }
+
+    return Walk(pattern, trials, fockAlpha, fockBeta);
+}
+
+qcx::Result<KernelManyStats> XcKernelMany::ApplyBySymmetry(
+    KernelSpinPattern pattern,
+    std::span<const KernelTrial> trials,
+    std::span<Eigen::MatrixXd> fockAlpha,
+    std::span<Eigen::MatrixXd> fockBeta) const {
+    const Eigen::Index n = static_cast<Eigen::Index>(_aoCount);
+    const bool unrestricted = pattern == KernelSpinPattern::kUnrestricted;
+
+    // The part of one trial in one representation.
+    struct Part {
+        std::size_t trial;
+        const std::vector<int>* characters;
+        Eigen::MatrixXd alpha;
+        Eigen::MatrixXd beta;
+    };
+
+    KernelManyStats stats;
+    stats.trials = trials.size();
+    std::vector<Part> parts;
+
+    const auto apply = [&]() -> qcx::Result<void> {
+        std::vector<KernelTrial> partTrials;
+        std::vector<Eigen::MatrixXd> alpha(parts.size(), Eigen::MatrixXd::Zero(n, n));
+        std::vector<Eigen::MatrixXd> beta(unrestricted ? parts.size() : 0,
+                                          Eigen::MatrixXd::Zero(n, n));
+
+        for (const Part& part : parts)
+        {
+            partTrials.push_back({&part.alpha, unrestricted ? &part.beta : nullptr});
+        }
+
+        const auto walked = Walk(pattern, partTrials, alpha, beta);
+
+        if (!walked.has_value())
+        {
+            return std::unexpected(walked.error());
+        }
+
+        stats.gridPasses += walked->gridPasses;
+        stats.pointsVisited += walked->pointsVisited;
+
+        for (std::size_t index = 0; index < parts.size(); ++index)
+        {
+            const Part& part = parts[index];
+            fockAlpha[part.trial] += _average->Project(alpha[index], *part.characters);
+
+            if (unrestricted)
+            {
+                fockBeta[part.trial] += _average->Project(beta[index], *part.characters);
+            }
+        }
+
+        parts.clear();
+        return {};
+    };
+
+    // A trial of one representation, as from a solver that works by symmetry,
+    // has one part; others have one for each representation. The parts go in
+    // groups, so that they need no more memory than the trials for each group.
+    const std::size_t groupSize = std::max(trials.size(), _representations.size());
+
+    for (std::size_t trial = 0; trial < trials.size(); ++trial)
+    {
+        const KernelTrial& entry = trials[trial];
+        const double scale = std::max(entry.alpha->cwiseAbs().maxCoeff(),
+                                      unrestricted ? entry.beta->cwiseAbs().maxCoeff() : 0.0);
+
+        for (const std::vector<int>& characters : _representations)
+        {
+            Part part{trial,
+                      &characters,
+                      _average->Project(*entry.alpha, characters),
+                      unrestricted ? _average->Project(*entry.beta, characters)
+                                   : Eigen::MatrixXd{}};
+            const double size = std::max(part.alpha.cwiseAbs().maxCoeff(),
+                                         unrestricted ? part.beta.cwiseAbs().maxCoeff() : 0.0);
+
+            if (!(size > kEmptyPart * scale))
+            {
+                continue;
+            }
+
+            parts.push_back(std::move(part));
+
+            if (parts.size() == groupSize)
+            {
+                auto applied = apply();
+
+                if (!applied.has_value())
+                {
+                    return std::unexpected(applied.error());
+                }
+            }
+        }
+    }
+
+    if (!parts.empty())
+    {
+        auto applied = apply();
+
+        if (!applied.has_value())
+        {
+            return std::unexpected(applied.error());
+        }
+    }
+
+    return stats;
+}
+
+qcx::Result<KernelManyStats> XcKernelMany::Walk(KernelSpinPattern pattern,
+                                                std::span<const KernelTrial> trials,
+                                                std::span<Eigen::MatrixXd> fockAlpha,
+                                                std::span<Eigen::MatrixXd> fockBeta) const {
     KernelManyStats stats;
     stats.trials = trials.size();
 

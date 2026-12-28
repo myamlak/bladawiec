@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <limits>
 #include <span>
 #include <string>
 #include <string_view>
@@ -18,6 +19,9 @@
 namespace qcx::grid {
 
 namespace {
+
+// The Fock builders use the same tolerance for the symmetry of a density.
+constexpr double kDensitySymmetryTolerance = 1e-9;
 
 // The full-range names qcx can build, comma-separated, for the unknown-name
 // message. The range-separated names are refused by their own row and are
@@ -187,8 +191,17 @@ qcx::Result<excgrid::XcKernelValue> EvaluateKernel(
     inputs.Set(excgrid::Component::TauA, densityA.tau);
     inputs.Set(excgrid::Component::TauB, densityB.tau);
 
+    // The density of a density matrix that is not positive, such as a trial matrix of an
+    // iteration, can be negative in the tail. Such a point is empty, whatever the size of
+    // the value; a sigmaAb just beyond the Cauchy-Schwarz limit is moved back to it.
     excgrid::PointResult result;
-    const excgrid::KernelStatus status = functional.EvaluatePoint(inputs, result);
+    excgrid::KernelStatus status =
+        excgrid::RoundPointIntoDomain(inputs, std::numeric_limits<double>::infinity());
+
+    if (status == excgrid::KernelStatus::kOk)
+    {
+        status = functional.EvaluatePointChecked(inputs, result);
+    }
 
     if (status != excgrid::KernelStatus::kOk)
     {
@@ -280,14 +293,41 @@ void AccumulateSelectedPotential(
 XcGridEngine::XcGridEngine(excgrid::BlockGrid grid,
                            const excgrid::XcFunctional* functional,
                            AoEvaluator evaluator,
-                           std::vector<ShellEnvelope> envelopes) noexcept :
+                           std::vector<ShellEnvelope> envelopes,
+                           excgrid::GridParams params,
+                           SymmetryAverage average) noexcept :
     _grid(std::move(grid)), _functional(functional), _evaluator(std::move(evaluator)),
-    _envelopes(std::move(envelopes)), _aoCount(_evaluator.AOCount()) {}
+    _envelopes(std::move(envelopes)), _params(std::move(params)), _average(std::move(average)),
+    _aoCount(_evaluator.AOCount()) {}
+
+bool XcGridEngine::IsTotallySymmetric(const Eigen::MatrixXd& density) const {
+    const Eigen::Index n = static_cast<Eigen::Index>(_aoCount);
+
+    return density.rows() == n && density.cols() == n &&
+           _average.IsInvariant(density, kDensitySymmetryTolerance);
+}
+
+qcx::Result<void> XcGridEngine::CheckSymmetry(std::string_view operation,
+                                              const Eigen::MatrixXd& densityAlpha,
+                                              const Eigen::MatrixXd& densityBeta) const {
+    if (IsTotallySymmetric(densityAlpha) &&
+        (densityAlpha.data() == densityBeta.data() || IsTotallySymmetric(densityBeta)))
+    {
+        return {};
+    }
+
+    return std::unexpected(
+        qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                   std::string(operation) +
+                       ": the density does not have the symmetry by which the grid is reduced; "
+                       "use an engine without symmetry"});
+}
 
 qcx::Result<XcGridEngine> XcGridEngine::Create(const qcx::molecule::Molecule& molecule,
                                                const qcx::basisset::BasisSet& basis,
                                                std::string_view functionalName,
-                                               const XcGridSettings& settings) {
+                                               const XcGridSettings& settings,
+                                               const XcSymmetry& symmetry) {
     const auto resolved = excgrid::ResolveFunctional(functionalName, excgrid::ConsumerSupport{});
 
     if (!resolved.has_value())
@@ -330,7 +370,9 @@ qcx::Result<XcGridEngine> XcGridEngine::Create(const qcx::molecule::Molecule& mo
         return std::unexpected(geometry.error());
     }
 
-    auto grid = excgrid::BlockGrid::Create(*geometry, ToExcgridParams(settings));
+    excgrid::GridParams params = ToExcgridParams(settings);
+    params.symmetry = symmetry.operations;
+    auto grid = excgrid::BlockGrid::Create(*geometry, params);
 
     if (!grid.has_value())
     {
@@ -356,7 +398,19 @@ qcx::Result<XcGridEngine> XcGridEngine::Create(const qcx::molecule::Molecule& mo
         return std::unexpected(envelopes.error());
     }
 
-    return XcGridEngine(std::move(*grid), functional, std::move(*evaluator), std::move(*envelopes));
+    auto average = SymmetryAverage::Create(symmetry, *geometry, evaluator->AOCount());
+
+    if (!average.has_value())
+    {
+        return std::unexpected(average.error());
+    }
+
+    return XcGridEngine(std::move(*grid),
+                        functional,
+                        std::move(*evaluator),
+                        std::move(*envelopes),
+                        std::move(params),
+                        std::move(*average));
 }
 
 qcx::Result<XcEvaluation> XcGridEngine::Evaluate(const Eigen::MatrixXd& densityAlpha,
@@ -369,6 +423,12 @@ qcx::Result<XcEvaluation> XcGridEngine::Evaluate(const Eigen::MatrixXd& densityA
         return std::unexpected(
             qcx::Error{qcx::ErrorCode::kInvalidArgument,
                        "XcGridEngine::Evaluate: both densities must be AOCount() x AOCount()"});
+    }
+
+    if (auto symmetric = CheckSymmetry("XcGridEngine::Evaluate", densityAlpha, densityBeta);
+        !symmetric.has_value())
+    {
+        return std::unexpected(symmetric.error());
     }
 
     XcEvaluation evaluation;
@@ -468,6 +528,9 @@ qcx::Result<XcEvaluation> XcGridEngine::Evaluate(const Eigen::MatrixXd& densityA
     // The dense path runs no significance tests and weighs no density: those
     // columns stay zero, and its own costs appear in both the actual and the
     // dense columns, which is what makes the two paths comparable.
+    _average.Matrix(evaluation.potentialAlpha);
+    _average.Matrix(evaluation.potentialBeta);
+
     const std::size_t slots = evaluation.counts.points * _aoCount;
     evaluation.counts.aoSlotsEvaluated = slots;
     evaluation.counts.aoSlotsDense = slots;
@@ -490,6 +553,12 @@ qcx::Result<XcEvaluation> XcGridEngine::EvaluateScreened(const Eigen::MatrixXd& 
             qcx::Error{qcx::ErrorCode::kInvalidArgument,
                        "XcGridEngine::EvaluateScreened: both densities must be AOCount() x "
                        "AOCount()"});
+    }
+
+    if (auto symmetric = CheckSymmetry("XcGridEngine::EvaluateScreened", densityAlpha, densityBeta);
+        !symmetric.has_value())
+    {
+        return std::unexpected(symmetric.error());
     }
 
     XcEvaluation evaluation;
@@ -726,6 +795,9 @@ qcx::Result<XcEvaluation> XcGridEngine::EvaluateScreened(const Eigen::MatrixXd& 
             }
         }
     }
+
+    _average.Matrix(evaluation.potentialAlpha);
+    _average.Matrix(evaluation.potentialBeta);
 
     evaluation.counts.aoSlotsDense = evaluation.counts.points * _aoCount;
     evaluation.counts.contractionPairsDense = 2 * evaluation.counts.points * _aoCount * _aoCount;

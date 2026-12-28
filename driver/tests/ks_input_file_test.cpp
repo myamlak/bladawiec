@@ -435,8 +435,8 @@ nocv_fragments = [[0], [1, 2]]
     // -75.22537436363217, agrees with pyscf's PBE/sto-3g value
     // (-75.225376605670) to 2.2e-6, where the pre-fix build was ~0.33 Ha high.
     ASSERT_EQ(nocv.fragmentEnergies.size(), 2U);
-    EXPECT_NEAR(nocv.fragmentEnergies[0], -73.980139486365076, 1e-7); // O
-    EXPECT_NEAR(nocv.fragmentEnergies[1], -1.0028058708330143, 1e-7); // H2
+    EXPECT_NEAR(nocv.fragmentEnergies[0], -73.980139746197906, 1e-7); // O
+    EXPECT_NEAR(nocv.fragmentEnergies[1], -1.0028051276874741, 1e-7); // H2
 
     // The closed-shell functional resolution is present and resolves the
     // orbital term into its sign-paired channels.

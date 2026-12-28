@@ -340,10 +340,8 @@ qcx::Result<TotalHessian> ComputeTotalHessian(const qcx::molecule::Molecule& mol
             return std::unexpected(geometry.error());
         }
 
-        auto builtProvider =
-            excgrid::CreateGridDerivativeProvider(*geometry,
-                                                  qcx::grid::ToExcgridParams(xcOptions.grid),
-                                                  excgrid::DerivativeOrder::kSecond);
+        auto builtProvider = excgrid::CreateGridDerivativeProvider(
+            *geometry, data->engine->GridParameters(), excgrid::DerivativeOrder::kSecond);
 
         if (!builtProvider.has_value())
         {

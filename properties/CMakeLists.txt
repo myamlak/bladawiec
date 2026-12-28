@@ -37,6 +37,7 @@ add_library(qcx-properties ${QCX_MODULE_LIBRARY_TYPE}
   src/internal/hessian_terms.cpp
   src/internal/reference_validation.cpp
   src/property_registry.cpp
+  src/xc_symmetry.cpp
 )
 target_include_directories(qcx-properties PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_include_directories(qcx-properties PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -86,6 +87,7 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
         tests/response_reference_test.cpp
         tests/embedding_gradient_test.cpp
         tests/wavefunction_view_test.cpp
+        tests/xc_symmetry_test.cpp
         tests/property_registry_test.cpp
         tests/hessian_test.cpp
         tests/hessian_density_derivative_test.cpp

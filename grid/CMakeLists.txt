@@ -16,6 +16,7 @@ add_library(qcx-grid ${QCX_MODULE_LIBRARY_TYPE}
   src/ao_evaluator.cpp
   src/geometry_translation.cpp
   src/xc_grid_engine.cpp
+  src/xc_symmetry.cpp
   src/xc_gradient.cpp
   src/xc_kernel_action.cpp
   src/xc_kernel_many.cpp

@@ -156,6 +156,12 @@ std::string SerializeRunResultJson(const RunResult& result) {
     // tell whether the molecule was read as Angstrom or Bohr without the input
     // file, which is the check the 2026-09-15 hunt was missing.
     document["molecule_units"] = ToString(result.moleculeUnits);
+
+    if (result.orientation.has_value())
+    {
+        document["orientation"] = nlohmann::json{{"rotation", result.orientation->rotation}};
+    }
+
     // The run's own physics (schema 34). `method` is always present -
     // every run is one of the four words, and before this key the record named
     // its Fock builder and no physics at all. `functional` and `xc_grid` are

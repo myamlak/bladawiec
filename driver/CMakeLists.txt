@@ -8,6 +8,7 @@ add_library(qcx-driver ${QCX_MODULE_LIBRARY_TYPE}
   src/run_driver.cpp
   src/calculation.cpp
   src/calculation_surface.cpp
+  src/orientation.cpp
   src/process_caps.cpp
   src/accuracy_class_report.cpp
   src/selection_heuristic.cpp
@@ -92,6 +93,8 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
         tests/fock_planner_test.cpp
         tests/ks_composition_test.cpp
         tests/ks_gradient_test.cpp
+        tests/ks_symmetry_test.cpp
+        tests/orientation_test.cpp
         tests/ks_tau_test.cpp
         tests/ks_input_file_test.cpp
         tests/xc_screening_test.cpp

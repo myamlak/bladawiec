@@ -14,6 +14,9 @@
 #include "qcx/integrals/symmetry_reduction.hpp"
 #include "qcx/molecule/molecule.hpp"
 
+#include <Eigen/Core>
+#include <optional>
+
 namespace qcx::scf {
 
 /// Whether error is one of the symmetry analysis's unavailable-path refusals:
@@ -44,5 +47,17 @@ bool IsSymmetryUnavailable(const qcx::Error& error);
 /// \ingroup qcx-scf
 qcx::Result<qcx::integrals::SymmetryReduction> BuildSymmetryReduction(
     const qcx::molecule::Molecule& molecule, const qcx::basisset::BasisSet& basisSet);
+
+/// Finds the turn that makes the whole computational group usable.
+///
+/// The integral builders and the integration grid use only symmetry operations
+/// that lie along the coordinate axes. For a molecule in another orientation
+/// this gives the rotation R for which the coordinates R x have all of them
+/// there: of the possible ones that with the smallest angle.
+/// \param molecule The molecule; its point group is detected internally.
+/// \returns The rotation, or nullopt when nothing is gained: the operations lie
+/// along the axes already, or the molecule has none that qcx uses.
+/// \ingroup qcx-scf
+std::optional<Eigen::Matrix3d> FindSymmetryFrame(const qcx::molecule::Molecule& molecule);
 
 } // namespace qcx::scf

@@ -50,6 +50,10 @@ namespace qcx::driver::internal {
 /// \ingroup qcx-driver
 struct KsGrid {
     std::shared_ptr<qcx::grid::XcGridEngine> engine; ///< The run's grid engine.
+    /// The same grid reduced by the symmetry of the molecule; null when there is
+    /// none to use. Densities that have the symmetry are integrated on it, with
+    /// the same energy, potentials and gradient from fewer points.
+    std::shared_ptr<qcx::grid::XcGridEngine> reducedEngine;
     excgrid::Geometry geometry; ///< The geometry the engine's grid was built for.
     excgrid::GridParams params; ///< The parameters the engine's grid was built with.
     /// The truncation and screening both walks run under: the energy path is
@@ -58,16 +62,16 @@ struct KsGrid {
     /// The batch granularity both walks are given.
     qcx::grid::XcBatchSettings batch;
 
-    /// Builds this grid's derivative provider.
+    /// Builds the derivative provider of one of the two engines' grids.
     ///
-    /// The geometry and the parameters above are the pair the engine's grid was
-    /// built from, so the provider answers for exactly the blocks that engine
-    /// walks.
+    /// The geometry above and the engine's parameters are the pair its grid was
+    /// built from, so the provider answers for exactly the blocks it walks.
+    /// \param chosen `*engine` or `*reducedEngine`.
     /// \returns The provider, or the library's refusal, translated.
     /// \ingroup qcx-driver
-    [[nodiscard]] qcx::Result<std::unique_ptr<excgrid::GridDerivativeProvider>> Derivatives()
-        const {
-        auto provider = excgrid::CreateGridDerivativeProvider(geometry, params);
+    [[nodiscard]] qcx::Result<std::unique_ptr<excgrid::GridDerivativeProvider>> Derivatives(
+        const qcx::grid::XcGridEngine& chosen) const {
+        auto provider = excgrid::CreateGridDerivativeProvider(geometry, chosen.GridParameters());
 
         if (!provider.has_value())
         {
@@ -89,6 +93,7 @@ struct KsGrid {
 /// \param functionalName A shipped functional name (excgrid::FunctionalNames()).
 /// \param settings The resolved `[grid]` settings the engine is created with.
 /// \param tolerance The screening tolerance the energy path passes.
+/// \param symmetry The symmetry of the molecule; empty for a molecule without.
 /// \returns The grid, or an Error: whatever XcGridEngine::Create refuses, or the
 /// geometry translation's own refusal.
 /// \ingroup qcx-driver
@@ -96,7 +101,8 @@ inline qcx::Result<KsGrid> CreateKsGrid(const qcx::molecule::Molecule& molecule,
                                         const qcx::basisset::BasisSet& basis,
                                         std::string_view functionalName,
                                         const qcx::grid::XcGridSettings& settings,
-                                        double tolerance) {
+                                        double tolerance,
+                                        const qcx::grid::XcSymmetry& symmetry = {}) {
     auto engine = qcx::grid::XcGridEngine::Create(molecule, basis, functionalName, settings);
 
     if (!engine.has_value())
@@ -111,11 +117,48 @@ inline qcx::Result<KsGrid> CreateKsGrid(const qcx::molecule::Molecule& molecule,
         return std::unexpected(geometry.error());
     }
 
+    std::shared_ptr<qcx::grid::XcGridEngine> reducedEngine;
+
+    if (!symmetry.permutation.empty())
+    {
+        auto reduced =
+            qcx::grid::XcGridEngine::Create(molecule, basis, functionalName, settings, symmetry);
+
+        if (!reduced.has_value())
+        {
+            return std::unexpected(reduced.error());
+        }
+
+        reducedEngine = std::make_shared<qcx::grid::XcGridEngine>(std::move(*reduced));
+    }
+
     return KsGrid{std::make_shared<qcx::grid::XcGridEngine>(std::move(*engine)),
+                  std::move(reducedEngine),
                   std::move(*geometry),
                   qcx::grid::ToExcgridParams(settings),
                   qcx::grid::XcIntegrationThresholds::FromEnergyPath(settings, tolerance),
                   {}};
+}
+
+/// The engine that integrates a pair of spin densities with the least work: the
+/// reduced one when there is one and both densities have the symmetry.
+/// \param engine The engine on the full grid.
+/// \param reducedEngine The engine on the reduced grid, or null.
+/// \param densityAlpha The alpha spin density.
+/// \param densityBeta The beta spin density.
+/// \returns One of the two engines.
+/// \ingroup qcx-driver
+[[nodiscard]] inline const qcx::grid::XcGridEngine& EngineForDensity(
+    const qcx::grid::XcGridEngine& engine,
+    const qcx::grid::XcGridEngine* reducedEngine,
+    const Eigen::MatrixXd& densityAlpha,
+    const Eigen::MatrixXd& densityBeta) {
+    const bool reduced = reducedEngine != nullptr &&
+                         reducedEngine->IsTotallySymmetric(densityAlpha) &&
+                         (densityAlpha.data() == densityBeta.data() ||
+                          reducedEngine->IsTotallySymmetric(densityBeta));
+
+    return reduced ? *reducedEngine : engine;
 }
 
 /// Adds a run's fixed-density exchange-correlation gradient into a total.
@@ -142,7 +185,9 @@ inline qcx::Result<qcx::grid::XcGradientEvaluation> AddXcGradientContribution(
     const Eigen::MatrixXd& densityAlpha,
     const Eigen::MatrixXd& densityBeta,
     Eigen::VectorXd& totalGradient) {
-    auto provider = grid.Derivatives();
+    const qcx::grid::XcGridEngine& engine =
+        EngineForDensity(*grid.engine, grid.reducedEngine.get(), densityAlpha, densityBeta);
+    auto provider = grid.Derivatives(engine);
 
     if (!provider.has_value())
     {
@@ -151,7 +196,7 @@ inline qcx::Result<qcx::grid::XcGradientEvaluation> AddXcGradientContribution(
 
     const excgrid::GridDerivativeProvider& derivatives = **provider;
     auto walk = qcx::grid::EvaluateXcGradient(
-        *grid.engine, densityAlpha, densityBeta, derivatives, grid.thresholds, grid.batch);
+        engine, densityAlpha, densityBeta, derivatives, grid.thresholds, grid.batch);
 
     if (!walk.has_value())
     {

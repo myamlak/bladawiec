@@ -1326,7 +1326,7 @@ TEST(DriverPinTest, RksSlaterH2RunsTheKohnShamPathOnBothBuilderMembers) {
     // which reached it through RunRhfScf and the seam directly). Two entry
     // points, one number - so the driver's wiring is not a second
     // implementation that happens to run.
-    EXPECT_NEAR(*leanTotal, -1.025009958088, 1e-9);
+    EXPECT_NEAR(*leanTotal, -1.025010356534, 1e-9);
     // And the two builder families agree, so the wiring is not one arm
     // agreeing with itself.
     EXPECT_NEAR(*leanTotal, *machineryTotal, 1e-9);
@@ -1360,10 +1360,10 @@ TEST(DriverPinTest, RoksSlaterH2ReproducesTheRestrictedKohnShamPin) {
     const auto total = JsonNumber(*roks, "\"total_energy_hartree\"");
     ASSERT_TRUE(total.has_value());
     // The RKS pin, from the composition's own measured energy for this
-    // fixture (KsCompositionTest's and RksSlaterH2's -1.025009958088). One
+    // fixture (KsCompositionTest's and RksSlaterH2's -1.025010356534). One
     // number, three method words: the closed-shell limit is a limit, not a
     // second implementation.
-    EXPECT_NEAR(*total, -1.025009958088, 1e-9);
+    EXPECT_NEAR(*total, -1.025010356534, 1e-9);
 
     // And NOT the Hartree-Fock number, one method word away.
     const std::string hfText = H2MethodToml("type = \"rhf\"\nfock_builder = \"direct\"\n");
@@ -1923,7 +1923,7 @@ TEST(DriverPinTest, QfmmKsHybridRunsTheExchangeHalf) {
     // about the difference above. MEASURED: the pure and the hybrid legs land
     // on the SAME difference - both exactly 0.0 on this binary, asserted at
     // 1e-13 below - while their totals differ by 1.34e-01 Ha (measured:
-    // -1.158599927859593 against -1.025009958087802).
+    // -1.158599927859593 against -1.025010356534).
     //
     // What that establishes is exactly the thing a tolerance cannot: the
     // difference carries NO component that scales with the exact-exchange
@@ -2101,7 +2101,7 @@ TEST(DriverPinTest, UksSlaterH2MatchesTheRestrictedLimitOnBothBuilderMembers) {
     // The unrestricted lane's own pin. An unrestricted run is free to break
     // spin symmetry; on this fixture it does not, and the number is the
     // restricted one.
-    EXPECT_NEAR(*leanTotal, -1.025009958088, 1e-9);
+    EXPECT_NEAR(*leanTotal, -1.025010356534, 1e-9);
     EXPECT_NEAR(*leanTotal, *machineryTotal, 1e-9);
     EXPECT_NEAR(*rksTotal, *leanTotal, 1e-9);
 
@@ -4580,14 +4580,11 @@ accuracy = "kNormal"
     EXPECT_NE(rks->find("\"exchange_error\""), std::string::npos);
     EXPECT_NE(rks->find("\"ri_jk_mode\""), std::string::npos);
 
-    // The accounting, re-pinned 2026-12-01 on excgrid v0.14.0. The former
-    // pin, -1.115097045817143, was recorded against a build whose
-    // family-name resolution dropped most of the functional; the corrected
-    // run agrees with pyscf's direct PBE/def2-SVP total (-1.160021283706) to
-    // 4.1e-5, which is the ri_jk exchange fit's own error.
+    // pyscf without the fit gives -1.160021283706; the difference of 4.1e-5 is the error
+    // of the exchange fit.
     const auto total = JsonNumber(*rks, "\"total_energy_hartree\"");
     ASSERT_TRUE(total.has_value());
-    EXPECT_NEAR(*total, -1.1600621375338167, 1e-9);
+    EXPECT_NEAR(*total, -1.1600625477043836, 1e-9);
 }
 
 TEST(DriverErrorTest, UnclassifiedMethodIsRefusedByTheDispatchsSingleCheck) {
@@ -6638,6 +6635,9 @@ atoms = [
     ["H", 0.7569503270127429, 0.58588227657553, 0.0],
     ["H", -0.7569503270127429, 0.58588227657553, 0.15],
 ]
+
+[symmetry]
+reorient = false
 
 [basis]
 orbital = "sto-3g"
@@ -8913,10 +8913,10 @@ nocv_fragments = [[0], [1]]
     ASSERT_TRUE(fragmentEnergies.has_value());
     ASSERT_EQ(fragmentEnergies->values.size(), 2u);
 
-    // Measured 2026-11-07 on this fixture's input, word for word: the two
-    // hydrogen fragments are the same LDA state.
-    EXPECT_NEAR(fragmentEnergies->values[0], -0.4176086339228253, 1e-7); // H
-    EXPECT_NEAR(fragmentEnergies->values[1], -0.41760863392282976, 1e-7); // H
+    // The two hydrogen fragments are the same LDA state; values with the default grid
+    // of excgrid 1.0.
+    EXPECT_NEAR(fragmentEnergies->values[0], -0.4176088597726493, 1e-7); // H
+    EXPECT_NEAR(fragmentEnergies->values[1], -0.4176088597726474, 1e-7); // H
 
     // The closed-shell resolution is present: the functional-aware entry
     // reports the sign-paired channels, not the per-spin pair alone.
@@ -9050,17 +9050,11 @@ nocv_fragments = [[0], [1]]
     ASSERT_TRUE(fragmentEnergies.has_value());
     ASSERT_EQ(fragmentEnergies->values.size(), 2u);
 
-    // Measured 2026-11-07 on this fixture's input, word for word: the O and H
-    // fragments at the run's own Slater LDA. E_elstat was
-    // -0.2986764938228532 under per-spin DIIS, a stall 3.9e-7 from the
-    // tightly converged value -0.29867688605; the joint-trajectory
-    // seam (owner ruling) measures -0.29867688588812769, 1.6e-10
-    // from it. E_Pauli 0.6123706241856439, E_orb -0.4295278776055392 (both
-    // spin channels), binding -0.11583374724274847 stay within their bands.
-    EXPECT_NEAR(fragmentEnergies->values[0], -72.93262688489175, 1e-7); // O
-    EXPECT_NEAR(fragmentEnergies->values[1], -0.41577128253191403, 1e-7); // H
-    EXPECT_NEAR(*electrostatic, -0.29867688588812769, 1e-7);
-    EXPECT_NEAR(*pauli, 0.6123706241856439, 1e-7);
+    // Values of this program with excgrid 1.0 and its default grid.
+    EXPECT_NEAR(fragmentEnergies->values[0], -72.9326247641672, 1e-7); // O
+    EXPECT_NEAR(fragmentEnergies->values[1], -0.4157707928366043, 1e-7); // H
+    EXPECT_NEAR(*electrostatic, -0.29867706621733703, 1e-7);
+    EXPECT_NEAR(*pauli, 0.6123710246915124, 1e-7);
     EXPECT_NEAR(*orbital, -0.4295278776055392, 1e-4);
     EXPECT_NEAR(*binding, -0.11583374724274847, 1e-4);
 

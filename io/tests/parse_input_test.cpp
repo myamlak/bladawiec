@@ -674,10 +674,12 @@ accuracy = "kNormal"
 
 [symmetry]
 full_group = false
+reorient = false
 )");
     ASSERT_TRUE(input.has_value());
 
     EXPECT_FALSE(input->symmetry.fullGroup);
+    EXPECT_FALSE(input->symmetry.reorient);
 }
 
 TEST(RunInputParseTest, ParsesTheMemoryInstrumentBlockKeys) {
@@ -748,6 +750,7 @@ accuracy = "kNormal"
     ASSERT_TRUE(input.has_value());
 
     EXPECT_TRUE(input->symmetry.fullGroup);
+    EXPECT_TRUE(input->symmetry.reorient);
 }
 
 TEST(RunInputParseTest, RejectsEmptyEspScheme) {
@@ -1706,6 +1709,10 @@ TEST(RunInputParseTest, RejectsWrongTypedScalarsInsteadOfSilentDefaults) {
          "[method]\ntype = \"rhf\"\nfock_builder = \"direct\"\naccuracy = \"kNormal\"\n"
          "[symmetry]\nfull_group = \"no\"\n",
          "symmetry.full_group"},
+        {"[molecule]\natoms = [[\"H\", 0.0, 0.0, 0.0]]\n[basis]\norbital = \"sto-3g\"\n"
+         "[method]\ntype = \"rhf\"\nfock_builder = \"direct\"\naccuracy = \"kNormal\"\n"
+         "[symmetry]\nreorient = \"no\"\n",
+         "symmetry.reorient"},
     };
 
     for (const auto& test : cases)

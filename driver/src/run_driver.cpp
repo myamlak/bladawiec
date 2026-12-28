@@ -59,6 +59,7 @@
 #include "qcx/properties/qtaim.hpp"
 #include "qcx/properties/refusals.hpp"
 #include "qcx/properties/stability.hpp"
+#include "qcx/properties/xc_symmetry.hpp"
 #include "qcx/scf/gradient_reference.hpp"
 #include "qcx/scf/rhf.hpp"
 #include "qcx/scf/rohf.hpp"
@@ -83,6 +84,7 @@
 // The Kohn-Sham grid: the engine, its derivative provider's geometry and
 // parameters, and the thresholds both walks read.
 #include "internal/ks_grid.hpp"
+#include "internal/orientation.hpp"
 #include "internal/run_distribution.hpp"
 #include "internal/scf_state_capture.hpp"
 
@@ -3552,8 +3554,15 @@ qcx::Result<KsContext> ResolveKsContext(const qcx::io::RunInput& input,
     const double tolerance =
         input.method.screeningTolerance.value_or(qcx::io::kDefaultScreeningTolerance);
 
-    auto grid =
-        qcx::driver::internal::CreateKsGrid(molecule, basis, functional->name, settings, tolerance);
+    auto symmetry = qcx::properties::BuildXcSymmetry(molecule, basis);
+
+    if (!symmetry.has_value())
+    {
+        return std::unexpected(symmetry.error());
+    }
+
+    auto grid = qcx::driver::internal::CreateKsGrid(
+        molecule, basis, functional->name, settings, tolerance, *symmetry);
 
     if (!grid.has_value())
     {
@@ -3584,12 +3593,15 @@ qcx::Result<KsContext> ResolveKsContext(const qcx::io::RunInput& input,
 
     context.evaluator =
         [engine = context.grid.engine,
+         reducedEngine = context.grid.reducedEngine,
          thresholds = context.grid.thresholds,
          timeline = context.xcCounts](
             const Eigen::MatrixXd& densityAlpha,
             const Eigen::MatrixXd& densityBeta) -> qcx::Result<qcx::grid::XcEvaluation> {
+        const qcx::grid::XcGridEngine& chosen = qcx::driver::internal::EngineForDensity(
+            *engine, reducedEngine.get(), densityAlpha, densityBeta);
         auto evaluation =
-            engine->EvaluateScreened(densityAlpha, densityBeta, thresholds.screeningTolerance);
+            chosen.EvaluateScreened(densityAlpha, densityBeta, thresholds.screeningTolerance);
 
         if (evaluation.has_value())
         {
@@ -11966,8 +11978,11 @@ qcx::Result<RunOutcome> RunDriverOutcome(const qcx::io::RunInput& input) {
     return RunDriverOutcome(input, nullptr);
 }
 
-qcx::Result<RunOutcome> RunDriverOutcome(const qcx::io::RunInput& input,
-                                         const qcx::backend::ExecutionContext* executionContext) {
+namespace {
+
+// The run in the orientation of its input.
+qcx::Result<RunOutcome> RunAsGiven(const qcx::io::RunInput& input,
+                                   const qcx::backend::ExecutionContext* executionContext) {
     // The run's distribution (internal/run_distribution.hpp): a context with
     // more than one rank is installed for the run's whole duration (the
     // writer-rank rule and the outcome shares) and the Fock seams read it
@@ -14105,6 +14120,77 @@ qcx::Result<RunOutcome> RunDriverOutcome(const qcx::io::RunInput& input,
     runOutcome.reportFacts.canonicalAtomOrder = canonicalOrder;
 
     return runOutcome;
+}
+
+// The turn into the symmetry axes, or nullopt when the run takes the molecule as
+// given: a turn gains nothing, the input switches it off, or a Calculation reads
+// the orbitals, which it needs in the orientation of its own coordinates.
+std::optional<Eigen::Matrix3d> ResolveOrientation(const qcx::io::RunInput& input) {
+    if (!input.symmetry.reorient || internal::CurrentScfStateSink() != nullptr)
+    {
+        return std::nullopt;
+    }
+
+    auto atoms = BuildAtoms(input.molecule.atoms);
+    auto coordinates = MakeCoordinates(input.molecule.atoms);
+
+    // An input that is not valid is refused by the run, which names the reason.
+    if (!atoms.has_value() || !coordinates.has_value())
+    {
+        return std::nullopt;
+    }
+
+    const auto molecule = qcx::molecule::Molecule::Create(std::move(*atoms),
+                                                          std::move(*coordinates),
+                                                          input.molecule.charge,
+                                                          input.molecule.multiplicity);
+
+    return molecule.has_value() ? qcx::scf::FindSymmetryFrame(*molecule) : std::nullopt;
+}
+
+} // namespace
+
+qcx::Result<RunOutcome> RunDriverOutcome(const qcx::io::RunInput& input,
+                                         const qcx::backend::ExecutionContext* executionContext) {
+    const std::optional<Eigen::Matrix3d> rotation = ResolveOrientation(input);
+
+    if (!rotation.has_value())
+    {
+        return RunAsGiven(input, executionContext);
+    }
+
+    auto outcome = RunAsGiven(internal::TurnInput(input, *rotation), executionContext);
+
+    if (!outcome.has_value())
+    {
+        return outcome;
+    }
+
+    // Each run has its own canonical atom order, a list of rows of the input.
+    const auto atoms = BuildAtoms(input.molecule.atoms);
+    const auto coordinates = MakeCoordinates(input.molecule.atoms);
+
+    if (!atoms.has_value() || !coordinates.has_value())
+    {
+        return std::unexpected(!atoms.has_value() ? atoms.error() : coordinates.error());
+    }
+
+    std::vector<std::size_t> order = CanonicalAtomOrder(*atoms, *coordinates);
+    const std::vector<std::size_t>& turnedOrder = outcome->reportFacts.canonicalAtomOrder;
+    std::vector<std::size_t> sourceAtoms;
+    sourceAtoms.reserve(order.size());
+
+    for (const std::size_t row : order)
+    {
+        const auto found = std::ranges::find(turnedOrder, row);
+        sourceAtoms.push_back(static_cast<std::size_t>(found - turnedOrder.begin()));
+    }
+
+    internal::TurnBack(outcome->result, *rotation, sourceAtoms);
+    outcome->reportFacts.canonicalAtomOrder = std::move(order);
+    outcome->json = qcx::io::SerializeRunResultJson(outcome->result);
+
+    return outcome;
 }
 
 qcx::Result<std::string> RunDriver(const qcx::io::RunInput& input) {

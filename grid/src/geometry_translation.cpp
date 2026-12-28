@@ -34,12 +34,32 @@ qcx::Error TranslateExcgridError(excgrid::ErrorCode code, std::string_view conte
     case excgrid::ErrorCode::kMissingBraggSlaterRadius:
         return qcx::Refuse(refusal::kBraggSlaterRadiusMissing,
                            std::string(context) +
-                               ": an atom has no tabulated Bragg-Slater radius (Z = 1..46 are "
+                               ": an atom has no tabulated Bragg-Slater radius (Z = 1..94 are "
                                "tabulated)");
 
     case excgrid::ErrorCode::kUnknownFunctional:
         return qcx::Error{qcx::ErrorCode::kInvalidArgument,
                           std::string(context) + ": unknown functional"};
+
+    // Finite grid parameters that nevertheless give radial points or weights
+    // that are not finite, for example a very large radial exponent.
+    case excgrid::ErrorCode::kNumericalFailure:
+        return qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                          std::string(context) +
+                              ": the grid parameters give points or weights that are not finite"};
+
+    // Only the open-shell remainder bounds report these two, and qcx does not
+    // call them.
+    case excgrid::ErrorCode::kSpinEdgeA:
+    case excgrid::ErrorCode::kSpinEdgeB:
+        return qcx::Error{
+            qcx::ErrorCode::kInternalError,
+            std::string(context) +
+                ": excgrid reported a spin edge to a caller that asks for no remainder bound"};
+
+    case excgrid::ErrorCode::kDeviceFailure:
+        return qcx::Error{qcx::ErrorCode::kInternalError,
+                          std::string(context) + ": excgrid could not use the GPU"};
     }
 
     // Unreachable for a shipped code: the switch above is exhaustive. No build

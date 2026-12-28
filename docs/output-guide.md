@@ -92,7 +92,7 @@ its line endings are LF.
 ### The JSON document
 
 The same result goes to stdout as one JSON document, indented two spaces, with its keys in
-alphabetical order. It carries an integer `schema_version` (56 in this build); read that number
+alphabetical order. It carries an integer `schema_version` (58 in this build); read that number
 and ignore keys you do not use. The opening entries of one run's document, with the entries
 between them left out:
 
@@ -111,7 +111,7 @@ between them left out:
   "converged": true,
   "method": "rhf",
   "molecule_units": "angstrom",
-  "schema_version": 56,
+  "schema_version": 58,
   ...
 ```
 
@@ -125,7 +125,7 @@ the record stating that the quantity was not measured — never a fabricated zer
 Other keys are **absent** entirely when the run had nothing to say about them: `functional` and
 `xc_grid` on a Hartree-Fock run, `dispersion` when the input wrote no `[dispersion]` block, every
 analysis block under `[properties]` that was not asked for, the `symmetry` blocks when the labeling
-stage did not run, and `term_counters`, `certified_bound` and `qfmm_model` outside the runs that
+stage did not run, `orientation` when the molecule was calculated as given, and `term_counters`, `certified_bound` and `qfmm_model` outside the runs that
 fill them. Absent `functional` and `xc_grid` mean no density functional was named and no grid was
 built; an absent `dispersion` block means no correction was evaluated (not that one evaluated to
 zero); an absent `symmetry` block means the labeling stage did not run. Read absence as the
@@ -136,7 +136,7 @@ statement, not as a missing value.
 | identity | `schema_version`, `build`, `molecule_units`, `method`, `functional`, `xc_grid`, `dispersion` |
 | builder | `builder_axes`, `resources_resolved` |
 | SCF | `converged`, `iterations`, `total_energy_hartree`, `electronic_energy_hartree`, `energy_delta_hartree`, `rms_density_delta`, `spin_squared`, `num_removed_overlap_directions` |
-| symmetry | `symmetry`, `symmetry_beta`, `symmetry_blocking` |
+| symmetry | `orientation`, `symmetry`, `symmetry_beta`, `symmetry_blocking` |
 | properties | `populations`, `moments`, `charges`, `esp`, `eddb`, `fukui`, `nalewajski`, `nocv`, `density_at_nuclei`, `qtaim`, `molden`, `xc_gradient` |
 | gradient | `total_gradient` |
 | integrity | `term_counters`, `certified_bound`, `qfmm_model` |

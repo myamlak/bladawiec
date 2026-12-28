@@ -52,7 +52,7 @@ using qcx::testing::ToTensor;
 // R = 1.8326 Bohr, and the H2 Slater RKS/UKS pin of the driver's own cells.
 constexpr double kOhRohfReferenceEnergy = -74.36153805173;
 constexpr double kOhUhfReferenceEnergy = -74.36264494805;
-constexpr double kH2SlaterReferenceEnergy = -1.025009958088;
+constexpr double kH2SlaterReferenceEnergy = -1.025010356534;
 
 // H = T + V from the one-electron engines.
 qcx::Result<CpuTensor2> BuildCoreHamiltonian(const qcx::molecule::Molecule& molecule,

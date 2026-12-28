@@ -6,6 +6,7 @@
 #include "qcx/memory/tensor.hpp"
 #include "qcx/molecule/molecule.hpp"
 #include "qcx/properties/refusals.hpp"
+#include "qcx/properties/xc_symmetry.hpp"
 
 #include <Eigen/Core>
 #include <array>
@@ -326,8 +327,12 @@ qcx::Result<SpinReferenceData> BuildSpinReferenceData(
     if (options.xc.has_value())
     {
         const TotalGradientXcOptions& xcOptions = *options.xc;
-        auto created = qcx::grid::XcGridEngine::Create(
-            molecule, basisSet, xcOptions.functional, xcOptions.grid);
+        auto created = CreateXcGridEngine(molecule,
+                                          basisSet,
+                                          xcOptions.functional,
+                                          xcOptions.grid,
+                                          reference.densityAlpha,
+                                          reference.densityBeta);
 
         if (!created.has_value())
         {

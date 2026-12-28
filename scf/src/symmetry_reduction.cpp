@@ -19,4 +19,8 @@ qcx::Result<qcx::integrals::SymmetryReduction> BuildSymmetryReduction(
     return internal::BuildSymmetryReduction(molecule, basisSet, analysis);
 }
 
+std::optional<Eigen::Matrix3d> FindSymmetryFrame(const qcx::molecule::Molecule& molecule) {
+    return internal::FindSymmetryFrame(molecule, qcx::symmetry::DetectPointGroup(molecule));
+}
+
 } // namespace qcx::scf

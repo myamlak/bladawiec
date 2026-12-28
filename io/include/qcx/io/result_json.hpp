@@ -2129,6 +2129,15 @@ struct RunBuild {
 /// The machine-readable result of one run.
 /// \ingroup qcx-io
 
+/// The orientation a run was calculated in, when it is not that of the input.
+/// Public aggregate: the fields are the API (aggregate-struct exemption, G3).
+/// \ingroup qcx-io
+struct RunOrientation {
+    /// The rotation R: the run used the coordinates R x for the positions x of
+    /// the input.
+    std::array<std::array<double, 3>, 3> rotation = {};
+};
+
 struct RunResult {
     /// The JSON schema version, serialized as "schema_version". Bump on
     /// any change a JSON consumer must notice (a key added or removed, a
@@ -2413,7 +2422,14 @@ struct RunResult {
     /// and `stability` (an array of RunStabilityChannel records), requested
     /// by `[properties] total_hessian`, `static_polarizability` and
     /// `stability`. Each block is absent unless requested, never zero-filled.
-    static constexpr int kSchemaVersion = 57;
+    ///
+    /// Schema 58 adds the top-level `orientation` block (RunOrientation):
+    /// present exactly when the run was calculated in a turned orientation.
+    /// All other results are stated for the orientation of the input.
+    static constexpr int kSchemaVersion = 58;
+
+    /// The turn into the symmetry axes; absent for a molecule calculated as given.
+    std::optional<RunOrientation> orientation;
 
     bool converged = false; ///< True when a convergence criterion fired.
     int iterations = 0; ///< Iterations spent; the budget when not converged.

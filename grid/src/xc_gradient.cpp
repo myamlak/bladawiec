@@ -317,8 +317,17 @@ qcx::Result<excgrid::XcKernelValue> EvaluateKernel(
     inputs.Set(excgrid::Component::TauA, alpha.tau);
     inputs.Set(excgrid::Component::TauB, beta.tau);
 
+    // The density of a density matrix that is not positive, such as a trial matrix of an
+    // iteration, can be negative in the tail. Such a point is empty, whatever the size of
+    // the value; a sigmaAb just beyond the Cauchy-Schwarz limit is moved back to it.
     excgrid::PointResult result;
-    const excgrid::KernelStatus status = functional.EvaluatePoint(inputs, result);
+    excgrid::KernelStatus status =
+        excgrid::RoundPointIntoDomain(inputs, std::numeric_limits<double>::infinity());
+
+    if (status == excgrid::KernelStatus::kOk)
+    {
+        status = functional.EvaluatePointChecked(inputs, result);
+    }
 
     if (status != excgrid::KernelStatus::kOk)
     {
@@ -1406,15 +1415,29 @@ qcx::Result<XcGradientEvaluation> EvaluateXcGradient(
     const excgrid::GridDerivativeProvider& provider,
     const XcIntegrationThresholds& thresholds,
     const XcBatchSettings& batch) {
-    return EvaluateXcGradient(engine.Grid().Blocks(),
-                              provider,
-                              engine.Evaluator(),
-                              engine.Functional(),
-                              engine.ShellEnvelopes(),
-                              thresholds,
-                              batch,
-                              densityAlpha,
-                              densityBeta);
+    auto symmetric = engine.CheckSymmetry("EvaluateXcGradient", densityAlpha, densityBeta);
+
+    if (!symmetric.has_value())
+    {
+        return std::unexpected(symmetric.error());
+    }
+
+    auto evaluation = EvaluateXcGradient(engine.Grid().Blocks(),
+                                         provider,
+                                         engine.Evaluator(),
+                                         engine.Functional(),
+                                         engine.ShellEnvelopes(),
+                                         thresholds,
+                                         batch,
+                                         densityAlpha,
+                                         densityBeta);
+
+    if (evaluation.has_value())
+    {
+        engine.Average().Gradient(evaluation->gradient);
+    }
+
+    return evaluation;
 }
 
 qcx::Result<XcGridMotionHessian> EvaluateXcGridMotionHessian(
@@ -2759,14 +2782,28 @@ qcx::Result<XcGridMotionHessian> EvaluateXcGridMotionHessian(
     const Eigen::MatrixXd& densityBeta,
     const excgrid::GridDerivativeProvider& provider,
     const XcIntegrationThresholds& thresholds) {
-    return EvaluateXcGridMotionHessian(engine.Grid().Blocks(),
-                                       provider,
-                                       engine.Evaluator(),
-                                       engine.Functional(),
-                                       engine.ShellEnvelopes(),
-                                       thresholds,
-                                       densityAlpha,
-                                       densityBeta);
+    auto symmetric = engine.CheckSymmetry("EvaluateXcGridMotionHessian", densityAlpha, densityBeta);
+
+    if (!symmetric.has_value())
+    {
+        return std::unexpected(symmetric.error());
+    }
+
+    auto evaluation = EvaluateXcGridMotionHessian(engine.Grid().Blocks(),
+                                                  provider,
+                                                  engine.Evaluator(),
+                                                  engine.Functional(),
+                                                  engine.ShellEnvelopes(),
+                                                  thresholds,
+                                                  densityAlpha,
+                                                  densityBeta);
+
+    if (evaluation.has_value())
+    {
+        engine.Average().Hessian(evaluation->hessian);
+    }
+
+    return evaluation;
 }
 
 } // namespace qcx::grid

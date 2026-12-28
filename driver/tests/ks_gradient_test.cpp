@@ -403,11 +403,10 @@ TEST(KsGradientTest, TheRunGradientMatchesAFiniteDifferenceOfItsOwnEnergy) {
         const auto minusEnergy = DisplacedEnergy(minus, spinDensity);
         ASSERT_TRUE(minusEnergy.has_value()) << minusEnergy.error().message;
 
-        // The grid and the selection must not move with the displacement: a
-        // point trimmed in or out, or a shell switching on or off, makes the
-        // difference discontinuous, and nothing else here would say so.
-        ASSERT_EQ(plusEnergy->points, minusEnergy->points)
-            << "the grid's point set moved with the displacement";
+        // The selection must not move with the displacement: a shell that
+        // switches on or off makes the difference discontinuous, and nothing
+        // else here would say so. A point may come or go, because the weights
+        // of the partition reach zero smoothly.
         ASSERT_EQ(plusEnergy->shellKeeps, walked->counts.shellKeeps)
             << "the selection moved with the displacement";
 

@@ -1,6 +1,7 @@
 #include "qcx/grid/xc_kernel_gradient.hpp"
 
 #include "internal/xc_kernel_common.hpp"
+#include "internal/xc_kernel_gradient_checks.hpp"
 #include "internal/xc_point_assembly.hpp"
 #include "qcx/grid/ao_evaluator.hpp"
 #include "qcx/grid/refusals.hpp"
@@ -211,6 +212,13 @@ qcx::Result<XcKernelDerivativeBlock> EvaluateXcKernelDerivativeBlock(
                        "AOCount()"});
     }
 
+    auto symmetric = engine.CheckSymmetry("EvaluateXcKernelDerivativeBlock", density, density);
+
+    if (!symmetric.has_value())
+    {
+        return std::unexpected(symmetric.error());
+    }
+
     const std::span<const ShellEnvelope> envelopes = engine.ShellEnvelopes();
 
     if (envelopes.size() != engine.Evaluator().ShellRanges().size())
@@ -249,10 +257,15 @@ qcx::Result<XcKernelDerivativeBlock> EvaluateXcKernelDerivativeBlock(
 
     const std::vector<std::size_t>& atomOfAo = *builtAtomOfAo;
 
-    // The atom count the request addresses: every atom the grid carries a point
-    // for. A molecular grid has a subgrid per atom, so the maximum owning atom
-    // index plus one is the molecule's atom count.
+    // The atoms of the points and of the shells: a grid reduced by symmetry has
+    // no points at some atoms.
     std::size_t atomCount = 0;
+
+    for (const ShellEnvelope& shell : envelopes)
+    {
+        atomCount = std::max(atomCount, shell.atomIndex + 1);
+    }
+
     std::size_t totalPoints = 0;
 
     for (const excgrid::Block& block : engine.Grid().Blocks())
@@ -837,6 +850,22 @@ qcx::Result<XcKernelDerivativeBlock> EvaluateXcKernelDerivativeBlock(
                     }
                 }
             }
+        }
+    }
+
+    if (engine.IsReduced())
+    {
+        auto completed = internal::CompleteOrbitalBlocks(engine.Average(),
+                                                         "EvaluateXcKernelDerivativeBlock",
+                                                         moCoefficients,
+                                                         block.numOccupied,
+                                                         block.numVirtual,
+                                                         block.values,
+                                                         block.occupiedOccupied);
+
+        if (!completed.has_value())
+        {
+            return std::unexpected(completed.error());
         }
     }
 

@@ -4,6 +4,7 @@
 #include "qcx/error.hpp"
 #include "qcx/grid/ao_evaluator.hpp"
 #include "qcx/grid/shell_screening.hpp"
+#include "qcx/grid/xc_symmetry.hpp"
 #include "qcx/molecule/molecule.hpp"
 
 #include <Eigen/Core>
@@ -176,6 +177,9 @@ public:
     /// whose RequiredMask() names a component the engine does not supply is
     /// refused at Create.
     /// \param settings The grid build parameters.
+    /// \param symmetry The symmetry of the molecule; empty by default. With it
+    /// the grid keeps one of every set of equivalent points, and the engine
+    /// integrates only densities that have this symmetry (IsTotallySymmetric).
     /// \returns The engine, or an Error: kInvalidArgument for an unknown
     /// functional name, a molecule whose coordinates are unusable, or grid
     /// parameters excgrid rejects; kUnimplemented for a range-separated name
@@ -188,7 +192,17 @@ public:
     static qcx::Result<XcGridEngine> Create(const qcx::molecule::Molecule& molecule,
                                             const qcx::basisset::BasisSet& basis,
                                             std::string_view functionalName,
-                                            const XcGridSettings& settings = {});
+                                            const XcGridSettings& settings = {},
+                                            const XcSymmetry& symmetry = {});
+
+    /// Whether every operation of the engine's symmetry maps the density matrix
+    /// to itself, to 1e-9 of its largest element. The Fock builders ask the
+    /// same of a density (FockBuildOptions::symmetryStrongForm).
+    /// \param density A density matrix, AOCount() x AOCount().
+    /// \returns True as well for an engine without symmetry; false for a matrix
+    /// of another size.
+    /// \ingroup qcx-grid
+    [[nodiscard]] bool IsTotallySymmetric(const Eigen::MatrixXd& density) const;
 
     /// Move construction.
     XcGridEngine(XcGridEngine&&) = default;
@@ -314,8 +328,38 @@ public:
         return _grid.BlockCount();
     }
 
+    /// Whether the grid is reduced by the symmetry of the molecule.
+    /// \returns True for an engine created with a symmetry.
+    [[nodiscard]] bool IsReduced() const noexcept {
+        return _average.Order() != 0;
+    }
+
+    /// The completion of sums over a reduced grid.
+    /// \returns The average over the group; without symmetry it changes nothing.
+    [[nodiscard]] const SymmetryAverage& Average() const noexcept {
+        return _average;
+    }
+
+    /// The parameters the grid was built with, for a derivative provider of the
+    /// same grid (excgrid::CreateGridDerivativeProvider).
+    /// \returns The parameters, the symmetry included.
+    [[nodiscard]] const excgrid::GridParams& GridParameters() const noexcept {
+        return _params;
+    }
+
+    /// Checks that two spin densities can be integrated on this grid.
+    /// \param operation The name of the caller, for the message.
+    /// \param densityAlpha The alpha spin density.
+    /// \param densityBeta The beta spin density.
+    /// \returns kInvalidArgument when the grid is reduced and a density does not
+    /// have the symmetry (IsTotallySymmetric).
+    [[nodiscard]] qcx::Result<void> CheckSymmetry(std::string_view operation,
+                                                  const Eigen::MatrixXd& densityAlpha,
+                                                  const Eigen::MatrixXd& densityBeta) const;
+
     /// The block grid the engine walks, for consumers integrating further
-    /// quantities on the same point set.
+    /// quantities on the same point set. A reduced grid gives correct sums only
+    /// for quantities with the symmetry of the molecule.
     /// \returns The grid.
     [[nodiscard]] const excgrid::BlockGrid& Grid() const noexcept {
         return _grid;
@@ -350,13 +394,17 @@ private:
     XcGridEngine(excgrid::BlockGrid grid,
                  const excgrid::XcFunctional* functional,
                  AoEvaluator evaluator,
-                 std::vector<ShellEnvelope> envelopes) noexcept;
+                 std::vector<ShellEnvelope> envelopes,
+                 excgrid::GridParams params,
+                 SymmetryAverage average) noexcept;
 
     excgrid::BlockGrid _grid;
     // Borrowed from excgrid's kernel registry, which outlives every engine.
     const excgrid::XcFunctional* _functional;
     AoEvaluator _evaluator;
     std::vector<ShellEnvelope> _envelopes;
+    excgrid::GridParams _params;
+    SymmetryAverage _average;
     std::size_t _aoCount;
 };
 

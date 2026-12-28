@@ -277,11 +277,30 @@ hardware thread is available; `thread_cap = 1` restricts the run to one.
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `full_group` | bool | `true` | the full-group labeling stage; `false` disables it |
+| `reorient` | bool | `true` | calculate a molecule whose symmetry axes are not along x, y and z in a turned orientation; `false` calculates it as given |
 
 With `full_group = true` the run labels its orbitals and states the point group it found. With
 `false` the stage does not run at all and the result carries no symmetry block. The `rohf` and
 `roks` methods require `false`: the stage does not preserve the closed/open split those methods are
 built from, so a `true` there is refused by name rather than run.
+
+The integrals and the integration grid use the symmetry operations along the coordinate axes. With
+`reorient = true` a molecule in another orientation is turned about the origin first, so that all of
+them can be used, and the results are turned back: positions, vectors, tensors and per-atom values
+are those of the input. The `orientation` block of the result has the rotation. Files with orbitals
+or densities (`[properties.molden]`, density dumps, checkpoints) are in the turned orientation, and
+the points of an electrostatic-potential fit depend on it. Set `reorient = false` for such files in
+the input's own orientation, and to continue from a checkpoint that an earlier version wrote for a
+molecule that is not along the axes.
+
+An operation is used if it holds to 1e-9 Bohr. Coordinates rounded to a few digits in an orientation
+off the axes have lost their symmetry: write them with all their digits, or place the molecule on the
+axes, where rounding keeps it.
+
+A Kohn-Sham run also integrates over the symmetry-unique points of the grid only. The energy is that
+of the full grid up to rounding for groups whose operations map the angular grid onto itself, and
+within the grid error otherwise. An open-shell run whose density has a lower symmetry than the
+molecule, and a run with `properties` that need the full grid, use the full grid.
 
 ### `[grid]`
 
@@ -298,8 +317,8 @@ grid, and writing this block on one is refused.
 | `block_target` | integer | `1024` | points per spatial block; at least 1 |
 
 The Lebedev sizes this build carries are 6, 14, 26, 38, 50, 74, 86, 110, 146, 170, 194, 230, 266,
-302, 350 and 434. An unknown size is refused with that list. The Becke partitioning needs a
-Bragg-Slater radius; the table covers Z = 1..46 and a heavier atom is refused by name
+302, 350 and 434. An unknown size is refused with that list. The grids cover the elements
+with a tabulated Bragg-Slater radius, Z = 1..94; a heavier atom is refused by name
 (`grid.becke-partition.bragg-slater-radius`).
 
 ### `[dispersion]`

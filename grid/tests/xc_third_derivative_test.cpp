@@ -1,9 +1,6 @@
 // The excgrid kernel seam as this consumer pins it: the contract version, the
 // third-derivative entry point's signature, its default refusal, and the wire
-// values of Request and KernelStatus. excgrid 0.36.0 ships the third-derivative
-// tier for a named tranche; the seam tests pin that tranche and the default
-// refusal for every other name, and the pins are what make a seam change move
-// this tree instead of silently reinterpreting it.
+// values of Request and KernelStatus.
 
 #include "qcx/grid/xc_third_derivative.hpp"
 
@@ -147,55 +144,15 @@ TEST(ExcgridKernelContractTest, TheSeamRefusesByDefaultAndLeavesTheOutputsUntouc
     }
 }
 
-// excgrid ships the third tier as a per-functional tranche: these names
-// publish a non-empty ThirdDerivativeMask and answer; every other registry
-// name keeps the default refusal. The 0.36.0 tranche is the 31 names served by
-// the 0.15.0 tranche, sr_becke88_w033 and the 0.31.0 tranche-2 kernels and
-// composites; the four kinetic-energy entries remain refused. A name joining
-// or leaving the tranche in a later pin fails here by name, never silently.
-constexpr std::array<std::string_view, 31> kThirdTierTranche = {
-    "slater",   "vwn5",      "vwn3",     "pw92",
-    "svwn",     "spw92",     "becke88",  "sr_becke88_w033",
-    "pw91_x",   "pbe_x",     "revpbe_x", "rpbe_x",
-    "mpw91_x",  "pbesol_x",  "lyp",      "pbe_c",
-    "pw91_c",   "p86",       "pbe",      "pw91",
-    "revpbe",   "rpbe",      "mpw91",    "pbesol",
-    "b3lyp",    "cam_b3lyp", "pbe0",     "b3pw91",
-    "mpw1pw91", "bhandhlyp", "b3p86"};
-
-TEST(ExcgridKernelContractTest, OnlyTheTrancheAnswersTheThirdTier) {
+TEST(ExcgridKernelContractTest, EveryFunctionalAnswersTheThirdTier) {
     const std::span<const std::string_view> names = excgrid::FunctionalNames();
-
     ASSERT_FALSE(names.empty());
 
     for (const std::string_view name : names)
     {
-        const auto resolved = excgrid::ResolveFunctional(name, excgrid::ConsumerSupport{true});
-        ASSERT_TRUE(resolved.has_value()) << name;
-        const excgrid::XcFunctional* functional = *resolved;
-
-        const bool inTranche =
-            std::find(kThirdTierTranche.begin(), kThirdTierTranche.end(), name) !=
-            kThirdTierTranche.end();
-
-        EXPECT_EQ(functional->ThirdDerivativeMask().bits != 0, inTranche) << name;
-
-        if (inTranche)
-        {
-            continue;
-        }
-
-        excgrid::PointInputs inputs;
-        inputs.Set(excgrid::Component::RhoA, 0.5);
-        inputs.Set(excgrid::Component::RhoB, 0.5);
-
-        excgrid::PointResult result;
-        std::array<double, 2> contracted{};
-        const std::array<double, 1> rightHandSide{1.0};
-
-        EXPECT_EQ(functional->EvaluatePointWithThirdDerivatives(
-                      inputs, rightHandSide, result, contracted),
-                  excgrid::KernelStatus::kRefusedUnsupportedCapability)
+        const auto functional = excgrid::ResolveFunctional(name, excgrid::ConsumerSupport{true});
+        ASSERT_TRUE(functional.has_value()) << name;
+        EXPECT_EQ((*functional)->ThirdDerivativeMask().bits, (*functional)->RequiredMask().bits)
             << name;
     }
 }

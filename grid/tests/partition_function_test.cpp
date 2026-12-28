@@ -105,10 +105,18 @@ TEST(PartitionFunctionTest, FarAwayPointBelongsToNearestAtom) {
     EXPECT_GT(weights[1], 0.999);
 }
 
-TEST(PartitionFunctionTest, BraggSlaterRadiiAreTabulated) {
-    EXPECT_NEAR(BraggSlaterRadiusBohr(1), 0.35 * 1.8897261246257702, 1e-12);
-    EXPECT_NEAR(BraggSlaterRadiusBohr(6), 0.70 * 1.8897261246257702, 1e-12);
-    EXPECT_NEAR(BraggSlaterRadiusBohr(8), 0.60 * 1.8897261246257702, 1e-12);
+TEST(PartitionFunctionTest, TheBoundaryIsMeasuredInTheDistanceOfTheNuclei) {
+    const auto molecule = qcx::testing::MakeH2Sto3g();
+    ASSERT_TRUE(molecule.has_value());
+
+    // On the axis, 0.5 bohr from the first of two nuclei 1.4 bohr apart:
+    // mu = (0.5 - 0.9) / 1.4.
+    const double t = (0.5 - 0.9) / 1.4 / 0.64;
+    const double z = t * (35.0 - t * t * (35.0 - t * t * (21.0 - 5.0 * t * t))) / 16.0;
+    const double left = 0.5 * (1.0 - z);
+    const std::vector<double> weights = BeckePartitionWeights({0.5, 0.0, 0.0}, *molecule);
+    EXPECT_NEAR(weights[0], left, 1e-12);
+    EXPECT_NEAR(weights[1], 1.0 - left, 1e-12);
 }
 
 TEST(PartitionFunctionTest, FarAtomsBeyondTheCutoffCostNothing) {
