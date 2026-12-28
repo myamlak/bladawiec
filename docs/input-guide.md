@@ -131,8 +131,8 @@ exchange-correlation potential into the Fock build. Such a run needs `functional
 without one is refused with the common usable names and a link to excgrid's list of the other
 names, which also includes range-separated and VV10 names that qcx refuses.
 
-The [common functionals](https://github.com/myamlak/excgrid/blob/v1.1.0/docs/functionals.md)
-and the [list of other names](https://github.com/myamlak/excgrid/blob/v1.1.0/docs/functional-list.md)
+The [common functionals](https://github.com/myamlak/excgrid/blob/v1.2.0/docs/functionals.md)
+and the [list of other names](https://github.com/myamlak/excgrid/blob/v1.2.0/docs/functional-list.md)
 describe the available functionals, for example `pbe`, `blyp`, `b3lyp`, `pbe0`, `r2scan` and
 `m06_2x`. A name ending in `_x` or `_c` is only exchange or only correlation. For a hybrid, the
 exact exchange is built with its fraction. Functionals with range-separated exchange, such as

@@ -25,6 +25,7 @@
 #include <cstdlib>
 #include <gtest/gtest.h>
 #include <iomanip>
+#include <limits>
 #include <numbers>
 #include <span>
 #include <sstream>
@@ -1195,6 +1196,7 @@ TEST(SymmetryAdaptedGridTest, BlockGridConsumesTheAdaptedRuleAsNodesAndWeights) 
     params.radialPoints = 12;
     params.alpha = 0.5;
     params.trimWeight = 0.0;
+    params.farthestPoint = std::numeric_limits<double>::infinity();
     params.blockTarget = 64;
 
     const excgrid::AngularRuleView view{nodes, weights};
