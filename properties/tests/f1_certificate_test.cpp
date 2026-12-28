@@ -359,7 +359,7 @@ TEST(F1CertificateTest, PublicHfRefusesUntilTheReferenceScopeIsSettled) {
     EXPECT_EQ(*record.referenceModel, F1ReferenceModel::kRepresentedFp64Inputs);
     EXPECT_EQ(record.claimString, "represented_fp64_inputs");
     EXPECT_TRUE(record.hessianEnvelopeAvailable);
-    EXPECT_FALSE(record.inputEnclosureCertified);
+    EXPECT_TRUE(record.inputEnclosureCertified);
     ASSERT_TRUE(record.inputLedger.lambdaMinSLower.has_value());
     ASSERT_TRUE(record.inputLedger.epsilonXUpper.has_value());
     ASSERT_TRUE(record.inputLedger.occupiedFrameErrorUpper.has_value());
@@ -372,7 +372,11 @@ TEST(F1CertificateTest, PublicHfRefusesUntilTheReferenceScopeIsSettled) {
     EXPECT_LE(*record.inputLedger.projectorErrorUpper, 1e-7);
     EXPECT_FALSE(record.inputLedger.eriExactGaussianErrorBound.has_value());
     EXPECT_FALSE(record.inputLedger.eriE0Max.has_value());
-    EXPECT_FALSE(record.inputLedger.contractionRoundingNorm.has_value());
+    ASSERT_TRUE(record.inputLedger.contractionRoundingNorm.has_value());
+    ASSERT_TRUE(record.inputLedger.hessianInputErrorNorm.has_value());
+    EXPECT_GE(*record.inputLedger.contractionRoundingNorm, 0.0);
+    EXPECT_GE(*record.inputLedger.hessianInputErrorNorm, 0.0);
+    EXPECT_FALSE(record.inputLedger.xcPotentialErrorNorm.has_value());
     EXPECT_EQ(record.inputLedger.eriReferenceValues, "represented_fp64");
     EXPECT_FALSE(record.xcProvenance.has_value());
 
@@ -407,7 +411,7 @@ TEST(F1CertificateTest, PublicHfRefusesUntilTheReferenceScopeIsSettled) {
     EXPECT_NE(json.find("\"hessian_envelope\":{"), std::string::npos);
     EXPECT_NE(json.find("\"hessian_build_envelope_certified\":false"), std::string::npos);
     EXPECT_NE(json.find("\"projector_path\":{"), std::string::npos);
-    EXPECT_NE(json.find("\"input_enclosure_certified\":false"), std::string::npos);
+    EXPECT_NE(json.find("\"input_enclosure_certified\":true"), std::string::npos);
     EXPECT_NE(json.find("\"xc_provenance_status\":\"not_applicable\""), std::string::npos);
     EXPECT_EQ(json.find("\"xc_certificate_capable\":"), std::string::npos);
     EXPECT_EQ(json.find("nonfinite"), std::string::npos);
@@ -454,6 +458,8 @@ TEST(F1CertificateTest, PublicHfRefusesUntilTheReferenceScopeIsSettled) {
                             "occupied_frame_error_upper",
                             "projector_error_upper",
                             "one_electron_error_norm",
+                            "contraction_rounding_norm",
+                            "hessian_input_error_norm",
                             "eri_exact_gaussian_error_bound",
                             "eri_reference_values",
                             "input_enclosure_certified",

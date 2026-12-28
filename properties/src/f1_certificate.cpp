@@ -828,6 +828,8 @@ struct F1OrbitalHessian {
     double gradientNorm = 0.0;
     double gammaJkUpper = 0.0;
     double hessianBuildErrorUpper = 0.0;
+    double xcPotentialErrorUpper = 0.0;
+    bool xcPotentialErrorAvailable = false;
     std::string hessianBuildMissingTerm;
     F1HessianBuildEnvelope envelope;
 };
@@ -1320,6 +1322,12 @@ qcx::Result<F1Midpoint> BuildF1Midpoint(const qcx::molecule::Molecule& molecule,
     }
 
     occupiedBasisTransposeError.component = occupiedBasisError.component.transpose();
+    const internal::MatrixError densityRoundingProduct =
+        internal::ProductError(midpoint.occupiedBasis,
+                               internal::ZeroError(basis, static_cast<Eigen::Index>(o)),
+                               midpoint.occupiedBasis.transpose(),
+                               internal::ZeroError(static_cast<Eigen::Index>(o), basis),
+                               o);
     const internal::MatrixError densityErrorProduct =
         internal::ProductError(midpoint.occupiedBasis,
                                occupiedBasisError,
@@ -1355,6 +1363,34 @@ qcx::Result<F1Midpoint> BuildF1Midpoint(const qcx::molecule::Molecule& molecule,
             qcx::Refuse(refusal::kF1HessianBuildBoundMissing,
                         "F1 certificate: the J/K contraction error matrix is invalid"));
     }
+
+    const internal::MatrixError jRoundingProduct =
+        internal::ProductError(midpoint.superCoulomb,
+                               internal::ZeroError(n2, n2),
+                               densityVector,
+                               internal::ZeroError(n2, 1),
+                               n2);
+    const internal::MatrixError kRoundingProduct =
+        internal::ProductError(midpoint.superExchange,
+                               internal::ZeroError(n2, n2),
+                               densityVector,
+                               internal::ZeroError(n2, 1),
+                               n2);
+    const double contractionRoundingUpper = internal::SumSpectralUpper(
+        {internal::HessianBuildMulUp(2.0, internal::FrobeniusUpper(densityRoundingProduct)),
+         internal::FrobeniusUpper(jRoundingProduct),
+         internal::FrobeniusUpper(kRoundingProduct)});
+
+    if (!internal::MatrixErrorValid(densityRoundingProduct) ||
+        !internal::MatrixErrorValid(jRoundingProduct) ||
+        !internal::MatrixErrorValid(kRoundingProduct) || !std::isfinite(contractionRoundingUpper))
+    {
+        return std::unexpected(
+            qcx::Refuse(refusal::kF1HessianBuildBoundMissing,
+                        "F1 certificate: the contraction rounding norm is non-finite"));
+    }
+
+    midpoint.inputLedger.contractionRoundingNorm = contractionRoundingUpper;
 
     internal::MatrixError jMatrixError = internal::ZeroError(basis, basis);
     internal::MatrixError kMatrixError = internal::ZeroError(basis, basis);
@@ -2237,6 +2273,8 @@ qcx::Result<F1OrbitalHessian> BuildF1OrbitalHessian(
 
     Eigen::MatrixXd symmetricHessian = 0.5 * (hessian + hessian.transpose());
     internal::HessianBuildTerms terms = ComputeF1HessianTerms(midpoint);
+    double xcPotentialErrorUpper = 0.0;
+    bool xcPotentialErrorAvailable = false;
 
     if (midpoint.hasXc)
     {
@@ -2246,6 +2284,9 @@ qcx::Result<F1OrbitalHessian> BuildF1OrbitalHessian(
         {
             return std::unexpected(envelope.error());
         }
+
+        xcPotentialErrorUpper = envelope->potentialErrorAoUpper;
+        xcPotentialErrorAvailable = true;
 
         const auto normUp = [](const Eigen::MatrixXd& matrix) {
             double sum = 0.0;
@@ -2383,6 +2424,8 @@ qcx::Result<F1OrbitalHessian> BuildF1OrbitalHessian(
                               : std::numeric_limits<double>::infinity();
     result.gammaJkUpper = midpoint.gammaJkUpper;
     result.hessianBuildErrorUpper = hessianBuildErrorUpper;
+    result.xcPotentialErrorUpper = xcPotentialErrorUpper;
+    result.xcPotentialErrorAvailable = xcPotentialErrorAvailable;
     result.hessianBuildMissingTerm = assembled.missingTerm;
     result.envelope = buildEnvelope;
     return result;
@@ -3294,6 +3337,34 @@ qcx::Result<F1CertificateRecord> CertifyXcCurvature(const qcx::molecule::Molecul
     out.hessianBuildEnvelopeCertified = orbital.envelope.allTermsCertified;
     out.projectorPath.occupiedRank = midpoint.o;
     out.projectorPath.proofVersion = "geodesic-path-v1";
+    const auto knownOrZero = [](const std::optional<double>& value) {
+        return value.has_value() ? *value : 0.0;
+    };
+    const double hessianInputError =
+        internal::SumSpectralUpper({midpoint.frame.densityProjectorDifferenceUpper,
+                                    knownOrZero(out.inputLedger.occupiedFrameErrorUpper),
+                                    knownOrZero(out.inputLedger.projectorErrorUpper),
+                                    knownOrZero(out.inputLedger.epsilonXUpper),
+                                    knownOrZero(out.inputLedger.aoValueRadiusMax),
+                                    knownOrZero(out.inputLedger.aoGradientRadiusMax),
+                                    knownOrZero(out.inputLedger.rhoWidthMax),
+                                    knownOrZero(out.inputLedger.sigmaWidthMax)});
+
+    if (!std::isfinite(hessianInputError))
+    {
+        return fail(qcx::Refuse(refusal::kF1HessianBuildBoundMissing,
+                                "F1 certificate: the Hessian input error norm is non-finite"));
+    }
+
+    out.inputLedger.hessianInputErrorNorm = hessianInputError;
+
+    if (orbital.xcPotentialErrorAvailable && std::isfinite(orbital.xcPotentialErrorUpper) &&
+        orbital.xcPotentialErrorUpper >= 0.0)
+    {
+        out.inputLedger.xcPotentialErrorNorm = orbital.xcPotentialErrorUpper;
+    }
+
+    out.inputEnclosureCertified = ComputeInputEnclosureCertified(out);
 
     if (!std::isfinite(out.hessianBuildErrorUpper) || out.hessianBuildErrorUpper < 0.0)
     {
