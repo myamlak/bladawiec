@@ -3223,7 +3223,7 @@ qcx::Result<F1CertificateRecord> CertifyXcCurvature(const qcx::molecule::Molecul
         return fail(qcx::Refuse(refusal::kF1XcIntervalTierVersionMismatch,
                                 "F1 certificate: the runtime excgrid interval tier '" +
                                     out.intervalTierVersion +
-                                    "' is not the pinned tier-2 contract"));
+                                    "' is not the pinned tier-3 contract"));
     }
 
     if (!internal::IsSupportedF1Functional(options.functional))

@@ -24,7 +24,7 @@
 namespace qcx::properties::internal {
 
 /// The runtime excgrid interval tier this certificate binds to.
-inline constexpr std::string_view kF1IntervalTierVersion = "excgrid-interval-tier-2";
+inline constexpr std::string_view kF1IntervalTierVersion = "excgrid-interval-tier-3";
 
 /// The binary64 unit roundoff, 2^-53.
 inline constexpr double kF1UnitRoundoff = 1.0 / 9007199254740992.0;
