@@ -972,6 +972,65 @@ TEST(F1CertificateTest, IntervalRouteC2AndAbsoluteWeightAccumulation) {
     EXPECT_EQ(downResult.error().id, qcx::properties::refusal::kF1XcCurvatureRadiusUnverified.id);
 }
 
+TEST(F1CertificateTest, OutwardRadiusAndRelaxationEnergyBounds) {
+    const auto radiusBracket = [](double s, double gradientNorm, double mu, double gamma) {
+        return mu * s - 4.0 * gradientNorm - 4.0 * gamma * s * s - 6.0 * gamma * s * s * s;
+    };
+
+    auto zeroCurvature = qcx::properties::internal::F1CertifiedRelaxationRadius(1.0, 0.1, 0.0);
+    ASSERT_TRUE(zeroCurvature.has_value()) << zeroCurvature.error().message;
+    EXPECT_GE(*zeroCurvature, 0.4);
+    EXPECT_LE(*zeroCurvature, 0.4 + 1e-15);
+
+    const double mu = 1.0;
+    const double gradientNorm = 0.1;
+    const double gamma = 0.01;
+    auto curved = qcx::properties::internal::F1CertifiedRelaxationRadius(mu, gradientNorm, gamma);
+    ASSERT_TRUE(curved.has_value()) << curved.error().message;
+    EXPECT_GT(*curved, 0.0);
+    EXPECT_GE(radiusBracket(*curved, gradientNorm, mu, gamma), -64.0 * 2.220446049250313e-16);
+    EXPECT_LE(radiusBracket(*curved, gradientNorm, mu, gamma), 1e-12);
+    // Independent bisection reference for the first positive root.
+    double low = 0.0;
+    double high = 1.0;
+    ASSERT_GT(radiusBracket(high, gradientNorm, mu, gamma), 0.0);
+
+    for (int iteration = 0; iteration < 100; ++iteration)
+    {
+        const double middle = 0.5 * (low + high);
+
+        if (radiusBracket(middle, gradientNorm, mu, gamma) > 0.0)
+        {
+            high = middle;
+        } else
+        {
+            low = middle;
+        }
+    }
+
+    EXPECT_GE(*curved, low - 1e-14);
+    EXPECT_LE(*curved, high + 1e-14);
+
+    auto infeasible = qcx::properties::internal::F1CertifiedRelaxationRadius(1.0, 100.0, 1.0);
+    ASSERT_FALSE(infeasible.has_value());
+    EXPECT_EQ(infeasible.error().id, qcx::properties::refusal::kF1RelaxationBoundUnavailable.id);
+
+    Eigen::MatrixXd hessian = Eigen::MatrixXd::Identity(2, 2);
+    hessian(1, 1) = 2.0;
+    Eigen::VectorXd gradient(2);
+    gradient << 1.0, 0.0;
+    auto energy = qcx::properties::internal::F1CertifiedRelaxationEnergyUpper(
+        hessian, gradient, gradient.norm(), 2.0, 0.0, 0.1);
+    ASSERT_TRUE(energy.has_value()) << energy.error().message;
+    EXPECT_GE(*energy, 2.0);
+    EXPECT_LE(*energy, 2.0 + 1e-14);
+
+    auto badRadius = qcx::properties::internal::F1CertifiedRelaxationEnergyUpper(
+        hessian, gradient, gradient.norm(), 2.0, 0.0, -0.1);
+    ASSERT_FALSE(badRadius.has_value());
+    EXPECT_EQ(badRadius.error().id, qcx::properties::refusal::kF1RelaxationBoundUnavailable.id);
+}
+
 TEST(F1CertificateTest, OutwardPrimitiveContractsAndUnderflow) {
     using qcx::properties::internal::F1Up;
     using qcx::properties::internal::F1UpAdd;

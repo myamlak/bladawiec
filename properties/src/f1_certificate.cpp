@@ -2002,10 +2002,17 @@ internal::HessianBuildTerms ComputeF1HessianTerms(const F1Midpoint& midpoint) {
                                                 std::abs(u(qIndex))),
                     internal::HessianBuildMulUp(std::abs(w(pIndex)),
                                                 occupiedBasisError.component(qIndex, iIndex)));
+                const double crossPropagation = internal::HessianBuildAddUp(
+                    internal::HessianBuildMulUp(occupiedBasisError.component(pIndex, iIndex),
+                                                virtualBasisError.component(qIndex, aIndex)),
+                    internal::HessianBuildMulUp(virtualBasisError.component(pIndex, aIndex),
+                                                occupiedBasisError.component(qIndex, iIndex)));
                 deltaError.component(row, static_cast<Eigen::Index>(k)) =
                     internal::HessianBuildAddUp(
                         internal::HessianBuildMulUp(internal::HessianBuildGammaUp(3), magnitude),
-                        internal::HessianBuildAddUp(firstPropagation, secondPropagation));
+                        internal::HessianBuildAddUp(
+                            internal::HessianBuildAddUp(firstPropagation, secondPropagation),
+                            crossPropagation));
             }
         }
     }
@@ -4186,5 +4193,22 @@ std::string F1CertificateRecordToJson(const F1CertificateRecord& record) {
     auto json = TryF1CertificateRecordToJson(record);
     return json.has_value() ? std::move(*json) : std::string{};
 }
+
+namespace internal {
+
+qcx::Result<double> F1CertifiedRelaxationRadius(double mu, double gradientNorm, double gamma) {
+    return F1Radius(mu, gradientNorm, gamma);
+}
+
+qcx::Result<double> F1CertifiedRelaxationEnergyUpper(const Eigen::MatrixXd& hessian,
+                                                     const Eigen::VectorXd& gradient,
+                                                     double gradientNorm,
+                                                     double mu,
+                                                     double gamma,
+                                                     double radius) {
+    return ComputeF1RelaxationEnergyUpper(hessian, gradient, gradientNorm, mu, gamma, radius);
+}
+
+} // namespace internal
 
 } // namespace qcx::properties

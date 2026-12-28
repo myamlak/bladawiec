@@ -299,4 +299,28 @@ struct DensitySigmaBox {
     const AoPointEnclosure& ao,
     const Eigen::MatrixXd& coefficientEntryRadius);
 
+/// Outward certified relaxation-radius root for the certificate helper.
+/// \param mu Certified curvature lower bound.
+/// \param gradientNorm Outward orbital-gradient norm upper bound.
+/// \param gamma Curvature-norm upper bound.
+/// \returns The radius upper endpoint, or properties.f1-relaxation-bound-unavailable.
+[[nodiscard]] qcx::Result<double> F1CertifiedRelaxationRadius(double mu,
+                                                              double gradientNorm,
+                                                              double gamma);
+
+/// Outward relaxation-energy upper bound for the certificate helper.
+/// \param hessian The symmetric occupancy-rotation Hessian.
+/// \param gradient The orbital-gradient vector.
+/// \param gradientNorm Outward gradient norm upper bound.
+/// \param mu Certified curvature lower bound.
+/// \param gamma Curvature-norm upper bound.
+/// \param radius Certified radius upper endpoint.
+/// \returns The min(B, B2) upper bound, or properties.f1-relaxation-bound-unavailable.
+[[nodiscard]] qcx::Result<double> F1CertifiedRelaxationEnergyUpper(const Eigen::MatrixXd& hessian,
+                                                                   const Eigen::VectorXd& gradient,
+                                                                   double gradientNorm,
+                                                                   double mu,
+                                                                   double gamma,
+                                                                   double radius);
+
 } // namespace qcx::properties::internal
