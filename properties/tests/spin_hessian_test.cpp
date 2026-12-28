@@ -561,4 +561,85 @@ TEST(SpinHessianTest, TheSpinFockResponseActsOnTheLongRangeKernel) {
         (largeApplied->second[0] - legacyApplied->second[0]).cwiseAbs().maxCoeff(), 0.0, 1e-7);
 }
 
+TEST(SpinHessianTest, TheSpinFockResponseLongRangeLimitsAndSpinIsolation) {
+    using ResponsePair = std::pair<std::vector<Eigen::MatrixXd>, std::vector<Eigen::MatrixXd>>;
+    const auto basis = qcx::testing::MakeH2oSto3gBasis();
+    ASSERT_TRUE(basis.has_value()) << basis.error().message;
+    const auto molecule = MakeDistortedWater();
+    ASSERT_TRUE(molecule.has_value()) << molecule.error().message;
+    Eigen::MatrixXd alpha = Eigen::MatrixXd::Constant(7, 7, 0.02);
+    Eigen::MatrixXd beta = Eigen::MatrixXd::Constant(7, 7, -0.01);
+
+    for (Eigen::Index index = 0; index < 7; ++index)
+    {
+        alpha(index, index) += 0.004 * static_cast<double>(index + 1);
+        beta(index, index) -= 0.002 * static_cast<double>(index + 1);
+    }
+
+    const Eigen::MatrixXd zero = Eigen::MatrixXd::Zero(7, 7);
+    const std::vector<Eigen::MatrixXd> alphaDirections = {alpha};
+    const std::vector<Eigen::MatrixXd> betaDirections = {beta};
+    const std::vector<Eigen::MatrixXd> zeroDirections = {zero};
+
+    const auto applyWith =
+        [&](const qcx::response::ExactExchangeSplit& split,
+            const std::vector<Eigen::MatrixXd>& alphaInput,
+            const std::vector<Eigen::MatrixXd>& betaInput) -> qcx::Result<ResponsePair> {
+        auto created = qcx::properties::internal::SpinFockResponse::Create(
+            *molecule, *basis, 7, split, nullptr, qcx::integrals::FockBuildOptions{});
+
+        if (!created.has_value())
+        {
+            return std::unexpected(created.error());
+        }
+
+        auto applied = created->Apply(7, alphaInput, betaInput);
+
+        if (!applied.has_value())
+        {
+            return std::unexpected(applied.error());
+        }
+
+        return std::move(*applied);
+    };
+
+    const auto legacy = applyWith({0.5, 0.0, 0.0}, alphaDirections, betaDirections);
+    ASSERT_TRUE(legacy.has_value()) << legacy.error().message;
+    const auto zeroWithOmega = applyWith({0.5, 0.0, 0.33}, alphaDirections, betaDirections);
+    ASSERT_TRUE(zeroWithOmega.has_value()) << zeroWithOmega.error().message;
+    EXPECT_DOUBLE_EQ((zeroWithOmega->first[0] - legacy->first[0]).cwiseAbs().maxCoeff(), 0.0);
+    EXPECT_DOUBLE_EQ((zeroWithOmega->second[0] - legacy->second[0]).cwiseAbs().maxCoeff(), 0.0);
+
+    const auto smallOmega = applyWith({0.5, 0.25, 1.0e-8}, alphaDirections, betaDirections);
+    ASSERT_TRUE(smallOmega.has_value()) << smallOmega.error().message;
+    EXPECT_NEAR((smallOmega->first[0] - legacy->first[0]).cwiseAbs().maxCoeff(), 0.0, 1e-7);
+    EXPECT_NEAR((smallOmega->second[0] - legacy->second[0]).cwiseAbs().maxCoeff(), 0.0, 1e-7);
+
+    const auto largeOmega = applyWith({0.0, 0.5, 1.0e4}, alphaDirections, betaDirections);
+    ASSERT_TRUE(largeOmega.has_value()) << largeOmega.error().message;
+    EXPECT_NEAR((largeOmega->first[0] - legacy->first[0]).cwiseAbs().maxCoeff(), 0.0, 1e-7);
+    EXPECT_NEAR((largeOmega->second[0] - legacy->second[0]).cwiseAbs().maxCoeff(), 0.0, 1e-7);
+
+    const auto swapped = applyWith({0.0, 0.5, 1.0e4}, betaDirections, alphaDirections);
+    ASSERT_TRUE(swapped.has_value()) << swapped.error().message;
+    EXPECT_NEAR((swapped->first[0] - largeOmega->second[0]).cwiseAbs().maxCoeff(), 0.0, 1e-12);
+    EXPECT_NEAR((swapped->second[0] - largeOmega->first[0]).cwiseAbs().maxCoeff(), 0.0, 1e-12);
+
+    const auto legacyAlphaOnly = applyWith({0.5, 0.0, 0.0}, alphaDirections, zeroDirections);
+    ASSERT_TRUE(legacyAlphaOnly.has_value()) << legacyAlphaOnly.error().message;
+    const auto rshAlphaOnly = applyWith({0.0, 0.5, 1.0e4}, alphaDirections, zeroDirections);
+    ASSERT_TRUE(rshAlphaOnly.has_value()) << rshAlphaOnly.error().message;
+    EXPECT_LE((rshAlphaOnly->second[0] - legacyAlphaOnly->second[0]).cwiseAbs().maxCoeff(), 1e-12);
+    EXPECT_NEAR(
+        (rshAlphaOnly->first[0] - legacyAlphaOnly->first[0]).cwiseAbs().maxCoeff(), 0.0, 1e-7);
+
+    const auto legacyBetaOnly = applyWith({0.5, 0.0, 0.0}, zeroDirections, betaDirections);
+    ASSERT_TRUE(legacyBetaOnly.has_value()) << legacyBetaOnly.error().message;
+    const auto rshBetaOnly = applyWith({0.0, 0.5, 1.0e4}, zeroDirections, betaDirections);
+    ASSERT_TRUE(rshBetaOnly.has_value()) << rshBetaOnly.error().message;
+    EXPECT_LE((rshBetaOnly->first[0] - legacyBetaOnly->first[0]).cwiseAbs().maxCoeff(), 1e-12);
+    EXPECT_NEAR(
+        (rshBetaOnly->second[0] - legacyBetaOnly->second[0]).cwiseAbs().maxCoeff(), 0.0, 1e-7);
+}
+
 } // namespace
