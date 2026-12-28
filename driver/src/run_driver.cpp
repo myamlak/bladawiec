@@ -3526,7 +3526,7 @@ qcx::Result<KsContext> ResolveKsContext(const qcx::io::RunInput& input,
                 "a Kohn-Sham run needs method.functional: the run is refused rather than "
                 "defaulted, because a functional the input did not name is an energy under a "
                 "label nobody asked for. Shipped: " +
-                    qcx::driver::internal::ShippedFunctionalNames()));
+                    qcx::grid::ShippedFunctionalNames()));
     }
 
     auto functional = qcx::driver::internal::ResolveKsFunctional(*input.method.functional);

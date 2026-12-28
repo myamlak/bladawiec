@@ -101,64 +101,35 @@ struct KsFunctional {
     bool usesGradient = false; ///< True when the functional reads sigma (GGA or beyond).
 };
 
-/// The shipped functional names, comma-separated, in registry order.
-///
-/// One spelling of the list, so every refusal that has to name the shipped set
-/// (an unknown name, an absent one) names the same set in the same order - a
-/// reader comparing two diagnostics must not have to wonder whether the two
-/// lists are two registries.
-/// \returns The names, comma-separated.
-/// \ingroup qcx-driver
-inline std::string ShippedFunctionalNames() {
-    std::string shipped;
-
-    for (const std::string_view candidate : excgrid::FunctionalNames())
-    {
-        if (excgrid::FindFunctional(candidate) == nullptr)
-        {
-            continue;
-        }
-
-        if (!shipped.empty())
-        {
-            shipped += ", ";
-        }
-
-        shipped += std::string(candidate);
-    }
-
-    return shipped;
-}
-
 /// Resolves a `method.functional` name against excgrid's shipped registry.
 /// \param name The requested functional name.
 /// \returns The resolved functional, or an Error: kInvalidArgument naming the
 /// shipped set for an unknown name; kUnimplemented
-/// (`grid.xc.range-separated-exchange`) for a shipped range-separated name -
+/// for a shipped name with range-separated exchange or VV10 (ResolveXcFunctional) -
 /// never a fallback to some other functional, because a silently substituted
 /// functional is an energy the input did not ask for.
 /// \ingroup qcx-driver
 inline qcx::Result<KsFunctional> ResolveKsFunctional(std::string_view name) {
-    const auto resolved = excgrid::ResolveFunctional(name, excgrid::ConsumerSupport{});
+    const auto resolved = qcx::grid::ResolveXcFunctional(name);
 
     if (!resolved.has_value())
     {
-        if (resolved.error() == excgrid::ErrorCode::kUnsupported)
+        qcx::Error error = resolved.error();
+
+        // An unknown name keeps the full diagnosis: a different functional is a different
+        // energy under the same label.
+        if (error.code == qcx::ErrorCode::kInvalidArgument)
         {
-            return std::unexpected(qcx::Refuse(
-                qcx::grid::refusal::kXcRangeSeparatedExchange,
-                "method.functional = \"" + std::string(name) +
-                    "\" needs range-separated exact exchange, which qcx does not build yet; "
-                    "the run is refused rather than built with full-range exchange only"));
+            error.message = "method.functional = \"" + std::string(name) +
+                            "\" is not a shipped functional: the run is refused rather than "
+                            "substituted. Shipped: " +
+                            qcx::grid::ShippedFunctionalNames();
+        } else
+        {
+            error.message = "method.functional: " + error.message;
         }
 
-        return std::unexpected(
-            Err(qcx::ErrorCode::kInvalidArgument,
-                "method.functional = \"" + std::string(name) +
-                    "\" is not a shipped functional: the run is refused rather than "
-                    "substituted, because a different functional is a different energy under "
-                    "the same label. Shipped: " +
-                    ShippedFunctionalNames()));
+        return std::unexpected(std::move(error));
     }
 
     const excgrid::XcFunctional* functional = *resolved;

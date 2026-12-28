@@ -130,10 +130,11 @@ An `ri_tensor_mode` value of `"forced_disk"` is refused by name; the force is sp
 exchange-correlation potential into the Fock build. Such a run needs `functional`, and a run
 without one is refused with the list of names this build ships.
 
-Shipped functionals: `slater`, `vwn5`, `vwn3`, `pw92`, `svwn`, `spw92`, `becke88`, `pw91`, `pbe`,
-`revpbe`, `rpbe`, `mpw91`, `pbesol`, `lyp`, `pbe_c`, `pw91_c`, `p86`, `b3lyp`, `pbe0`, `b3pw91`,
-`mpw1pw91`, `bhandhlyp`, `b3p86`. The first seventeen are pure (non-hybrid) functionals; the last
-six are hybrids, and carry a fraction of exact exchange.
+The [list of functionals](https://github.com/myamlak/excgrid/blob/v1.1.0/docs/functional-list.md)
+has all names, for example `pbe`, `blyp`, `b3lyp`, `pbe0`, `r2scan` and `m06_2x`. A name ending in
+`_x` or `_c` is only exchange or only correlation. For a hybrid, the exact exchange is built with
+its fraction. Functionals with range-separated exchange, such as `cam_b3lyp`, or with the nonlocal
+correlation VV10, such as `b97m_v`, are refused.
 
 `functional`, `screening_tolerance` and the whole `[grid]` block belong to this family. Writing any
 of them on an `rhf`, `uhf` or `rohf` run is refused, never ignored: a `functional` on a Hartree-Fock

@@ -210,7 +210,7 @@ TEST(KsCompositionTest, ResolvesAShippedFunctionalAndRefusesAnUnknownOne) {
     EXPECT_FALSE(svwn->usesGradient);
 
     // An unknown name is refused WITH the shipped set - never substituted.
-    const auto unknown = ResolveKsFunctional("blyp");
+    const auto unknown = ResolveKsFunctional("pbe9");
     ASSERT_FALSE(unknown.has_value());
     EXPECT_EQ(unknown.error().code, qcx::ErrorCode::kInvalidArgument);
     EXPECT_NE(unknown.error().message.find("b3lyp"), std::string::npos);
@@ -223,6 +223,13 @@ TEST(KsCompositionTest, ResolvesAShippedFunctionalAndRefusesAnUnknownOne) {
     EXPECT_EQ(rangeSeparated.error().code, qcx::ErrorCode::kUnimplemented);
     EXPECT_EQ(rangeSeparated.error().id, qcx::grid::refusal::kXcRangeSeparatedExchange.id);
     EXPECT_NE(rangeSeparated.error().message.find("cam_b3lyp"), std::string::npos);
+
+    // So is a functional with VV10, never built without it.
+    const auto nonlocal = ResolveKsFunctional("b97m_v");
+    ASSERT_FALSE(nonlocal.has_value());
+    EXPECT_EQ(nonlocal.error().code, qcx::ErrorCode::kUnimplemented);
+    EXPECT_EQ(nonlocal.error().id, qcx::grid::refusal::kXcNonlocalCorrelation.id);
+    EXPECT_NE(nonlocal.error().message.find("b97m_v"), std::string::npos);
 }
 
 TEST(KsCompositionTest, RksPlacesEveryTermAndScalesTheExchangeByTheFraction) {
