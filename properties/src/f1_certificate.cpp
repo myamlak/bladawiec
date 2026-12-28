@@ -1194,6 +1194,7 @@ qcx::Result<F1Midpoint> BuildF1Midpoint(const qcx::molecule::Molecule& molecule,
 
     midpoint.coreOrthError = std::move(coreError);
     midpoint.hfCoreTransformUpper = internal::SpectralUpperFromFrobenius(midpoint.coreOrthError);
+    midpoint.inputLedger.oneElectronErrorNorm = midpoint.hfCoreTransformUpper;
     const JkSupermatrices super = BuildJkSupermatrices(*eriOrth, n);
     midpoint.eriFrobenius = super.eriFrobenius;
     midpoint.superCoulomb = super.coulomb;
@@ -2165,12 +2166,6 @@ qcx::Result<F1OrbitalHessian> BuildF1OrbitalHessian(
 
 // The polynomial f(s) = mu s - 4 |g| - 4 Gamma s^2 - 6 Gamma s^3 whose first
 // positive root is the certified radius s1.
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
-double BasicIntegrandDerivative(double s, double gradientNorm, double mu, double gamma) {
-    const double s2 = s * s;
-    return 4.0 * gradientNorm - 2.0 * mu * s + 12.0 * gamma * s2 + 24.0 * gamma * s2 * s;
-}
-
 // Lower-rounded product of finite non-negative operands (zero is a valid
 // lower bound when a positive exact product underflows).
 double DownMul(double left, double right) noexcept {
@@ -2278,6 +2273,48 @@ double BasicIntegrandUpper(double s, double gradientNorm, double mu, double gamm
     return upper > 0.0 ? upper : 0.0;
 }
 
+// Enclosing interval for h'(s) = 4 |g| - 2 mu s + 12 Gamma s^2 + 24 Gamma s^3
+// at the represented non-negative abscissa s.
+struct IntegrandDerivativeEnclosure {
+    double lower = -std::numeric_limits<double>::infinity();
+    double upper = std::numeric_limits<double>::infinity();
+};
+
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
+IntegrandDerivativeEnclosure BasicIntegrandDerivativeBounds(double s,
+                                                            double gradientNorm,
+                                                            double mu,
+                                                            double gamma) noexcept {
+    if (!std::isfinite(s) || !std::isfinite(gradientNorm) || !std::isfinite(mu) ||
+        !std::isfinite(gamma) || s < 0.0 || gradientNorm < 0.0 || mu < 0.0 || gamma < 0.0)
+    {
+        return {};
+    }
+
+    const double s2Lower = DownMul(s, s);
+    const double s2Upper = internal::F1UpMul(s, s);
+    const double s3Lower = DownMul(s2Lower, s);
+    const double s3Upper = internal::F1UpMul(s2Upper, s);
+    const double positiveLower = DownAdd(
+        DownMul(4.0, gradientNorm),
+        DownAdd(DownMul(DownMul(12.0, gamma), s2Lower), DownMul(DownMul(24.0, gamma), s3Lower)));
+    const double positiveUpper = internal::F1UpAdd(
+        internal::F1UpMul(4.0, gradientNorm),
+        internal::F1UpAdd(internal::F1UpMul(internal::F1UpMul(12.0, gamma), s2Upper),
+                          internal::F1UpMul(internal::F1UpMul(24.0, gamma), s3Upper)));
+    const double negativeLower = DownMul(DownMul(2.0, mu), s);
+    const double negativeUpper = internal::F1UpMul(internal::F1UpMul(2.0, mu), s);
+    const double lower = DownSub(positiveLower, negativeUpper);
+    const double upper = UpSub(positiveUpper, negativeLower);
+
+    if (!std::isfinite(lower) || !std::isfinite(upper))
+    {
+        return {};
+    }
+
+    return {lower, upper};
+}
+
 // Enclosing interval [lower, upper] for f(s) at the represented non-negative
 // abscissa s. Every product, sum and subtraction is rounded outward, and any
 // invalid operand fails closed to [-inf, +inf].
@@ -2321,33 +2358,6 @@ RadiusBracketEnclosure RadiusBracketBounds(double s,
     }
 
     return {lower, upper};
-}
-
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
-template <typename Function>
-double BisectSignChange(Function function, double low, double high, bool rising) {
-    for (int iteration = 0; iteration < 200; ++iteration)
-    {
-        const double middle = 0.5 * (low + high);
-
-        if (middle == low || middle == high)
-        {
-            break;
-        }
-
-        const double value = function(middle);
-        const bool positive = rising ? value > 0.0 : value < 0.0;
-
-        if (positive)
-        {
-            high = middle;
-        } else
-        {
-            low = middle;
-        }
-    }
-
-    return 0.5 * (low + high);
 }
 
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
@@ -2485,11 +2495,48 @@ qcx::Result<double> ComputeF1RelaxationEnergyUpper(const Eigen::MatrixXd& hessia
     {
         const double sMin = (std::sqrt(gamma * gamma + gamma * mu) - gamma) / (6.0 * gamma);
         const double upper = std::min(sMin, radius);
-        const double maximumPoint = BisectSignChange(
-            [&](double s) { return BasicIntegrandDerivative(s, gradientNorm, mu, gamma); },
-            0.0,
-            upper,
-            false);
+        double maximumPoint = upper;
+
+        if (upper > 0.0)
+        {
+            const IntegrandDerivativeEnclosure atUpper =
+                BasicIntegrandDerivativeBounds(upper, gradientNorm, mu, gamma);
+
+            if (!(atUpper.lower > 0.0))
+            {
+                double low = 0.0;
+                double high = upper;
+
+                for (int iteration = 0; iteration < 200; ++iteration)
+                {
+                    const double middle = 0.5 * (low + high);
+
+                    if (middle == low || middle == high)
+                    {
+                        maximumPoint = middle;
+                        break;
+                    }
+
+                    const IntegrandDerivativeEnclosure enclosure =
+                        BasicIntegrandDerivativeBounds(middle, gradientNorm, mu, gamma);
+
+                    if (enclosure.lower > 0.0)
+                    {
+                        low = middle;
+                    } else if (enclosure.upper < 0.0)
+                    {
+                        high = middle;
+                    } else
+                    {
+                        maximumPoint = middle;
+                        break;
+                    }
+
+                    maximumPoint = 0.5 * (low + high);
+                }
+            }
+        }
+
         basicBound = BasicIntegrandUpper(maximumPoint, gradientNorm, mu, gamma);
     }
 
