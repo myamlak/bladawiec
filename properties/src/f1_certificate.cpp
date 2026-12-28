@@ -3220,6 +3220,11 @@ qcx::Result<F1CertificateRecord> CertifyXcCurvature(const qcx::molecule::Molecul
                 "F1 certificate: the selected curvature result is conditional, not a certified "
                 "inertia bound"));
         }
+
+        return fail(qcx::Refuse(
+            refusal::kF1MuConditionalNotAllowed,
+            "F1 certificate: a conditional lowest-mode estimate is not a certified production "
+            "curvature bound"));
     } else
     {
         // The inertia certificate of the represented matrix reduced by the
@@ -3647,6 +3652,16 @@ qcx::Result<std::string> TryF1CertificateRecordToJson(const F1CertificateRecord&
 
     const bool refused = record.status == F1CertificateStatus::kRefused;
 
+    if (!record.referenceModel.has_value() && !record.claimString.empty())
+    {
+        return invalid("claim_string must be empty when reference_model is absent");
+    }
+
+    if (record.intervalTierVersion != internal::kF1IntervalTierVersion)
+    {
+        return invalid("interval_tier_version does not match the certified excgrid tier");
+    }
+
     if (record.referenceModel.has_value() && !record.inputProvenance.referenceModel.has_value())
     {
         return invalid("input provenance reference_model is missing");
@@ -3672,6 +3687,13 @@ qcx::Result<std::string> TryF1CertificateRecordToJson(const F1CertificateRecord&
     if (record.xcProvenance.has_value() && !IsValidXcProvenance(*record.xcProvenance))
     {
         return invalid("xcProvenance is present but does not meet the strict backend contract");
+    }
+
+    if (record.xcProvenance.has_value() &&
+        record.xcProvenance->intervalProgramVersion != record.intervalTierVersion)
+    {
+        return invalid(
+            "xcProvenance interval program version disagrees with interval_tier_version");
     }
 
     if (record.functional == "hf" && record.xcProvenance.has_value())

@@ -1287,6 +1287,9 @@ TEST(F1CertificateTest, ReferenceModelProvenanceAndJsonControls) {
     EXPECT_NE(missingJson.find("\"reference_model\":null"), std::string::npos);
     EXPECT_EQ(missingJson.find("\"reference_model\":\"represented_fp64_inputs_v1\""),
               std::string::npos);
+    auto missingWithClaim = *missing;
+    missingWithClaim.claimString = "represented_fp64_inputs";
+    EXPECT_FALSE(qcx::properties::TryF1CertificateRecordToJson(missingWithClaim).has_value());
     EXPECT_EQ(qcx::properties::F1ReferenceModelName(static_cast<F1ReferenceModel>(99)), "");
     EXPECT_EQ(qcx::properties::F1ClaimString(static_cast<F1ReferenceModel>(99)), "");
 
@@ -1364,7 +1367,7 @@ TEST(F1CertificateTest, CheckedSerializerRejectsInvalidAndRoundTripsOfferedRecor
     complete.inputLedger.eriReferenceValues = "represented_fp64";
     complete.inputEnclosureCertified = true;
     complete.xcProvenance = qcx::properties::F1XcProvenance{
-        "f1-xc-box-v1", "mpfr-directed-v1", "4.2.1", 256U, true, true, true};
+        "excgrid-interval-tier-2", "mpfr-directed-v1", "4.2.1", 256U, true, true, true};
     complete.hessianEnvelopeAvailable = true;
     complete.hessianBuildEnvelopeCertified = true;
     complete.hessianEnvelope.allTermsCertified = true;
@@ -1549,8 +1552,16 @@ TEST(F1CertificateTest, CheckedSerializerRejectsInvalidAndRoundTripsOfferedRecor
 
     auto badRefusedProvenance = *refusedResult;
     badRefusedProvenance.xcProvenance = qcx::properties::F1XcProvenance{
-        "f1-xc-box-v1", "libm-8ulp-empirical", "platform", 64U, false, false, false};
+        "excgrid-interval-tier-2", "libm-8ulp-empirical", "platform", 64U, false, false, false};
     EXPECT_FALSE(qcx::properties::TryF1CertificateRecordToJson(badRefusedProvenance).has_value());
+
+    auto badTier = complete;
+    badTier.intervalTierVersion = "excgrid-interval-tier-1";
+    EXPECT_FALSE(qcx::properties::TryF1CertificateRecordToJson(badTier).has_value());
+
+    auto badXcVersion = complete;
+    badXcVersion.xcProvenance->intervalProgramVersion = "other-program";
+    EXPECT_FALSE(qcx::properties::TryF1CertificateRecordToJson(badXcVersion).has_value());
 
     auto hfOffered = complete;
     hfOffered.functional = "hf";
