@@ -314,7 +314,7 @@ qcx::Result<CpuTensor4> TransformEri(const CpuTensor4& eri, const Eigen::MatrixX
 // the density is rounded before the contraction, and the loop accelerates
 // with an eight-step DIIS. Returns the occupied orbitals in the orthonormal
 // basis.
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
+// NOLINTBEGIN(bugprone-easily-swappable-parameters)
 Eigen::MatrixXd RunReducedRhf(const Eigen::MatrixXd& hOrth,
                               const CpuTensor4& eriOrth,
                               std::size_t occupiedCount,
@@ -403,6 +403,8 @@ Eigen::MatrixXd RunReducedRhf(const Eigen::MatrixXd& hOrth,
 
     return coefficients.leftCols(static_cast<Eigen::Index>(occupiedCount));
 }
+
+// NOLINTEND(bugprone-easily-swappable-parameters)
 
 // The pieces of one molecule the certificate tests share.
 struct MolecularInput {

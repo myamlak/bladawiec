@@ -147,7 +147,7 @@ struct LowestModeResult {
     std::size_t products = 0; ///< Matrix-vector products, the residual's included.
 };
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
+// NOLINTBEGIN(bugprone-easily-swappable-parameters)
 LowestModeResult LowestModeLanczos(const Eigen::MatrixXd& matrix,
                                    std::size_t maxIterations,
                                    double tolerance,
@@ -257,6 +257,8 @@ LowestModeResult LowestModeLanczos(const Eigen::MatrixXd& matrix,
 
     return result;
 }
+
+// NOLINTEND(bugprone-easily-swappable-parameters)
 
 } // namespace
 

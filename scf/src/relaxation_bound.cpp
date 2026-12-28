@@ -71,7 +71,7 @@ qcx::Result<OverlapTransform> BuildOverlapTransform(const Eigen::MatrixXd& overl
 
 // The rank-1 (o x v) trial rotation matrix W at flattened index k, and its
 // occupied and virtual indices.
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
+// NOLINTBEGIN(bugprone-easily-swappable-parameters)
 void UnpackRotationIndex(std::size_t k,
                          std::size_t virtualCount,
                          std::size_t& occupied,
@@ -79,6 +79,8 @@ void UnpackRotationIndex(std::size_t k,
     occupied = k / virtualCount;
     virtualOrbital = k % virtualCount;
 }
+
+// NOLINTEND(bugprone-easily-swappable-parameters)
 
 // Transforms the dense AO repulsion tensor into the orthonormal basis:
 // out(i,j,k,l) = sum X(p,i) X(q,j) X(r,k) X(s,l) eri(p,q,r,s). Four
