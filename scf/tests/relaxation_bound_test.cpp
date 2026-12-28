@@ -129,6 +129,7 @@ Eigen::MatrixXd Unvectorise(const Eigen::VectorXd& vector, Eigen::Index n) {
     return matrix;
 }
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 double RoundToBits(double value, int bits) {
     if (value == 0.0)
     {
@@ -313,6 +314,7 @@ qcx::Result<CpuTensor4> TransformEri(const CpuTensor4& eri, const Eigen::MatrixX
 // the density is rounded before the contraction, and the loop accelerates
 // with an eight-step DIIS. Returns the occupied orbitals in the orthonormal
 // basis.
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 Eigen::MatrixXd RunReducedRhf(const Eigen::MatrixXd& hOrth,
                               const CpuTensor4& eriOrth,
                               std::size_t occupiedCount,
@@ -328,7 +330,7 @@ Eigen::MatrixXd RunReducedRhf(const Eigen::MatrixXd& hOrth,
         return RoundMatrix(Unvectorise(image, static_cast<Eigen::Index>(n)), bits);
     };
     const Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> initial(hOrth);
-    const Eigen::MatrixXd initialCoefficients = initial.eigenvectors();
+    const Eigen::MatrixXd& initialCoefficients = initial.eigenvectors();
     const Eigen::MatrixXd occupiedGuess =
         initialCoefficients.leftCols(static_cast<Eigen::Index>(occupiedCount));
     Eigen::MatrixXd density = occupiedGuess * occupiedGuess.transpose();
@@ -442,8 +444,8 @@ qcx::Result<MolecularInput> BuildMolecularInput(const qcx::molecule::Molecule& m
                          Eigen::MatrixXd{},
                          Eigen::MatrixXd{}};
     const Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> solver(input.overlap);
-    const Eigen::VectorXd eigenvalues = solver.eigenvalues();
-    const Eigen::MatrixXd vectors = solver.eigenvectors();
+    const Eigen::VectorXd& eigenvalues = solver.eigenvalues();
+    const Eigen::MatrixXd& vectors = solver.eigenvectors();
     input.inverseSquareRoot =
         vectors * eigenvalues.cwiseInverse().cwiseSqrt().asDiagonal() * vectors.transpose();
     input.squareRoot = vectors * eigenvalues.cwiseSqrt().asDiagonal() * vectors.transpose();

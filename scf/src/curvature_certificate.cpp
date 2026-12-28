@@ -29,6 +29,7 @@ std::string FormatNumber(double value) {
 
 // A deterministic unit start vector of the lowest-mode solve from a 64-bit
 // seed (splitmix64), so a retry is a genuinely fresh start.
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 Eigen::VectorXd StartVector(Eigen::Index n, std::uint64_t seed) {
     std::uint64_t state = seed * 0x9E3779B97F4A7C15ULL + 0x1234567ULL;
     Eigen::VectorXd vector(n);
@@ -146,6 +147,7 @@ struct LowestModeResult {
     std::size_t products = 0; ///< Matrix-vector products, the residual's included.
 };
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 LowestModeResult LowestModeLanczos(const Eigen::MatrixXd& matrix,
                                    std::size_t maxIterations,
                                    double tolerance,

@@ -42,6 +42,7 @@ struct Unsigned128 {
 
 // The exact 128-bit product of two 64-bit unsigned integers (their values
 // here are below 2^53, so the product is below 2^106 and fits).
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 Unsigned128 Multiply128(std::uint64_t a, std::uint64_t b) noexcept {
     const std::uint64_t aLow = a & 0xffffffffULL;
     const std::uint64_t aHigh = a >> 32;
@@ -209,6 +210,7 @@ void SwapSymmetric(Eigen::MatrixXd& a,
 // The rank-1 trailing update of a 1x1 pivot at position k: the multipliers
 // are already divided by the pivot d, and the lower triangle is updated and
 // mirrored into the upper.
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 void UpdateOneByOne(Eigen::MatrixXd& a, std::size_t k, std::size_t n) {
     for (std::size_t j = k + 1; j < n; ++j)
     {
@@ -382,16 +384,9 @@ BunchKaufmanFactorisation FactoriseBunchKaufman(const Eigen::MatrixXd& matrix) {
 
         std::size_t step = 1;
         std::size_t pivot = k;
+        const bool diagonalPivot = std::max(absAkk, colmax) == 0.0 || absAkk >= alpha * colmax;
 
-        if (std::max(absAkk, colmax) == 0.0)
-        {
-            step = 1;
-            pivot = k;
-        } else if (absAkk >= alpha * colmax)
-        {
-            step = 1;
-            pivot = k;
-        } else
+        if (!diagonalPivot)
         {
             const auto eimax = static_cast<Eigen::Index>(imax);
             double rowmax = 0.0;
@@ -408,18 +403,16 @@ BunchKaufmanFactorisation FactoriseBunchKaufman(const Eigen::MatrixXd& matrix) {
 
             // rowmax >= colmax > 0: the largest off-diagonal of the trailing
             // submatrix in row imax includes the column-k entry itself.
-            if (absAkk >= alpha * colmax * (colmax / rowmax))
+            if (absAkk < alpha * colmax * (colmax / rowmax))
             {
-                step = 1;
-                pivot = k;
-            } else if (std::abs(a(eimax, eimax)) >= alpha * rowmax)
-            {
-                step = 1;
-                pivot = imax;
-            } else
-            {
-                step = 2;
-                pivot = imax;
+                if (std::abs(a(eimax, eimax)) >= alpha * rowmax)
+                {
+                    pivot = imax;
+                } else
+                {
+                    step = 2;
+                    pivot = imax;
+                }
             }
         }
 

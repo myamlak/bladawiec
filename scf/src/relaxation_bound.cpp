@@ -62,7 +62,7 @@ qcx::Result<OverlapTransform> BuildOverlapTransform(const Eigen::MatrixXd& overl
 
     const Eigen::VectorXd inverseRoots = eigenvalues.cwiseInverse().cwiseSqrt();
     const Eigen::VectorXd roots = eigenvalues.cwiseSqrt();
-    const Eigen::MatrixXd vectors = solver.eigenvectors();
+    const Eigen::MatrixXd& vectors = solver.eigenvectors();
     OverlapTransform transform;
     transform.inverseSquareRoot = vectors * inverseRoots.asDiagonal() * vectors.transpose();
     transform.squareRoot = vectors * roots.asDiagonal() * vectors.transpose();
@@ -71,6 +71,7 @@ qcx::Result<OverlapTransform> BuildOverlapTransform(const Eigen::MatrixXd& overl
 
 // The rank-1 (o x v) trial rotation matrix W at flattened index k, and its
 // occupied and virtual indices.
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 void UnpackRotationIndex(std::size_t k,
                          std::size_t virtualCount,
                          std::size_t& occupied,
