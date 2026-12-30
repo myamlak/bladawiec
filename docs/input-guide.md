@@ -445,6 +445,44 @@ SCFs, which stop at Z = 19. Beyond those, the analysis refuses by name.
 unrestricted parents, restricted open-shell on `rohf`), and on an `rks`, `uks` or `roks` parent they
 are Kohn-Sham species computed with the run's functional on its grid.
 
+### `[excited_states]`
+
+Excited states at the converged reference: CIS and time-dependent Hartree-Fock on the Hartree-Fock
+methods, TDA and TDDFT on the Kohn-Sham ones, and spin-flip states from a high-spin reference. The
+table is the request, also without keys.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `coupling` | string | by method | `"singlet"` or `"triplet"` on `rhf` and `rks`; `"unrestricted"` on `uhf` and `uks`; `"spin_flip"` on `uhf`, `uks`, `rohf` and `roks` |
+| `method` | string | `"rpa"` | `"rpa"` solves the full linear-response equation, `"tda"` the Tamm-Dancoff approximation (CIS for Hartree-Fock) |
+| `roots` | integer | `5` | the number of states, from the lowest; at least 1 |
+| `residual_tolerance` | float | `1e-6` | largest residual norm of a state, in Hartree; the default is `1e-8` with `gradient_root` |
+| `gradient_root` | integer | — | the state whose nuclear gradient is calculated, counted from 1 |
+
+Without `coupling` a run takes `singlet` on `rhf` and `rks`, `unrestricted` on `uhf` and `uks`, and
+`spin_flip` on `rohf` and `roks`.
+
+`spin_flip` moves one alpha electron into a beta orbital. It starts from a state with at least two
+unpaired electrons and gives the states with one unpaired pair fewer, usually including the
+ground state, so energies relative to the reference can be negative. It takes `method = "tda"`
+only, needs a functional with exact exchange, and has no gradient.
+
+`gradient_root` gives the total gradient of the state and its dipole moment. The state must not be
+degenerate. It serves `rhf` and `uhf`; a density functional is refused before the SCF. A
+`[dispersion]` correction is included.
+
+All of this uses the exact direct four-index route; other builders are refused by name. The
+reference must be well converged: with `gradient_root`, `scf.density_tolerance = 1e-8` or lower is
+advisable.
+
+```toml
+[excited_states]
+coupling = "singlet"
+method = "tda"
+roots = 5
+gradient_root = 1
+```
+
 ### `[memory_instrument]`
 
 | Key | Type | Default | Meaning |

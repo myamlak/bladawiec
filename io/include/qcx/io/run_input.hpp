@@ -823,6 +823,72 @@ struct RunPropertiesInput {
     bool stability = false;
 };
 
+/// The spin channel of an excited-state request.
+/// \ingroup qcx-io
+enum class ExcitedCoupling {
+    kSinglet, ///< Singlet states of a closed shell.
+    kTriplet, ///< Triplet states of a closed shell.
+    kUnrestricted, ///< Spin-conserving states of an unrestricted reference.
+    kSpinFlip ///< Low-spin states reached from a high-spin reference.
+};
+
+/// The key word of a spin channel ("singlet", "triplet", "unrestricted",
+/// "spin_flip").
+/// \param coupling The channel.
+/// \returns The word.
+/// \ingroup qcx-io
+std::string_view ToString(ExcitedCoupling coupling) noexcept;
+
+/// The method of an excited-state request.
+/// \ingroup qcx-io
+enum class ExcitedMethod {
+    kRpa, ///< TDHF or TDDFT with the full linear-response equation.
+    kTda ///< The Tamm-Dancoff approximation; CIS for Hartree-Fock.
+};
+
+/// The key word of an excited-state method ("rpa", "tda").
+/// \param method The method.
+/// \returns The word.
+/// \ingroup qcx-io
+std::string_view ToString(ExcitedMethod method) noexcept;
+
+/// The [excited_states] block. A written table is the request, also without
+/// keys; every key has a default.
+/// \ingroup qcx-io
+struct RunExcitedStatesInput {
+    /// The spin channel. Absent: singlet on rhf and rks, unrestricted on uhf
+    /// and uks, spin_flip on rohf and roks.
+    std::optional<ExcitedCoupling> coupling;
+    /// The method. Absent: rpa, and tda with the spin_flip channel, which has
+    /// no other.
+    std::optional<ExcitedMethod> method;
+    /// The number of states, from the lowest.
+    int roots = 5;
+    /// The largest residual norm of a converged state, Hartree. Absent: 1e-6,
+    /// and 1e-8 with gradientRoot, because the error of the gradient is of
+    /// first order in the residual.
+    std::optional<double> residualTolerance;
+    /// The state whose nuclear gradient is calculated, counted from 1. Absent:
+    /// no gradient.
+    std::optional<int> gradientRoot;
+};
+
+/// The spin channel an excited-state request resolves to.
+/// \param request The block.
+/// \param method The SCF method of the run.
+/// \returns The written channel, or the default of the method.
+/// \ingroup qcx-io
+ExcitedCoupling ResolveExcitedCoupling(const RunExcitedStatesInput& request,
+                                       MethodType method) noexcept;
+
+/// The method an excited-state request resolves to.
+/// \param request The block.
+/// \param coupling The resolved spin channel.
+/// \returns The written method, or the default of the channel.
+/// \ingroup qcx-io
+ExcitedMethod ResolveExcitedMethod(const RunExcitedStatesInput& request,
+                                   ExcitedCoupling coupling) noexcept;
+
 /// The initial-guess selection. kGwh serves RHF and UHF (the RHF gwh
 /// branch seeds the initial density; ValidateCombination accepts core and
 /// gwh for RHF); kSad is UHF-only and needs the per-element fragment runs
@@ -1258,6 +1324,8 @@ struct RunInput {
     /// one was written (the schema-19 null-honesty rule). Appended last so the
     /// aggregate's earlier fields keep their positions.
     bool guessExplicit = false;
+    /// The `[excited_states]` block; absent when the file wrote none.
+    std::optional<RunExcitedStatesInput> excitedStates;
 };
 
 /// \}

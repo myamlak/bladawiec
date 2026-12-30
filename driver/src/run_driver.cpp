@@ -80,6 +80,7 @@
 // The Kohn-Sham composition (driver-internal, the
 // internal/footprint.hpp precedent in integrals/src).
 #include "internal/dispersion.hpp"
+#include "internal/excited_states_block.hpp"
 #include "internal/ks_composition.hpp"
 // The Kohn-Sham grid: the engine, its derivative provider's geometry and
 // parameters, and the thresholds both walks read.
@@ -2402,6 +2403,17 @@ qcx::Result<void> ValidateCombination(const qcx::io::RunInput& input) {
         if (!referenceGate.has_value())
         {
             return std::unexpected(referenceGate.error());
+        }
+    }
+
+    // What an [excited_states] request cannot get is known before the SCF.
+    if (input.excitedStates.has_value())
+    {
+        auto served = qcx::driver::internal::CheckExcitedStatesRequest(input);
+
+        if (!served.has_value())
+        {
+            return std::unexpected(served.error());
         }
     }
 
@@ -7953,7 +7965,8 @@ qcx::Result<std::optional<qcx::properties::TotalGradientXcOptions>> ResolvePrope
     const qcx::io::RunInput& input) {
     const auto method = input.method.method;
 
-    if (method != qcx::io::MethodType::kRks && method != qcx::io::MethodType::kUks)
+    if (method != qcx::io::MethodType::kRks && method != qcx::io::MethodType::kUks &&
+        method != qcx::io::MethodType::kRoks)
     {
         return std::optional<qcx::properties::TotalGradientXcOptions>{};
     }
@@ -8216,6 +8229,44 @@ BuildRestrictedStaticPolarizabilityBlock(const qcx::molecule::Molecule& molecule
     }
 
     return ToRunStaticPolarizability(*polar, std::nullopt);
+}
+
+// The [excited_states] block at the converged reference of any method.
+qcx::Result<qcx::io::RunExcitedStates> BuildExcitedStates(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basis,
+    const qcx::Result<qcx::scf::SpinGradientReference>& reference,
+    const qcx::io::RunInput& input,
+    qcx::io::BuilderKind builderKind,
+    double totalEnergy) {
+    auto builderChecked = RequireExactDirectPropertyBuilder(builderKind, "excited_states");
+
+    if (!builderChecked.has_value())
+    {
+        return std::unexpected(builderChecked.error());
+    }
+
+    if (!reference.has_value())
+    {
+        return std::unexpected(qcx::WithContext(reference.error(), "excited_states: "));
+    }
+
+    auto xc = ResolvePropertyXcOptions(input);
+
+    if (!xc.has_value())
+    {
+        return std::unexpected(qcx::WithContext(xc.error(), "excited_states: "));
+    }
+
+    auto dispersion = ResolvePropertyDispersion(input);
+
+    if (!dispersion.has_value())
+    {
+        return std::unexpected(qcx::WithContext(dispersion.error(), "excited_states: "));
+    }
+
+    return qcx::driver::internal::BuildExcitedStatesBlock(
+        molecule, basis, *reference, input, *xc, *dispersion, totalEnergy);
 }
 
 qcx::Result<std::optional<std::vector<qcx::io::RunStabilityChannel>>> BuildRestrictedStabilityBlock(
@@ -12347,6 +12398,37 @@ qcx::Result<void> FillUhfRunOutcome(
         }
     }
 
+    if (input.excitedStates.has_value())
+    {
+        const auto method = input.method.method;
+        const auto kind =
+            (method == qcx::io::MethodType::kRohf || method == qcx::io::MethodType::kRoks)
+                ? qcx::scf::SpinReferenceKind::kRestrictedOpenShell
+                : qcx::scf::SpinReferenceKind::kUnrestricted;
+        const int spinElectrons = molecule.ElectronCount();
+        const int spinAlpha = (spinElectrons + molecule.Multiplicity() - 1) / 2;
+        auto excited = BuildExcitedStates(molecule,
+                                          basis,
+                                          qcx::scf::ExtractSpinGradientReference(
+                                              scf,
+                                              kind,
+                                              static_cast<std::size_t>(spinAlpha),
+                                              static_cast<std::size_t>(spinElectrons - spinAlpha)),
+                                          input,
+                                          builderKind,
+                                          result.totalEnergyHartree);
+
+        if (!excited.has_value())
+        {
+            return std::unexpected(excited.error());
+        }
+
+        if (result.properties.has_value())
+        {
+            result.properties->excitedStates = std::move(*excited);
+        }
+    }
+
     if (input.properties.totalHessian || input.properties.staticPolarizability ||
         input.properties.stability)
     {
@@ -14712,6 +14794,25 @@ qcx::Result<RunOutcome> RunAsGiven(const qcx::io::RunInput& input,
             }
 
             result.properties->stability = std::move(*stability);
+        }
+
+        if (input.excitedStates.has_value())
+        {
+            auto excited = BuildExcitedStates(
+                *molecule,
+                *basis,
+                qcx::scf::ExtractSpinGradientReference(
+                    *scf, static_cast<std::size_t>(molecule->ElectronCount()) / 2),
+                input,
+                selection->kind,
+                result.totalEnergyHartree);
+
+            if (!excited.has_value())
+            {
+                return refuse(excited.error());
+            }
+
+            result.properties->excitedStates = std::move(*excited);
         }
 
         // The Molden export of the converged or

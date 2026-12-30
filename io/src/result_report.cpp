@@ -405,6 +405,45 @@ void AppendPropertySections(std::string& report, const RunResult& result) {
                                     Scientific(channel.residual, 2));
         }
     }
+
+    if (result.properties->excitedStates.has_value())
+    {
+        const RunExcitedStates& excited = *result.properties->excitedStates;
+        report += "\n";
+        report += HeaderRow("excited_states", excited.coupling + " " + excited.method);
+
+        for (const RunExcitedState& state : excited.states)
+        {
+            std::string fields =
+                Fixed(state.energyEv, 4) + " eV   f " + Fixed(state.oscillatorStrength, 5);
+
+            if (state.spinSquared.has_value())
+            {
+                fields += "   <S^2> " + Fixed(*state.spinSquared, 3);
+            }
+
+            if (!state.irrep.empty())
+            {
+                fields += "   " + state.irrep;
+            }
+
+            report += HeaderRow("state " + std::to_string(state.state), fields);
+        }
+
+        if (excited.gradient.has_value())
+        {
+            double largest = 0.0;
+
+            for (const double value : excited.gradient->gradient)
+            {
+                largest = std::max(largest, std::abs(value));
+            }
+
+            report += HeaderRow("state gradient",
+                                "state " + std::to_string(excited.gradient->state) +
+                                    "   largest component " + Scientific(largest, 3));
+        }
+    }
 }
 
 // The wall-time row: the whole run and the SCF loop inside it. The result

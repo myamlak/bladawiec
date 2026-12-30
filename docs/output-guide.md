@@ -92,7 +92,7 @@ its line endings are LF.
 ### The JSON document
 
 The same result goes to stdout as one JSON document, indented two spaces, with its keys in
-alphabetical order. It carries an integer `schema_version` (59 in this build); read that number
+alphabetical order. It carries an integer `schema_version` (60 in this build); read that number
 and ignore keys you do not use. The opening entries of one run's document, with the entries
 between them left out:
 
@@ -111,7 +111,7 @@ between them left out:
   "converged": true,
   "method": "rhf",
   "molecule_units": "angstrom",
-  "schema_version": 59,
+  "schema_version": 60,
   ...
 ```
 
@@ -140,6 +140,7 @@ statement, not as a missing value.
 | symmetry | `orientation`, `symmetry`, `symmetry_beta`, `symmetry_blocking` |
 | properties | `populations`, `moments`, `charges`, `esp`, `eddb`, `fukui`, `nalewajski`, `nocv`, `density_at_nuclei`, `qtaim`, `molden`, `xc_gradient` |
 | gradient | `total_gradient` |
+| excited states | `excited_states` |
 | integrity | `term_counters`, `certified_bound`, `qfmm_model` |
 | timings | `timings_ms` |
 
@@ -189,5 +190,15 @@ refused by name when the SCF did not converge, when the reference is not station
 (`stationarity_residual`, the `max|2 F_ai|` the assembly read), or when the derivative walks'
 energies do not reproduce the reference's electronic energy (`energy_residual_hartree`). The full
 key table, with the term names and units, is `docs/qcx-run-schema.md` §3.4.
+
+`excited_states` is present exactly when the input has an `[excited_states]` block. Its `states` are
+sorted by energy and numbered from 1. `energy_hartree` and `energy_ev` are relative to the reference;
+a spin-flip state may lie below it, and `relative_energy_hartree` then gives the energy above the
+lowest computed state. `oscillator_strength` comes from the dipole matrix element and
+`oscillator_strength_velocity` from the gradient matrix element; the two agree in a complete basis.
+`spin_squared` is absent where it was not computed, which is the case for `method = "rpa"` on an
+unrestricted reference. In `pairs`, orbitals are counted from 1 in the order of their energy.
+`gradient` is present with `gradient_root`: the total gradient of that state, its two parts, and the
+dipole moment. The key table is `docs/qcx-run-schema.md` §3.4.
 
 This page is linked from the project README.

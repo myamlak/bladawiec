@@ -820,6 +820,11 @@ const DefaultClaim kDefaultClaims[] = {
      [](const DefaultPair& documents) {
          return documents.written.properties.stability == documents.omitted.properties.stability;
      }},
+    {"excited_states.roots",
+     [](const DefaultPair& documents) {
+         return documents.written.excitedStates.has_value() &&
+                documents.written.excitedStates->roots == qcx::io::RunExcitedStatesInput{}.roots;
+     }},
     // The [grid] keys' defaults live in RunGridInput (mirrored field for field
     // by the engine's own settings), so they are compared against a
     // default-constructed one rather than against RunInput - whose `grid` is an

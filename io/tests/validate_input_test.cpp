@@ -1328,4 +1328,80 @@ form = "d4"
         << (charged.issues.empty() ? std::string() : charged.issues.front());
 }
 
+// An input with an [excited_states] table.
+std::string ExcitedInput(std::string_view method, int multiplicity, std::string_view keys) {
+    const bool kohnSham = method == "rks" || method == "uks" || method == "roks";
+    return "[molecule]\nmultiplicity = " + std::to_string(multiplicity) +
+           "\natoms = [[\"O\", 0.0, 0.0, 0.0], [\"O\", 0.0, 0.0, 1.2]]\n"
+           "[basis]\norbital = \"sto-3g\"\n[method]\ntype = \"" +
+           std::string(method) + "\"\nfock_builder = \"direct\"\naccuracy = \"kNormal\"\n" +
+           (kohnSham ? "functional = \"pbe0\"\n" : "") +
+           "[symmetry]\nfull_group = false\n[excited_states]\n" + std::string(keys);
+}
+
+TEST(RunInputValidationTest, ExcitedStatesTakeTheChannelsOfTheirReference) {
+    struct Row {
+        std::string_view method;
+        int multiplicity;
+        std::string_view keys;
+        std::string_view issue; // empty: valid
+    };
+
+    constexpr Row kRows[] = {
+        {"rhf", 1, "", ""},
+        {"rks", 1, "coupling = \"triplet\"\ngradient_root = 2\n", ""},
+        {"uhf", 3, "", ""},
+        {"uks", 3, "coupling = \"spin_flip\"\n", ""},
+        {"rohf", 3, "", ""},
+        {"roks", 3, "coupling = \"spin_flip\"\nmethod = \"tda\"\n", ""},
+        {"rhf", 1, "coupling = \"unrestricted\"\n", "does not go with rhf"},
+        {"uhf", 3, "coupling = \"singlet\"\n", "does not go with uhf"},
+        {"rohf", 3, "coupling = \"unrestricted\"\n", "serves spin_flip only"},
+        {"uhf", 1, "coupling = \"spin_flip\"\n", "multiplicity >= 3"},
+        {"uhf", 3, "coupling = \"spin_flip\"\nmethod = \"rpa\"\n", "serves tda only"},
+        {"uhf", 3, "coupling = \"spin_flip\"\ngradient_root = 1\n", "have no gradient"},
+        {"rhf", 1, "roots = 0\n", "roots must be >= 1"},
+        {"rhf", 1, "gradient_root = 0\n", "gradient_root must be >= 1"},
+        {"rhf", 1, "residual_tolerance = 0.0\n", "residual_tolerance must be > 0"},
+    };
+
+    for (const Row& row : kRows)
+    {
+        const auto report = Validate(ExcitedInput(row.method, row.multiplicity, row.keys).c_str());
+
+        if (row.issue.empty())
+        {
+            EXPECT_TRUE(report.issues.empty())
+                << row.method << ' ' << row.keys
+                << (report.issues.empty() ? std::string() : report.issues.front());
+        } else
+        {
+            ASSERT_EQ(report.issues.size(), 1u) << row.method << ' ' << row.keys;
+            EXPECT_NE(report.issues[0].find(row.issue), std::string::npos) << report.issues[0];
+        }
+    }
+}
+
+TEST(RunInputValidationTest, ExcitedStatesDefaultsFollowTheMethod) {
+    using qcx::io::ExcitedCoupling;
+    using qcx::io::ExcitedMethod;
+    using qcx::io::MethodType;
+    const qcx::io::RunExcitedStatesInput empty;
+    EXPECT_EQ(ResolveExcitedCoupling(empty, MethodType::kRks), ExcitedCoupling::kSinglet);
+    EXPECT_EQ(ResolveExcitedCoupling(empty, MethodType::kUhf), ExcitedCoupling::kUnrestricted);
+    EXPECT_EQ(ResolveExcitedCoupling(empty, MethodType::kRoks), ExcitedCoupling::kSpinFlip);
+    EXPECT_EQ(ResolveExcitedMethod(empty, ExcitedCoupling::kTriplet), ExcitedMethod::kRpa);
+    EXPECT_EQ(ResolveExcitedMethod(empty, ExcitedCoupling::kSpinFlip), ExcitedMethod::kTda);
+}
+
+TEST(RunInputValidationTest, UnknownExcitedStatesWordsAreRefused) {
+    for (const std::string_view keys : {"coupling = \"quintet\"\n", "method = \"cis\"\n"})
+    {
+        const auto parsed = qcx::io::ParseRunInput(ExcitedInput("rhf", 1, keys));
+        ASSERT_FALSE(parsed.has_value()) << keys;
+        EXPECT_NE(parsed.error().message.find("excited_states."), std::string::npos)
+            << parsed.error().message;
+    }
+}
+
 } // namespace

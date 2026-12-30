@@ -9,6 +9,7 @@ add_library(qcx-driver ${QCX_MODULE_LIBRARY_TYPE}
   src/calculation.cpp
   src/calculation_surface.cpp
   src/orientation.cpp
+  src/excited_states_block.cpp
   src/process_caps.cpp
   src/accuracy_class_report.cpp
   src/selection_heuristic.cpp
@@ -106,6 +107,7 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
         tests/dispersion_input_test.cpp
         tests/total_gradient_test.cpp
         tests/spin_properties_test.cpp
+        tests/excited_states_run_test.cpp
         tests/ecp_run_test.cpp
         tests/distributed_driver_test.cpp)
     # src PRIVATE: ks_composition_test.cpp includes the driver-internal

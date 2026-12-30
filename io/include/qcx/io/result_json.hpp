@@ -484,6 +484,78 @@ struct RunStabilityChannel {
     std::size_t gridPasses = 0; ///< Grid passes.
 };
 
+/// One orbital pair of an excited state (schema 60).
+/// \ingroup qcx-io
+struct RunExcitedPair {
+    std::string spin; ///< "spatial", "alpha", "beta" or "alpha_to_beta".
+    /// The occupied orbital, counted from 1 over all occupied ones of its spin.
+    std::size_t occupied = 0;
+    /// The virtual orbital, counted from 1 over all orbitals of its spin.
+    std::size_t virtualOrbital = 0;
+    double weight = 0.0; ///< Its share of the squared amplitudes.
+};
+
+/// One excited state (schema 60), an entry of `excited_states.states`.
+/// \ingroup qcx-io
+struct RunExcitedState {
+    std::size_t state = 0; ///< Number, from 1 in the order of the energy.
+    /// Energy above the reference, Hartree. A spin-flip state may lie below it.
+    double energyHartree = 0.0;
+    double energyEv = 0.0; ///< The same in electronvolts.
+    double totalEnergyHartree = 0.0; ///< The run's total energy plus energyHartree.
+    /// Energy above the lowest computed state, Hartree; spin-flip only.
+    std::optional<double> relativeEnergyHartree;
+    double residual = 0.0; ///< Residual norm, Hartree.
+    /// Oscillator strength from the dipole matrix element.
+    double oscillatorStrength = 0.0;
+    /// Oscillator strength from the gradient matrix element; absent for
+    /// spin-flip states.
+    std::optional<double> oscillatorStrengthVelocity;
+    /// Transition dipole, atomic units: from the ground state, and for a
+    /// spin-flip state from the lowest computed state.
+    std::vector<double> transitionDipole;
+    std::optional<double> spinSquared; ///< <S^2>; absent when not computed.
+    std::optional<int> multiplicity; ///< 2S + 1; absent for a mixed state.
+    std::string irrep; ///< Symmetry label; empty when undetermined.
+    std::string irrepGroup; ///< The point group of the label.
+    std::vector<double> ntoWeights; ///< Weights of the natural transition orbitals.
+    std::vector<RunExcitedPair> pairs; ///< Pairs with weight at least 0.1.
+};
+
+/// The nuclear gradient of one excited state (schema 60).
+/// \ingroup qcx-io
+struct RunExcitedGradient {
+    std::size_t state = 0; ///< The state, counted from 1.
+    double totalEnergyHartree = 0.0; ///< Total energy of the state.
+    std::vector<double> gradient; ///< Total gradient, Hartree/Bohr, 3 per atom.
+    std::vector<double> groundGradient; ///< The ground state's part.
+    std::vector<double> excitationGradient; ///< Derivative of the excitation energy.
+    std::vector<double> dipole; ///< Dipole moment from the relaxed density, atomic units.
+    std::vector<double> unrelaxedDipole; ///< The same without orbital response.
+    double reconstructedEnergyHartree = 0.0; ///< Excitation energy from the derivative code.
+    double lagrangianAsymmetry = 0.0; ///< Remaining orbital derivative, Hartree.
+    std::size_t zVectorIterations = 0; ///< Iterations of the orbital response.
+    double zVectorResidual = 0.0; ///< Its residual norm.
+};
+
+/// The excited states of a run (schema 60), serialized as `excited_states`.
+/// Present only when the input has an `[excited_states]` block.
+/// \ingroup qcx-io
+struct RunExcitedStates {
+    std::string coupling; ///< The resolved channel word.
+    std::string method; ///< "rpa" or "tda".
+    std::string referenceKind; ///< "closed_shell", "unrestricted" or "restricted_open_shell".
+    double residualTolerance = 0.0; ///< The residual gate, Hartree.
+    std::vector<RunExcitedState> states; ///< Ascending in energy.
+    std::size_t iterations = 0; ///< Solver iterations.
+    std::size_t builderCalls = 0; ///< Two-electron build calls.
+    std::size_t densities = 0; ///< Transition densities contracted.
+    std::size_t kernelCalls = 0; ///< Exchange-correlation kernel calls.
+    std::size_t gridPasses = 0; ///< Grid passes of those calls.
+    double stationarityResidual = 0.0; ///< Of the reference, Hartree.
+    std::optional<RunExcitedGradient> gradient; ///< Present with gradient_root.
+};
+
 /// The properties of one run, plain data so io stays free of Eigen (the
 /// driver converts from the properties module's matrix types). The
 /// population/moment block is always computed; the charge blocks
@@ -506,6 +578,7 @@ struct RunProperties {
     std::optional<RunTotalHessian> totalHessian; ///< Analytic Hessian, opt-in.
     std::optional<RunStaticPolarizability> staticPolarizability; ///< Static polarizability, opt-in.
     std::optional<std::vector<RunStabilityChannel>> stability; ///< Stability channels, opt-in.
+    std::optional<RunExcitedStates> excitedStates; ///< Excited states, opt-in.
 };
 
 /// One score row of the coefficients record: a candidate's MAD score
@@ -2457,7 +2530,10 @@ struct RunResult {
     /// Schema 59 adds `exact_exchange` (the range-separated exact-exchange
     /// block: ExactExchangeParts() and the kernel-walk counters), present
     /// exactly when the run integrated a range-separated functional.
-    static constexpr int kSchemaVersion = 59;
+    ///
+    /// Schema 60 adds `excited_states` (RunExcitedStates), present exactly
+    /// when the input has an `[excited_states]` block.
+    static constexpr int kSchemaVersion = 60;
 
     /// The turn into the symmetry axes; absent for a molecule calculated as given.
     std::optional<RunOrientation> orientation;

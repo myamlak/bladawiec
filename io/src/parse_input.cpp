@@ -310,6 +310,37 @@ qcx::Result<EspFitScheme> ParseEspScheme(std::string_view name) {
             "unknown properties.esp \"" + std::string(name) + "\" (chelpg | mk)"));
 }
 
+qcx::Result<ExcitedCoupling> ParseExcitedCoupling(std::string_view name) {
+    for (const ExcitedCoupling coupling : {ExcitedCoupling::kSinglet,
+                                           ExcitedCoupling::kTriplet,
+                                           ExcitedCoupling::kUnrestricted,
+                                           ExcitedCoupling::kSpinFlip})
+    {
+        if (name == ToString(coupling))
+        {
+            return coupling;
+        }
+    }
+
+    return std::unexpected(Err(qcx::ErrorCode::kInvalidArgument,
+                               "unknown excited_states.coupling \"" + std::string(name) +
+                                   "\" (singlet | triplet | unrestricted | spin_flip)"));
+}
+
+qcx::Result<ExcitedMethod> ParseExcitedMethod(std::string_view name) {
+    for (const ExcitedMethod method : {ExcitedMethod::kRpa, ExcitedMethod::kTda})
+    {
+        if (name == ToString(method))
+        {
+            return method;
+        }
+    }
+
+    return std::unexpected(
+        Err(qcx::ErrorCode::kInvalidArgument,
+            "unknown excited_states.method \"" + std::string(name) + "\" (rpa | tda)"));
+}
+
 // Maps one guess.type word to the io enum; kInvalidArgument with the
 // accepted list on an unknown name.
 qcx::Result<GuessKind> ParseGuess(std::string_view name) {
@@ -498,6 +529,77 @@ qcx::Result<std::string> ReadRequiredString(const toml::node_view<toml::node>& t
     return **std::move(value);
 }
 
+// The [excited_states] table. The combination of its keys with the method is
+// the validator's.
+qcx::Result<RunExcitedStatesInput> ReadExcitedStates(const toml::node_view<toml::node>& excited) {
+    RunExcitedStatesInput request;
+    auto couplingName = ReadString(excited, "excited_states.coupling");
+
+    if (!couplingName.has_value())
+    {
+        return std::unexpected(couplingName.error());
+    }
+
+    if (couplingName->has_value())
+    {
+        auto coupling = ParseExcitedCoupling(**couplingName);
+
+        if (!coupling.has_value())
+        {
+            return std::unexpected(coupling.error());
+        }
+
+        request.coupling = *coupling;
+    }
+
+    auto methodName = ReadString(excited, "excited_states.method");
+
+    if (!methodName.has_value())
+    {
+        return std::unexpected(methodName.error());
+    }
+
+    if (methodName->has_value())
+    {
+        auto method = ParseExcitedMethod(**methodName);
+
+        if (!method.has_value())
+        {
+            return std::unexpected(method.error());
+        }
+
+        request.method = *method;
+    }
+
+    auto roots = ReadInt(excited, "excited_states.roots");
+
+    if (!roots.has_value())
+    {
+        return std::unexpected(roots.error());
+    }
+
+    request.roots = roots->value_or(request.roots);
+
+    auto tolerance = ReadFiniteDouble(excited, "excited_states.residual_tolerance");
+
+    if (!tolerance.has_value())
+    {
+        return std::unexpected(tolerance.error());
+    }
+
+    request.residualTolerance = *tolerance;
+
+    auto gradientRoot = ReadInt(excited, "excited_states.gradient_root");
+
+    if (!gradientRoot.has_value())
+    {
+        return std::unexpected(gradientRoot.error());
+    }
+
+    request.gradientRoot = *gradientRoot;
+    return request;
+}
+
 // The shipped Lebedev sizes, " | "-separated, for the grid.angular_points
 // refusal. Read from the module that owns them (grid/include/qcx/grid/
 // angular_grid.hpp) rather than copied: the quadrature the engine builds IS
@@ -566,6 +668,55 @@ std::string_view ToString(MethodType method) noexcept {
 // The inverse of ParseGuess; see run_input.hpp ToString(GuessKind). The word
 // is the REQUEST's spelling: kCore stays "core" even though the default start
 // runs GWH on RHF - the record's separate `ran` fact says what ran.
+std::string_view ToString(ExcitedCoupling coupling) noexcept {
+    switch (coupling)
+    {
+    case ExcitedCoupling::kSinglet:
+        return "singlet";
+    case ExcitedCoupling::kTriplet:
+        return "triplet";
+    case ExcitedCoupling::kUnrestricted:
+        return "unrestricted";
+    case ExcitedCoupling::kSpinFlip:
+        return "spin_flip";
+    }
+
+    return "unknown";
+}
+
+std::string_view ToString(ExcitedMethod method) noexcept {
+    return method == ExcitedMethod::kRpa ? "rpa" : "tda";
+}
+
+ExcitedCoupling ResolveExcitedCoupling(const RunExcitedStatesInput& request,
+                                       MethodType method) noexcept {
+    if (request.coupling.has_value())
+    {
+        return *request.coupling;
+    }
+
+    switch (method)
+    {
+    case MethodType::kRhf:
+    case MethodType::kRks:
+        return ExcitedCoupling::kSinglet;
+    case MethodType::kUhf:
+    case MethodType::kUks:
+        return ExcitedCoupling::kUnrestricted;
+    case MethodType::kRohf:
+    case MethodType::kRoks:
+        return ExcitedCoupling::kSpinFlip;
+    }
+
+    return ExcitedCoupling::kSinglet;
+}
+
+ExcitedMethod ResolveExcitedMethod(const RunExcitedStatesInput& request,
+                                   ExcitedCoupling coupling) noexcept {
+    return request.method.value_or(coupling == ExcitedCoupling::kSpinFlip ? ExcitedMethod::kTda
+                                                                          : ExcitedMethod::kRpa);
+}
+
 std::string_view ToString(GuessKind kind) noexcept {
     switch (kind)
     {
@@ -2494,6 +2645,20 @@ qcx::Result<RunInput> ParseRunInput(std::string_view tomlText) {
         {
             input.dispersion = std::move(options);
         }
+    }
+
+    const auto excited = table["excited_states"];
+
+    if (excited.is_table())
+    {
+        auto request = ReadExcitedStates(excited);
+
+        if (!request.has_value())
+        {
+            return std::unexpected(request.error());
+        }
+
+        input.excitedStates = *request;
     }
 
     const auto guess = table["guess"];

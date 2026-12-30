@@ -320,6 +320,29 @@ void TurnProperties(qcx::io::RunProperties& properties, const Back& back) {
     {
         back.Tensor(properties.staticPolarizability->tensor);
     }
+
+    if (properties.excitedStates.has_value())
+    {
+        for (qcx::io::RunExcitedState& state : properties.excitedStates->states)
+        {
+            back.Position(state.transitionDipole);
+        }
+
+        if (properties.excitedStates->gradient.has_value())
+        {
+            qcx::io::RunExcitedGradient& gradient = *properties.excitedStates->gradient;
+
+            for (std::vector<double>* values :
+                 {&gradient.gradient, &gradient.groundGradient, &gradient.excitationGradient})
+            {
+                back.Gradient(*values);
+            }
+
+            // Vectors, although the class turns them by the name of a position.
+            back.Position(gradient.dipole);
+            back.Position(gradient.unrelaxedDipole);
+        }
+    }
 }
 
 } // namespace

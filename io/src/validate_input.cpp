@@ -331,6 +331,68 @@ std::string CrossFormDispersionKeys(const qcx::dispersion::DispersionOptions& op
     return written;
 }
 
+// The rules of the [excited_states] block that need no calculation. The
+// functional's derivatives and the Fock builder are the driver's.
+void AppendExcitedStatesIssues(const RunInput& input, ValidationReport& report) {
+    const RunExcitedStatesInput& request = *input.excitedStates;
+    const MethodType method = input.method.method;
+    const ExcitedCoupling coupling = ResolveExcitedCoupling(request, method);
+    const std::string word(ToString(coupling));
+    const bool closedShell = method == MethodType::kRhf || method == MethodType::kRks;
+    const bool restrictedOpen = method == MethodType::kRohf || method == MethodType::kRoks;
+    const bool closedChannel =
+        coupling == ExcitedCoupling::kSinglet || coupling == ExcitedCoupling::kTriplet;
+
+    if (closedShell != closedChannel)
+    {
+        report.issues.push_back("excited_states.coupling: " + word + " does not go with " +
+                                std::string(MethodWord(method)) +
+                                (closedShell ? " (a closed shell takes singlet or triplet)"
+                                             : " (an open shell takes unrestricted or spin_flip)"));
+    } else if (restrictedOpen && coupling != ExcitedCoupling::kSpinFlip)
+    {
+        report.issues.push_back("excited_states.coupling: " + std::string(MethodWord(method)) +
+                                " serves spin_flip only (unrestricted needs uhf or uks)");
+    }
+
+    if (coupling == ExcitedCoupling::kSpinFlip)
+    {
+        if (input.molecule.multiplicity < 3)
+        {
+            report.issues.push_back(
+                "excited_states.coupling: spin_flip starts from a high-spin state with at least "
+                "two unpaired electrons (molecule.multiplicity >= 3)");
+        }
+
+        if (request.method == ExcitedMethod::kRpa)
+        {
+            report.issues.push_back("excited_states.method: spin_flip serves tda only");
+        }
+
+        if (request.gradientRoot.has_value())
+        {
+            report.issues.push_back(
+                "excited_states.gradient_root: spin_flip states have no gradient");
+        }
+    }
+
+    if (request.roots < 1)
+    {
+        report.issues.push_back("excited_states.roots must be >= 1");
+    }
+
+    if (request.gradientRoot.has_value() && *request.gradientRoot < 1)
+    {
+        report.issues.push_back(
+            "excited_states.gradient_root must be >= 1 (states are counted from 1)");
+    }
+
+    if (request.residualTolerance.has_value() && *request.residualTolerance <= 0.0)
+    {
+        report.issues.push_back("excited_states.residual_tolerance must be > 0");
+    }
+}
+
 } // namespace
 
 ValidationReport ValidateInput(const RunInput& input) {
@@ -484,6 +546,11 @@ ValidationReport ValidateInput(const RunInput& input) {
             std::string(MethodWord(input.method.method)) +
             " restricted open-shell references are not served (the only served methods are "
             "rhf, rks, uhf and uks)");
+    }
+
+    if (input.excitedStates.has_value())
+    {
+        AppendExcitedStatesIssues(input, report);
     }
 
     // `[symmetry] full_group` is refused on the restricted open-shell lanes,

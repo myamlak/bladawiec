@@ -363,6 +363,21 @@ input file keys (a key marked required must be written):
                                     (the indices count the atom rows as
                                     written). ETS-NOCV; not served on the
                                     restricted open-shell pair (rohf, roks)
+[excited_states]                    the table is the request, also without keys;
+                                    exact direct fock_builder only
+    coupling = "singlet"            optional; singlet | triplet | unrestricted |
+                                    spin_flip. Absent = singlet on rhf and rks,
+                                    unrestricted on uhf and uks, spin_flip on
+                                    rohf and roks
+    method = "rpa"                  optional; rpa | tda. Absent = rpa, and tda
+                                    with spin_flip, which serves tda only
+    roots = 5                       integer >= 1; the number of states
+    residual_tolerance = 1e-6       optional; > 0; the largest residual norm of
+                                    a state, Hartree. Absent = 1e-6, and 1e-8
+                                    with gradient_root
+    gradient_root = 1               optional; integer >= 1; the state whose
+                                    nuclear gradient is calculated, counted
+                                    from 1. Not served with spin_flip
 )";
 
 } // namespace qcx::driver::internal

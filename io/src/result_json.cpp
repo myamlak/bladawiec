@@ -138,6 +138,98 @@ nlohmann::json SerializeSymmetryBlocking(const RunSymmetryBlocking& blocking) {
                           {"tolerance", blocking.tolerance}};
 }
 
+nlohmann::json SerializeExcitedState(const RunExcitedState& state) {
+    nlohmann::json block{{"state", state.state},
+                         {"energy_hartree", state.energyHartree},
+                         {"energy_ev", state.energyEv},
+                         {"total_energy_hartree", state.totalEnergyHartree},
+                         {"residual", state.residual},
+                         {"oscillator_strength", state.oscillatorStrength},
+                         {"transition_dipole", state.transitionDipole},
+                         {"nto_weights", state.ntoWeights}};
+
+    if (state.relativeEnergyHartree.has_value())
+    {
+        block["relative_energy_hartree"] = *state.relativeEnergyHartree;
+    }
+
+    if (state.oscillatorStrengthVelocity.has_value())
+    {
+        block["oscillator_strength_velocity"] = *state.oscillatorStrengthVelocity;
+    }
+
+    if (state.spinSquared.has_value())
+    {
+        block["spin_squared"] = *state.spinSquared;
+    }
+
+    if (state.multiplicity.has_value())
+    {
+        block["multiplicity"] = *state.multiplicity;
+    }
+
+    if (!state.irrep.empty())
+    {
+        block["irrep"] = state.irrep;
+        block["irrep_group"] = state.irrepGroup;
+    }
+
+    std::vector<nlohmann::json> pairs;
+    pairs.reserve(state.pairs.size());
+
+    for (const RunExcitedPair& pair : state.pairs)
+    {
+        pairs.push_back(nlohmann::json{{"spin", pair.spin},
+                                       {"occupied", pair.occupied},
+                                       {"virtual", pair.virtualOrbital},
+                                       {"weight", pair.weight}});
+    }
+
+    block["pairs"] = std::move(pairs);
+    return block;
+}
+
+nlohmann::json SerializeExcitedStates(const RunExcitedStates& excited) {
+    std::vector<nlohmann::json> states;
+    states.reserve(excited.states.size());
+
+    for (const RunExcitedState& state : excited.states)
+    {
+        states.push_back(SerializeExcitedState(state));
+    }
+
+    nlohmann::json block{{"coupling", excited.coupling},
+                         {"method", excited.method},
+                         {"reference_kind", excited.referenceKind},
+                         {"residual_tolerance", excited.residualTolerance},
+                         {"states", std::move(states)},
+                         {"iterations", excited.iterations},
+                         {"builder_calls", excited.builderCalls},
+                         {"densities", excited.densities},
+                         {"kernel_calls", excited.kernelCalls},
+                         {"grid_passes", excited.gridPasses},
+                         {"stationarity_residual", excited.stationarityResidual}};
+
+    if (excited.gradient.has_value())
+    {
+        const RunExcitedGradient& gradient = *excited.gradient;
+        block["gradient"] =
+            nlohmann::json{{"state", gradient.state},
+                           {"total_energy_hartree", gradient.totalEnergyHartree},
+                           {"gradient", gradient.gradient},
+                           {"ground_gradient", gradient.groundGradient},
+                           {"excitation_gradient", gradient.excitationGradient},
+                           {"dipole", gradient.dipole},
+                           {"unrelaxed_dipole", gradient.unrelaxedDipole},
+                           {"reconstructed_energy_hartree", gradient.reconstructedEnergyHartree},
+                           {"lagrangian_asymmetry", gradient.lagrangianAsymmetry},
+                           {"z_vector_iterations", gradient.zVectorIterations},
+                           {"z_vector_residual", gradient.zVectorResidual}};
+    }
+
+    return block;
+}
+
 } // namespace
 
 std::string SerializeRunResultJson(const RunResult& result) {
@@ -653,6 +745,11 @@ std::string SerializeRunResultJson(const RunResult& result) {
             }
 
             document["stability"] = std::move(channels);
+        }
+
+        if (result.properties->excitedStates.has_value())
+        {
+            document["excited_states"] = SerializeExcitedStates(*result.properties->excitedStates);
         }
     } else
     {

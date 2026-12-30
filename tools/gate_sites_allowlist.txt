@@ -72,3 +72,10 @@ properties/tests/spin_test_fixture.hpp :: energyTolerance :: 1e-12
 properties/tests/spin_test_fixture.hpp :: densityTolerance :: 1e-11
 properties/tests/stability_test.cpp :: energyTolerance :: 1e-12
 properties/tests/stability_test.cpp :: densityTolerance :: 1e-10
+
+# Declared 2026-12-30: the excited-state driver test differentiates the
+# recorded total energies by finite differences, so its SCF reference is
+# converged to 1e-12/1e-10; a ladder gate puts the SCF noise above the tested
+# gradient bar. The reason is above the site in excited_states_run_test.cpp.
+driver/tests/excited_states_run_test.cpp :: energy_tolerance :: 1e-12
+driver/tests/excited_states_run_test.cpp :: density_tolerance :: 1e-10

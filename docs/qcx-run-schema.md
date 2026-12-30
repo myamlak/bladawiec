@@ -309,6 +309,24 @@ not move an approximate builder's reference. A missing `[dispersion]` block
 leaves the dispersion term **absent** in the record, never zero-filled
 (§3.4).
 
+### 2.2.1 The `[excited_states]` block
+
+A written table is the request, also without keys.
+
+| Key | Values |
+|---|---|
+| `coupling` | `"singlet"` \| `"triplet"` (`rhf`, `rks`) \| `"unrestricted"` (`uhf`, `uks`) \| `"spin_flip"` (`uhf`, `uks`, `rohf`, `roks`; multiplicity at least 3). Absent: `singlet`, `unrestricted` or `spin_flip` by method, the first the method serves in this order |
+| `method` | `"rpa"` \| `"tda"`. Absent: `rpa`, and `tda` with `spin_flip`, which refuses `rpa` |
+| `roots` | integer >= 1, default 5 |
+| `residual_tolerance` | number > 0, hartree. Absent: `1e-6`, and `1e-8` with `gradient_root` |
+| `gradient_root` | integer >= 1: the state, counted from 1, whose nuclear gradient is calculated; refused with `spin_flip` |
+
+Refused before the SCF: a pure functional with `spin_flip` (`response.spin-flip-pure-functional`) and
+a functional whose gradient is not served (`properties.excited-gradient-functional-unserved`).
+Refused after it: any builder but the direct one (`properties.response-reference-route-unserved`), a
+reference that is not stationary, and a degenerate state with `gradient_root`
+(`properties.excited-gradient-degenerate-root`).
+
 ### 2.3 Validation and combination rules
 
 **Parse-time (io, fail-fast, one error, exit 1):** TOML syntax/type errors,
@@ -496,7 +514,7 @@ bumped whenever a consumer must notice a change (§7).
 
 | Key | Type | Meaning |
 |---|---|---|
-| `schema_version` | int | The schema version; currently 59 (`RunResult::kSchemaVersion`) |
+| `schema_version` | int | The schema version; currently 60 (`RunResult::kSchemaVersion`) |
 | `build` | object | The image's instruction-set identity: `isa_tiers_carried` — the tiers the binary carries, baseline first (`["baseline"]`, `["avx2"]`, or both in a dispatch image) — and `isa_selected` — the tier this host selected (`"avx2"` or `"baseline"`). **Always present**: every run is produced by an image that can answer both, so a consumer never has to tell an absent block from a baseline one. It is the record's own evidence of which instruction-set lane produced the numbers, which is what the cross-tier claim is checked against |
 | `molecule_units` | string | The unit the run's geometry was **read under** — the RESOLVED `[molecule] units` value, `"angstrom"` or `"bohr"`, never a request left for a consumer to apply. **Always present**, and `"angstrom"` is the value an absent key resolves to (the parser's default is a judgement, and the disclosure rule makes a judgement stateable). It exists so a record is self-describing on the one convention that is easy to misread (Ångström versus Bohr): a reader holding the JSON alone can tell at what scale the geometry was read without consulting the input file. It describes the INPUT, not the numbers — the internal geometry is Bohr under either value |
 | `converged` | bool | True when a convergence criterion fired |
@@ -599,6 +617,36 @@ which are always present and use null.
 | `total_hessian` | The analytic nuclear Hessian at a converged reference: `hessian` (3N x 3N, atom-major), `response_contraction`, `response_asymmetry`, `path` (`"c1"` or `"irrep"`), `grid_symmetric`, `stationarity_residual`, `right_hand_side_skeleton_norm`, `right_hand_side_orbital_norm`, `right_hand_side_density_norm`, `response_iterations`, `response_residuals`, `counts` (`one_electron_pairs`, `two_electron_quartets`, `response_builder_calls`, `response_quartet_passes`, `response_densities`, `response_kernel_calls`, `response_grid_passes`), optional `hessian_salc`, `irrep_labels`, `irrep_block_sizes`, `reference_kind`, `spin_squared`, `num_occupied_beta` | hartree/bohr^2 for the matrices; hartree for residuals |
 | `static_polarizability` | The static electric-dipole polarizability: `tensor` (3 x 3, atomic units), `response_asymmetry`, `response_iterations`, `response_residuals`, `response_builder_calls`, `response_densities`, `response_kernel_calls`, `response_grid_passes`, optional `reference_kind` | dipole^2/energy (atomic units); hartree for residuals |
 | `stability` | Array of channel records, each with `coupling` (`"singlet"`, `"triplet"` or `"unrestricted"`), `symmetry` (`"plus"` or `"minus"`), `lowest_eigenvalue`, `lowest_eigenvector`, `residual`, `iterations`, `builder_calls`, `densities`, `kernel_calls`, `grid_passes` | hartree for the eigenvalue; hartree for the residual |
+| `excited_states` | `coupling`, `method`, `reference_kind` (`"closed_shell"`, `"unrestricted"`, `"restricted_open_shell"`), `residual_tolerance`, `states`, `iterations`, `builder_calls`, `densities`, `kernel_calls`, `grid_passes`, `stationarity_residual`, and `gradient` with `gradient_root`. **Present** exactly when the input has an `[excited_states]` block; the two tables below | hartree unless named |
+
+Each entry of `excited_states.states`:
+
+| Key | Meaning |
+|---|---|
+| `state` | number, from 1 in the order of the energy |
+| `energy_hartree`, `energy_ev` | energy relative to the reference; can be negative for spin-flip states |
+| `total_energy_hartree` | the run's total energy plus `energy_hartree` |
+| `relative_energy_hartree` | energy above the lowest computed state; spin-flip only |
+| `residual` | residual norm, hartree |
+| `oscillator_strength`, `transition_dipole` | from the dipole matrix element, atomic units; from the ground state, and for spin-flip states from the lowest computed state |
+| `oscillator_strength_velocity` | from the gradient matrix element; absent for spin-flip states |
+| `spin_squared` | `<S^2>`; absent when not computed (`rpa` on an unrestricted reference) |
+| `multiplicity` | 2S + 1; absent for a mixed state and for unrestricted states |
+| `irrep`, `irrep_group` | the symmetry label and its point group, for the orientation of the calculation; absent when undetermined |
+| `nto_weights` | weights of the natural transition orbitals, descending |
+| `pairs` | orbital pairs with weight at least 0.1: `spin` (`"spatial"`, `"alpha"`, `"beta"`, `"alpha_to_beta"`), `occupied`, `virtual` (orbital numbers from 1, all orbitals of the spin counted), `weight` |
+
+`excited_states.gradient`:
+
+| Key | Meaning |
+|---|---|
+| `state`, `total_energy_hartree` | the state and its total energy |
+| `gradient` | total gradient, hartree/bohr, 3 per atom in the canonical atom order; the sum of the next two |
+| `ground_gradient`, `excitation_gradient` | the gradient of the reference, and the derivative of the excitation energy |
+| `dipole`, `unrelaxed_dipole` | dipole moment of the state with and without orbital response, atomic units |
+| `reconstructed_energy_hartree` | the excitation energy recalculated by the derivative code |
+| `lagrangian_asymmetry` | remaining derivative with respect to orbital rotations, hartree |
+| `z_vector_iterations`, `z_vector_residual` | the solution of the orbital-response equation |
 
 The three property blocks (`total_hessian`, `static_polarizability`,
 `stability`) are opt-in: each is present exactly when its `[properties]` key
@@ -679,7 +727,7 @@ A JSON consumer must distinguish three cases:
 3. **Key absent** — applies to the opt-in analysis blocks (`charges`, `esp`,
    `eddb`, `fukui`, `nalewajski`, `nocv`, `density_at_nuclei`, `qtaim`,
    `molden`, `xc_gradient`, `total_gradient`, `total_hessian`,
-   `static_polarizability`, `stability`) when the run did not request the
+   `static_polarizability`, `stability`, `excited_states`) when the run did not request the
    analysis, to the inner `terms.xc` member of a present `total_gradient`
    block on `rhf` (the reference integrates no functional), to the inner
    `terms.dispersion`/`energies.dispersion_hartree` members of a present
@@ -1650,7 +1698,7 @@ it and ignore keys they do not use: fields may be added in later versions. The
 number increments when a JSON consumer must notice a change: a key added or
 removed, a unit changed, or a nullability rule changed. An input alias that
 resolves to an existing canonical value does not change the record and does not
-increment it. This build writes `schema_version` **59**.
+increment it. This build writes `schema_version` **60**.
 
 ## 8. Builder selection
 

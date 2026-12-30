@@ -265,7 +265,9 @@ TEST(ResultJsonTest, SchemaVersionIsFiftyOne) {
     // v58 -> v59: `exact_exchange` is added, present exactly when the run
     // integrated a range-separated functional (ExactExchangeParts and the
     // kernel-walk screening counters).
-    EXPECT_EQ(qcx::io::RunResult::kSchemaVersion, 59);
+    // v59 -> v60: `excited_states` is added, present exactly when the input
+    // has an `[excited_states]` block.
+    EXPECT_EQ(qcx::io::RunResult::kSchemaVersion, 60);
 }
 
 TEST(ResultJsonTest, TheExactExchangeBlockCarriesThePartsAndTheKernelCounters) {
