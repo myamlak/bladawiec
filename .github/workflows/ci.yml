@@ -1072,8 +1072,9 @@ jobs:
             echo "the sanitizer flags are not in the CMake cache; this leg would run without ${{ matrix.sanitizer }}."
             exit 1
           fi
+      # Two jobs: four parallel sanitized compiles can exhaust the runner's memory and shut it down.
       - name: Build
-        run: cmake --build build/linux-sanitizers -j"$(nproc)"
+        run: cmake --build build/linux-sanitizers -j2
       - name: ccache stats
         run: ccache -s
       - name: Test (routine selection, large excluded)
