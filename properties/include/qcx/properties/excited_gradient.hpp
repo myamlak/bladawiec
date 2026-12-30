@@ -25,6 +25,14 @@
 /// integrals::TwoElectronDensityPair. S and A go through the walk as separate
 /// pairs: their cross terms vanish, and a transition density is neither.
 ///
+/// A Kohn-Sham reference adds the derivative of
+///
+///     d/dt E_xc[D + t P] + d2/dt2 E_xc[D + t S]   at t = 0
+///
+/// at fixed D, P and S, with the motion of the grid points and weights
+/// (grid::EvaluateXcTransitionDensity), and c is the functional's fraction of
+/// exact exchange.
+///
 /// Tamm-Dancoff states are the case Y = 0. Everything is spin-resolved, so
 /// closed-shell singlets and triplets (X_beta = +-X_alpha) and unrestricted
 /// states take one path.
@@ -81,6 +89,10 @@ struct ExcitedGradientTerms {
     Eigen::VectorXd oneElectron; ///< Tr P h^R.
     Eigen::VectorXd coulomb; ///< The Coulomb pairs.
     Eigen::VectorXd exchange; ///< The exchange pairs times -c.
+    Eigen::VectorXd exchangeCorrelation; ///< The functional on the moving grid; zero without one.
+    /// The part of exchangeCorrelation from the motion of the quadrature
+    /// weights.
+    Eigen::VectorXd gridWeights;
     Eigen::VectorXd energyWeighted; ///< -Tr W S^R.
 };
 
@@ -118,11 +130,12 @@ struct ExcitedStateGradient {
 };
 
 /// \ingroup qcx-properties
-/// Whether the gradient serves a functional. It costs nothing, so a run can ask
-/// it before the SCF. No functional is served yet: the gradient has no
-/// exchange-correlation terms.
+/// Whether a functional has everything the gradient reads: second and third
+/// derivatives in all its variables, and no long-range exchange. It costs
+/// nothing, so a run can ask it before the SCF.
 /// \param functional A functional name of excgrid.
-/// \returns `properties.excited-gradient-functional-unserved`.
+/// \returns Success, `properties.excited-gradient-functional-unserved`, or
+/// kInvalidArgument for an unknown name.
 [[nodiscard]] qcx::Result<void> CheckExcitedGradientFunctional(std::string_view functional);
 
 /// \ingroup qcx-properties

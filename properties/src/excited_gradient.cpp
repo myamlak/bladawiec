@@ -3,6 +3,9 @@
 #include "internal/reference_identity.hpp"
 #include "internal/spin_reference.hpp"
 #include "qcx/basisset/basis_set.hpp"
+#include "qcx/grid/geometry_translation.hpp"
+#include "qcx/grid/xc_grid_engine.hpp"
+#include "qcx/grid/xc_transition_density.hpp"
 #include "qcx/integrals/fock_build.hpp"
 #include "qcx/integrals/jk_many.hpp"
 #include "qcx/integrals/one_electron.hpp"
@@ -16,10 +19,13 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <excgrid/grid_derivatives.hpp>
+#include <excgrid/kernel.hpp>
 #include <limits>
+#include <memory>
+#include <optional>
 #include <sstream>
 #include <string>
-#include <string_view>
 #include <utility>
 
 namespace qcx::properties {
@@ -417,6 +423,7 @@ qcx::Result<ZVector> SolveZVector(const qcx::molecule::Molecule& molecule,
                                   const std::array<SpinOrbitals, 2>& orbitals,
                                   const SpinPair& derivative,
                                   bool closedShell,
+                                  const grid::XcKernelMany* kernel,
                                   const ExcitedGradientOptions& options) {
     std::vector<double> rightHandSide;
     const std::size_t spins = closedShell ? 1 : 2;
@@ -453,7 +460,7 @@ qcx::Result<ZVector> SolveZVector(const qcx::molecule::Molecule& molecule,
     operatorOptions.useDensityScreening = options.ground.eri.screen;
     operatorOptions.usePerElementScreening = options.ground.eri.screen;
     auto op = response::DirectPairedResponse::Create(
-        molecule, basisSet, reference, space, nullptr, operatorOptions);
+        molecule, basisSet, reference, space, kernel, operatorOptions);
 
     if (!op.has_value())
     {
@@ -569,6 +576,73 @@ qcx::Result<void> CheckRequest(const qcx::molecule::Molecule& molecule,
     return {};
 }
 
+/// The exchange-correlation part of the Lagrangian on the run's grid.
+///
+/// The grid is not reduced by symmetry, because a transition density need not
+/// be totally symmetric. Its points are those of the reduced grid and their
+/// images, so the potentials agree with the ones the reference was built with.
+class ExchangeCorrelation {
+public:
+    static qcx::Result<ExchangeCorrelation> Create(const qcx::molecule::Molecule& molecule,
+                                                   const qcx::basisset::BasisSet& basisSet,
+                                                   const TotalGradientXcOptions& options) {
+        auto engine =
+            grid::XcGridEngine::Create(molecule, basisSet, options.functional, options.grid);
+
+        if (!engine.has_value())
+        {
+            return std::unexpected(engine.error());
+        }
+
+        auto geometry = grid::ToExcgridGeometry(molecule);
+
+        if (!geometry.has_value())
+        {
+            return std::unexpected(geometry.error());
+        }
+
+        auto provider = excgrid::CreateGridDerivativeProvider(*geometry, engine->GridParameters());
+
+        if (!provider.has_value())
+        {
+            return std::unexpected(grid::TranslateExcgridError(
+                provider.error(), "excited-state gradient: the grid's derivative provider"));
+        }
+
+        return ExchangeCorrelation(
+            std::move(*engine), std::move(*provider), options.screeningTolerance);
+    }
+
+    qcx::Result<grid::XcTransitionEvaluation> Evaluate(const scf::SpinGradientReference& reference,
+                                                       const SpinPair& difference,
+                                                       const SpinPair& transition,
+                                                       bool withGradient) const {
+        // C T C^T is symmetric up to the last digit; the walk wants it exact.
+        const SpinPair symmetric{Symmetric(difference[0]), Symmetric(difference[1])};
+        grid::XcTransitionRequest request;
+        request.potentials = true;
+        request.provider = withGradient ? _provider.get() : nullptr;
+        request.settings.screeningTolerance = _screeningTolerance;
+        return grid::EvaluateXcTransitionDensity(
+            _engine,
+            grid::XcTransitionDensities{{&reference.densityAlpha, &reference.densityBeta},
+                                        {&symmetric[0], &symmetric[1]},
+                                        {&transition[0], &transition[1]}},
+            request);
+    }
+
+private:
+    ExchangeCorrelation(grid::XcGridEngine&& engine,
+                        std::unique_ptr<excgrid::GridDerivativeProvider>&& provider,
+                        double screeningTolerance) :
+        _engine(std::move(engine)), _provider(std::move(provider)),
+        _screeningTolerance(screeningTolerance) {}
+
+    grid::XcGridEngine _engine;
+    std::unique_ptr<excgrid::GridDerivativeProvider> _provider;
+    double _screeningTolerance = 0.0;
+};
+
 qcx::Result<std::array<Eigen::MatrixXd, 3>> DipoleMatrices(
     const qcx::molecule::Molecule& molecule, const qcx::basisset::BasisSet& basisSet) {
     auto tensors = integrals::BuildDipoleMatrix(molecule, basisSet);
@@ -612,11 +686,33 @@ Eigen::Vector3d NuclearDipole(const qcx::molecule::Molecule& molecule) {
 } // namespace
 
 qcx::Result<void> CheckExcitedGradientFunctional(std::string_view functional) {
-    return std::unexpected(qcx::Refuse(
-        refusal::kExcitedGradientFunctionalUnserved,
-        "excited-state gradient: " + std::string(functional) +
-            " needs the third derivatives of the functional on a moving grid, which this entry "
-            "does not contract"));
+    const auto resolved = excgrid::ResolveFunctional(
+        functional, excgrid::ConsumerSupport{.rangeSeparatedExchange = true});
+
+    if (!resolved.has_value())
+    {
+        return std::unexpected(Invalid("unknown functional " + std::string(functional)));
+    }
+
+    if ((*resolved)->IsRangeSeparated())
+    {
+        return std::unexpected(
+            qcx::Refuse(refusal::kExcitedGradientFunctionalUnserved,
+                        "excited-state gradient: " + std::string(functional) +
+                            " needs the derivative of long-range exchange integrals, which the "
+                            "two-electron derivative walk does not form"));
+    }
+
+    auto tiers = grid::CheckXcTransitionTiers(**resolved);
+
+    if (!tiers.has_value())
+    {
+        return std::unexpected(qcx::Refuse(refusal::kExcitedGradientFunctionalUnserved,
+                                           "excited-state gradient: " + std::string(functional) +
+                                               ": " + tiers.error().message));
+    }
+
+    return {};
 }
 
 qcx::Result<ExcitedStateGradient> ComputeExcitedStateGradient(
@@ -642,6 +738,7 @@ qcx::Result<ExcitedStateGradient> ComputeExcitedStateGradient(
 
     internal::SpinReferenceBuildOptions buildOptions;
     buildOptions.eri = options.ground.eri;
+    buildOptions.xc = options.ground.xc;
     buildOptions.stationarityTolerance = options.ground.stationarityTolerance;
     buildOptions.entry = "excited-state gradient";
     auto data = internal::BuildSpinReferenceData(molecule, basisSet, reference, buildOptions);
@@ -649,6 +746,27 @@ qcx::Result<ExcitedStateGradient> ComputeExcitedStateGradient(
     if (!data.has_value())
     {
         return std::unexpected(data.error());
+    }
+
+    auto kernel = internal::BuildSpinKernel(reference, *data, options.ground.xc);
+
+    if (!kernel.has_value())
+    {
+        return std::unexpected(kernel.error());
+    }
+
+    std::optional<ExchangeCorrelation> exchangeCorrelation;
+
+    if (options.ground.xc.has_value())
+    {
+        auto created = ExchangeCorrelation::Create(molecule, basisSet, *options.ground.xc);
+
+        if (!created.has_value())
+        {
+            return std::unexpected(created.error());
+        }
+
+        exchangeCorrelation.emplace(std::move(*created));
     }
 
     const std::array<SpinOrbitals, 2> orbitals = OrbitalsOf(reference);
@@ -704,6 +822,25 @@ qcx::Result<ExcitedStateGradient> ComputeExcitedStateGradient(
         return std::unexpected(fixed.error());
     }
 
+    if (exchangeCorrelation.has_value())
+    {
+        const auto local =
+            exchangeCorrelation->Evaluate(reference, difference, transitionPlus, false);
+
+        if (!local.has_value())
+        {
+            return std::unexpected(local.error());
+        }
+
+        for (std::size_t spin = 0; spin < 2; ++spin)
+        {
+            // The response potential of S is half the derivative of the
+            // quadratic form.
+            fixed->symmetric[0][spin] += 0.5 * local->transitionPotential[spin];
+            fixed->symmetric[1][spin] += local->groundPotential[spin];
+        }
+    }
+
     const SpinPair amplitudeDerivative =
         AmplitudeDerivative(orbitals, *amplitudes, fixed->symmetric[0], fixed->antisymmetric[0]);
     SpinPair unrelaxed = DensityDerivative(orbitals, focksMo, differenceMo, fixed->symmetric[1]);
@@ -713,7 +850,14 @@ qcx::Result<ExcitedStateGradient> ComputeExcitedStateGradient(
         unrelaxed[spin] += amplitudeDerivative[spin];
     }
 
-    auto z = SolveZVector(molecule, basisSet, *data, orbitals, unrelaxed, closedShell, options);
+    auto z = SolveZVector(molecule,
+                          basisSet,
+                          *data,
+                          orbitals,
+                          unrelaxed,
+                          closedShell,
+                          kernel->has_value() ? &**kernel : nullptr,
+                          options);
 
     if (!z.has_value())
     {
@@ -738,6 +882,25 @@ qcx::Result<ExcitedStateGradient> ComputeExcitedStateGradient(
     if (!response.has_value())
     {
         return std::unexpected(response.error());
+    }
+
+    std::optional<grid::XcTransitionEvaluation> local;
+
+    if (exchangeCorrelation.has_value())
+    {
+        auto evaluated = exchangeCorrelation->Evaluate(reference, relaxed, transitionPlus, true);
+
+        if (!evaluated.has_value())
+        {
+            return std::unexpected(evaluated.error());
+        }
+
+        local = std::move(*evaluated);
+
+        for (std::size_t spin = 0; spin < 2; ++spin)
+        {
+            response->symmetric[0][spin] += local->groundPotential[spin];
+        }
     }
 
     // W = sym(M) / 2 at the stationary point; M is symmetric there up to the
@@ -832,11 +995,21 @@ qcx::Result<ExcitedStateGradient> ComputeExcitedStateGradient(
     result.terms.coulomb = twoElectron->coulombSkeleton;
     result.terms.exchange = -exchangeFraction * twoElectron->exchangeSkeleton;
     result.terms.energyWeighted = -oneElectron->overlapGradient;
+    result.terms.exchangeCorrelation = Eigen::VectorXd::Zero(ground->gradient.size());
+    result.terms.gridWeights = Eigen::VectorXd::Zero(ground->gradient.size());
+
+    if (local.has_value())
+    {
+        result.terms.exchangeCorrelation = local->gradient;
+        result.terms.gridWeights = local->weightGradient;
+    }
+
     // The rebuilt value is Tr P F + the two-electron part. Tr P F equals Tr T F
     // because F_ov vanishes at the reference.
     result.reconstructedEnergy = oneElectron->kineticContraction + oneElectron->nuclearContraction +
                                  twoElectron->coulombEnergy -
-                                 exchangeFraction * twoElectron->exchangeEnergy;
+                                 exchangeFraction * twoElectron->exchangeEnergy +
+                                 (local.has_value() ? local->linear + local->quadratic : 0.0);
 
     if (std::abs(result.reconstructedEnergy - state.energy) > options.energyTolerance)
     {
@@ -849,7 +1022,8 @@ qcx::Result<ExcitedStateGradient> ComputeExcitedStateGradient(
     }
 
     result.excitationGradient = result.terms.oneElectron + result.terms.coulomb +
-                                result.terms.exchange + result.terms.energyWeighted;
+                                result.terms.exchange + result.terms.exchangeCorrelation +
+                                result.terms.energyWeighted;
     result.groundGradient = ground->gradient;
     result.gradient = result.groundGradient + result.excitationGradient;
     auto dipoles = DipoleMatrices(molecule, basisSet);

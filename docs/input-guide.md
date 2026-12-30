@@ -468,8 +468,8 @@ ground state, so energies relative to the reference can be negative. It takes `m
 only, needs a functional with exact exchange, and has no gradient.
 
 `gradient_root` gives the total gradient of the state and its dipole moment. The state must not be
-degenerate. It serves `rhf` and `uhf`; a density functional is refused before the SCF. A
-`[dispersion]` correction is included.
+degenerate. Range-separated functionals and functionals without the necessary third derivatives are
+refused before the SCF. A `[dispersion]` correction is included.
 
 All of this uses the exact direct four-index route; other builders are refused by name. The
 reference must be well converged: with `gradient_root`, `scf.density_tolerance = 1e-8` or lower is

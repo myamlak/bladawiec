@@ -100,6 +100,7 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
         tests/polarizability_test.cpp
         tests/excited_states_test.cpp
         tests/excited_gradient_test.cpp
+        tests/excited_gradient_xc_test.cpp
         tests/spin_flip_states_test.cpp
         tests/f1_certificate_test.cpp
         tests/f1_hessian_build_error_test.cpp)

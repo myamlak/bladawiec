@@ -602,7 +602,7 @@ TEST(ExcitedGradientTest, UnservedAndInconsistentRequestsAreRefused) {
     EXPECT_EQ(pair.error().id, refusal::kExcitedGradientDegenerateRoot.id);
 
     ExcitedGradientOptions functional = GradientOptions();
-    functional.ground.xc = TotalGradientXcOptions{"pbe0", {}, 0.0, {}};
+    functional.ground.xc = TotalGradientXcOptions{"cam_b3lyp", {}, 0.0, {}};
     const auto kohnSham = run(molecule, solution->reference, solution->spectrum, kRoot, functional);
     ASSERT_FALSE(kohnSham.has_value());
     EXPECT_EQ(kohnSham.error().id, refusal::kExcitedGradientFunctionalUnserved.id);

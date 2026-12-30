@@ -196,6 +196,24 @@ TEST(ExcitedStatesRunTest, SpinFlipOfTheTripletGivesTheSingletOfHydrogen) {
     }
 }
 
+TEST(ExcitedStatesRunTest, KohnShamGradientUsesTheGridOfTheRun) {
+    constexpr std::string_view kMethod = "type = \"rks\"\nfunctional = \"pbe0\"\n";
+    constexpr std::string_view kStates = "[grid]\nradial_points = 30\nangular_points = 50\n"
+                                         "[excited_states]\nmethod = \"tda\"\nroots = 1\n"
+                                         "residual_tolerance = 1e-9\n";
+    auto outcome = Calculate(Water(kMethod, std::string(kStates) + "gradient_root = 1\n"));
+    ASSERT_TRUE(outcome.has_value()) << outcome.error().message;
+    constexpr double kStep = 2.5e-3;
+    const double derivative =
+        (8.0 * (StateEnergy(kMethod, kStates, kStep) - StateEnergy(kMethod, kStates, -kStep)) -
+         (StateEnergy(kMethod, kStates, 2.0 * kStep) -
+          StateEnergy(kMethod, kStates, -2.0 * kStep))) /
+        (12.0 * kStep);
+
+    // A coarse grid: only the derivative of the same grid agrees.
+    EXPECT_NEAR(outcome->result.properties->excitedStates->gradient->gradient[4], derivative, 1e-7);
+}
+
 TEST(ExcitedStatesRunTest, WhatCannotBeCalculatedIsRefused) {
     auto fitted =
         Calculate("[molecule]\natoms = [[\"H\", 0.0, 0.0, 0.0], [\"H\", 0.0, 0.0, 0.74]]\n"

@@ -21,7 +21,7 @@ of truth.
 - `grid/include/qcx/grid/`: `angular_grid.hpp`, `radial_grid.hpp`,
   `atomic_grid.hpp`, `molecular_grid.hpp`, `partition_function.hpp`,
   `ao_evaluator.hpp`, `geometry_translation.hpp`, `shell_screening.hpp`,
-  `xc_grid_engine.hpp`, `xc_gradient.hpp`
+  `xc_grid_engine.hpp`, `xc_gradient.hpp`, `xc_transition_density.hpp`
   (+ `internal/lebedev_tables.hpp`, `internal/solid_harmonics.hpp`)
 - `AngularGrid` — the Lebedev quadrature.
 - `RadialGrid` — the Euler–Maclaurin quadrature.
