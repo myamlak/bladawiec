@@ -58,6 +58,8 @@ std::string_view DerivativeStatusName(excgrid::DerivativeStatus status) noexcept
         return "the caller's buffers are too small for the block";
     case excgrid::DerivativeStatus::kRefusedUndifferentiableGrid:
         return "the block is not a point set this geometry's grid produces";
+    case excgrid::DerivativeStatus::kRefusedSizeOverflow:
+        return "the dense derivative layout does not fit in std::size_t";
     }
 
     return "unrecognised status";

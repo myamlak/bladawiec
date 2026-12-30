@@ -29,6 +29,7 @@ namespace {
 constexpr double kScreen = 1e-12;
 
 // A symmetric matrix without the symmetry of the molecule.
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 Eigen::MatrixXd AnyMatrix(Eigen::Index size, double seed) {
     Eigen::MatrixXd matrix(size, size);
 
@@ -50,6 +51,7 @@ class XcSymmetryTest : public testing::TestWithParam<const char*> {
 protected:
     void Prepare(qcx::Result<qcx::molecule::Molecule> molecule,
                  qcx::Result<qcx::basisset::BasisSet> basis,
+                 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
                  std::size_t numOccupied,
                  std::size_t radialPoints,
                  std::size_t angularPoints) {
@@ -96,7 +98,7 @@ protected:
             _coefficients.leftCols(static_cast<Eigen::Index>(numOccupied - 1));
         _alpha = occupied * occupied.transpose();
         _beta = fewer * fewer.transpose();
-    }
+    } // NOLINT(clang-analyzer-cplusplus.NewDeleteLeaks)
 
     void ExpectSameResults() {
         CompareNuclearDerivatives();

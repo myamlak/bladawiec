@@ -2126,9 +2126,6 @@ struct RunBuild {
     std::string isaSelected;
 };
 
-/// The machine-readable result of one run.
-/// \ingroup qcx-io
-
 /// The orientation a run was calculated in, when it is not that of the input.
 /// Public aggregate: the fields are the API (aggregate-struct exemption, G3).
 /// \ingroup qcx-io
@@ -2138,6 +2135,8 @@ struct RunOrientation {
     std::array<std::array<double, 3>, 3> rotation = {};
 };
 
+/// The machine-readable result of one run.
+/// \ingroup qcx-io
 struct RunResult {
     /// The JSON schema version, serialized as "schema_version". Bump on
     /// any change a JSON consumer must notice (a key added or removed, a

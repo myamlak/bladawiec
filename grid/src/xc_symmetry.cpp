@@ -314,6 +314,7 @@ std::vector<std::vector<int>> SymmetryAverage::SignRepresentations() const {
 
     // The product table, from the matrices in space.
     std::vector<Eigen::Matrix3d> matrices;
+    matrices.reserve(_symmetry.operations.operations.size());
 
     for (const Operation& operation : _symmetry.operations.operations)
     {

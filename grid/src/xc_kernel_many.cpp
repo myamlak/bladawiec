@@ -440,6 +440,7 @@ qcx::Result<KernelManyStats> XcKernelMany::ApplyMany(KernelSpinPattern pattern,
 qcx::Result<KernelManyStats> XcKernelMany::ApplyBySymmetry(
     KernelSpinPattern pattern,
     std::span<const KernelTrial> trials,
+    // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
     std::span<Eigen::MatrixXd> fockAlpha,
     std::span<Eigen::MatrixXd> fockBeta) const {
     const Eigen::Index n = static_cast<Eigen::Index>(_aoCount);
@@ -459,6 +460,7 @@ qcx::Result<KernelManyStats> XcKernelMany::ApplyBySymmetry(
 
     const auto apply = [&]() -> qcx::Result<void> {
         std::vector<KernelTrial> partTrials;
+        partTrials.reserve(parts.size());
         std::vector<Eigen::MatrixXd> alpha(parts.size(), Eigen::MatrixXd::Zero(n, n));
         std::vector<Eigen::MatrixXd> beta(unrestricted ? parts.size() : 0,
                                           Eigen::MatrixXd::Zero(n, n));
@@ -546,10 +548,12 @@ qcx::Result<KernelManyStats> XcKernelMany::ApplyBySymmetry(
     return stats;
 }
 
-qcx::Result<KernelManyStats> XcKernelMany::Walk(KernelSpinPattern pattern,
-                                                std::span<const KernelTrial> trials,
-                                                std::span<Eigen::MatrixXd> fockAlpha,
-                                                std::span<Eigen::MatrixXd> fockBeta) const {
+qcx::Result<KernelManyStats> XcKernelMany::Walk(
+    KernelSpinPattern pattern,
+    std::span<const KernelTrial> trials,
+    // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
+    std::span<Eigen::MatrixXd> fockAlpha,
+    std::span<Eigen::MatrixXd> fockBeta) const {
     KernelManyStats stats;
     stats.trials = trials.size();
 
