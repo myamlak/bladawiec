@@ -3,7 +3,8 @@
 //
 // Each evaluation is the run driver's own run (RunDriverOutcome) at the
 // current geometry, so a Calculation's energy is the number `qcx run` prints
-// for the same input, bit for bit. A Calculation keeps the geometry as given:
+// for the same input when it does not turn the molecule (or with reorient =
+// false), bit for bit. A Calculation keeps the geometry as given:
 // it does not turn an off-axis molecule even when [symmetry] reorient is true,
 // because its reference snapshot stores orbitals and density in that
 // orientation; its result carries no orientation block. What a Calculation
