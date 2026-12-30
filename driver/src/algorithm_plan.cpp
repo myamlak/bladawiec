@@ -16,9 +16,6 @@
 namespace qcx::driver {
 namespace {
 
-// The exchange screen's fallback value: the direct builder's quartet screen.
-constexpr std::size_t kDefaultResponseBatch = 32;
-
 // The fixed axis order the plan record lists its axes in.
 std::string PlanLabel(const AlgorithmPlan& plan) {
     return std::string(ToString(plan.coulomb.value)) + "/" +
@@ -150,6 +147,8 @@ std::string_view ToString(PlanSource source) noexcept {
         return "model";
     case PlanSource::kFallback:
         return "fallback";
+    case PlanSource::kReference:
+        return "reference";
     }
 
     return "fallback";
@@ -202,9 +201,7 @@ std::string_view PlanSourceWord(const AlgorithmPlan& plan) noexcept {
                                     plan.exchange.source,
                                     plan.exchangeScreen.source,
                                     plan.integralStore.source,
-                                    plan.responseStore.source,
-                                    plan.device.source,
-                                    plan.responseBatch.source})
+                                    plan.device.source})
     {
         if (source == PlanSource::kModel)
         {
@@ -225,11 +222,7 @@ std::string_view PlanSourceWord(const AlgorithmPlan& plan) noexcept {
         plan.exchangeScreen.source == PlanSource::kPreset ||
         plan.integralStore.source == PlanSource::kUser ||
         plan.integralStore.source == PlanSource::kPreset ||
-        plan.responseStore.source == PlanSource::kUser ||
-        plan.responseStore.source == PlanSource::kPreset ||
-        plan.device.source == PlanSource::kUser || plan.device.source == PlanSource::kPreset ||
-        plan.responseBatch.source == PlanSource::kUser ||
-        plan.responseBatch.source == PlanSource::kPreset;
+        plan.device.source == PlanSource::kUser || plan.device.source == PlanSource::kPreset;
     return hasFixed ? "mixed" : "model";
 }
 
@@ -328,10 +321,6 @@ qcx::Result<AlgorithmPlan> ResolvePlan(const PlanRequest& request,
     plan.crossoverIterations = std::nullopt;
 
     plan.exchangeScreen.source = PlanSource::kFallback;
-    plan.responseStore.value = qcx::io::StorageTier::kInMemory;
-    plan.responseStore.source = PlanSource::kFallback;
-    plan.responseBatch.value = kDefaultResponseBatch;
-    plan.responseBatch.source = PlanSource::kFallback;
     const bool explicitDevice =
         input.builder.executionBackend.has_value() || input.builder.device.has_value();
     plan.device.source = explicitDevice ? PlanSource::kUser : PlanSource::kFallback;

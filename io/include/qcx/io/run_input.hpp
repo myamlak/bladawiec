@@ -885,6 +885,8 @@ enum class ExcitedMethod {
 /// \ingroup qcx-io
 std::string_view ToString(ExcitedMethod method) noexcept;
 
+enum class StorageTier;
+
 /// The [excited_states] block. A written table is the request, also without
 /// keys; every key has a default.
 /// \ingroup qcx-io
@@ -904,6 +906,17 @@ struct RunExcitedStatesInput {
     /// The state whose nuclear gradient is calculated, counted from 1. Absent:
     /// no gradient.
     std::optional<int> gradientRoot;
+    /// Trial vectors per operator call, 1 to 32. Absent: planned.
+    std::optional<int> batch;
+    /// Where the trial vectors live: kInMemory or kDisk. Absent: planned, and
+    /// in memory without storeDirectory.
+    std::optional<StorageTier> store;
+    /// The directory of the trial-vector files. Empty: disk is not used.
+    std::string storeDirectory;
+    /// The largest size of the files together, GiB; 0 for no limit.
+    double diskLimitGiB = 0.0;
+    /// Continue from the checkpoint in storeDirectory when there is one.
+    bool resume = false;
 };
 
 /// The spin channel an excited-state request resolves to.

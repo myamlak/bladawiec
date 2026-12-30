@@ -85,6 +85,7 @@
 #include "internal/dispersion.hpp"
 #include "internal/excited_states_block.hpp"
 #include "internal/ks_composition.hpp"
+#include "internal/response_setup.hpp"
 // The Kohn-Sham grid: the engine, its derivative provider's geometry and
 // parameters, and the thresholds both walks read.
 #include "internal/ks_grid.hpp"
@@ -8323,21 +8324,181 @@ BuildRestrictedStaticPolarizabilityBlock(const qcx::molecule::Molecule& molecule
     return ToRunStaticPolarizability(*polar, std::nullopt);
 }
 
+// The builders, the batch and the store of the excited states, from the run's
+// final builder choice. It runs before the SCF: a missing auxiliary basis or a
+// budget that no candidate fits ends the run here.
+qcx::Result<qcx::driver::internal::ResponseSetup> ResolveResponseSetup(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basis,
+    const std::filesystem::path& root,
+    const qcx::io::RunInput& input,
+    qcx::io::BuilderKind kind,
+    const qcx::driver::FockBuildPlan* fockPlan,
+    const qcx::integrals::PlanCounts& counts) {
+    using qcx::response::ResponseCoulomb;
+    using qcx::response::ResponseExchange;
+    const auto screen =
+        input.builder.exchangeScreen.value_or(qcx::integrals::ExchangeScreen::kQuartet);
+    qcx::driver::internal::ResponseFamilies families =
+        qcx::driver::internal::FamiliesOf(kind, fockPlan, screen);
+    bool exactExchange = true;
+
+    if (input.method.functional.has_value())
+    {
+        auto functional = qcx::driver::internal::ResolveKsFunctional(*input.method.functional);
+
+        if (!functional.has_value())
+        {
+            return std::unexpected(functional.error());
+        }
+
+        exactExchange =
+            functional->exchange.fullRange != 0.0 || functional->exchange.longRange != 0.0;
+    }
+
+    if (!exactExchange)
+    {
+        // Nothing asks for an exchange matrix, so none is prepared.
+        families.exchange = ResponseExchange::kDirect;
+    }
+
+    if (input.excitedStates->gradientRoot.has_value())
+    {
+        const bool exact = families.coulomb == ResponseCoulomb::kDirect &&
+                           (families.exchange == ResponseExchange::kDirect ||
+                            families.exchange == ResponseExchange::kLink);
+        auto checked = RequireExactDirectPropertyBuilder(
+            exact ? qcx::io::BuilderKind::kDirect : kind, "excited_states.gradient_root");
+
+        if (!checked.has_value())
+        {
+            return std::unexpected(checked.error());
+        }
+    }
+
+    auto plan = qcx::driver::PlanResponse(qcx::driver::internal::MakeResponsePlanRequest(
+        input, molecule, CountBasisFunctions(molecule, basis), families, exactExchange, counts));
+
+    if (!plan.has_value())
+    {
+        return std::unexpected(qcx::WithContext(plan.error(), "excited_states: "));
+    }
+
+    qcx::driver::internal::ResponseSetup setup;
+    setup.plan = std::move(*plan);
+    setup.builder.coulomb = families.coulomb;
+    setup.builder.exchange = families.exchange;
+    setup.route.blockVectors = setup.plan.batch.value;
+
+    if (setup.plan.store.value == qcx::io::StorageTier::kDisk)
+    {
+        setup.route.storage.directory = input.excitedStates->storeDirectory;
+        setup.route.storage.resume = input.excitedStates->resume;
+        setup.route.storage.runKey = input.method.functional.value_or("hf");
+
+        if (input.excitedStates->diskLimitGiB > 0.0)
+        {
+            setup.route.storage.diskLimitBytes =
+                static_cast<std::uint64_t>(input.excitedStates->diskLimitGiB * 1073741824.0);
+        }
+    }
+
+    const auto readAuxiliary =
+        [&](qcx::io::BuilderKind auxiliaryKind) -> qcx::Result<qcx::basisset::BasisSet> {
+        auto name = AuxNameInEffect(input, auxiliaryKind);
+
+        if (!name.has_value())
+        {
+            return std::unexpected(name.error());
+        }
+
+        if (name->empty())
+        {
+            return std::unexpected(Err(qcx::ErrorCode::kInvalidArgument,
+                                       "excited_states: the fitted response needs the auxiliary "
+                                       "basis of the SCF; specify [basis].aux"));
+        }
+
+        return qcx::basisset::ParseNwchemDirectoryFiltered((root / *name).string(),
+                                                           UniqueAtomicNumbers(molecule));
+    };
+
+    if (families.exchange == ResponseExchange::kRiK)
+    {
+        auto auxiliary = readAuxiliary(qcx::io::BuilderKind::kRiJk);
+
+        if (!auxiliary.has_value())
+        {
+            return std::unexpected(auxiliary.error());
+        }
+
+        setup.exchangeAuxiliary = std::move(*auxiliary);
+    }
+
+    // The full-RI family fits both halves in one basis, and the setup then
+    // passes the exchange one.
+    const bool sharedFit = families.exchange == ResponseExchange::kRiK &&
+                           (fockPlan == nullptr || fockPlan->coulomb.provider == "ri_jk");
+    const bool fullRiCoulomb = fockPlan != nullptr ? fockPlan->coulomb.provider == "ri_jk"
+                                                   : kind == qcx::io::BuilderKind::kRiJk;
+
+    if (families.coulomb == ResponseCoulomb::kRiJ && !sharedFit)
+    {
+        auto auxiliary = readAuxiliary(fullRiCoulomb ? qcx::io::BuilderKind::kRiJk
+                                                     : qcx::io::BuilderKind::kRiJLink);
+
+        if (!auxiliary.has_value())
+        {
+            return std::unexpected(auxiliary.error());
+        }
+
+        setup.coulombAuxiliary = std::move(*auxiliary);
+    }
+
+    if (families.coulomb == ResponseCoulomb::kQfmm)
+    {
+        qcx::integrals::QfmmOptions& qfmm = setup.builder.qfmm;
+        qfmm.theta = input.method.theta.value_or(qfmm.theta);
+        qfmm.lMult = input.method.lMult.value_or(qfmm.lMult);
+        qfmm.maxLeafSize = input.method.maxLeafSize.value_or(qfmm.maxLeafSize);
+        qfmm.crossoverBasisFunctionCount =
+            input.method.crossoverBasisFunctionCount.value_or(qfmm.crossoverBasisFunctionCount);
+    }
+
+    if (families.exchange == ResponseExchange::kSnK)
+    {
+        const qcx::io::RunSnkInput snk = input.snk.value_or(qcx::io::RunSnkInput{});
+        qcx::integrals::SnkGridBuildOptions gridOptions;
+        gridOptions.level = static_cast<std::uint16_t>(snk.level);
+        gridOptions.trimWeight = snk.trimWeight;
+        auto grid = qcx::integrals::BuildSnkGrid(molecule, gridOptions);
+
+        if (!grid.has_value())
+        {
+            return std::unexpected(grid.error());
+        }
+
+        setup.snkGrid = std::move(grid->grid);
+        setup.builder.snk.overlapFit = snk.fit == qcx::io::SnkFitKind::kSymmetric
+                                           ? qcx::integrals::SnkOverlapFit::kSymmetric
+                                           : qcx::integrals::SnkOverlapFit::kNone;
+        // The grid is trimmed already.
+        setup.builder.snk.trimWeight = 0.0;
+        setup.builder.snk.aoThreshold = snk.tauAo;
+        setup.builder.snk.densityThreshold = snk.tauDensity;
+    }
+
+    return setup;
+}
+
 // The [excited_states] block at the converged reference of any method.
 qcx::Result<qcx::io::RunExcitedStates> BuildExcitedStates(
     const qcx::molecule::Molecule& molecule,
     const qcx::basisset::BasisSet& basis,
     const qcx::Result<qcx::scf::SpinGradientReference>& reference,
     const qcx::io::RunInput& input,
-    qcx::io::BuilderKind builderKind,
+    const qcx::driver::internal::ResponseSetup& setup,
     double totalEnergy) {
-    auto builderChecked = RequireExactDirectPropertyBuilder(builderKind, "excited_states");
-
-    if (!builderChecked.has_value())
-    {
-        return std::unexpected(builderChecked.error());
-    }
-
     if (!reference.has_value())
     {
         return std::unexpected(qcx::WithContext(reference.error(), "excited_states: "));
@@ -8358,7 +8519,7 @@ qcx::Result<qcx::io::RunExcitedStates> BuildExcitedStates(
     }
 
     return qcx::driver::internal::BuildExcitedStatesBlock(
-        molecule, basis, *reference, input, *xc, *dispersion, totalEnergy);
+        molecule, basis, *reference, input, *xc, *dispersion, setup, totalEnergy);
 }
 
 qcx::Result<std::optional<std::vector<qcx::io::RunStabilityChannel>>> BuildRestrictedStabilityBlock(
@@ -12582,6 +12743,9 @@ qcx::Result<void> FillUhfRunOutcome(
     // The run's resolved builder kind, forwarded to the spin gradient's
     // builder-consistent admission (the closed-shell entry's twin).
     qcx::io::BuilderKind builderKind,
+    // The builders and the store of the excited states; set exactly when the
+    // input asks for them.
+    const std::optional<qcx::driver::internal::ResponseSetup>& responseSetup,
     // The run's resolved member choice, forwarded to the properties block
     // (the Fukui charged species run through the direct-UHF runner).
     bool leanMember) {
@@ -12687,7 +12851,7 @@ qcx::Result<void> FillUhfRunOutcome(
                                               static_cast<std::size_t>(spinAlpha),
                                               static_cast<std::size_t>(spinElectrons - spinAlpha)),
                                           input,
-                                          builderKind,
+                                          *responseSetup,
                                           result.totalEnergyHartree);
 
         if (!excited.has_value())
@@ -13558,6 +13722,26 @@ qcx::Result<RunOutcome> RunAsGiven(const qcx::io::RunInput& input,
         }
     }
 
+    std::optional<qcx::driver::internal::ResponseSetup> responseSetup;
+
+    if (input.excitedStates.has_value())
+    {
+        auto resolved = ResolveResponseSetup(*molecule,
+                                             *basis,
+                                             root,
+                                             input,
+                                             selection->kind,
+                                             fockPlan.has_value() ? &*fockPlan : nullptr,
+                                             plan->counts);
+
+        if (!resolved.has_value())
+        {
+            return refuse(resolved.error());
+        }
+
+        responseSetup = std::move(*resolved);
+    }
+
     // The COMPUTE TARGET's profile . Both probes were taken at
     // the run boundary above; WHICH one counts is decided here, by the family
     // the run actually wired, and it is decided once. A device number reaching
@@ -14249,18 +14433,10 @@ qcx::Result<RunOutcome> RunAsGiven(const qcx::io::RunInput& input,
                 std::string(qcx::io::ToString(plan->integralStore.value)),
                 plan->integralStore.source,
                 plan->integralStore.predictedSeconds);
-        addAxis("responseStore",
-                std::string(qcx::io::ToString(plan->responseStore.value)),
-                plan->responseStore.source,
-                plan->responseStore.predictedSeconds);
         addAxis("device",
                 std::string(qcx::io::ToString(plan->device.value)),
                 plan->device.source,
                 plan->device.predictedSeconds);
-        addAxis("responseBatch",
-                std::to_string(plan->responseBatch.value),
-                plan->responseBatch.source,
-                plan->responseBatch.predictedSeconds);
 
         planRecord.estimatedSeconds = plan->estimatedSeconds;
         planRecord.nIter = plan->nIter;
@@ -14281,6 +14457,12 @@ qcx::Result<RunOutcome> RunAsGiven(const qcx::io::RunInput& input,
         }
 
         planRecord.log = plan->log;
+
+        if (responseSetup.has_value())
+        {
+            planRecord.response = qcx::driver::internal::RecordResponsePlan(responseSetup->plan);
+        }
+
         result.plan = std::move(planRecord);
     }
 
@@ -14460,6 +14642,7 @@ qcx::Result<RunOutcome> RunAsGiven(const qcx::io::RunInput& input,
                                              computeProfile,
                                              certifiedLaneRequest,
                                              selection->kind,
+                                             responseSetup,
                                              selection->leanMember);
 
             if (!outcome.has_value())
@@ -14565,6 +14748,7 @@ qcx::Result<RunOutcome> RunAsGiven(const qcx::io::RunInput& input,
                                              computeProfile,
                                              certifiedLaneRequest,
                                              selection->kind,
+                                             responseSetup,
                                              selection->leanMember);
 
             if (!outcome.has_value())
@@ -14649,6 +14833,7 @@ qcx::Result<RunOutcome> RunAsGiven(const qcx::io::RunInput& input,
                                              computeProfile,
                                              certifiedLaneRequest,
                                              selection->kind,
+                                             responseSetup,
                                              selection->leanMember);
 
             if (!outcome.has_value())
@@ -14745,6 +14930,7 @@ qcx::Result<RunOutcome> RunAsGiven(const qcx::io::RunInput& input,
                                              computeProfile,
                                              certifiedLaneRequest,
                                              selection->kind,
+                                             responseSetup,
                                              selection->leanMember);
 
             if (!outcome.has_value())
@@ -15264,7 +15450,7 @@ qcx::Result<RunOutcome> RunAsGiven(const qcx::io::RunInput& input,
                 qcx::scf::ExtractSpinGradientReference(
                     *scf, static_cast<std::size_t>(molecule->ElectronCount()) / 2),
                 input,
-                selection->kind,
+                *responseSetup,
                 result.totalEnergyHartree);
 
             if (!excited.has_value())

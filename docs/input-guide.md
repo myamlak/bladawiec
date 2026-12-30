@@ -492,6 +492,11 @@ table is the request, also without keys.
 | `roots` | integer | `5` | the number of states, from the lowest; at least 1 |
 | `residual_tolerance` | float | `1e-6` | largest residual norm of a state, in Hartree; the default is `1e-8` with `gradient_root` |
 | `gradient_root` | integer | — | the state whose nuclear gradient is calculated, counted from 1 |
+| `batch` | integer | planned | trial vectors per two-electron build, 1 to 32 |
+| `store` | string | planned | where the trial vectors live: `"in_memory"` or `"disk"` |
+| `store_directory` | string | `""` | directory of the trial-vector files; without it nothing is written to disk |
+| `disk_limit_gib` | float | `0` | largest size of these files together; 0 for no limit |
+| `resume` | bool | `false` | continue from the checkpoint in `store_directory`, when there is one |
 
 Without `coupling` a run takes `singlet` on `rhf` and `rks`, `unrestricted` on `uhf` and `uks`, and
 `spin_flip` on `rohf` and `roks`.
@@ -505,8 +510,19 @@ only, needs a functional with exact exchange, and has no gradient.
 degenerate. Range-separated functionals and functionals without the necessary third derivatives are
 refused before the SCF. A `[dispersion]` correction is included.
 
-All of this uses the exact direct four-index route; other builders are refused by name. The
-reference must be well converged: with `gradient_root`, `scf.density_tolerance = 1e-8` or lower is
+The response uses the approximations of the SCF, because it is the derivative of the SCF energy: a
+run with `ri_j_link`, `ri_jk`, `qfmm`, LinK or `sn_k` gets the response with the same Coulomb and
+exchange builder, auxiliary basis and grid. Only `gradient_root` needs exact four-index integrals.
+
+`batch` and `store` change time and memory, not the states. When they are absent, the program takes
+the largest batch in memory that fits `resources.memory_cap_gib`, and files when `store_directory`
+is given and nothing fits in memory. The choice and all alternatives are in `plan.response` of the
+result file. A calculation with files writes a checkpoint in every iteration. After an interruption,
+the same input with `resume = true` continues from it and gives the same bits as a run without
+interruption, provided the SCF gives the same bits again; otherwise the checkpoint is refused. The
+files are removed after a converged calculation.
+
+The reference must be well converged: with `gradient_root`, `scf.density_tolerance = 1e-8` or lower is
 advisable.
 
 ```toml

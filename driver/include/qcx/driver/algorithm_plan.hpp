@@ -45,10 +45,12 @@ enum class PlanSource : std::uint8_t {
     kPreset = 1, ///< Fixed by the preset (accuracy or method profile).
     kModel = 2, ///< Chosen by the calibrated cost model.
     kFallback = 3, ///< Chosen by the fallback ladder (no calibration installed).
+    kReference = 4, ///< Follows from the SCF reference; nothing to choose.
 };
 
 /// \param source The plan source.
-/// \returns Its record word ("user", "preset", "model", "fallback").
+/// \returns Its record word ("user", "preset", "model", "fallback",
+/// "reference").
 /// \ingroup qcx-driver
 std::string_view ToString(PlanSource source) noexcept;
 
@@ -107,13 +109,10 @@ struct AlgorithmPlan {
     PlanAxis<ExchangeBuilder> exchange; ///< Exchange-half provider.
     PlanAxis<ExchangeScreen> exchangeScreen; ///< Exchange screen.
     PlanAxis<qcx::io::StorageTier> integralStore; ///< Where the integral working set lives.
-    PlanAxis<qcx::io::StorageTier>
-        responseStore; ///< Where the response store lives (v2 cost axis).
     PlanAxis<qcx::io::ExecutionBackend> device; ///< Execution backend.
-    PlanAxis<std::size_t> responseBatch; ///< Response batch size (v2 cost axis).
     std::optional<std::string> calibration; ///< Installed calibration id, or nullopt.
     /// The record block's remaining fields (Q-723 section 3.5).
-    int version = 1; ///< Plan record version.
+    int version = 2; ///< Plan record version.
     std::optional<double> estimatedSeconds; ///< Total prediction, or nullopt (fallback).
     std::optional<int> nIter; ///< Calibration iteration count, or nullopt.
     std::optional<int> crossoverIterations; ///< Iteration crossover, or nullopt.

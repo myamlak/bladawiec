@@ -598,6 +598,57 @@ qcx::Result<RunExcitedStatesInput> ReadExcitedStates(const toml::node_view<toml:
     }
 
     request.gradientRoot = *gradientRoot;
+    auto batch = ReadInt(excited, "excited_states.batch");
+    auto storeName = ReadString(excited, "excited_states.store");
+    auto directory = ReadString(excited, "excited_states.store_directory");
+    auto diskLimit = ReadFiniteDouble(excited, "excited_states.disk_limit_gib");
+    auto resume = ReadBool(excited, "excited_states.resume");
+
+    if (!batch.has_value())
+    {
+        return std::unexpected(batch.error());
+    }
+
+    if (!storeName.has_value())
+    {
+        return std::unexpected(storeName.error());
+    }
+
+    if (!directory.has_value())
+    {
+        return std::unexpected(directory.error());
+    }
+
+    if (!diskLimit.has_value())
+    {
+        return std::unexpected(diskLimit.error());
+    }
+
+    if (!resume.has_value())
+    {
+        return std::unexpected(resume.error());
+    }
+
+    if (storeName->has_value())
+    {
+        if (**storeName == "in_memory")
+        {
+            request.store = StorageTier::kInMemory;
+        } else if (**storeName == "disk")
+        {
+            request.store = StorageTier::kDisk;
+        } else
+        {
+            return std::unexpected(
+                Err(qcx::ErrorCode::kInvalidArgument,
+                    "unknown excited_states.store \"" + **storeName + "\" (in_memory | disk)"));
+        }
+    }
+
+    request.batch = *batch;
+    request.storeDirectory = directory->value_or("");
+    request.diskLimitGiB = diskLimit->value_or(request.diskLimitGiB);
+    request.resume = resume->value_or(request.resume);
     return request;
 }
 

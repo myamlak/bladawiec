@@ -200,11 +200,7 @@ std::string PlanSignature(const AlgorithmPlan& plan) {
         << qcx::driver::ToString(plan.exchangeScreen.source) << '\n';
     out << qcx::io::ToString(plan.integralStore.value) << ':'
         << qcx::driver::ToString(plan.integralStore.source) << '\n';
-    out << qcx::io::ToString(plan.responseStore.value) << ':'
-        << qcx::driver::ToString(plan.responseStore.source) << '\n';
     out << qcx::io::ToString(plan.device.value) << ':' << qcx::driver::ToString(plan.device.source)
-        << '\n';
-    out << plan.responseBatch.value << ':' << qcx::driver::ToString(plan.responseBatch.source)
         << '\n';
     out << plan.counts.pairs;
     out << '|' << plan.counts.visits;
@@ -381,9 +377,7 @@ TEST(AlgorithmPlanTest, TheFallbackClaimsNoPredictionAndSaysSo) {
     EXPECT_FALSE(plan->exchange.predictedSeconds.has_value());
     EXPECT_FALSE(plan->exchangeScreen.predictedSeconds.has_value());
     EXPECT_FALSE(plan->integralStore.predictedSeconds.has_value());
-    EXPECT_FALSE(plan->responseStore.predictedSeconds.has_value());
     EXPECT_FALSE(plan->device.predictedSeconds.has_value());
-    EXPECT_FALSE(plan->responseBatch.predictedSeconds.has_value());
     EXPECT_NE(plan->log.find("by the size ladder (no calibration installed); no time prediction"),
               std::string::npos);
     EXPECT_GT(plan->counts.pairs, 0u);
@@ -591,7 +585,7 @@ accuracy = "kNormal"
         EXPECT_TRUE(plan.at("calibration") == nullptr);
         EXPECT_FALSE(plan.contains("estimatedSeconds"));
         EXPECT_FALSE(plan.contains("predictedSeconds"));
-        EXPECT_EQ(plan.at("axes").size(), 7u);
+        EXPECT_EQ(plan.at("axes").size(), 5u);
         EXPECT_EQ(plan.at("admissible").size(), 0u);
         EXPECT_NE(plan.at("log").get<std::string>().find("by the size ladder (no calibration "
                                                          "installed); no time prediction"),
@@ -645,9 +639,6 @@ execution_backend = "cpu"
     EXPECT_EQ(plan->integralStore.value, qcx::io::StorageTier::kInMemory);
     EXPECT_EQ(plan->device.source, PlanSource::kUser);
     EXPECT_EQ(plan->device.value, qcx::io::ExecutionBackend::kCpu);
-    EXPECT_EQ(plan->responseStore.source, PlanSource::kFallback);
-    EXPECT_EQ(plan->responseBatch.source, PlanSource::kFallback);
-    EXPECT_EQ(plan->responseBatch.value, 32u);
 }
 
 TEST(AlgorithmPlanTest, AnInadmissibleFallbackPlanIsDemotedDownTheLadder) {

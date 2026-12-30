@@ -13,6 +13,7 @@
 #include "qcx/error.hpp"
 #include "qcx/integrals/eri_dense.hpp"
 #include "qcx/properties/gradient.hpp"
+#include "qcx/properties/response_route.hpp"
 #include "qcx/response/excitation_solver.hpp"
 #include "qcx/response/paired_response.hpp"
 #include "qcx/response/transition_properties.hpp"
@@ -62,6 +63,9 @@ struct SpinFlipOptions {
     /// Largest distance of <S^2> from a value S(S + 1) for which a state gets
     /// a spin label.
     double spinLabelTolerance = 0.2;
+    /// The builders of the response and the place of its trial vectors. The
+    /// Coulomb family serves the reference Fock alone.
+    ResponseRouteOptions route;
 };
 
 /// \ingroup qcx-properties
@@ -107,6 +111,7 @@ struct SpinFlipResult {
     double referenceSpinSquared = 0.0; ///< <S^2> of the reference determinant.
     std::size_t builderCalls = 0; ///< Exchange builds of the solve.
     std::size_t densities = 0; ///< Transition densities contracted.
+    ResponseRouteRecord route; ///< The builder families, their work and the vectors' traffic.
 };
 
 /// \ingroup qcx-properties

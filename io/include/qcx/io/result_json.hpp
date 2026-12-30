@@ -539,6 +539,32 @@ struct RunExcitedGradient {
     double zVectorResidual = 0.0; ///< Its residual norm.
 };
 
+/// What the builders and the trial vectors of the excited states cost (schema
+/// 62), serialized as `excited_states.response`. All values but the two times
+/// are counts that repeat exactly.
+/// \ingroup qcx-io
+struct RunResponseWork {
+    std::string coulomb; ///< "direct" | "ri_j" | "qfmm".
+    std::string exchange; ///< "direct" | "link" | "ri_k" | "sn_k".
+    std::string store; ///< "in_memory" | "disk".
+    std::size_t batch = 0; ///< Trial vectors per operator call.
+    std::size_t resumedIterations = 0; ///< Iterations taken over from a checkpoint.
+    std::uint64_t coulombDensities = 0; ///< Coulomb matrices, the reference's included.
+    std::uint64_t exchangeDensities = 0; ///< Exchange matrices, the reference's included.
+    std::uint64_t quartets = 0; ///< Four-index blocks evaluated.
+    std::uint64_t fittedElements = 0; ///< Three-index elements contracted.
+    std::uint64_t gridPotentialBlocks = 0; ///< Potential blocks of sn-K.
+    double coulombSeconds = 0.0; ///< Wall time of separate Coulomb passes.
+    double exchangeSeconds = 0.0; ///< Wall time of the other passes.
+    std::uint64_t vectorsWritten = 0; ///< Vectors written to files.
+    std::uint64_t vectorsRead = 0; ///< Vectors read from files.
+    std::uint64_t bytesWritten = 0; ///< Bytes of the vectors written.
+    std::uint64_t bytesRead = 0; ///< Bytes of the vectors read.
+    std::uint64_t peakMemoryBytes = 0; ///< Most bytes of trial vectors in memory.
+    std::uint64_t peakDiskBytes = 0; ///< Largest size of the files.
+    std::uint64_t checkpoints = 0; ///< States written to continue from.
+};
+
 /// The excited states of a run (schema 60), serialized as `excited_states`.
 /// Present only when the input has an `[excited_states]` block.
 /// \ingroup qcx-io
@@ -554,6 +580,7 @@ struct RunExcitedStates {
     std::size_t kernelCalls = 0; ///< Exchange-correlation kernel calls.
     std::size_t gridPasses = 0; ///< Grid passes of those calls.
     double stationarityResidual = 0.0; ///< Of the reference, Hartree.
+    RunResponseWork response; ///< The builders and the trial vectors.
     std::optional<RunExcitedGradient> gradient; ///< Present with gradient_root.
 };
 
@@ -2171,9 +2198,9 @@ struct RunFockPlan {
 /// \ingroup qcx-io
 struct RunPlanAxis {
     std::string name; ///< "coulomb" | "exchange" | "exchangeScreen" | "integralStore" |
-                      ///< "responseStore" | "device" | "responseBatch".
+                      ///< "device"; in a response "store" and "batch" besides the first two.
     std::string value; ///< The chosen value's record word.
-    std::string source; ///< "user" | "preset" | "model" | "fallback".
+    std::string source; ///< "user" | "preset" | "model" | "fallback" | "reference".
     std::optional<double> predictedSeconds; ///< Present only when a model predicted it.
 };
 
@@ -2207,6 +2234,34 @@ struct RunPlanAdmissible {
     std::optional<double> predictedSeconds; ///< Predicted seconds when calibrated.
 };
 
+/// One store and batch size the response planner considered (schema 62).
+/// \ingroup qcx-io
+struct RunPlanResponseCandidate {
+    std::string store; ///< "in_memory" | "disk".
+    std::size_t batch = 0; ///< Trial vectors per operator call.
+    std::uint64_t memoryBytes = 0; ///< Counted memory.
+    std::uint64_t diskBytes = 0; ///< Counted size of the files.
+    std::uint64_t builderCalls = 0; ///< Builder calls per iteration.
+    std::uint64_t readBytes = 0; ///< Bytes read per iteration at a full subspace.
+    std::uint64_t writtenBytes = 0; ///< Bytes written per iteration.
+    bool fits = true; ///< Whether the budgets hold.
+    std::optional<double> predictedSeconds; ///< Present only when a calibration applied.
+};
+
+/// The planned response of a run with excited states (schema 62), serialized
+/// as "plan.response".
+/// \ingroup qcx-io
+struct RunPlanResponse {
+    std::vector<RunPlanAxis> axes; ///< "coulomb", "exchange", "store", "batch".
+    std::size_t dimension = 0; ///< Dimension of the rotation space.
+    std::size_t densitiesPerVector = 0; ///< Densities per trial vector.
+    std::size_t vectorsPerIteration = 0; ///< Most trial vectors an iteration adds.
+    std::optional<std::string> calibration; ///< The applied record.
+    std::optional<int> nIter; ///< Iterations of the prediction.
+    std::vector<RunPlanResponseCandidate> candidates; ///< In the order of preference.
+    std::string log; ///< One line with the reason of a fallback.
+};
+
 /// The algorithm plan block (schema 57), serialized as "plan": the resolved
 /// axes, their sources and (when calibrated) predicted seconds, the counted
 /// work of the planning pass, and one human log line. Present on every run
@@ -2215,7 +2270,7 @@ struct RunPlanAdmissible {
 /// is absent (never zero): the fallback claims no prediction.
 /// \ingroup qcx-io
 struct RunPlan {
-    int version = 1; ///< Plan record version.
+    int version = 2; ///< Plan record version.
     std::string source; ///< "model" | "mixed" | "fallback".
     std::optional<RunPlanCalibration> calibration; ///< Present only when a record was applied.
     std::vector<RunPlanAxis> axes; ///< Every axis, in the fixed order.
@@ -2225,6 +2280,7 @@ struct RunPlan {
     RunPlanCounts counts; ///< The planning pass's counted work.
     std::vector<RunPlanAdmissible> admissible; ///< Admissible plans; empty in the fallback.
     std::string log; ///< One human log line.
+    std::optional<RunPlanResponse> response; ///< Present with an [excited_states] block.
 };
 
 /// The dispersion correction a run applied (schema 41), serialized as
@@ -2612,7 +2668,12 @@ struct RunResult {
     /// source of every axis, the counted work of the planning pass and one log
     /// line. Without an installed calibration the source is "fallback" and no
     /// prediction key is written.
-    static constexpr int kSchemaVersion = 61;
+    ///
+    /// Schema 62 adds `excited_states.response` (RunResponseWork) and
+    /// `plan.response` (RunPlanResponse). The plan's version is 2, and its
+    /// `axes` hold the SCF axes alone: the two response axes of version 1 are
+    /// now `store` and `batch` of `plan.response`.
+    static constexpr int kSchemaVersion = 62;
 
     /// The turn into the symmetry axes; absent for a molecule calculated as given.
     std::optional<RunOrientation> orientation;

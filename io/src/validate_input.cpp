@@ -391,6 +391,29 @@ void AppendExcitedStatesIssues(const RunInput& input, ValidationReport& report) 
     {
         report.issues.push_back("excited_states.residual_tolerance must be > 0");
     }
+
+    if (request.batch.has_value() && (*request.batch < 1 || *request.batch > 32))
+    {
+        report.issues.push_back("excited_states.batch must be 1 to 32");
+    }
+
+    if (request.storeDirectory.empty() &&
+        (request.store == StorageTier::kDisk || request.resume || request.diskLimitGiB != 0.0))
+    {
+        report.issues.push_back(
+            "excited_states.store_directory: store = \"disk\", resume and disk_limit_gib need it");
+    }
+
+    if (request.store == StorageTier::kInMemory && request.resume)
+    {
+        report.issues.push_back(
+            "excited_states.resume: a calculation in memory leaves nothing to continue from");
+    }
+
+    if (request.diskLimitGiB < 0.0)
+    {
+        report.issues.push_back("excited_states.disk_limit_gib must be >= 0");
+    }
 }
 
 } // namespace

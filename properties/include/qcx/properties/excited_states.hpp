@@ -21,6 +21,7 @@
 
 #include "qcx/error.hpp"
 #include "qcx/properties/gradient.hpp"
+#include "qcx/properties/response_route.hpp"
 #include "qcx/response/excitation_solver.hpp"
 #include "qcx/response/paired_response.hpp"
 #include "qcx/response/transition_properties.hpp"
@@ -78,6 +79,8 @@ struct ExcitedStatesOptions {
     double degenerateTolerance = 1e-8;
     /// Whether the transition properties are computed for every state.
     bool transitionProperties = true;
+    /// The builders of the response and the place of its trial vectors.
+    ResponseRouteOptions route;
 };
 
 /// \ingroup qcx-properties
@@ -147,6 +150,8 @@ struct ExcitedStatesResult {
     std::size_t densities = 0;
     std::size_t kernelCalls = 0;
     std::size_t gridPasses = 0;
+    /// The builder families, their work and the traffic of the trial vectors.
+    ResponseRouteRecord route;
 };
 
 /// \ingroup qcx-properties

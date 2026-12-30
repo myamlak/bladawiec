@@ -116,6 +116,89 @@ qcx::Result<Eigen::MatrixXd> BuildFockOf(const qcx::integrals::DirectJkFockBuild
     return MatrixOf(*built);
 }
 
+// The two Focks from the builder the response uses: h + J(Da + Db) - c K(Ds).
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
+qcx::Result<std::array<Eigen::MatrixXd, 2>> BuildFocksWith(
+    const qcx::response::ResponseBuilder& builder,
+    const qcx::scf::SpinGradientReference& reference,
+    const Eigen::MatrixXd& coreMatrix,
+    const qcx::response::ExactExchangeSplit& exchange,
+    const std::optional<Eigen::MatrixXd>& potentialAlpha,
+    const std::optional<Eigen::MatrixXd>& potentialBeta) {
+    using qcx::integrals::DensitySymmetry;
+    auto total = MatrixTensor(reference.TotalDensity());
+    auto alpha = MatrixTensor(reference.densityAlpha);
+    auto beta = MatrixTensor(reference.densityBeta);
+
+    if (!total.has_value() || !alpha.has_value() || !beta.has_value())
+    {
+        return std::unexpected(!total.has_value()   ? total.error()
+                               : !alpha.has_value() ? alpha.error()
+                                                    : beta.error());
+    }
+
+    std::vector<qcx::integrals::JkRequest> requests{
+        {&*total, DensitySymmetry::kSymmetric, true, false}};
+    std::optional<qcx::integrals::TwoElectronKernel> kernel;
+    double factor = exchange.fullRange;
+
+    if (exchange.longRange != 0.0)
+    {
+        std::vector<qcx::integrals::KernelTerm> terms;
+
+        if (exchange.fullRange != 0.0)
+        {
+            terms.push_back({qcx::integrals::KernelKind::kCoulomb, exchange.fullRange, 0.0});
+        }
+
+        terms.push_back({qcx::integrals::KernelKind::kErf, exchange.longRange, exchange.omega});
+        auto created = qcx::integrals::TwoElectronKernel::Create(std::move(terms));
+
+        if (!created.has_value())
+        {
+            return std::unexpected(
+                qcx::WithContext(created.error(), "spin reference: exact-exchange kernel: "));
+        }
+
+        kernel = std::move(*created);
+        factor = 1.0;
+    }
+
+    if (factor != 0.0)
+    {
+        requests.push_back({&*alpha, DensitySymmetry::kSymmetric, false, true});
+        requests.push_back({&*beta, DensitySymmetry::kSymmetric, false, true});
+    }
+
+    auto built = builder.Build(requests, kernel.has_value() ? &*kernel : nullptr);
+
+    if (!built.has_value())
+    {
+        return std::unexpected(built.error());
+    }
+
+    const Eigen::MatrixXd common = coreMatrix + MatrixOf(*built->matrices[0].coulomb);
+    std::array<Eigen::MatrixXd, 2> focks = {common, common};
+
+    for (std::size_t spin = 0; spin < 2; ++spin)
+    {
+        if (factor != 0.0)
+        {
+            focks[spin] -= factor * MatrixOf(*built->matrices[1 + spin].exchange);
+        }
+
+        const std::optional<Eigen::MatrixXd>& potential =
+            spin == 0 ? potentialAlpha : potentialBeta;
+
+        if (potential.has_value())
+        {
+            focks[spin] += *potential;
+        }
+    }
+
+    return focks;
+}
+
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 qcx::Result<std::array<Eigen::MatrixXd, 2>> BuildFocks(
     const qcx::molecule::Molecule& molecule,
@@ -123,6 +206,7 @@ qcx::Result<std::array<Eigen::MatrixXd, 2>> BuildFocks(
     const qcx::scf::SpinGradientReference& reference,
     const qcx::integrals::EriDenseOptions& eriOptions,
     const qcx::response::ExactExchangeSplit& exchange,
+    const qcx::response::ResponseBuilder* builder,
     const std::optional<Eigen::MatrixXd>& potentialAlpha,
     const std::optional<Eigen::MatrixXd>& potentialBeta) {
     const std::size_t numBasis = reference.numBasisFunctions;
@@ -135,6 +219,13 @@ qcx::Result<std::array<Eigen::MatrixXd, 2>> BuildFocks(
     }
 
     const Eigen::MatrixXd coreMatrix = MatrixOf(*core);
+
+    if (builder != nullptr)
+    {
+        return BuildFocksWith(
+            *builder, reference, coreMatrix, exchange, potentialAlpha, potentialBeta);
+    }
+
     auto halfTotal = MatrixTensor(0.5 * reference.TotalDensity());
 
     if (!halfTotal.has_value())
@@ -424,8 +515,14 @@ qcx::Result<SpinReferenceData> BuildSpinReferenceData(
         data.exchangeFraction = data.exchange.fullRange;
     }
 
-    auto focks = BuildFocks(
-        molecule, basisSet, reference, options.eri, data.exchange, potentialAlpha, potentialBeta);
+    auto focks = BuildFocks(molecule,
+                            basisSet,
+                            reference,
+                            options.eri,
+                            data.exchange,
+                            options.builder,
+                            potentialAlpha,
+                            potentialBeta);
 
     if (!focks.has_value())
     {
@@ -493,6 +590,44 @@ qcx::Result<SpinReferenceData> BuildSpinReferenceData(
     data.response.exchange = data.exchange;
     data.response.stationarityResidual = data.stationarityResidual;
     return data;
+}
+
+qcx::Result<std::shared_ptr<const qcx::response::ResponseBuilder>> MakeRouteBuilder(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basisSet,
+    const qcx::integrals::EriDenseOptions& eri,
+    const ResponseRouteOptions& route) {
+    qcx::response::ResponseBuilderOptions options =
+        route.builder.value_or(qcx::response::ResponseBuilderOptions{});
+    options.accuracy = eri.accuracy;
+    options.useDensityScreening = eri.screen;
+    options.usePerElementScreening = eri.screen;
+    options.maxBatchBytes = eri.maxBatchBytes;
+    return qcx::response::CreateResponseBuilder(molecule, basisSet, options);
+}
+
+qcx::response::ExcitationStorage KeyedStorage(
+    const qcx::response::ExcitationStorage& storage,
+    const qcx::response::ResponseReferenceIdentity& identity,
+    const qcx::response::ResponseBuilder& builder) {
+    qcx::response::ExcitationStorage keyed = storage;
+    keyed.runKey = "geometry=" + std::to_string(identity.geometry) +
+                   " density=" + std::to_string(identity.density) +
+                   " coulomb=" + std::string(qcx::response::ToString(builder.Coulomb())) +
+                   " exchange=" + std::string(qcx::response::ToString(builder.Exchange())) + " " +
+                   storage.runKey;
+    return keyed;
+}
+
+ResponseRouteRecord RecordRoute(const qcx::response::ResponseBuilder& builder,
+                                const qcx::response::ExcitationResult& solved) {
+    ResponseRouteRecord record;
+    record.coulomb = builder.Coulomb();
+    record.exchange = builder.Exchange();
+    record.builderWork = builder.Work();
+    record.storage = solved.storage;
+    record.resumedIterations = solved.resumedIterations;
+    return record;
 }
 
 qcx::Result<std::optional<qcx::grid::XcKernelMany>> BuildSpinKernel(

@@ -11,6 +11,7 @@
 #include "qcx/error.hpp"
 #include "qcx/grid/xc_kernel_many.hpp"
 #include "qcx/properties/gradient.hpp"
+#include "qcx/properties/response_route.hpp"
 #include "qcx/refusal.hpp"
 #include "qcx/response/paired_response.hpp"
 #include "qcx/scf/spin_gradient_reference.hpp"
@@ -51,6 +52,8 @@ struct SpinReferenceBuildOptions {
     /// references the other entries refuse are valid: a restricted open shell,
     /// one without beta electrons, and one without alpha virtual orbitals.
     bool spinFlip = false;
+    /// The builder of the two Focks; null builds them with the direct one.
+    const response::ResponseBuilder* builder = nullptr;
 };
 
 /// The built spin reference: the two Focks, their MO blocks in a paired
@@ -82,6 +85,26 @@ qcx::Result<SpinReferenceData> BuildSpinReferenceData(
     const qcx::basisset::BasisSet& basisSet,
     const qcx::scf::SpinGradientReference& reference,
     const SpinReferenceBuildOptions& options);
+
+/// Makes the response builder a route asks for.
+/// \param eri The entry's accuracy, screens and batch cap.
+/// \returns The builder, or the error of its creation.
+qcx::Result<std::shared_ptr<const response::ResponseBuilder>> MakeRouteBuilder(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basisSet,
+    const integrals::EriDenseOptions& eri,
+    const ResponseRouteOptions& route);
+
+/// The solver's storage settings with the reference's identity in the key, so
+/// that a checkpoint is never continued on another geometry, density or
+/// builder.
+response::ExcitationStorage KeyedStorage(const response::ExcitationStorage& storage,
+                                         const response::ResponseReferenceIdentity& identity,
+                                         const response::ResponseBuilder& builder);
+
+/// Collects what a solve cost.
+ResponseRouteRecord RecordRoute(const response::ResponseBuilder& builder,
+                                const response::ExcitationResult& solved);
 
 /// Builds the unrestricted XC kernel action for a spin reference, when a
 /// functional is integrated; returns nullptr's empty optional on Hartree-Fock.

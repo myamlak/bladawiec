@@ -215,14 +215,6 @@ TEST(ExcitedStatesRunTest, KohnShamGradientUsesTheGridOfTheRun) {
 }
 
 TEST(ExcitedStatesRunTest, WhatCannotBeCalculatedIsRefused) {
-    auto fitted =
-        Calculate("[molecule]\natoms = [[\"H\", 0.0, 0.0, 0.0], [\"H\", 0.0, 0.0, 0.74]]\n"
-                  "[basis]\norbital = \"sto-3g\"\n[method]\naccuracy = \"kNormal\"\n"
-                  "type = \"rhf\"\n"
-                  "fock_builder = \"ri_j_link\"\n[excited_states]\nroots = 1\n");
-    ASSERT_FALSE(fitted.has_value());
-    EXPECT_EQ(fitted.error().id, qcx::properties::refusal::kResponseReferenceRouteUnserved.id);
-
     // One iteration cannot converge: these refusals come before the SCF.
     constexpr std::string_view kOneIteration = "[scf]\nmax_iterations = 1\n";
     auto longRange =

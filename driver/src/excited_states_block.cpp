@@ -36,22 +36,6 @@ std::vector<double> ToVector(const Eigen::Vector3d& values) {
     return {values.x(), values.y(), values.z()};
 }
 
-qcx::response::SpinCoupling ToCoupling(qcx::io::ExcitedCoupling coupling) {
-    switch (coupling)
-    {
-    case qcx::io::ExcitedCoupling::kSinglet:
-        return qcx::response::SpinCoupling::kSinglet;
-    case qcx::io::ExcitedCoupling::kTriplet:
-        return qcx::response::SpinCoupling::kTriplet;
-    case qcx::io::ExcitedCoupling::kUnrestricted:
-        return qcx::response::SpinCoupling::kUnrestricted;
-    case qcx::io::ExcitedCoupling::kSpinFlip:
-        return qcx::response::SpinCoupling::kSpinFlip;
-    }
-
-    return qcx::response::SpinCoupling::kSinglet;
-}
-
 // The record counts orbitals from 1 and the virtual ones after the occupied
 // ones of their spin.
 qcx::io::RunExcitedPair ToPair(const qcx::response::DominantPair& pair,
@@ -82,20 +66,48 @@ qcx::io::RunExcitedPair ToPair(const qcx::response::DominantPair& pair,
     return record;
 }
 
+qcx::io::RunResponseWork RecordWork(const qcx::properties::ResponseRouteRecord& route,
+                                    const ResponseSetup& setup) {
+    qcx::io::RunResponseWork record;
+    record.coulomb = std::string(qcx::response::ToString(route.coulomb));
+    record.exchange = std::string(qcx::response::ToString(route.exchange));
+    record.store = std::string(qcx::io::ToString(setup.plan.store.value));
+    record.batch = setup.plan.batch.value;
+    record.resumedIterations = route.resumedIterations;
+    record.coulombDensities = route.builderWork.coulombDensities;
+    record.exchangeDensities = route.builderWork.exchangeDensities;
+    record.quartets = route.builderWork.quartets;
+    record.fittedElements = route.builderWork.fittedElements;
+    record.gridPotentialBlocks = route.builderWork.gridPotentialBlocks;
+    record.coulombSeconds = route.builderWork.coulombSeconds;
+    record.exchangeSeconds = route.builderWork.exchangeSeconds;
+    record.vectorsWritten = route.storage.vectorsWritten;
+    record.vectorsRead = route.storage.vectorsRead;
+    record.bytesWritten = route.storage.bytesWritten;
+    record.bytesRead = route.storage.bytesRead;
+    record.peakMemoryBytes = route.storage.peakMemoryBytes;
+    record.peakDiskBytes = route.storage.peakDiskBytes;
+    record.checkpoints = route.storage.checkpoints;
+    return record;
+}
+
 qcx::Result<qcx::io::RunExcitedStates> SpinFlipBlock(
     const qcx::molecule::Molecule& molecule,
     const qcx::basisset::BasisSet& basis,
     const qcx::scf::SpinGradientReference& reference,
     const qcx::io::RunInput& input,
     const std::optional<qcx::properties::TotalGradientXcOptions>& xc,
-    double tolerance,
+    const ResponseSetup& setup,
     double totalEnergy) {
+    const qcx::response::ExcitationOptions solver =
+        ExcitedSolverOptions(*input.excitedStates, qcx::io::ExcitedCoupling::kSpinFlip);
     qcx::properties::SpinFlipOptions options;
     options.eri.accuracy = input.method.accuracy;
     options.xc = xc;
-    options.roots = static_cast<std::size_t>(input.excitedStates->roots);
-    options.residualTolerance = tolerance;
-    options.energyTolerance = std::min(options.energyTolerance, kEnergyChange);
+    options.roots = solver.roots;
+    options.residualTolerance = solver.residualTolerance;
+    options.energyTolerance = solver.energyTolerance;
+    options.route = setup.Route();
     auto spectrum = qcx::properties::ComputeSpinFlipStates(molecule, basis, reference, options);
 
     if (!spectrum.has_value())
@@ -108,6 +120,7 @@ qcx::Result<qcx::io::RunExcitedStates> SpinFlipBlock(
     block.builderCalls = spectrum->builderCalls;
     block.densities = spectrum->densities;
     block.stationarityResidual = spectrum->stationarityResidual;
+    block.response = RecordWork(spectrum->route, setup);
 
     for (const qcx::properties::SpinFlipState& state : spectrum->states)
     {
@@ -184,6 +197,37 @@ qcx::Result<qcx::io::RunExcitedGradient> GradientBlock(
 
 } // namespace
 
+qcx::response::SpinCoupling CouplingOf(qcx::io::ExcitedCoupling coupling) noexcept {
+    switch (coupling)
+    {
+    case qcx::io::ExcitedCoupling::kSinglet:
+        return qcx::response::SpinCoupling::kSinglet;
+    case qcx::io::ExcitedCoupling::kTriplet:
+        return qcx::response::SpinCoupling::kTriplet;
+    case qcx::io::ExcitedCoupling::kUnrestricted:
+        return qcx::response::SpinCoupling::kUnrestricted;
+    case qcx::io::ExcitedCoupling::kSpinFlip:
+        return qcx::response::SpinCoupling::kSpinFlip;
+    }
+
+    return qcx::response::SpinCoupling::kSinglet;
+}
+
+qcx::response::ExcitationOptions ExcitedSolverOptions(const qcx::io::RunExcitedStatesInput& request,
+                                                      qcx::io::ExcitedCoupling coupling) {
+    qcx::response::ExcitationOptions options;
+
+    // The gradient compares its state with the next one, so that is calculated
+    // too.
+    const int needed = request.gradientRoot.has_value() ? *request.gradientRoot + 1 : 1;
+    options.roots = static_cast<std::size_t>(std::max(request.roots, needed));
+    options.residualTolerance = request.residualTolerance.value_or(
+        request.gradientRoot.has_value() ? kGradientResidual : kStateResidual);
+    options.energyTolerance = std::min(options.energyTolerance, kEnergyChange);
+    options.signedRoots = coupling == qcx::io::ExcitedCoupling::kSpinFlip;
+    return options;
+}
+
 qcx::Result<void> CheckExcitedStatesRequest(const qcx::io::RunInput& input) {
     if (!input.method.functional.has_value())
     {
@@ -231,18 +275,18 @@ qcx::Result<qcx::io::RunExcitedStates> BuildExcitedStatesBlock(
     const qcx::io::RunInput& input,
     const std::optional<qcx::properties::TotalGradientXcOptions>& xc,
     const std::optional<qcx::dispersion::ResolvedDispersion>& dispersion,
+    const ResponseSetup& setup,
     double totalEnergy) {
     const qcx::io::RunExcitedStatesInput& request = *input.excitedStates;
     const qcx::io::ExcitedCoupling coupling =
         qcx::io::ResolveExcitedCoupling(request, input.method.method);
     const qcx::io::ExcitedMethod method = qcx::io::ResolveExcitedMethod(request, coupling);
-    const double tolerance = request.residualTolerance.value_or(
-        request.gradientRoot.has_value() ? kGradientResidual : kStateResidual);
+    const qcx::response::ExcitationOptions solver = ExcitedSolverOptions(request, coupling);
     qcx::io::RunExcitedStates block;
 
     if (coupling == qcx::io::ExcitedCoupling::kSpinFlip)
     {
-        auto flipped = SpinFlipBlock(molecule, basis, reference, input, xc, tolerance, totalEnergy);
+        auto flipped = SpinFlipBlock(molecule, basis, reference, input, xc, setup, totalEnergy);
 
         if (!flipped.has_value())
         {
@@ -258,15 +302,12 @@ qcx::Result<qcx::io::RunExcitedStates> BuildExcitedStatesBlock(
         options.method = method == qcx::io::ExcitedMethod::kRpa
                              ? qcx::response::ExcitationMethod::kRpa
                              : qcx::response::ExcitationMethod::kTda;
-        options.residualTolerance = tolerance;
-        options.energyTolerance = std::min(options.energyTolerance, kEnergyChange);
-
-        // The gradient compares its state with the next one, so that is
-        // calculated too.
-        const int needed = request.gradientRoot.has_value() ? *request.gradientRoot + 1 : 1;
-        options.roots = static_cast<std::size_t>(std::max(request.roots, needed));
+        options.residualTolerance = solver.residualTolerance;
+        options.energyTolerance = solver.energyTolerance;
+        options.roots = solver.roots;
+        options.route = setup.Route();
         auto spectrum = qcx::properties::ComputeExcitedStates(
-            molecule, basis, reference, ToCoupling(coupling), options);
+            molecule, basis, reference, CouplingOf(coupling), options);
 
         if (!spectrum.has_value())
         {
@@ -279,6 +320,7 @@ qcx::Result<qcx::io::RunExcitedStates> BuildExcitedStatesBlock(
         block.kernelCalls = spectrum->kernelCalls;
         block.gridPasses = spectrum->gridPasses;
         block.stationarityResidual = spectrum->stationarityResidual;
+        block.response = RecordWork(spectrum->route, setup);
 
         for (const qcx::properties::ExcitedStateRecord& state : spectrum->states)
         {
@@ -332,7 +374,7 @@ qcx::Result<qcx::io::RunExcitedStates> BuildExcitedStatesBlock(
     block.coupling = std::string(qcx::io::ToString(coupling));
     block.method = std::string(qcx::io::ToString(method));
     block.referenceKind = std::string(qcx::scf::SpinReferenceKindName(reference.kind));
-    block.residualTolerance = tolerance;
+    block.residualTolerance = solver.residualTolerance;
     return block;
 }
 

@@ -1,6 +1,7 @@
 #include "qcx/properties/spin_flip_states.hpp"
 
 #include "internal/irrep_block_labels.hpp"
+#include "internal/reference_identity.hpp"
 #include "internal/spin_reference.hpp"
 #include "qcx/basisset/basis_set.hpp"
 #include "qcx/integrals/one_electron.hpp"
@@ -198,7 +199,22 @@ qcx::Result<SpinFlipResult> ComputeSpinFlipStates(const qcx::molecule::Molecule&
         return std::unexpected(checked.error());
     }
 
+    auto builder = internal::MakeRouteBuilder(molecule, basisSet, options.eri, options.route);
+
+    if (!builder.has_value())
+    {
+        return std::unexpected(builder.error());
+    }
+
+    auto identity = internal::SpinReferenceIdentity(molecule, reference);
+
+    if (!identity.has_value())
+    {
+        return std::unexpected(identity.error());
+    }
+
     internal::SpinReferenceBuildOptions buildOptions;
+    buildOptions.builder = options.route.builder.has_value() ? builder->get() : nullptr;
     buildOptions.eri = options.eri;
     buildOptions.xc = options.xc;
     buildOptions.stationarityTolerance = options.stationarityTolerance;
@@ -236,6 +252,7 @@ qcx::Result<SpinFlipResult> ComputeSpinFlipStates(const qcx::molecule::Molecule&
     operatorOptions.accuracy = options.eri.accuracy;
     operatorOptions.useDensityScreening = options.eri.screen;
     operatorOptions.usePerElementScreening = options.eri.screen;
+    operatorOptions.builder = *builder;
     auto op = response::SpinFlipResponse::Create(
         molecule, basisSet, data->response, space, operatorOptions);
 
@@ -253,6 +270,8 @@ qcx::Result<SpinFlipResult> ComputeSpinFlipStates(const qcx::molecule::Molecule&
     solverOptions.maxSubspace = options.maxSubspace;
     solverOptions.degenerateTolerance = options.degenerateTolerance;
     solverOptions.signedRoots = true;
+    solverOptions.blockVectors = options.route.blockVectors;
+    solverOptions.storage = internal::KeyedStorage(options.route.storage, *identity, **builder);
     auto solved = response::SolveExcitations(*op, response::ExcitationMethod::kTda, solverOptions);
 
     if (!solved.has_value())
@@ -282,6 +301,7 @@ qcx::Result<SpinFlipResult> ComputeSpinFlipStates(const qcx::molecule::Molecule&
     result.iterations = solved->iterations;
     result.builderCalls = solved->work.builderCalls;
     result.densities = solved->work.densities;
+    result.route = internal::RecordRoute(**builder, *solved);
 
     // The dipole blocks the state-to-state densities contract with: alpha
     // holes among the occupied orbitals, beta particles among the virtual ones.

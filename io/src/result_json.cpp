@@ -189,6 +189,84 @@ nlohmann::json SerializeExcitedState(const RunExcitedState& state) {
     return block;
 }
 
+nlohmann::json SerializeResponseWork(const RunResponseWork& work) {
+    return {{"coulomb", work.coulomb},
+            {"exchange", work.exchange},
+            {"store", work.store},
+            {"batch", work.batch},
+            {"resumed_iterations", work.resumedIterations},
+            {"coulomb_densities", work.coulombDensities},
+            {"exchange_densities", work.exchangeDensities},
+            {"quartets", work.quartets},
+            {"fitted_elements", work.fittedElements},
+            {"grid_potential_blocks", work.gridPotentialBlocks},
+            {"coulomb_seconds", work.coulombSeconds},
+            {"exchange_seconds", work.exchangeSeconds},
+            {"vectors_written", work.vectorsWritten},
+            {"vectors_read", work.vectorsRead},
+            {"bytes_written", work.bytesWritten},
+            {"bytes_read", work.bytesRead},
+            {"peak_memory_bytes", work.peakMemoryBytes},
+            {"peak_disk_bytes", work.peakDiskBytes},
+            {"checkpoints", work.checkpoints}};
+}
+
+nlohmann::json SerializePlanAxes(const std::vector<RunPlanAxis>& planAxes) {
+    std::vector<nlohmann::json> axes;
+    axes.reserve(planAxes.size());
+
+    for (const RunPlanAxis& axis : planAxes)
+    {
+        nlohmann::json item{{"name", axis.name}, {"value", axis.value}, {"source", axis.source}};
+
+        if (axis.predictedSeconds.has_value())
+        {
+            item["predictedSeconds"] = *axis.predictedSeconds;
+        }
+
+        axes.push_back(std::move(item));
+    }
+
+    return axes;
+}
+
+nlohmann::json SerializePlanResponse(const RunPlanResponse& response) {
+    std::vector<nlohmann::json> candidates;
+    candidates.reserve(response.candidates.size());
+
+    for (const RunPlanResponseCandidate& candidate : response.candidates)
+    {
+        nlohmann::json item{{"store", candidate.store},
+                            {"batch", candidate.batch},
+                            {"memoryBytes", candidate.memoryBytes},
+                            {"diskBytes", candidate.diskBytes},
+                            {"builderCalls", candidate.builderCalls},
+                            {"readBytes", candidate.readBytes},
+                            {"writtenBytes", candidate.writtenBytes},
+                            {"fits", candidate.fits}};
+
+        if (candidate.predictedSeconds.has_value())
+        {
+            item["predictedSeconds"] = *candidate.predictedSeconds;
+        }
+
+        candidates.push_back(std::move(item));
+    }
+
+    return {
+        {"axes", SerializePlanAxes(response.axes)},
+        {"dimension", response.dimension},
+        {"densitiesPerVector", response.densitiesPerVector},
+        {"vectorsPerIteration", response.vectorsPerIteration},
+        {"calibration",
+         response.calibration.has_value() ? nlohmann::json(*response.calibration)
+                                          : nlohmann::json(nullptr)},
+        {"nIter",
+         response.nIter.has_value() ? nlohmann::json(*response.nIter) : nlohmann::json(nullptr)},
+        {"candidates", std::move(candidates)},
+        {"log", response.log}};
+}
+
 nlohmann::json SerializeExcitedStates(const RunExcitedStates& excited) {
     std::vector<nlohmann::json> states;
     states.reserve(excited.states.size());
@@ -208,7 +286,8 @@ nlohmann::json SerializeExcitedStates(const RunExcitedStates& excited) {
                          {"densities", excited.densities},
                          {"kernel_calls", excited.kernelCalls},
                          {"grid_passes", excited.gridPasses},
-                         {"stationarity_residual", excited.stationarityResidual}};
+                         {"stationarity_residual", excited.stationarityResidual},
+                         {"response", SerializeResponseWork(excited.response)}};
 
     if (excited.gradient.has_value())
     {
@@ -1364,22 +1443,7 @@ std::string SerializeRunResultJson(const RunResult& result) {
             planBlock["calibration"] = nullptr;
         }
 
-        nlohmann::json axes = nlohmann::json::array();
-
-        for (const auto& axis : plan.axes)
-        {
-            nlohmann::json entry{
-                {"name", axis.name}, {"value", axis.value}, {"source", axis.source}};
-
-            if (axis.predictedSeconds.has_value())
-            {
-                entry["predictedSeconds"] = *axis.predictedSeconds;
-            }
-
-            axes.push_back(std::move(entry));
-        }
-
-        planBlock["axes"] = std::move(axes);
+        planBlock["axes"] = SerializePlanAxes(plan.axes);
 
         if (plan.estimatedSeconds.has_value())
         {
@@ -1415,6 +1479,12 @@ std::string SerializeRunResultJson(const RunResult& result) {
 
         planBlock["admissible"] = std::move(admissible);
         planBlock["log"] = plan.log;
+
+        if (plan.response.has_value())
+        {
+            planBlock["response"] = SerializePlanResponse(*plan.response);
+        }
+
         document["plan"] = std::move(planBlock);
     }
 

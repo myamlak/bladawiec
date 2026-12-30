@@ -320,11 +320,17 @@ A written table is the request, also without keys.
 | `roots` | integer >= 1, default 5 |
 | `residual_tolerance` | number > 0, hartree. Absent: `1e-6`, and `1e-8` with `gradient_root` |
 | `gradient_root` | integer >= 1: the state, counted from 1, whose nuclear gradient is calculated; refused with `spin_flip` |
+| `batch` | integer 1 to 32. Absent: planned |
+| `store` | `"in_memory"` \| `"disk"`. Absent: planned; `disk` needs `store_directory` |
+| `store_directory` | string; the directory of the trial-vector files. Absent: disk is not used |
+| `disk_limit_gib` | number >= 0; 0 for no limit; needs `store_directory` |
+| `resume` | bool, default false; needs `store_directory` |
 
 Refused before the SCF: a pure functional with `spin_flip` (`response.spin-flip-pure-functional`) and
-a functional whose gradient is not served (`properties.excited-gradient-functional-unserved`).
-Refused after it: any builder but the direct one (`properties.response-reference-route-unserved`), a
-reference that is not stationary, and a degenerate state with `gradient_root`
+a functional whose gradient is not served (`properties.excited-gradient-functional-unserved`),
+`gradient_root` with a fitted, multipole or semi-numerical builder
+(`properties.response-reference-route-unserved`), and budgets that no batch and store fit
+(`driver.plan.budget-exceeded`). Refused after it: a reference that is not stationary, and a degenerate state with `gradient_root`
 (`properties.excited-gradient-degenerate-root`).
 
 ### 2.3 Validation and combination rules
@@ -514,7 +520,7 @@ bumped whenever a consumer must notice a change (§7).
 
 | Key | Type | Meaning |
 |---|---|---|
-| `schema_version` | int | The schema version; currently 61 (`RunResult::kSchemaVersion`) |
+| `schema_version` | int | The schema version; currently 62 (`RunResult::kSchemaVersion`) |
 | `build` | object | The image's instruction-set identity: `isa_tiers_carried` — the tiers the binary carries, baseline first (`["baseline"]`, `["avx2"]`, or both in a dispatch image) — and `isa_selected` — the tier this host selected (`"avx2"` or `"baseline"`). **Always present**: every run is produced by an image that can answer both, so a consumer never has to tell an absent block from a baseline one. It is the record's own evidence of which instruction-set lane produced the numbers, which is what the cross-tier claim is checked against |
 | `molecule_units` | string | The unit the run's geometry was **read under** — the RESOLVED `[molecule] units` value, `"angstrom"` or `"bohr"`, never a request left for a consumer to apply. **Always present**, and `"angstrom"` is the value an absent key resolves to (the parser's default is a judgement, and the disclosure rule makes a judgement stateable). It exists so a record is self-describing on the one convention that is easy to misread (Ångström versus Bohr): a reader holding the JSON alone can tell at what scale the geometry was read without consulting the input file. It describes the INPUT, not the numbers — the internal geometry is Bohr under either value |
 | `converged` | bool | True when a convergence criterion fired |
@@ -617,7 +623,7 @@ which are always present and use null.
 | `total_hessian` | The analytic nuclear Hessian at a converged reference: `hessian` (3N x 3N, atom-major), `response_contraction`, `response_asymmetry`, `path` (`"c1"` or `"irrep"`), `grid_symmetric`, `stationarity_residual`, `right_hand_side_skeleton_norm`, `right_hand_side_orbital_norm`, `right_hand_side_density_norm`, `response_iterations`, `response_residuals`, `counts` (`one_electron_pairs`, `two_electron_quartets`, `response_builder_calls`, `response_quartet_passes`, `response_densities`, `response_kernel_calls`, `response_grid_passes`), optional `hessian_salc`, `irrep_labels`, `irrep_block_sizes`, `reference_kind`, `spin_squared`, `num_occupied_beta` | hartree/bohr^2 for the matrices; hartree for residuals |
 | `static_polarizability` | The static electric-dipole polarizability: `tensor` (3 x 3, atomic units), `response_asymmetry`, `response_iterations`, `response_residuals`, `response_builder_calls`, `response_densities`, `response_kernel_calls`, `response_grid_passes`, optional `reference_kind` | dipole^2/energy (atomic units); hartree for residuals |
 | `stability` | Array of channel records, each with `coupling` (`"singlet"`, `"triplet"` or `"unrestricted"`), `symmetry` (`"plus"` or `"minus"`), `lowest_eigenvalue`, `lowest_eigenvector`, `residual`, `iterations`, `builder_calls`, `densities`, `kernel_calls`, `grid_passes` | hartree for the eigenvalue; hartree for the residual |
-| `excited_states` | `coupling`, `method`, `reference_kind` (`"closed_shell"`, `"unrestricted"`, `"restricted_open_shell"`), `residual_tolerance`, `states`, `iterations`, `builder_calls`, `densities`, `kernel_calls`, `grid_passes`, `stationarity_residual`, and `gradient` with `gradient_root`. **Present** exactly when the input has an `[excited_states]` block; the two tables below | hartree unless named |
+| `excited_states` | `coupling`, `method`, `reference_kind` (`"closed_shell"`, `"unrestricted"`, `"restricted_open_shell"`), `residual_tolerance`, `states`, `iterations`, `builder_calls`, `densities`, `kernel_calls`, `grid_passes`, `stationarity_residual`, `response`, and `gradient` with `gradient_root`. **Present** exactly when the input has an `[excited_states]` block; the three tables below | hartree unless named |
 
 Each entry of `excited_states.states`:
 
@@ -647,6 +653,22 @@ Each entry of `excited_states.states`:
 | `reconstructed_energy_hartree` | the excitation energy recalculated by the derivative code |
 | `lagrangian_asymmetry` | remaining derivative with respect to orbital rotations, hartree |
 | `z_vector_iterations`, `z_vector_residual` | the solution of the orbital-response equation |
+
+`excited_states.response`, all counts except the two times:
+
+| Key | Meaning |
+|---|---|
+| `coulomb`, `exchange` | builder families of the response and of the reference Fock built again for it: `"direct"`, `"ri_j"`, `"qfmm"`; `"direct"`, `"link"`, `"ri_k"`, `"sn_k"` |
+| `store`, `batch` | place of the trial vectors, and trial vectors per operator call |
+| `resumed_iterations` | iterations taken over from a checkpoint |
+| `coulomb_densities`, `exchange_densities` | Coulomb and exchange matrices built |
+| `quartets` | four-index shell blocks evaluated |
+| `fitted_elements` | three-index elements contracted by RI-J and RI-K |
+| `grid_potential_blocks` | potential blocks evaluated by sn-K |
+| `coulomb_seconds`, `exchange_seconds` | wall time; a pass that builds both counts as exchange |
+| `vectors_written`, `vectors_read`, `bytes_written`, `bytes_read` | traffic of the trial-vector files |
+| `peak_memory_bytes`, `peak_disk_bytes` | largest size of trial, image and work vectors in memory, and of the files |
+| `checkpoints` | states written to continue from |
 
 The three property blocks (`total_hessian`, `static_polarizability`,
 `stability`) are opt-in: each is present exactly when its `[properties]` key
@@ -1403,7 +1425,7 @@ Present on every run that reached the plan resolution.
 
 ```json
 "plan": {
-  "version": 1,
+  "version": 2,
   "source": "fallback",
   "calibration": null,
   "axes": [
@@ -1411,9 +1433,7 @@ Present on every run that reached the plan resolution.
     {"name": "exchange", "value": "direct", "source": "fallback"},
     {"name": "exchangeScreen", "value": "quartet", "source": "fallback"},
     {"name": "integralStore", "value": "lean", "source": "fallback"},
-    {"name": "responseStore", "value": "in_memory", "source": "fallback"},
-    {"name": "device", "value": "cpu", "source": "fallback"},
-    {"name": "responseBatch", "value": 32, "source": "fallback"}
+    {"name": "device", "value": "cpu", "source": "fallback"}
   ],
   "nIter": null,
   "crossoverIterations": null,
@@ -1429,12 +1449,11 @@ Present on every run that reached the plan resolution.
   (`estimatedSeconds` on the block, `predictedSeconds` on an axis or an
   admissible entry) is emitted - the fallback claims no prediction rather than
   reporting a zero.
-- `axes` lists every v1 axis in the fixed order: `coulomb` (`direct` | `ri_j`
+- `axes` lists every SCF axis in the fixed order: `coulomb` (`direct` | `ri_j`
   | `qfmm`), `exchange` (`direct` | `ri_jk`), `exchangeScreen` (`quartet` |
-  `link` | `none`), `integralStore` and `responseStore` (`lean` | `in_memory` |
-  `blocked` | `disk`), `device` (`cpu` | `gpu` | `gpu_split`) and
-  `responseBatch` (integer). Each axis's `source` is `user`, `preset`, `model`
-  or `fallback`.
+  `link` | `none`), `integralStore` (`lean` | `in_memory` |
+  `blocked` | `disk`), `device` (`cpu` | `gpu` | `gpu_split`). Each axis's `source` is `user`,
+  `preset`, `model` or `fallback`.
 - `counts` is the deterministic planning pass's integer work count (no
   timing): `pairs` canonical shell pairs, `w_q` the quartet work unit summed
   per L bucket, `visits` the candidate visits (for a mixed plan such as
@@ -1445,6 +1464,41 @@ Present on every run that reached the plan resolution.
   peak-resident estimate).
 - `admissible` lists the admissible plans the model considered; empty in the
   fallback.
+- `response` is present exactly when the input has an `[excited_states]` block.
+
+Version 1 listed `responseStore` and `responseBatch` among the `axes` of every run, always with the
+same values. Version 2 replaces them with `response`:
+
+```json
+"response": {
+  "axes": [
+    {"name": "coulomb", "value": "ri_j", "source": "reference"},
+    {"name": "exchange", "value": "direct", "source": "reference"},
+    {"name": "store", "value": "in_memory", "source": "fallback"},
+    {"name": "batch", "value": "32", "source": "fallback"}
+  ],
+  "dimension": 3600, "densitiesPerVector": 1, "vectorsPerIteration": 8,
+  "calibration": null, "nIter": null,
+  "candidates": [
+    {"store": "in_memory", "batch": 32, "memoryBytes": 0, "diskBytes": 0, "builderCalls": 1,
+     "readBytes": 0, "writtenBytes": 0, "fits": true}
+  ],
+  "log": "response plan: ri_j/direct store=in_memory batch=32 by the fixed order (no calibration installed); no time prediction"
+}
+```
+
+- `coulomb` and `exchange` have the source `reference`: the response is the derivative of the SCF
+  energy and takes its approximations. `store` and `batch` are `user`, `model` or `fallback`.
+- `candidates` are the two stores with 32, 16, 8, 4, 2 and 1 trial vectors per call, in memory
+  first; an input key reduces them, and without `store_directory` there are none on disk.
+  `memoryBytes` counts trial, image and work vectors and the density, Coulomb and exchange
+  matrices of one call; the work buffers of the integral code are not in it. `readBytes` and
+  `writtenBytes` are per iteration, the first at a full subspace. `fits` compares with
+  `resources.memory_cap_gib` and `excited_states.disk_limit_gib`.
+- Without an applied calibration the first candidate that fits is taken. With one, every candidate
+  has `predictedSeconds` and the smallest is taken. A calibration is applied only when it was
+  measured on the same processor, build and thread count and has rates for the preset and the
+  families; `log` says what is missing. This build installs none.
 
 ## 4. Units
 
@@ -1750,7 +1804,7 @@ it and ignore keys they do not use: fields may be added in later versions. The
 number increments when a JSON consumer must notice a change: a key added or
 removed, a unit changed, or a nullability rule changed. An input alias that
 resolves to an existing canonical value does not change the record and does not
-increment it. This build writes `schema_version` **60**.
+increment it. This build writes `schema_version` **62**.
 
 ## 8. Builder selection
 

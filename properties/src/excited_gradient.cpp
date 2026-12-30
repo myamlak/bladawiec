@@ -551,6 +551,16 @@ qcx::Result<void> CheckRequest(const qcx::molecule::Molecule& molecule,
             "excited-state gradient: the spectrum was not solved at this geometry and density"));
     }
 
+    if (spectrum.route.coulomb != response::ResponseCoulomb::kDirect ||
+        (spectrum.route.exchange != response::ResponseExchange::kDirect &&
+         spectrum.route.exchange != response::ResponseExchange::kLink))
+    {
+        return std::unexpected(qcx::Refuse(
+            refusal::kResponseReferenceRouteUnserved,
+            "excited-state gradient: the spectrum was solved with fitted, multipole or "
+            "semi-numerical builders; the gradient differentiates exact integrals only"));
+    }
+
     const double energy = spectrum.states[root].energy;
     double gap = std::numeric_limits<double>::infinity();
 

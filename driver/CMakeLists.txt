@@ -13,6 +13,8 @@ add_library(qcx-driver ${QCX_MODULE_LIBRARY_TYPE}
   src/process_caps.cpp
   src/accuracy_class_report.cpp
   src/algorithm_plan.cpp
+  src/response_plan.cpp
+  src/response_setup.cpp
   src/calibration_record.cpp
   src/selection_heuristic.cpp
   src/selection_resolution.cpp
@@ -34,8 +36,8 @@ target_compile_features(qcx-driver PUBLIC cxx_std_23)
 # without error: no usage requirements travel, the include directory never
 # reaches the compile, and the driver fails to compile instead.
 target_link_libraries(qcx-driver
-  PUBLIC qcx-io qcx-scf qcx-integrals qcx-basisset qcx-molecule
-  PRIVATE qcx-properties qcx-response qcx-memory qcx-grid json)
+  PUBLIC qcx-io qcx-response qcx-scf qcx-integrals qcx-basisset qcx-molecule
+  PRIVATE qcx-properties qcx-memory qcx-grid json)
 # The bundled basis directory is baked into the library (the same macro the
 # basisset tests define for themselves); callers never name the path.
 target_compile_definitions(qcx-driver PRIVATE
@@ -113,7 +115,9 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
         tests/link_driver_test.cpp
         tests/ecp_run_test.cpp
         tests/distributed_driver_test.cpp
-        tests/algorithm_plan_test.cpp)
+        tests/algorithm_plan_test.cpp
+        tests/response_plan_test.cpp
+        tests/excited_states_builders_test.cpp)
     # src PRIVATE: ks_composition_test.cpp includes the driver-internal
     # composition header (src/internal/ks_composition.hpp) to pin its
     # arithmetic against halves whose numbers are written down in the test.

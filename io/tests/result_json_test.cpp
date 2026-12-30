@@ -268,7 +268,9 @@ TEST(ResultJsonTest, SchemaVersionIsFiftyOne) {
     // v59 -> v60: `excited_states` is added, present exactly when the input
     // has an `[excited_states]` block.
     // v60 -> v61: the top-level `plan` block (RunPlan) is added.
-    EXPECT_EQ(qcx::io::RunResult::kSchemaVersion, 61);
+    // v61 -> v62: `excited_states.response` and `plan.response` are added, and
+    // the plan's version 2 drops the two response axes from its `axes`.
+    EXPECT_EQ(qcx::io::RunResult::kSchemaVersion, 62);
 }
 
 TEST(ResultJsonTest, TheExactExchangeBlockCarriesThePartsAndTheKernelCounters) {

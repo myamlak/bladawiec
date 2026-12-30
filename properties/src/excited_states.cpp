@@ -409,7 +409,22 @@ qcx::Result<ExcitedStatesResult> ComputeExcitedStatesSpin(
             "the closed-shell singlet and triplet channels need one spatial orbital set"));
     }
 
+    auto builder = internal::MakeRouteBuilder(molecule, basisSet, options.eri, options.route);
+
+    if (!builder.has_value())
+    {
+        return std::unexpected(builder.error());
+    }
+
+    auto identity = internal::SpinReferenceIdentity(molecule, reference);
+
+    if (!identity.has_value())
+    {
+        return std::unexpected(identity.error());
+    }
+
     internal::SpinReferenceBuildOptions buildOptions;
+    buildOptions.builder = options.route.builder.has_value() ? builder->get() : nullptr;
     buildOptions.eri = options.eri;
     buildOptions.xc = options.xc;
     buildOptions.stationarityTolerance = options.stationarityTolerance;
@@ -468,6 +483,7 @@ qcx::Result<ExcitedStatesResult> ComputeExcitedStatesSpin(
     operatorOptions.accuracy = options.eri.accuracy;
     operatorOptions.useDensityScreening = options.eri.screen;
     operatorOptions.usePerElementScreening = options.eri.screen;
+    operatorOptions.builder = *builder;
     auto paired =
         qcx::response::DirectPairedResponse::Create(molecule,
                                                     basisSet,
@@ -489,18 +505,13 @@ qcx::Result<ExcitedStatesResult> ComputeExcitedStatesSpin(
     excitationOptions.maxIterations = options.maxIterations;
     excitationOptions.maxSubspace = options.maxSubspace;
     excitationOptions.degenerateTolerance = options.degenerateTolerance;
+    excitationOptions.blockVectors = options.route.blockVectors;
+    excitationOptions.storage = internal::KeyedStorage(options.route.storage, *identity, **builder);
     auto solved = qcx::response::SolveExcitations(*paired, options.method, excitationOptions);
 
     if (!solved.has_value())
     {
         return std::unexpected(solved.error());
-    }
-
-    auto identity = internal::SpinReferenceIdentity(molecule, reference);
-
-    if (!identity.has_value())
-    {
-        return std::unexpected(identity.error());
     }
 
     ExcitedStatesResult result;
@@ -521,6 +532,7 @@ qcx::Result<ExcitedStatesResult> ComputeExcitedStatesSpin(
     result.densities = solved->work.densities;
     result.kernelCalls = solved->work.kernelCalls;
     result.gridPasses = solved->work.gridPasses;
+    result.route = internal::RecordRoute(**builder, *solved);
     result.states.reserve(solved->states.size());
 
     for (const qcx::response::ExcitedState& state : solved->states)

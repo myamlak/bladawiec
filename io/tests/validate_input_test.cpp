@@ -1363,6 +1363,20 @@ TEST(RunInputValidationTest, ExcitedStatesTakeTheChannelsOfTheirReference) {
         {"rhf", 1, "roots = 0\n", "roots must be >= 1"},
         {"rhf", 1, "gradient_root = 0\n", "gradient_root must be >= 1"},
         {"rhf", 1, "residual_tolerance = 0.0\n", "residual_tolerance must be > 0"},
+        {"rhf", 1, "batch = 32\nstore = \"in_memory\"\n", ""},
+        {"rhf", 1, "store = \"disk\"\nstore_directory = \"v\"\nresume = true\n", ""},
+        {"rhf", 1, "batch = 33\n", "batch must be 1 to 32"},
+        {"rhf", 1, "store = \"disk\"\n", "store_directory"},
+        {"rhf", 1, "resume = true\n", "store_directory"},
+        {"rhf", 1, "disk_limit_gib = 1.0\n", "store_directory"},
+        {"rhf",
+         1,
+         "store = \"in_memory\"\nstore_directory = \"v\"\nresume = true\n",
+         "nothing to continue from"},
+        {"rhf",
+         1,
+         "store_directory = \"v\"\ndisk_limit_gib = -1.0\n",
+         "disk_limit_gib must be >= 0"},
     };
 
     for (const Row& row : kRows)
@@ -1395,7 +1409,8 @@ TEST(RunInputValidationTest, ExcitedStatesDefaultsFollowTheMethod) {
 }
 
 TEST(RunInputValidationTest, UnknownExcitedStatesWordsAreRefused) {
-    for (const std::string_view keys : {"coupling = \"quintet\"\n", "method = \"cis\"\n"})
+    for (const std::string_view keys :
+         {"coupling = \"quintet\"\n", "method = \"cis\"\n", "store = \"tape\"\n"})
     {
         const auto parsed = qcx::io::ParseRunInput(ExcitedInput("rhf", 1, keys));
         ASSERT_FALSE(parsed.has_value()) << keys;

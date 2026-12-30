@@ -388,7 +388,7 @@ input file keys (a key marked required must be written):
                                     written). ETS-NOCV; not served on the
                                     restricted open-shell pair (rohf, roks)
 [excited_states]                    the table is the request, also without keys;
-                                    exact direct fock_builder only
+                                    uses the builders of the SCF
     coupling = "singlet"            optional; singlet | triplet | unrestricted |
                                     spin_flip. Absent = singlet on rhf and rks,
                                     unrestricted on uhf and uks, spin_flip on
@@ -401,7 +401,17 @@ input file keys (a key marked required must be written):
                                     with gradient_root
     gradient_root = 1               optional; integer >= 1; the state whose
                                     nuclear gradient is calculated, counted
-                                    from 1. Not served with spin_flip
+                                    from 1. Not served with spin_flip,
+                                    nor with fitted, qfmm or sn_k builders
+    batch = 8                       optional; 1 to 32 trial vectors per
+                                    two-electron build. Absent = planned
+    store = "disk"                  optional; in_memory | disk for the trial
+                                    vectors. Absent = planned
+    store_directory = "vectors"     directory of the trial-vector files;
+                                    without it disk is not used
+    disk_limit_gib = 0.0            >= 0; largest size of the files, 0 = none
+    resume = false                  continue from a checkpoint in
+                                    store_directory
 )";
 
 } // namespace qcx::driver::internal
