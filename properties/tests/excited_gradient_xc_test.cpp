@@ -3,12 +3,15 @@
 // on a coarse grid, PySCF 2.15.1 on a fine one, and controls without the
 // orbital response of the functional's terms.
 
+#include "qcx/grid/refusals.hpp"
+#include "qcx/grid/xc_transition_density.hpp"
 #include "qcx/properties/excited_gradient.hpp"
 #include "qcx/properties/refusals.hpp"
 #include "spin_test_fixture.hpp"
 
 #include <array>
 #include <cmath>
+#include <excgrid/kernel.hpp>
 #include <gtest/gtest.h>
 #include <string>
 #include <vector>
@@ -343,6 +346,66 @@ TEST(ExcitedGradientFunctionalTest, UnservedFunctionalsAreRefusedByName) {
     const auto unknown = CheckExcitedGradientFunctional("no_such_functional");
     ASSERT_FALSE(unknown.has_value());
     EXPECT_EQ(unknown.error().code, qcx::ErrorCode::kInvalidArgument);
+}
+
+// A stub supplies only the masks, so the tier check is exercised on a known
+// partial cover independent of the shipped functionals.
+class TierMaskFunctional final : public excgrid::XcFunctional {
+public:
+    explicit TierMaskFunctional(const excgrid::ComponentMask& third) : _third(third) {}
+
+    [[nodiscard]] bool UsesGradient() const override {
+        return false;
+    }
+
+    [[nodiscard]] double ExchangeFraction() const override {
+        return 0.0;
+    }
+
+    [[nodiscard]] excgrid::ComponentMask RequiredMask() const override {
+        excgrid::ComponentMask mask;
+        mask.Set(excgrid::Component::RhoA);
+        mask.Set(excgrid::Component::RhoB);
+        return mask;
+    }
+
+    [[nodiscard]] excgrid::ComponentMask SecondDerivativeMask() const noexcept override {
+        return RequiredMask();
+    }
+
+    [[nodiscard]] excgrid::ComponentMask ThirdDerivativeMask() const noexcept override {
+        return _third;
+    }
+
+    [[nodiscard]] excgrid::KernelStatus EvaluatePoint(const excgrid::PointInputs& inputs,
+                                                      excgrid::PointResult& result) const override {
+        (void)inputs;
+        (void)result;
+        return excgrid::KernelStatus::kRefusedUnsupportedCapability;
+    }
+
+private:
+    excgrid::ComponentMask _third;
+};
+
+TEST(ExcitedGradientFunctionalTest, ThirdDerivativeMasksAreCheckedBeforeAdmission) {
+    const TierMaskFunctional absent(excgrid::ComponentMask{});
+    const auto absentRefused = qcx::grid::CheckXcTransitionTiers(absent);
+    ASSERT_FALSE(absentRefused.has_value());
+    EXPECT_EQ(absentRefused.error().id, qcx::grid::refusal::kXcTierRefused.id);
+
+    excgrid::ComponentMask partialMask;
+    partialMask.Set(excgrid::Component::RhoA);
+    const TierMaskFunctional partial(partialMask);
+    const auto partialRefused = qcx::grid::CheckXcTransitionTiers(partial);
+    ASSERT_FALSE(partialRefused.has_value());
+    EXPECT_EQ(partialRefused.error().id, qcx::grid::refusal::kXcTierRefused.id);
+
+    excgrid::ComponentMask fullMask;
+    fullMask.Set(excgrid::Component::RhoA);
+    fullMask.Set(excgrid::Component::RhoB);
+    const TierMaskFunctional full(fullMask);
+    EXPECT_TRUE(qcx::grid::CheckXcTransitionTiers(full).has_value());
 }
 
 } // namespace

@@ -8,6 +8,7 @@
 #include "h2o_ccpvdz.hpp"
 #include "h2o_sto3g.hpp"
 #include "internal/irrep_block_labels.hpp"
+#include "internal/reference_identity.hpp"
 #include "internal/spin_reference.hpp"
 #include "o2_sto3g.hpp"
 #include "qcx/grid/xc_grid_engine.hpp"
@@ -2786,6 +2787,45 @@ TEST(ExcitedStatesTest, ARealReferenceBlockPartitionSeedsAHiddenBlock) {
     ASSERT_EQ(solved->states.size(), 2u);
     EXPECT_NEAR(solved->states[0].energy, 0.25, 1e-10);
     EXPECT_NEAR(solved->states[1].energy, 0.40, 1e-10);
+}
+
+TEST(ExcitedStatesTest, TheResultCarriesTheReferenceIdentity) {
+    const auto basis = qcx::testing::LoadSto3gBasis({"H"});
+    ASSERT_TRUE(basis.has_value()) << basis.error().message;
+    const qcx::molecule::Molecule molecule = StretchedH2(1.4);
+    const auto reference = qcx::testing::MakeRhfReference(molecule, *basis);
+    ASSERT_TRUE(reference.has_value()) << reference.error().message;
+
+    ExcitedStatesOptions options = OracleOptions();
+    options.roots = 1;
+    options.guardRoots = 1;
+    options.transitionProperties = false;
+    const auto result = ComputeExcitedStates(
+        molecule, *basis, *reference, qcx::response::SpinCoupling::kSinglet, options);
+    ASSERT_TRUE(result.has_value()) << result.error().message;
+
+    const qcx::scf::SpinGradientReference spin = qcx::scf::ToSpinGradientReference(*reference);
+    const auto expected = internal::SpinReferenceIdentity(molecule, spin);
+    ASSERT_TRUE(expected.has_value()) << expected.error().message;
+    EXPECT_TRUE(result->referenceIdentity == *expected);
+    EXPECT_NE(result->referenceIdentity.geometry, 0u);
+    EXPECT_NE(result->referenceIdentity.density, 0u);
+
+    // A moved nucleus and a perturbed reference density each produce a
+    // different identity, so a spectrum from either point cannot be used as
+    // the statement of this point.
+    const qcx::molecule::Molecule moved = StretchedH2(1.5);
+    const auto movedIdentity = internal::SpinReferenceIdentity(moved, spin);
+    ASSERT_TRUE(movedIdentity.has_value()) << movedIdentity.error().message;
+    EXPECT_NE(result->referenceIdentity.geometry, movedIdentity->geometry);
+    EXPECT_EQ(result->referenceIdentity.density, movedIdentity->density);
+
+    qcx::scf::SpinGradientReference perturbed = spin;
+    perturbed.densityAlpha(0, 0) += 1e-6;
+    const auto densityIdentity = internal::SpinReferenceIdentity(molecule, perturbed);
+    ASSERT_TRUE(densityIdentity.has_value()) << densityIdentity.error().message;
+    EXPECT_NE(result->referenceIdentity.density, densityIdentity->density);
+    EXPECT_EQ(result->referenceIdentity.geometry, densityIdentity->geometry);
 }
 
 } // namespace qcx::properties
