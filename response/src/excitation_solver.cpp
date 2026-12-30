@@ -603,7 +603,7 @@ qcx::Result<ExcitationResult> SolveExcitations(const PairedResponseOperator& op,
 
         const std::vector<ProjectedRoot>& ritzRoots = *projectedRoots;
 
-        if (!ritzRoots.empty() && ritzRoots.front().value < 0.0)
+        if (!options.signedRoots && !ritzRoots.empty() && ritzRoots.front().value < 0.0)
         {
             std::ostringstream value;
             value << std::scientific << ritzRoots.front().value;

@@ -7,6 +7,7 @@ add_library(qcx-response ${QCX_MODULE_LIBRARY_TYPE}
   src/response_state.cpp
   src/matrix_free_eri_derivative.cpp
   src/direct_paired_response.cpp
+  src/spin_flip_response.cpp
   src/block_solver.cpp
   src/eigen_solver.cpp
   src/excitation_solver.cpp
@@ -39,6 +40,7 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
       tests/response_state_test.cpp
       tests/paired_response_test.cpp
       tests/direct_paired_response_test.cpp
+      tests/spin_flip_response_test.cpp
       tests/block_solver_test.cpp
       tests/eigen_solver_test.cpp
       tests/excitation_solver_test.cpp

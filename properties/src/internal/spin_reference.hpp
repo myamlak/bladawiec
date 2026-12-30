@@ -46,6 +46,11 @@ struct SpinReferenceBuildOptions {
         nullptr; ///< Refusal for a restricted open-shell reference.
     const qcx::RefusalInfo* stationarityRefusal =
         nullptr; ///< Refusal for a non-stationary reference.
+    /// Whether the reference serves a spin-flip calculation. That one reads
+    /// the physical spin Focks and nothing of the orbital response, so three
+    /// references the other entries refuse are valid: a restricted open shell,
+    /// one without beta electrons, and one without alpha virtual orbitals.
+    bool spinFlip = false;
 };
 
 /// The built spin reference: the two Focks, their MO blocks in a paired
@@ -60,8 +65,10 @@ struct SpinReferenceData {
 };
 
 /// Checks the spin reference's shapes, counts and spin against the molecule.
+/// An empty beta block is refused by name unless \p spinFlip is set.
 qcx::Result<void> ValidateSpinReference(const qcx::molecule::Molecule& molecule,
-                                        const qcx::scf::SpinGradientReference& reference);
+                                        const qcx::scf::SpinGradientReference& reference,
+                                        bool spinFlip = false);
 
 /// Builds the spin Focks and the paired-response reference.
 ///

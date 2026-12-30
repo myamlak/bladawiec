@@ -138,6 +138,9 @@ struct ExcitedStatesResult {
     bool reachedRotationSpaceEnd = false;
     /// The reference's `max|2 F_ai|` at the rebuilt Fock.
     double stationarityResidual = 0.0;
+    /// The geometry and density the spectrum belongs to; the excited-state
+    /// gradient refuses a spectrum of another reference by it.
+    response::ResponseReferenceIdentity referenceIdentity;
     /// The counted operator work: two-electron builder calls, densities,
     /// exchange-correlation kernel applications and grid passes.
     std::size_t builderCalls = 0;

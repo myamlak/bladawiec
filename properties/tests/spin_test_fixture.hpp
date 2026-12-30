@@ -18,6 +18,7 @@
 #include "qcx/properties/gradient.hpp"
 #include "qcx/scf/gradient_reference.hpp"
 #include "qcx/scf/rhf.hpp"
+#include "qcx/scf/rohf.hpp"
 #include "qcx/scf/spin_gradient_reference.hpp"
 #include "qcx/scf/uhf.hpp"
 #include "tensor_conversions.hpp"
@@ -624,6 +625,109 @@ inline qcx::Result<qcx::scf::SpinGradientReference> MakeSpinReference(
 
     return qcx::scf::ExtractSpinGradientReference(
         *result, qcx::scf::SpinReferenceKind::kUnrestricted, numAlpha, numBeta);
+}
+
+/// A restricted open-shell reference, Hartree-Fock or Kohn-Sham, converged
+/// with the module's own loop on dense operands.
+inline qcx::Result<qcx::scf::SpinGradientReference> MakeRestrictedOpenShellReference(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basis,
+    const std::optional<std::string>& functional = std::nullopt,
+    const qcx::grid::XcGridSettings& grid = qcx::grid::XcGridSettings{}) {
+    auto operands = MakeDenseOperands(molecule, basis);
+
+    if (!operands.has_value())
+    {
+        return std::unexpected(operands.error());
+    }
+
+    std::optional<qcx::grid::XcGridEngine> engine;
+    double fraction = 1.0;
+
+    if (functional.has_value())
+    {
+        auto created = qcx::grid::XcGridEngine::Create(molecule, basis, *functional, grid);
+
+        if (!created.has_value())
+        {
+            return std::unexpected(created.error());
+        }
+
+        engine.emplace(std::move(*created));
+        fraction = engine->ExchangeFraction();
+    }
+
+    const DenseOperands& ops = *operands;
+    const qcx::scf::UhfFockBuilderFn focks = [&](const Eigen::MatrixXd& alpha,
+                                                 const Eigen::MatrixXd& beta)
+        -> qcx::Result<std::pair<Eigen::MatrixXd, Eigen::MatrixXd>> {
+        const Eigen::MatrixXd common = ops.core + CoulombMatrix(*ops.eri, alpha + beta);
+        Eigen::MatrixXd fockAlpha = common - fraction * ExchangeMatrix(*ops.eri, alpha);
+        Eigen::MatrixXd fockBeta = common - fraction * ExchangeMatrix(*ops.eri, beta);
+
+        if (engine.has_value())
+        {
+            auto evaluation = engine->Evaluate(alpha, beta);
+
+            if (!evaluation.has_value())
+            {
+                return std::unexpected(evaluation.error());
+            }
+
+            fockAlpha += evaluation->potentialAlpha;
+            fockBeta += evaluation->potentialBeta;
+        }
+
+        return std::pair{std::move(fockAlpha), std::move(fockBeta)};
+    };
+    const qcx::scf::CoulombFn coulomb =
+        [&](const Eigen::MatrixXd& density) -> qcx::Result<Eigen::MatrixXd> {
+        return CoulombMatrix(*ops.eri, density);
+    };
+    const qcx::scf::UhfEnergyContributionFn contribution =
+        [&](const Eigen::MatrixXd& alpha, const Eigen::MatrixXd& beta) -> qcx::Result<double> {
+        double energy = -0.5 * fraction *
+                        (alpha.cwiseProduct(ExchangeMatrix(*ops.eri, alpha)).sum() +
+                         beta.cwiseProduct(ExchangeMatrix(*ops.eri, beta)).sum());
+
+        if (engine.has_value())
+        {
+            auto evaluation = engine->Evaluate(alpha, beta);
+
+            if (!evaluation.has_value())
+            {
+                return std::unexpected(evaluation.error());
+            }
+
+            energy += evaluation->energy;
+        }
+
+        return energy;
+    };
+    const auto electrons = static_cast<std::size_t>(molecule.ElectronCount());
+    const auto unpaired = static_cast<std::size_t>(molecule.Multiplicity() - 1);
+    // The finite-difference spin-flip and excited-gradient tests differentiate
+    // these references; this declared tight gate keeps the difference noise
+    // below the tested bars (the ROHF counterpart of the fixture gates above).
+    qcx::scf::RohfOptions options;
+    options.maxIterations = 400;
+    options.energyTolerance = 1e-12;
+    options.densityTolerance = 1e-11;
+    options.useLevelShift = true;
+    options.levelShiftOpen = 0.3;
+    options.levelShiftVirtual = 0.6;
+    auto result = qcx::scf::RunRohfScf(
+        molecule, ops.overlap, ops.core, options, focks, coulomb, contribution);
+
+    if (!result.has_value())
+    {
+        return std::unexpected(result.error());
+    }
+
+    return qcx::scf::ExtractSpinGradientReference(*result,
+                                                  qcx::scf::SpinReferenceKind::kRestrictedOpenShell,
+                                                  (electrons + unpaired) / 2,
+                                                  (electrons - unpaired) / 2);
 }
 
 inline qcx::Result<qcx::scf::ScfGradientReference> MakeClosedShellKsReference(

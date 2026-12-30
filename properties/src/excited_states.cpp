@@ -2,6 +2,7 @@
 
 #include "internal/hessian_symmetry.hpp"
 #include "internal/irrep_block_labels.hpp"
+#include "internal/reference_identity.hpp"
 #include "internal/spin_reference.hpp"
 #include "qcx/grid/xc_kernel_many.hpp"
 #include "qcx/molecule/molecule.hpp"
@@ -187,10 +188,15 @@ BlockLabelFill FillBlockLabels(const OrbitalIrrepLabels& labeler,
 
     std::vector<int> labels;
     labels.reserve(space.Dimension());
-    const auto appendSpin = [&](const std::vector<int>& orbitalRows,
-                                std::size_t occupiedTotal,
-                                std::size_t virtualCount) -> BlockLabelFill {
-        if (orbitalRows.size() < occupiedTotal + virtualCount || occupiedTotal < space.frozenCore)
+    // The virtual orbitals are the last virtualCount rows of their own spin's
+    // labels; a spin-flip space takes them from the other spin.
+    const auto appendPairs = [&](const std::vector<int>& orbitalRows,
+                                 std::size_t occupiedTotal,
+                                 const std::vector<int>& virtualRows,
+                                 std::size_t virtualBegin,
+                                 std::size_t virtualCount) -> BlockLabelFill {
+        if (orbitalRows.size() < occupiedTotal ||
+            virtualRows.size() < virtualBegin + virtualCount || occupiedTotal < space.frozenCore)
         {
             return BlockLabelFill::kError;
         }
@@ -213,7 +219,7 @@ BlockLabelFill FillBlockLabels(const OrbitalIrrepLabels& labeler,
 
             for (std::size_t virtualIndex = 0; virtualIndex < virtualCount; ++virtualIndex)
             {
-                const int right = orbitalRows[occupiedTotal + virtualIndex];
+                const int right = virtualRows[virtualBegin + virtualIndex];
 
                 if (right < 0)
                 {
@@ -240,8 +246,30 @@ BlockLabelFill FillBlockLabels(const OrbitalIrrepLabels& labeler,
 
         return BlockLabelFill::kFilled;
     };
+    const auto appendSpin = [&](const std::vector<int>& orbitalRows,
+                                std::size_t occupiedTotal,
+                                std::size_t virtualCount) {
+        return appendPairs(orbitalRows, occupiedTotal, orbitalRows, occupiedTotal, virtualCount);
+    };
 
-    if (space.coupling == qcx::response::SpinCoupling::kUnrestricted)
+    if (space.coupling == qcx::response::SpinCoupling::kSpinFlip)
+    {
+        if (!labeler.hasBeta || labeler.beta.empty())
+        {
+            return BlockLabelFill::kIncomplete;
+        }
+
+        const BlockLabelFill flipFill = appendPairs(labeler.alpha,
+                                                    space.occupiedAlpha,
+                                                    labeler.beta,
+                                                    space.occupiedBeta,
+                                                    space.virtualBeta);
+
+        if (flipFill != BlockLabelFill::kFilled)
+        {
+            return flipFill;
+        }
+    } else if (space.coupling == qcx::response::SpinCoupling::kUnrestricted)
     {
         if (!labeler.hasBeta || labeler.beta.empty())
         {
@@ -468,7 +496,15 @@ qcx::Result<ExcitedStatesResult> ComputeExcitedStatesSpin(
         return std::unexpected(solved.error());
     }
 
+    auto identity = internal::SpinReferenceIdentity(molecule, reference);
+
+    if (!identity.has_value())
+    {
+        return std::unexpected(identity.error());
+    }
+
     ExcitedStatesResult result;
+    result.referenceIdentity = *identity;
     result.method = options.method;
     result.coupling = coupling;
     result.space = space;

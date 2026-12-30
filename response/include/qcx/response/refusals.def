@@ -8,6 +8,10 @@ QcxRefusal(MatrixFreeRoothaanWithoutExchange, "response.matrix-free.roothaan-wit
            "the Roothaan Fock needs the exchange builder's term; a derivative built without it serves the Coulomb-only route")
 QcxRefusal(CombinationUnserved, "response.combination-unserved", kUnimplemented, kPhase2,
            "the paired operator does not serve this response symmetry and spin coupling")
+QcxRefusal(SpinFlipPureFunctional, "response.spin-flip-pure-functional", kInvalidArgument, kContract,
+           "collinear spin-flip rotations are coupled by exact exchange alone; a functional without it gives bare orbital-energy differences")
+QcxRefusal(SpinFlipTammDancoffOnly, "response.spin-flip-tamm-dancoff-only", kUnimplemented, kPhase4,
+           "the spin-flip operator serves the Tamm-Dancoff combination; the random phase combinations also need the beta-to-alpha rotations")
 QcxRefusal(EmptyBetaBlock, "response.empty-beta-block", kUnimplemented, kPhase2,
            "the unrestricted paired response needs non-empty beta occupied and virtual blocks; an "
            "empty or fully occupied beta block is not served")

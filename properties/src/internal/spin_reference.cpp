@@ -272,7 +272,8 @@ qcx::Result<std::array<Eigen::MatrixXd, 2>> BuildFocks(
 } // namespace
 
 qcx::Result<void> ValidateSpinReference(const qcx::molecule::Molecule& molecule,
-                                        const qcx::scf::SpinGradientReference& reference) {
+                                        const qcx::scf::SpinGradientReference& reference,
+                                        bool spinFlip) {
     const std::size_t numBasis = reference.numBasisFunctions;
     const Eigen::Index basis = static_cast<Eigen::Index>(numBasis);
 
@@ -300,7 +301,7 @@ qcx::Result<void> ValidateSpinReference(const qcx::molecule::Molecule& molecule,
             " beta of " + std::to_string(numBasis)));
     }
 
-    if (reference.numBeta == 0)
+    if (reference.numBeta == 0 && !spinFlip)
     {
         return std::unexpected(qcx::Refuse(
             refusal::kEmptyBetaBlock,
@@ -336,7 +337,7 @@ qcx::Result<SpinReferenceData> BuildSpinReferenceData(
     const qcx::basisset::BasisSet& basisSet,
     const qcx::scf::SpinGradientReference& reference,
     const SpinReferenceBuildOptions& options) {
-    if (reference.kind == qcx::scf::SpinReferenceKind::kRestrictedOpenShell)
+    if (reference.kind == qcx::scf::SpinReferenceKind::kRestrictedOpenShell && !options.spinFlip)
     {
         const std::string message =
             std::string(options.entry) +
@@ -359,7 +360,7 @@ qcx::Result<SpinReferenceData> BuildSpinReferenceData(
         return std::unexpected(qcx::Refuse(refusal::kHessianRestrictedOpenShell, message));
     }
 
-    auto validated = ValidateSpinReference(molecule, reference);
+    auto validated = ValidateSpinReference(molecule, reference, options.spinFlip);
 
     if (!validated.has_value())
     {
@@ -368,7 +369,7 @@ qcx::Result<SpinReferenceData> BuildSpinReferenceData(
 
     const std::size_t numBasis = reference.numBasisFunctions;
 
-    if (reference.numAlpha >= numBasis || reference.numBeta >= numBasis)
+    if ((reference.numAlpha >= numBasis && !options.spinFlip) || reference.numBeta >= numBasis)
     {
         return std::unexpected(Invalid("spin reference: each spin needs at least one virtual "
                                        "orbital; an occupied count reached the basis size"));

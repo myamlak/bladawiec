@@ -369,7 +369,12 @@ qcx::Result<TwoElectronSkeletonGradient> ComputeTwoElectronSpinSkeletonGradient(
 /// correlated gradient adds its separable pairs.
 /// \ingroup qcx-integrals
 struct TwoElectronDensityPair {
-    /// L, nBasis x nBasis, symmetric. Not owned; must outlive the call.
+    /// L, nBasis x nBasis, symmetric. Not owned; must outlive the call. A
+    /// diagonal pair with a zero Coulomb weight may also be antisymmetric: the
+    /// exchange patterns read the density twice with the indices of the bra
+    /// and of the ket in the same order, so the two signs cancel. A general
+    /// density is passed as its symmetric and its antisymmetric part, whose
+    /// exchange cross terms vanish.
     const Eigen::MatrixXd* left = nullptr;
     /// R, the same shape; null means R = L (a diagonal pair).
     const Eigen::MatrixXd* right = nullptr;

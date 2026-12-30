@@ -63,6 +63,12 @@ struct ExcitationOptions {
     /// requested root at the boundary of such a shell is returned together
     /// with every degenerate partner.
     double degenerateTolerance = 1e-8;
+    /// Whether negative roots are answers. An excitation of the reference's own
+    /// spin that lies below it marks an unstable reference, so by default a
+    /// negative Ritz value is refused. A spin-flip spectrum contains the
+    /// low-spin ground state, which usually lies below the high-spin reference;
+    /// its caller sets this. Read by the Tamm-Dancoff method only.
+    bool signedRoots = false;
 };
 
 /// \ingroup qcx-response

@@ -19,6 +19,18 @@ QcxRefusal(HessianOneBodyTermsUnserved, "properties.hessian-one-body-terms-unser
            "the closed-shell Hessian does not include one-body terms; a reference converged with them is not served")
 QcxRefusal(ExcitationRestrictedOpenShell, "properties.excitation-restricted-open-shell", kUnimplemented, kPhase4,
            "the excitation entries serve closed-shell and unrestricted references; a restricted open-shell reference is not served")
+QcxRefusal(SpinFlipReferenceSpin, "properties.spin-flip-reference-spin", kInvalidArgument, kContract,
+           "a spin-flip calculation starts from a high-spin reference with at least two unpaired electrons")
+QcxRefusal(ExcitedGradientReferenceMismatch, "properties.excited-gradient-reference-mismatch", kInvalidArgument, kContract,
+           "the spectrum handed to the excited-state gradient was solved at another geometry or density")
+QcxRefusal(ExcitedGradientDegenerateRoot, "properties.excited-gradient-degenerate-root", kInvalidArgument, kContract,
+           "a degenerate excited state has no gradient of its own")
+QcxRefusal(ExcitedGradientFunctionalUnserved, "properties.excited-gradient-functional-unserved", kUnimplemented, kPhase4,
+           "the excited-state gradient of this functional is not served")
+QcxRefusal(ExcitedGradientOneBodyTerms, "properties.excited-gradient-one-body-terms", kUnimplemented, kPhase4,
+           "the excited-state gradient does not differentiate external one-body terms")
+QcxRefusal(ExcitedStateMatchAmbiguous, "properties.excited-state-match-ambiguous", kInvalidArgument, kContract,
+           "no state of the new spectrum has the required overlap with the followed state")
 QcxRefusal(AveragedNtoOpenShell, "properties.averaged-nto-open-shell", kUnimplemented, kPhase4,
            "state-averaged natural transition orbitals are defined for a closed-shell spatial orbital set; open-shell and spin-flip couplings are not served")
 QcxRefusal(AveragedNtoEmpty, "properties.averaged-nto-empty", kInvalidArgument, kContract,
