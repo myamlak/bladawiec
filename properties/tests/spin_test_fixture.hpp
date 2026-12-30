@@ -880,6 +880,13 @@ inline qcx::Result<qcx::scf::ScfGradientReference> MakeClosedShellKsReference(
     Eigen::VectorXd energies = Eigen::VectorXd::Zero(static_cast<Eigen::Index>(n));
     int iterations = 0;
     bool converged = false;
+    // The differentiated references use the tight gate. A screened grid
+    // evaluation selects its point set from the current density, so the
+    // screening tolerance puts a noise floor under the commutator; the
+    // range-separated excited-state fixtures built on it keep the looser gate.
+    const bool screened = screeningTolerance > 0.0;
+    const double changeGate = screened ? 1e-9 : 1e-11;
+    const double commutatorGate = screened ? 1e-7 : 1e-9;
     constexpr std::size_t kHistory = 8;
     std::vector<Eigen::MatrixXd> historyFock;
     std::vector<Eigen::VectorXd> historyError;
@@ -989,7 +996,7 @@ inline qcx::Result<qcx::scf::ScfGradientReference> MakeClosedShellKsReference(
         density = next;
         iterations = iteration + 1;
 
-        if (change < 1e-9 && commutator.cwiseAbs().maxCoeff() < 1e-7)
+        if (change < changeGate && commutator.cwiseAbs().maxCoeff() < commutatorGate)
         {
             converged = true;
             break;
