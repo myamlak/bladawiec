@@ -224,6 +224,10 @@ void TurnCriticalPoints(qcx::io::RunQtaim& qtaim, const Back& back) {
 void TurnGradient(qcx::io::RunTotalGradient& gradient, const Back& back) {
     qcx::io::RunTotalGradientTerms& terms = gradient.terms;
 
+    // gradient.embedding is not rotated: no public RunInput carries an
+    // embedding yet, so it is absent here. When one is wired, rotate its
+    // charge positions, field vector and origin, and externalGradient.
+
     for (std::vector<double>* values : {&gradient.gradient,
                                         &terms.oneElectron,
                                         &terms.nuclearRepulsion,

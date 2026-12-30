@@ -533,7 +533,9 @@ stated for the input's orientation and its atom order, except what belongs to a
 solver or an orbital basis: the iterations and residuals of each response
 column, and `hessian_salc` of `total_hessian`. Files with orbitals or
 densities are in the turned orientation; multiply their positions and vectors
-by the transpose of R to turn them back.
+by the transpose of R to turn them back. A `Calculation` evaluation keeps the
+molecule as given, runs as if `reorient = false`, and carries no orientation
+block.
 
 ### 3.2 `populations`
 

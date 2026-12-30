@@ -3,10 +3,13 @@
 //
 // Each evaluation is the run driver's own run (RunDriverOutcome) at the
 // current geometry, so a Calculation's energy is the number `qcx run` prints
-// for the same input, bit for bit. What a Calculation adds is state that
-// outlives one run: immutable snapshots of the converged reference, a
-// generation counter that moves with the geometry, and the fingerprint by
-// which state computed at another geometry is refused.
+// for the same input, bit for bit. A Calculation keeps the geometry as given:
+// it does not turn an off-axis molecule even when [symmetry] reorient is true,
+// because its reference snapshot stores orbitals and density in that
+// orientation; its result carries no orientation block. What a Calculation
+// adds is state that outlives one run: immutable snapshots of the converged
+// reference, a generation counter that moves with the geometry, and the
+// fingerprint by which state computed at another geometry is refused.
 
 #pragma once
 

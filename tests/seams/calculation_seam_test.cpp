@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstdio>
 #include <gtest/gtest.h>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -38,6 +39,32 @@ orbital = "sto-3g"
            "fock_builder = \"direct\"\naccuracy = \"kNormal\"\n"
            "[scf]\nenergy_tolerance = 1e-10\ndensity_tolerance = 1e-8\n" +
            std::string(trailing);
+}
+
+// The same water turned about x, so its C2 axis is not along a coordinate axis.
+std::string RotatedWaterToml(std::string_view method) {
+    const double c = std::cos(0.4);
+    const double s = std::sin(0.4);
+    const std::array<std::array<double, 3>, 3> coordinates = {
+        {{0.0, 0.757, -0.469}, {0.0, -0.757, -0.469}, {0.0, 0.0, 0.117}}};
+    const std::array<const char*, 3> symbols = {"H", "H", "O"};
+    std::ostringstream toml;
+    toml.precision(16);
+    toml << "[molecule]\ncharge = 0\nmultiplicity = 1\natoms = [";
+
+    for (std::size_t atom = 0; atom < coordinates.size(); ++atom)
+    {
+        const double y = c * coordinates[atom][1] - s * coordinates[atom][2];
+        const double z = s * coordinates[atom][1] + c * coordinates[atom][2];
+        toml << (atom == 0 ? "" : ", ") << "[\"" << symbols[atom] << "\", " << coordinates[atom][0]
+             << ", " << y << ", " << z << "]";
+    }
+
+    toml << "]\n[basis]\norbital = \"sto-3g\"\n[method]\n"
+         << method
+         << "fock_builder = \"direct\"\naccuracy = \"kNormal\"\n"
+            "[scf]\nenergy_tolerance = 1e-10\ndensity_tolerance = 1e-8\n";
+    return toml.str();
 }
 
 // The water cation (a doublet) for the unrestricted rows.
@@ -232,6 +259,29 @@ TEST(CalculationSeamTest, TheEnergyIsTheRunDriversToTheBit) {
     auto outcome = qcx::driver::RunDriverOutcome(*input);
     ASSERT_TRUE(outcome.has_value()) << outcome.error().message;
     EXPECT_EQ(*energy, outcome->result.totalEnergyHartree);
+}
+
+TEST(CalculationSeamTest, ACalculationKeepsTheGivenOrientation) {
+    const std::string toml = RotatedWaterToml("type = \"rhf\"\n");
+    auto input = qcx::io::ParseRunInput(toml);
+    ASSERT_TRUE(input.has_value()) << input.error().message;
+    ASSERT_TRUE(input->symmetry.reorient);
+
+    auto turned = qcx::driver::RunDriverOutcome(*input);
+    ASSERT_TRUE(turned.has_value()) << turned.error().message;
+    ASSERT_TRUE(turned->result.orientation.has_value());
+
+    auto calculation = MakeCalculation(toml);
+    auto energy = calculation.Energy();
+    ASSERT_TRUE(energy.has_value()) << energy.error().message;
+    ASSERT_TRUE(calculation.Record().has_value());
+    EXPECT_FALSE(calculation.Record()->orientation.has_value());
+
+    auto asGiven = *input;
+    asGiven.symmetry.reorient = false;
+    auto unturned = qcx::driver::RunDriverOutcome(asGiven);
+    ASSERT_TRUE(unturned.has_value()) << unturned.error().message;
+    EXPECT_EQ(*energy, unturned->result.totalEnergyHartree);
 }
 
 TEST(CalculationSeamTest, TheGradientIsInInputOrderAndMatchesACentralDifference) {

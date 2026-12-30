@@ -291,7 +291,9 @@ are those of the input. The `orientation` block of the result has the rotation. 
 or densities (`[properties.molden]`, density dumps, checkpoints) are in the turned orientation, and
 the points of an electrostatic-potential fit depend on it. Set `reorient = false` for such files in
 the input's own orientation, and to continue from a checkpoint that an earlier version wrote for a
-molecule that is not along the axes.
+molecule that is not along the axes. A `Calculation` (the geometry optimiser and the Python binding)
+keeps the molecule as given and does not turn it, because its reference snapshot stores orbitals
+and density in the input orientation; its results match a run with `reorient = false`.
 
 An operation is used if it holds to 1e-9 Bohr. Coordinates rounded to a few digits in an orientation
 off the axes have lost their symmetry: write them with all their digits, or place the molecule on the
