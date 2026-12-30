@@ -10,8 +10,11 @@
 #include "qcx/basisset/basis_set.hpp"
 #include "qcx/error.hpp"
 #include "qcx/integrals/accuracy.hpp"
+#include "qcx/integrals/two_electron_kernel.hpp"
 #include "qcx/memory/tensor.hpp"
 #include "qcx/molecule/molecule.hpp"
+
+#include <optional>
 
 namespace qcx::integrals {
 
@@ -38,6 +41,10 @@ struct EriDenseOptions {
     std::size_t maxTensorBytes = kDenseEriTensorByteCap; ///< The admission cap for the
                                                          ///< tensor plus its batch payload
                                                          ///< plus the canonical quartet list.
+    /// The interaction kernel the tensor evaluates; absent is pure Coulomb
+    /// 1/r. The Coulomb-plus-erf family inside the value-engine positive cone
+    /// is served by the same fp64 batch path.
+    std::optional<TwoElectronKernel> kernel;
 };
 
 /// The a-priori worst-case byte estimate of the dense ERI tensor build:

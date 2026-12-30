@@ -24,6 +24,7 @@ add_library(qcx-properties ${QCX_MODULE_LIBRARY_TYPE}
   src/spin_hessian.cpp
   src/polarizability.cpp
   src/stability.cpp
+  src/excited_states.cpp
   src/internal/spin_fock_response.cpp
   src/internal/spin_reference.cpp
   src/f1_certificate.cpp
@@ -95,6 +96,7 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
         tests/spin_hessian_test.cpp
         tests/stability_test.cpp
         tests/polarizability_test.cpp
+        tests/excited_states_test.cpp
         tests/f1_certificate_test.cpp
         tests/f1_hessian_build_error_test.cpp)
     target_include_directories(qcx-properties-tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)

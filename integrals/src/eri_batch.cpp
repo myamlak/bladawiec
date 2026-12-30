@@ -5,6 +5,7 @@
 
 #include "qcx/integrals/eri_batch.hpp"
 
+#include "internal/kernel_validation.hpp"
 #include "internal/md_batch.hpp"
 #include "internal/md_engine.hpp"
 #include "qcx/integrals/limits.hpp"
@@ -32,6 +33,19 @@ qcx::Result<void> ValidateL(const ShellPairList& pairList) {
     return {};
 }
 
+// The fp64 batch's kernel admission: absent/pure Coulomb is the unchanged
+// path; the value engine serves the Coulomb-plus-erf family inside the exact
+// positive-semidefinite cone A >= 0, A + B >= 0, and refuses every other
+// kernel by name.
+qcx::Result<void> ValidateKernel(const std::optional<TwoElectronKernel>& kernel) {
+    if (!kernel.has_value())
+    {
+        return {};
+    }
+
+    return internal::ValidateServedKernel(*kernel);
+}
+
 } // namespace
 
 qcx::Result<EriBatch> ComputeEriBatch(const qcx::molecule::Molecule& molecule,
@@ -42,6 +56,13 @@ qcx::Result<EriBatch> ComputeEriBatch(const qcx::molecule::Molecule& molecule,
     {
         return std::unexpected(
             qcx::Error{qcx::ErrorCode::kInvalidArgument, "maxBatchBytes must be positive"});
+    }
+
+    auto kernelValidation = ValidateKernel(options.kernel);
+
+    if (!kernelValidation.has_value())
+    {
+        return std::unexpected(kernelValidation.error());
     }
 
     auto pairList = BuildShellPairs(molecule, basisSet);
@@ -72,6 +93,13 @@ qcx::Result<EriBatch> ComputeEriBatch(const qcx::molecule::Molecule& molecule,
     if (!batches.has_value())
     {
         return std::unexpected(batches.error());
+    }
+
+    const TwoElectronKernel* kernel = options.kernel.has_value() ? &*options.kernel : nullptr;
+
+    for (internal::MdClassBatch& batch : *batches)
+    {
+        batch.kernel = kernel;
     }
 
     std::size_t total = 0;
@@ -114,6 +142,16 @@ qcx::Result<CertifiedBatch> ComputeEriBatchCertified(const qcx::molecule::Molecu
                                                      const qcx::basisset::BasisSet& basisSet,
                                                      const std::vector<ShellQuartet>& quartets,
                                                      const EriBatchOptions& options) {
+    // The kernel refusal belongs to every build: the certified lane never
+    // carries a non-pure kernel, whether or not the fp32 pipeline is built.
+    if (options.kernel.has_value() && !options.kernel->IsPureCoulomb())
+    {
+        return std::unexpected(
+            qcx::Refuse(refusal::kKernelKindUnserved,
+                        "the certified fp32 batch serves the Coulomb kernel only; the attenuated "
+                        "kernel family is evaluated by the fp64 batch"));
+    }
+
 #if !QcxIntegralsF32
     return std::unexpected(qcx::Refuse(refusal::kF32PipelineAbsent,
                                        "this build has no fp32 pipeline (QCX_INTEGRALS_F32=OFF)"));

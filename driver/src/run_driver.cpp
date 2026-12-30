@@ -438,6 +438,11 @@ struct WiredFockBuilder {
     // run, which integrates no functional and carries no xc_screening block.
     std::shared_ptr<XcCountTimeline> xcCounts;
 
+    // The range-separated exact-exchange work record, set exactly when the
+    // run's functional is range-separated; the exchange half's closure
+    // accumulates into the shared object and the record drains it after SCF.
+    std::shared_ptr<qcx::driver::internal::RangeSeparatedExchangeCounters> rangeSeparatedCounters;
+
     // The removal ordering above is why the cleanup lives in a destructor
     // instead of a member: the destructor body runs before ANY member
     // destruction, so clearing fn here releases the captured
@@ -837,6 +842,9 @@ struct UhfRun {
     /// from the seam's collector when a Kohn-Sham run wired one, empty on
     /// every Hartree-Fock run.
     std::optional<qcx::io::RunXcScreening> xcScreening;
+    /// The range-separated exact-exchange work record, set when the run's
+    /// functional is range-separated (the WiredUhfBuilders carrier).
+    std::shared_ptr<qcx::driver::internal::RangeSeparatedExchangeCounters> rangeSeparatedCounters;
 };
 
 qcx::Result<UhfRun> RunDirectUhfScf(
@@ -3464,7 +3472,83 @@ struct KsContext {
     /// records every integration into it, and each wiring arm hands it to
     /// the seam's carrier so the run's report can drain it.
     std::shared_ptr<XcCountTimeline> xcCounts;
+    /// The combined exchange kernel of a range-separated functional (the
+    /// functional's ExactExchangeParts() as A/r + B erf(omega r)/r); nullopt
+    /// for a global hybrid or a pure functional, whose exchange half keeps
+    /// the unit-Coulomb path.
+    std::optional<qcx::integrals::TwoElectronKernel> exchangeKernel;
 };
+
+// Resolves method.functional for a Kohn-Sham run, refusing an absent name
+// with the same diagnostic ResolveKsContext gives (a Kohn-Sham run cannot be
+// defaulted to a functional nobody asked for).
+qcx::Result<qcx::driver::internal::KsFunctional> RequireKsFunctional(
+    const qcx::io::RunInput& input) {
+    if (!input.method.functional.has_value())
+    {
+        return std::unexpected(
+            Err(qcx::ErrorCode::kInvalidArgument,
+                "a Kohn-Sham run needs method.functional: the run is refused rather than "
+                "defaulted, because a functional the input did not name is an energy under a "
+                "label nobody asked for. Shipped: " +
+                    qcx::driver::internal::ShippedFunctionalNames()));
+    }
+
+    return qcx::driver::internal::ResolveKsFunctional(*input.method.functional);
+}
+
+// Refuses a range-separated exchange builder that selected the LightPath:
+// the kernel walk (BuildJkMany) composes with the plain FastPath only, so a
+// memory cap that forced the light rung is refused at wiring time by name
+// instead of failing mid-SCF.
+qcx::Result<void> RefuseRangeSeparatedLightPath(
+    const std::optional<qcx::integrals::FockModeInfo>& mode, std::string_view builder) {
+    if (mode.has_value() && mode->mode == qcx::integrals::FockBuildMode::kLightPath)
+    {
+        return std::unexpected(qcx::Refuse(
+            refusal::kRangeSeparatedBuilderUnserved,
+            "the range-separated exchange kernel walk runs the plain FastPath only, and the " +
+                std::string(builder) +
+                " builder selected the LightPath under the memory cap; raise memory_cap_gib or "
+                "state a builder route that fits the FastPath"));
+    }
+
+    return {};
+}
+
+// The range-separated exchange kernel of a resolved functional: its
+// ExactExchangeParts() terms as a TwoElectronKernel (A/r + B erf(omega r)/r),
+// admitted by the value engine's family and cone. A global hybrid or pure
+// functional has no combined kernel (nullopt); its exchange half stays the
+// unit-Coulomb half scaled by the seam.
+qcx::Result<std::optional<qcx::integrals::TwoElectronKernel>> MakeRangeSeparatedExchangeKernel(
+    const qcx::driver::internal::KsFunctional& functional) {
+    if (!functional.IsRangeSeparated())
+    {
+        return std::optional<qcx::integrals::TwoElectronKernel>{};
+    }
+
+    std::vector<qcx::integrals::KernelTerm> terms;
+
+    if (functional.exchange.fullRange != 0.0)
+    {
+        terms.push_back(qcx::integrals::KernelTerm{
+            qcx::integrals::KernelKind::kCoulomb, functional.exchange.fullRange, 0.0});
+    }
+
+    terms.push_back(qcx::integrals::KernelTerm{qcx::integrals::KernelKind::kErf,
+                                               functional.exchange.longRange,
+                                               functional.exchange.omega});
+    auto created = qcx::integrals::TwoElectronKernel::Create(std::move(terms));
+
+    if (!created.has_value())
+    {
+        return std::unexpected(
+            qcx::WithContext(created.error(), "range-separated exact exchange: "));
+    }
+
+    return std::optional<qcx::integrals::TwoElectronKernel>(std::move(*created));
+}
 
 // The XC grid settings for this run: the parser's resolved `[grid]`
 // block carried into the engine's own type, field for field and in the same
@@ -3503,6 +3587,45 @@ qcx::io::RunXcGrid MakeRunXcGrid(const qcx::grid::XcGridSettings& settings) noex
                               settings.blockTarget};
 }
 
+// The range-separated exact-exchange record block of a Kohn-Sham run, from
+// the functional's resolved ExactExchangeParts() and the run's accumulated
+// kernel-walk counters; nullopt on every non-range-separated run.
+std::optional<qcx::io::RunExactExchange> MakeRunExactExchange(
+    const qcx::io::RunInput& input,
+    const qcx::driver::internal::RangeSeparatedExchangeCounters* counters) {
+    if (counters == nullptr || !input.method.functional.has_value())
+    {
+        return std::nullopt;
+    }
+
+    auto functional = qcx::driver::internal::ResolveKsFunctional(*input.method.functional);
+
+    if (!functional.has_value() || !functional->IsRangeSeparated())
+    {
+        return std::nullopt;
+    }
+
+    qcx::io::RunExactExchange out;
+    out.fullRange = functional->exchange.fullRange;
+    out.longRange = functional->exchange.longRange;
+    out.omega = functional->exchange.omega;
+    out.kernelFingerprint = counters->kernelFingerprint;
+    out.coulombPairBoundCount = counters->coulombPairBoundCount;
+    out.exchangePairBoundCount = counters->exchangePairBoundCount;
+    out.jScreenedQuartets = counters->jScreenedQuartets;
+    out.jBlockVisits = counters->jBlockVisits;
+    out.kCandidateQuartets = counters->kCandidateQuartets;
+    out.kUnionQuartets = counters->kUnionQuartets;
+    out.kQuartetsEvaluated = counters->kQuartetsEvaluated;
+    out.coulombBlocksEvaluated = counters->coulombBlocksEvaluated;
+    out.erfBlocksEvaluated = counters->erfBlocksEvaluated;
+    out.kBlockVisits = counters->kBlockVisits;
+    out.kernelWalks = counters->kernelWalks;
+    out.screeningPreset = std::string(qcx::io::ToString(input.method.accuracy));
+    out.screeningThreshold = qcx::integrals::DensityThreshold(input.method.accuracy);
+    return out;
+}
+
 // Resolves the input's `method.functional` and builds the grid engine for it.
 //
 // The functional name is REQUIRED here even though the io layer only makes it
@@ -3536,6 +3659,13 @@ qcx::Result<KsContext> ResolveKsContext(const qcx::io::RunInput& input,
         return std::unexpected(functional.error());
     }
 
+    auto exchangeKernel = MakeRangeSeparatedExchangeKernel(*functional);
+
+    if (!exchangeKernel.has_value())
+    {
+        return std::unexpected(exchangeKernel.error());
+    }
+
     // The run's grid: the input's `[grid]` block, resolved by the parser,
     // reaches the grid build here and nowhere else - this is the ONE Create
     // for the whole run, whichever builder arm called it. The settings object
@@ -3562,7 +3692,13 @@ qcx::Result<KsContext> ResolveKsContext(const qcx::io::RunInput& input,
     }
 
     auto grid = qcx::driver::internal::CreateKsGrid(
-        molecule, basis, functional->name, settings, tolerance, *symmetry);
+        molecule,
+        basis,
+        functional->name,
+        settings,
+        tolerance,
+        *symmetry,
+        excgrid::ConsumerSupport{functional->IsRangeSeparated()});
 
     if (!grid.has_value())
     {
@@ -3570,6 +3706,7 @@ qcx::Result<KsContext> ResolveKsContext(const qcx::io::RunInput& input,
     }
 
     KsContext context{std::move(*functional), {}, std::move(*grid)};
+    context.exchangeKernel = std::move(*exchangeKernel);
 
     // EvaluateScreened is the entry point used for BOTH lanes. The closed
     // shell passes the spin pair (rho, rho) at rho = D/2, which is exactly
@@ -3633,12 +3770,86 @@ qcx::Result<KsContext> ResolveKsContext(const qcx::io::RunInput& input,
 // half contracts no exchange, so it passes 0).
 // \param boundAccum The run's certified-bound collector, or null.
 // \returns The half as a HalfFockFn.
+// Accumulates the J-half screening and contraction counters of a
+// range-separated run from one call's FockBuildStats into the run's
+// range-separated exchange record.
+void AccumulateJHalfStats(const qcx::integrals::FockBuildStats& stats,
+                          qcx::driver::internal::RangeSeparatedExchangeCounters& counters) {
+    counters.jScreenedQuartets += stats.fp64QuartetCount + stats.fp32QuartetCount;
+    counters.jBlockVisits += stats.contractBlockCalls + stats.classBlockContractCalls;
+}
+
+// Accumulates an attenuated kernel walk's counters from one call's
+// FockBuildStats (the kernel fields BuildJkMany or RiJkFockBuilder filled)
+// into the run's range-separated exchange record.
+void AccumulateKernelHalfStats(const qcx::integrals::FockBuildStats& stats,
+                               qcx::driver::internal::RangeSeparatedExchangeCounters& counters) {
+    if (stats.exchangeKernelFingerprint == 0)
+    {
+        return;
+    }
+
+    counters.kernelFingerprint = stats.exchangeKernelFingerprint;
+    counters.coulombPairBoundCount =
+        std::max(counters.coulombPairBoundCount, stats.coulombPairBoundCount);
+    counters.exchangePairBoundCount =
+        std::max(counters.exchangePairBoundCount, stats.exchangePairBoundCount);
+    counters.kCandidateQuartets += stats.kernelCandidateQuartets;
+    counters.kUnionQuartets += stats.kernelUnionQuartets;
+    counters.kQuartetsEvaluated += stats.fp64QuartetCount + stats.fp32QuartetCount;
+    counters.coulombBlocksEvaluated += stats.coulombBlocksEvaluated;
+    counters.erfBlocksEvaluated += stats.erfBlocksEvaluated;
+    counters.kBlockVisits += stats.kernelBlockVisits;
+    ++counters.kernelWalks;
+}
+
+// Fills the kernel-walk fields of a FockBuildStats from a BuildJkMany result.
+void FillKernelWalkStats(const qcx::integrals::TwoElectronKernel& kernel,
+                         const qcx::integrals::JkManyStats& stats,
+                         qcx::integrals::FockBuildStats& out) {
+    out.fp64QuartetCount = stats.quartetsEvaluated;
+    out.exchangeKernelFingerprint = stats.exchangeKernelFingerprint;
+    out.coulombPairBoundCount = stats.coulombPairBoundCount;
+    out.exchangePairBoundCount = stats.exchangePairBoundCount;
+    out.kernelCandidateQuartets = stats.candidateQuartets;
+    out.kernelUnionQuartets = stats.unionQuartets;
+    out.kernelBlockVisits = stats.blockVisits;
+    out.significantPairCount = stats.significantPairCount;
+    out.primitiveProductSum = stats.primitiveProductSum;
+    bool hasCoulomb = false;
+    bool hasErf = false;
+
+    for (const qcx::integrals::KernelTerm& term : kernel.Terms())
+    {
+        if (term.coefficient != 0.0 && term.kind == qcx::integrals::KernelKind::kCoulomb)
+        {
+            hasCoulomb = true;
+        }
+
+        if (term.coefficient != 0.0 && term.kind == qcx::integrals::KernelKind::kErf)
+        {
+            hasErf = true;
+        }
+    }
+
+    if (hasCoulomb)
+    {
+        out.coulombBlocksEvaluated = stats.quartetsEvaluated;
+    }
+
+    if (hasErf)
+    {
+        out.erfBlocksEvaluated = stats.quartetsEvaluated;
+    }
+}
+
 qcx::driver::internal::HalfFockFn MakeDirectKsHalf(
     const qcx::integrals::DirectJkFockBuilder& builder,
     ScfCallStatsStream* statsSink,
     std::size_t exchangeOccupied,
-    CertifiedBoundAccumulator* boundAccum) {
-    return [builder, statsSink, exchangeOccupied, boundAccum](
+    CertifiedBoundAccumulator* boundAccum,
+    qcx::driver::internal::RangeSeparatedExchangeCounters* counters = nullptr) {
+    return [builder, statsSink, exchangeOccupied, boundAccum, counters](
                const Eigen::MatrixXd& spatialDensity) -> qcx::Result<Eigen::MatrixXd> {
         auto rho = ToTensor(spatialDensity);
 
@@ -3657,12 +3868,13 @@ qcx::driver::internal::HalfFockFn MakeDirectKsHalf(
         // The null sink reads no clock at all.
         const auto callStarted = statsSink != nullptr ? std::chrono::steady_clock::now()
                                                       : std::chrono::steady_clock::time_point{};
-        auto fock = builder.BuildFock(*rho,
-                                      boundAccum != nullptr ? &callBound : nullptr,
-                                      statsSink != nullptr ? &callStats : nullptr,
-                                      nullptr,
-                                      boundAccum != nullptr ? &callBudget : nullptr,
-                                      internal::ActiveFockContext());
+        auto fock =
+            builder.BuildFock(*rho,
+                              boundAccum != nullptr ? &callBound : nullptr,
+                              (statsSink != nullptr || counters != nullptr) ? &callStats : nullptr,
+                              nullptr,
+                              boundAccum != nullptr ? &callBudget : nullptr,
+                              internal::ActiveFockContext());
         const auto callWall = statsSink != nullptr ? std::chrono::steady_clock::now() - callStarted
                                                    : std::chrono::nanoseconds{};
 
@@ -3681,7 +3893,78 @@ qcx::driver::internal::HalfFockFn MakeDirectKsHalf(
             statsSink->Record(callStats, exchangeOccupied, callWall);
         }
 
+        if (counters != nullptr)
+        {
+            AccumulateJHalfStats(callStats, *counters);
+        }
+
         return ToMatrix(*fock);
+    };
+}
+
+// The direct family's range-separated exchange half: K from the builder's
+// kernel walk (BuildJkMany with the combined Coulomb-plus-erf kernel, Q^K
+// Schwarz bounds and the kernel neighbour list), assembled as H - K with the
+// same core Hamiltonian the direct exchange-only BuildFock carries.
+// \param builder The direct builder (FastPath; no symmetry class table or
+// LightPath).
+// \param coreHamiltonian H, the matrix the builder was created with.
+// \param kernel The combined exchange kernel.
+// \param statsSink The run's per-call stats stream, or null.
+// \param exchangeOccupied The K-channel occupancy this half contracts.
+// \param counters The run's range-separated work record, or null.
+// \returns The half as a HalfFockFn.
+qcx::driver::internal::HalfFockFn MakeDirectKernelKsHalf(
+    const qcx::integrals::DirectJkFockBuilder& builder,
+    const Eigen::MatrixXd& coreHamiltonian,
+    const qcx::integrals::TwoElectronKernel& kernel,
+    ScfCallStatsStream* statsSink,
+    std::size_t exchangeOccupied,
+    qcx::driver::internal::RangeSeparatedExchangeCounters* counters) {
+    return [builder, coreHamiltonian, kernel, statsSink, exchangeOccupied, counters](
+               const Eigen::MatrixXd& spatialDensity) -> qcx::Result<Eigen::MatrixXd> {
+        auto rho = ToTensor(spatialDensity);
+
+        if (!rho.has_value())
+        {
+            return std::unexpected(rho.error());
+        }
+
+        const qcx::integrals::JkRequest request{
+            &*rho, qcx::integrals::DensitySymmetry::kSymmetric, false, true};
+        const auto callStarted = statsSink != nullptr ? std::chrono::steady_clock::now()
+                                                      : std::chrono::steady_clock::time_point{};
+        auto built = builder.BuildJkMany(std::span<const qcx::integrals::JkRequest>(&request, 1),
+                                         &kernel,
+                                         internal::ActiveFockContext());
+        const auto callWall = statsSink != nullptr ? std::chrono::steady_clock::now() - callStarted
+                                                   : std::chrono::nanoseconds{};
+
+        if (!built.has_value())
+        {
+            return std::unexpected(built.error());
+        }
+
+        if (!built->matrices[0].exchange.has_value())
+        {
+            return std::unexpected(qcx::Error{qcx::ErrorCode::kInternalError,
+                                              "range-separated exchange half returned no K"});
+        }
+
+        qcx::integrals::FockBuildStats callStats;
+        FillKernelWalkStats(kernel, built->stats, callStats);
+
+        if (statsSink != nullptr)
+        {
+            statsSink->Record(callStats, exchangeOccupied, callWall);
+        }
+
+        if (counters != nullptr)
+        {
+            AccumulateKernelHalfStats(callStats, *counters);
+        }
+
+        return Eigen::MatrixXd(coreHamiltonian - ToMatrix(*built->matrices[0].exchange));
     };
 }
 
@@ -3698,8 +3981,9 @@ qcx::driver::internal::HalfFockFn MakeDirectKsHalf(
 qcx::driver::internal::HalfFockFn MakeLeanKsHalf(
     const qcx::integrals::LeanDirectFockBuilder& builder,
     ScfCallStatsStream* statsSink,
-    std::size_t exchangeOccupied) {
-    return [builder, statsSink, exchangeOccupied](
+    std::size_t exchangeOccupied,
+    qcx::driver::internal::RangeSeparatedExchangeCounters* counters = nullptr) {
+    return [builder, statsSink, exchangeOccupied, counters](
                const Eigen::MatrixXd& spatialDensity) -> qcx::Result<Eigen::MatrixXd> {
         auto rho = ToTensor(spatialDensity);
 
@@ -3711,7 +3995,8 @@ qcx::driver::internal::HalfFockFn MakeLeanKsHalf(
         qcx::integrals::FockBuildStats callStats;
         std::vector<std::chrono::nanoseconds> windowTimes;
         callStats.windowWallTimesOut = statsSink != nullptr ? &windowTimes : nullptr;
-        auto fock = builder.BuildFock(*rho, statsSink != nullptr ? &callStats : nullptr);
+        const bool wantStats = statsSink != nullptr || counters != nullptr;
+        auto fock = builder.BuildFock(*rho, wantStats ? &callStats : nullptr);
 
         if (!fock.has_value())
         {
@@ -3721,6 +4006,11 @@ qcx::driver::internal::HalfFockFn MakeLeanKsHalf(
         if (statsSink != nullptr)
         {
             statsSink->RecordLean(callStats, exchangeOccupied);
+        }
+
+        if (counters != nullptr)
+        {
+            AccumulateJHalfStats(callStats, *counters);
         }
 
         return ToMatrix(*fock);
@@ -4108,12 +4398,14 @@ enum class RiJLinkKsHalf {
 // (the composition's exchange half: the run's occupied count; the Coulomb
 // half contracts no exchange, so it passes 0).
 // \returns The half as a HalfFockFn.
-qcx::driver::internal::HalfFockFn MakeRiJLinkKsHalf(const qcx::integrals::RiJkFockBuilder& builder,
-                                                    const Eigen::MatrixXd& coreHamiltonian,
-                                                    RiJLinkKsHalf half,
-                                                    ScfCallStatsStream* statsSink,
-                                                    std::size_t exchangeOccupied) {
-    return [builder, coreHamiltonian, half, statsSink, exchangeOccupied](
+qcx::driver::internal::HalfFockFn MakeRiJLinkKsHalf(
+    const qcx::integrals::RiJkFockBuilder& builder,
+    const Eigen::MatrixXd& coreHamiltonian,
+    RiJLinkKsHalf half,
+    ScfCallStatsStream* statsSink,
+    std::size_t exchangeOccupied,
+    qcx::driver::internal::RangeSeparatedExchangeCounters* counters = nullptr) {
+    return [builder, coreHamiltonian, half, statsSink, exchangeOccupied, counters](
                const Eigen::MatrixXd& spatialDensity) -> qcx::Result<Eigen::MatrixXd> {
         auto rho = ToTensor(spatialDensity);
 
@@ -4123,7 +4415,8 @@ qcx::driver::internal::HalfFockFn MakeRiJLinkKsHalf(const qcx::integrals::RiJkFo
         }
 
         qcx::integrals::FockBuildStats callStats;
-        qcx::integrals::FockBuildStats* statsOut = statsSink != nullptr ? &callStats : nullptr;
+        qcx::integrals::FockBuildStats* statsOut =
+            (statsSink != nullptr || counters != nullptr) ? &callStats : nullptr;
         const auto callStarted = statsSink != nullptr ? std::chrono::steady_clock::now()
                                                       : std::chrono::steady_clock::time_point{};
         // The Coulomb half is the Coulomb-ONLY entry point and nothing else:
@@ -4143,6 +4436,17 @@ qcx::driver::internal::HalfFockFn MakeRiJLinkKsHalf(const qcx::integrals::RiJkFo
         if (statsSink != nullptr)
         {
             statsSink->Record(callStats, exchangeOccupied, callWall);
+        }
+
+        if (counters != nullptr)
+        {
+            if (half == RiJLinkKsHalf::kCoulomb)
+            {
+                AccumulateJHalfStats(callStats, *counters);
+            } else
+            {
+                AccumulateKernelHalfStats(callStats, *counters);
+            }
         }
 
         Eigen::MatrixXd matrix = ToMatrix(*fock);
@@ -4768,6 +5072,11 @@ struct WiredUhfBuilders {
     /// member's UHF twin: set exactly when the Kohn-Sham composition was
     /// engaged, and empty on every Hartree-Fock run.
     std::shared_ptr<XcCountTimeline> xcCounts;
+
+    /// The range-separated exact-exchange work record, the WiredFockBuilder
+    /// member's UHF twin: set exactly when the run's functional is
+    /// range-separated.
+    std::shared_ptr<qcx::driver::internal::RangeSeparatedExchangeCounters> rangeSeparatedCounters;
 };
 
 // The per-spin LOOP SELECTION: the ONE place where a per-spin run's SCF loop
@@ -5025,6 +5334,7 @@ qcx::Result<UhfRun> RunUhfScfWithBuilder(
     // wrapper the loop received). Empty on every Hartree-Fock run, which
     // wired no collector.
     run.xcScreening = SnapshotXcScreening(wired.xcCounts);
+    run.rangeSeparatedCounters = std::move(wired.rangeSeparatedCounters);
     return run;
 }
 
@@ -5111,7 +5421,7 @@ qcx::Result<UhfRun> RunDirectUhfScf(
     // Whether a K-only builder is needed at all: always on the Hartree-Fock
     // path (both halves ARE the Fock), and on the Kohn-Sham path only when
     // the functional carries exact exchange.
-    const bool needsExchangeHalf = !isKs || ksContext->functional.exchangeFraction > 0.0;
+    const bool needsExchangeHalf = !isKs || ksContext->functional.HasExactExchange();
 
     // The lean arm (the unrestricted seam): the SAME member choice the RHF
     // wiring branch reads and the pre-gate setup admission consults - the
@@ -5204,7 +5514,7 @@ qcx::Result<UhfRun> RunDirectUhfScf(
                                                            exchangeHalfAlpha,
                                                            exchangeHalfBeta,
                                                            core,
-                                                           ksContext->functional.exchangeFraction,
+                                                           ksContext->functional.exchange,
                                                            ksContext->evaluator);
 
             if (!seam.has_value())
@@ -5405,7 +5715,18 @@ qcx::Result<UhfRun> RunDirectUhfScf(
     if (reduction.has_value() && reduction->groupOrder > 1)
     {
         coulombOptions.symmetryReduction = &*reduction;
-        exchangeOptions.symmetryReduction = &*reduction;
+
+        if (!(isKs && ksContext->functional.IsRangeSeparated()))
+        {
+            exchangeOptions.symmetryReduction = &*reduction;
+        }
+    }
+
+    if (isKs && ksContext->functional.IsRangeSeparated())
+    {
+        // The kernel walk runs the plain FastPath and bypasses the ERI cache.
+        exchangeOptions.maxCacheBytes = 0;
+        exchangeOptions.engineDecorator = std::nullopt;
     }
 
     auto coulomb =
@@ -5451,6 +5772,16 @@ qcx::Result<UhfRun> RunDirectUhfScf(
         }
 
         exchange = std::move(*created);
+
+        if (isKs && ksContext->functional.IsRangeSeparated())
+        {
+            auto fastPath = RefuseRangeSeparatedLightPath(exchange->ModeInfo(), "direct exchange");
+
+            if (!fastPath.has_value())
+            {
+                return std::unexpected(fastPath.error());
+            }
+        }
     }
 
     // The unrestricted Kohn-Sham arm: the same two split builders the
@@ -5459,24 +5790,49 @@ qcx::Result<UhfRun> RunDirectUhfScf(
     // contraction, with the grid engine's per-spin potential and its Exc.
     if (isKs)
     {
+        std::shared_ptr<qcx::driver::internal::RangeSeparatedExchangeCounters> rangeCounters;
+
+        if (ksContext->functional.IsRangeSeparated())
+        {
+            rangeCounters =
+                std::make_shared<qcx::driver::internal::RangeSeparatedExchangeCounters>();
+        }
+
         qcx::driver::internal::HalfFockFn coulombHalf =
-            MakeDirectKsHalf(*coulomb, &statsStream, 0, nullptr);
+            MakeDirectKsHalf(*coulomb, &statsStream, 0, nullptr, rangeCounters.get());
         qcx::driver::internal::HalfFockFn exchangeHalfAlpha;
         qcx::driver::internal::HalfFockFn exchangeHalfBeta;
 
         if (needsExchangeHalf)
         {
-            exchangeHalfAlpha = MakeDirectKsHalf(
-                *exchange, &statsStream, static_cast<std::size_t>(nAlpha), nullptr);
-            exchangeHalfBeta =
-                MakeDirectKsHalf(*exchange, &statsStream, static_cast<std::size_t>(nBeta), nullptr);
+            if (ksContext->functional.IsRangeSeparated())
+            {
+                exchangeHalfAlpha = MakeDirectKernelKsHalf(*exchange,
+                                                           core,
+                                                           *ksContext->exchangeKernel,
+                                                           &statsStream,
+                                                           static_cast<std::size_t>(nAlpha),
+                                                           rangeCounters.get());
+                exchangeHalfBeta = MakeDirectKernelKsHalf(*exchange,
+                                                          core,
+                                                          *ksContext->exchangeKernel,
+                                                          &statsStream,
+                                                          static_cast<std::size_t>(nBeta),
+                                                          rangeCounters.get());
+            } else
+            {
+                exchangeHalfAlpha = MakeDirectKsHalf(
+                    *exchange, &statsStream, static_cast<std::size_t>(nAlpha), nullptr);
+                exchangeHalfBeta = MakeDirectKsHalf(
+                    *exchange, &statsStream, static_cast<std::size_t>(nBeta), nullptr);
+            }
         }
 
         auto seam = qcx::driver::internal::MakeUksSeam(coulombHalf,
                                                        exchangeHalfAlpha,
                                                        exchangeHalfBeta,
                                                        core,
-                                                       ksContext->functional.exchangeFraction,
+                                                       ksContext->functional.exchange,
                                                        ksContext->evaluator);
 
         if (!seam.has_value())
@@ -5492,6 +5848,7 @@ qcx::Result<UhfRun> RunDirectUhfScf(
         wiredKs.coulomb = std::move(seam->coulomb);
         wiredKs.contribution = std::move(seam->contribution);
         wiredKs.xcCounts = ksContext->xcCounts;
+        wiredKs.rangeSeparatedCounters = std::move(rangeCounters);
         return RunUhfScfWithBuilder(molecule,
                                     basis,
                                     overlap,
@@ -5690,7 +6047,7 @@ qcx::Result<UhfRun> RunQfmmUhfScf(
         qcx::driver::internal::HalfFockFn exchangeHalfAlpha;
         qcx::driver::internal::HalfFockFn exchangeHalfBeta;
 
-        if (ksContext->functional.exchangeFraction > 0.0)
+        if (ksContext->functional.HasExactExchange())
         {
             exchangeHalfAlpha = MakeQfmmKsHalf(*builder, QfmmKsHalf::kExchange);
             exchangeHalfBeta = MakeQfmmKsHalf(*builder, QfmmKsHalf::kExchange);
@@ -5700,7 +6057,7 @@ qcx::Result<UhfRun> RunQfmmUhfScf(
                                                        exchangeHalfAlpha,
                                                        exchangeHalfBeta,
                                                        core,
-                                                       ksContext->functional.exchangeFraction,
+                                                       ksContext->functional.exchange,
                                                        ksContext->evaluator);
 
         if (!seam.has_value())
@@ -5965,6 +6322,29 @@ qcx::Result<UhfRun> RunRiJLinkUhfScf(
 
     qcx::integrals::RiEngineOptions riOptions;
     riOptions.accuracy = input.method.accuracy;
+
+    if (isKs)
+    {
+        auto rangeFunctional = RequireKsFunctional(input);
+
+        if (!rangeFunctional.has_value())
+        {
+            return std::unexpected(rangeFunctional.error());
+        }
+
+        if (rangeFunctional->IsRangeSeparated())
+        {
+            auto kernel = MakeRangeSeparatedExchangeKernel(*rangeFunctional);
+
+            if (!kernel.has_value())
+            {
+                return std::unexpected(kernel.error());
+            }
+
+            riOptions.exchangeKernel = std::move(*kernel);
+        }
+    }
+
     // The Coulomb half is spin-independent (the J of the run is one
     // contraction on the spin-summed density), so the orbit expansion
     // reduces the same task grid an RHF run reduces - the RHF arm's block,
@@ -6019,6 +6399,22 @@ qcx::Result<UhfRun> RunRiJLinkUhfScf(
         return std::unexpected(builder.error());
     }
 
+    if (isKs)
+    {
+        auto rangeFunctional = RequireKsFunctional(input);
+
+        if (rangeFunctional.has_value() && rangeFunctional->IsRangeSeparated())
+        {
+            auto fastPath =
+                RefuseRangeSeparatedLightPath(builder->ExchangeModeInfo(), "ri_j_link exchange");
+
+            if (!fastPath.has_value())
+            {
+                return std::unexpected(fastPath.error());
+            }
+        }
+    }
+
     // The per-call stats stream of the trace side-channel, opened the
     // direct runner's way: the seam records one row per half-call (three per
     // SCF iteration: the J half under occupancy 0, each exchange half under
@@ -6057,30 +6453,40 @@ qcx::Result<UhfRun> RunRiJLinkUhfScf(
             return std::unexpected(ksContext.error());
         }
 
-        qcx::driver::internal::HalfFockFn coulombHalf =
-            MakeRiJLinkKsHalf(*builder, core, RiJLinkKsHalf::kCoulomb, &statsStream, 0);
+        std::shared_ptr<qcx::driver::internal::RangeSeparatedExchangeCounters> rangeCounters;
+
+        if (ksContext->functional.IsRangeSeparated())
+        {
+            rangeCounters =
+                std::make_shared<qcx::driver::internal::RangeSeparatedExchangeCounters>();
+        }
+
+        qcx::driver::internal::HalfFockFn coulombHalf = MakeRiJLinkKsHalf(
+            *builder, core, RiJLinkKsHalf::kCoulomb, &statsStream, 0, rangeCounters.get());
         qcx::driver::internal::HalfFockFn exchangeHalfAlpha;
         qcx::driver::internal::HalfFockFn exchangeHalfBeta;
 
-        if (ksContext->functional.exchangeFraction > 0.0)
+        if (ksContext->functional.HasExactExchange())
         {
             exchangeHalfAlpha = MakeRiJLinkKsHalf(*builder,
                                                   core,
                                                   RiJLinkKsHalf::kExchange,
                                                   &statsStream,
-                                                  static_cast<std::size_t>(nAlpha));
+                                                  static_cast<std::size_t>(nAlpha),
+                                                  rangeCounters.get());
             exchangeHalfBeta = MakeRiJLinkKsHalf(*builder,
                                                  core,
                                                  RiJLinkKsHalf::kExchange,
                                                  &statsStream,
-                                                 static_cast<std::size_t>(nBeta));
+                                                 static_cast<std::size_t>(nBeta),
+                                                 rangeCounters.get());
         }
 
         auto seam = qcx::driver::internal::MakeUksSeam(coulombHalf,
                                                        exchangeHalfAlpha,
                                                        exchangeHalfBeta,
                                                        core,
-                                                       ksContext->functional.exchangeFraction,
+                                                       ksContext->functional.exchange,
                                                        ksContext->evaluator);
 
         if (!seam.has_value())
@@ -6092,6 +6498,7 @@ qcx::Result<UhfRun> RunRiJLinkUhfScf(
         wiredKs.coulomb = std::move(seam->coulomb);
         wiredKs.contribution = std::move(seam->contribution);
         wiredKs.xcCounts = ksContext->xcCounts;
+        wiredKs.rangeSeparatedCounters = std::move(rangeCounters);
         // The ri_j_link carriers, exactly as the Hartree-Fock arm below sets
         // them: the same family on the same builder owes the record the same
         // budget, engine decision, counter source and orbit expansion pair.
@@ -6366,7 +6773,7 @@ qcx::Result<UhfRun> RunRiJkUhfScf(
         qcx::driver::internal::HalfFockFn exchangeHalfAlpha;
         qcx::driver::internal::HalfFockFn exchangeHalfBeta;
 
-        if (ksContext->functional.exchangeFraction > 0.0)
+        if (ksContext->functional.HasExactExchange())
         {
             exchangeHalfAlpha = MakeRiFullKsHalf(*builder,
                                                  core,
@@ -6386,7 +6793,7 @@ qcx::Result<UhfRun> RunRiJkUhfScf(
                                                        exchangeHalfAlpha,
                                                        exchangeHalfBeta,
                                                        core,
-                                                       ksContext->functional.exchangeFraction,
+                                                       ksContext->functional.exchange,
                                                        ksContext->evaluator);
 
         if (!seam.has_value())
@@ -6902,7 +7309,7 @@ qcx::Result<std::optional<qcx::io::RunNocv>> BuildNocvBlock(
             }
 
             const qcx::properties::NocvEtsFunctional functional{
-                context->evaluator, context->functional.exchangeFraction};
+                context->evaluator, context->functional.exchange.fullRange};
             return qcx::properties::AnalyzeNocvEtsKohnSham(molecule,
                                                            basis,
                                                            core,
@@ -6923,7 +7330,7 @@ qcx::Result<std::optional<qcx::io::RunNocv>> BuildNocvBlock(
             }
 
             const qcx::properties::NocvEtsFunctional functional{
-                context->evaluator, context->functional.exchangeFraction};
+                context->evaluator, context->functional.exchange.fullRange};
             return qcx::properties::AnalyzeNocvEtsUnrestrictedKohnSham(molecule,
                                                                        basis,
                                                                        core,
@@ -9460,7 +9867,7 @@ bool IsNonHybridKohnSham(const qcx::io::RunInput& input) {
     }
 
     const auto functional = qcx::driver::internal::ResolveKsFunctional(*input.method.functional);
-    return functional.has_value() && functional->exchangeFraction <= 0.0;
+    return functional.has_value() && !functional->HasExactExchange();
 }
 
 // The engine's own last-resort convention, adopted rather than invented:
@@ -9822,6 +10229,26 @@ qcx::Result<WiredFockBuilder> WireMixedHalfRestrictedFockBuilder(
     }
 
     const bool isKs = IsKohnShamPath(*scfPath);
+    std::optional<qcx::driver::internal::KsFunctional> mixedFunctional;
+    std::shared_ptr<qcx::driver::internal::RangeSeparatedExchangeCounters> rangeCounters;
+
+    if (isKs)
+    {
+        auto resolved = RequireKsFunctional(input);
+
+        if (!resolved.has_value())
+        {
+            return std::unexpected(resolved.error());
+        }
+
+        mixedFunctional = std::move(*resolved);
+
+        if (mixedFunctional->IsRangeSeparated())
+        {
+            rangeCounters =
+                std::make_shared<qcx::driver::internal::RangeSeparatedExchangeCounters>();
+        }
+    }
 
     // The closed-shell occupied count the full-RI exchange half factors its
     // density block from. RHF/RKS are the only methods admitted here.
@@ -9882,7 +10309,7 @@ qcx::Result<WiredFockBuilder> WireMixedHalfRestrictedFockBuilder(
             return std::unexpected(builder.error());
         }
 
-        coulombHalf = MakeLeanKsHalf(*builder, statsSink, 0);
+        coulombHalf = MakeLeanKsHalf(*builder, statsSink, 0, rangeCounters.get());
     } else
     {
         qcx::integrals::FockBuildOptions directOptions;
@@ -9926,7 +10353,7 @@ qcx::Result<WiredFockBuilder> WireMixedHalfRestrictedFockBuilder(
             return std::unexpected(builder.error());
         }
 
-        coulombHalf = MakeDirectKsHalf(*builder, statsSink, 0, boundAccum);
+        coulombHalf = MakeDirectKsHalf(*builder, statsSink, 0, boundAccum, rangeCounters.get());
         coulombModeInfo = builder->ModeInfo();
     }
 
@@ -10019,6 +10446,18 @@ qcx::Result<WiredFockBuilder> WireMixedHalfRestrictedFockBuilder(
         riOptions.accuracy = input.method.accuracy;
         riOptions.workspaceBudget = workspaceBudget.get();
 
+        if (mixedFunctional.has_value() && mixedFunctional->IsRangeSeparated())
+        {
+            auto kernel = MakeRangeSeparatedExchangeKernel(*mixedFunctional);
+
+            if (!kernel.has_value())
+            {
+                return std::unexpected(kernel.error());
+            }
+
+            riOptions.exchangeKernel = std::move(*kernel);
+        }
+
         auto builder = qcx::integrals::RiJkFockBuilder::Create(
             molecule, basis, *auxBasis, coreTensor, riOptions);
 
@@ -10027,8 +10466,23 @@ qcx::Result<WiredFockBuilder> WireMixedHalfRestrictedFockBuilder(
             return std::unexpected(builder.error());
         }
 
-        exchangeHalf = MakeRiJLinkKsHalf(
-            *builder, coreHamiltonian, RiJLinkKsHalf::kExchange, statsSink, rhfOccupied);
+        if (mixedFunctional.has_value() && mixedFunctional->IsRangeSeparated())
+        {
+            auto fastPath =
+                RefuseRangeSeparatedLightPath(builder->ExchangeModeInfo(), "ri_j_link exchange");
+
+            if (!fastPath.has_value())
+            {
+                return std::unexpected(fastPath.error());
+            }
+        }
+
+        exchangeHalf = MakeRiJLinkKsHalf(*builder,
+                                         coreHamiltonian,
+                                         RiJLinkKsHalf::kExchange,
+                                         statsSink,
+                                         rhfOccupied,
+                                         rangeCounters.get());
         exchangeModeInfo = builder->ExchangeModeInfo();
         // The run-record term counters read this copy; its State is shared
         // with the seam lambda's own copy.
@@ -10052,7 +10506,7 @@ qcx::Result<WiredFockBuilder> WireMixedHalfRestrictedFockBuilder(
         auto seam = qcx::driver::internal::MakeRksSeam(coulombHalf,
                                                        exchangeHalf,
                                                        coreHamiltonian,
-                                                       ksContext->functional.exchangeFraction,
+                                                       ksContext->functional.exchange,
                                                        ksContext->evaluator);
 
         if (!seam.has_value())
@@ -10091,6 +10545,7 @@ qcx::Result<WiredFockBuilder> WireMixedHalfRestrictedFockBuilder(
     wired.coulomb = std::move(coulomb);
     wired.contribution = std::move(contribution);
     wired.xcCounts = std::move(xcCounts);
+    wired.rangeSeparatedCounters = std::move(rangeCounters);
     wired.workspaceBudget = std::move(workspaceBudget);
     wired.modeInfo = coulombModeInfo;
     wired.exchangeModeInfo = exchangeModeInfo;
@@ -10441,7 +10896,7 @@ qcx::Result<WiredFockBuilder> WireRhfFockBuilder(
             qcx::driver::internal::HalfFockFn coulombHalf = MakeLeanKsHalf(*lean, statsSink, 0);
             qcx::driver::internal::HalfFockFn exchangeHalf;
 
-            if (ksContext->functional.exchangeFraction > 0.0)
+            if (ksContext->functional.HasExactExchange())
             {
                 qcx::integrals::LeanFockBuildOptions leanExchangeOptions;
                 leanExchangeOptions.accuracy = input.method.accuracy;
@@ -10475,7 +10930,7 @@ qcx::Result<WiredFockBuilder> WireRhfFockBuilder(
             auto seam = qcx::driver::internal::MakeRksSeam(coulombHalf,
                                                            exchangeHalf,
                                                            ToMatrix(coreTensor),
-                                                           ksContext->functional.exchangeFraction,
+                                                           ksContext->functional.exchange,
                                                            ksContext->evaluator);
 
             if (!seam.has_value())
@@ -10613,7 +11068,7 @@ qcx::Result<WiredFockBuilder> WireRhfFockBuilder(
                 MakeQfmmKsHalf(*builder, QfmmKsHalf::kCoulomb);
             qcx::driver::internal::HalfFockFn exchangeHalf;
 
-            if (ksContext->functional.exchangeFraction > 0.0)
+            if (ksContext->functional.HasExactExchange())
             {
                 exchangeHalf = MakeQfmmKsHalf(*builder, QfmmKsHalf::kExchange);
             }
@@ -10621,7 +11076,7 @@ qcx::Result<WiredFockBuilder> WireRhfFockBuilder(
             auto seam = qcx::driver::internal::MakeRksSeam(coulombHalf,
                                                            exchangeHalf,
                                                            ToMatrix(coreTensor),
-                                                           ksContext->functional.exchangeFraction,
+                                                           ksContext->functional.exchange,
                                                            ksContext->evaluator);
 
             if (!seam.has_value())
@@ -10886,7 +11341,7 @@ qcx::Result<WiredFockBuilder> WireRhfFockBuilder(
                                                                              statsSink);
             qcx::driver::internal::HalfFockFn exchangeHalf;
 
-            if (ksContext->functional.exchangeFraction > 0.0)
+            if (ksContext->functional.HasExactExchange())
             {
                 exchangeHalf = MakeRiFullKsHalf(*builder,
                                                 coreHamiltonian,
@@ -10899,7 +11354,7 @@ qcx::Result<WiredFockBuilder> WireRhfFockBuilder(
             auto seam = qcx::driver::internal::MakeRksSeam(coulombHalf,
                                                            exchangeHalf,
                                                            coreHamiltonian,
-                                                           ksContext->functional.exchangeFraction,
+                                                           ksContext->functional.exchange,
                                                            ksContext->evaluator);
 
             if (!seam.has_value())
@@ -11214,6 +11669,28 @@ qcx::Result<WiredFockBuilder> WireRhfFockBuilder(
         riOptions.workspaceBudget = workspaceBudget.get();
         bool wiredOrbitExpansion = false;
 
+        if (isKs)
+        {
+            auto rangeFunctional = RequireKsFunctional(input);
+
+            if (!rangeFunctional.has_value())
+            {
+                return std::unexpected(rangeFunctional.error());
+            }
+
+            if (rangeFunctional->IsRangeSeparated())
+            {
+                auto kernel = MakeRangeSeparatedExchangeKernel(*rangeFunctional);
+
+                if (!kernel.has_value())
+                {
+                    return std::unexpected(kernel.error());
+                }
+
+                riOptions.exchangeKernel = std::move(*kernel);
+            }
+        }
+
         // The orbit expansion, on the explicit key ONLY .
         // The engine's own permission defaults ON, so the driver's not
         // supplying a reduction is what keeps every run on the plain walk:
@@ -11285,6 +11762,22 @@ qcx::Result<WiredFockBuilder> WireRhfFockBuilder(
             return std::unexpected(builder.error());
         }
 
+        if (isKs)
+        {
+            auto rangeFunctional = RequireKsFunctional(input);
+
+            if (rangeFunctional.has_value() && rangeFunctional->IsRangeSeparated())
+            {
+                auto fastPath = RefuseRangeSeparatedLightPath(builder->ExchangeModeInfo(),
+                                                              "ri_j_link exchange");
+
+                if (!fastPath.has_value())
+                {
+                    return std::unexpected(fastPath.error());
+                }
+            }
+        }
+
         // The Kohn-Sham arm of this family . It replaces the fused
         // Hartree-Fock seam with the composition, over TWO halves cut from
         // the ONE builder created above - so the J the energy seam contracts
@@ -11319,20 +11812,37 @@ qcx::Result<WiredFockBuilder> WireRhfFockBuilder(
             // the Coulomb half, so an H that is a different matrix would leave
             // a residue in the number the energy formula contracts.
             const Eigen::MatrixXd coreHamiltonian = ToMatrix(coreTensor);
+            std::shared_ptr<qcx::driver::internal::RangeSeparatedExchangeCounters> rangeCounters;
+
+            if (ksContext->functional.IsRangeSeparated())
+            {
+                rangeCounters =
+                    std::make_shared<qcx::driver::internal::RangeSeparatedExchangeCounters>();
+            }
+
             qcx::driver::internal::HalfFockFn coulombHalf =
-                MakeRiJLinkKsHalf(*builder, coreHamiltonian, RiJLinkKsHalf::kCoulomb, statsSink, 0);
+                MakeRiJLinkKsHalf(*builder,
+                                  coreHamiltonian,
+                                  RiJLinkKsHalf::kCoulomb,
+                                  statsSink,
+                                  0,
+                                  rangeCounters.get());
             qcx::driver::internal::HalfFockFn exchangeHalf;
 
-            if (ksContext->functional.exchangeFraction > 0.0)
+            if (ksContext->functional.HasExactExchange())
             {
-                exchangeHalf = MakeRiJLinkKsHalf(
-                    *builder, coreHamiltonian, RiJLinkKsHalf::kExchange, statsSink, rhfOccupied);
+                exchangeHalf = MakeRiJLinkKsHalf(*builder,
+                                                 coreHamiltonian,
+                                                 RiJLinkKsHalf::kExchange,
+                                                 statsSink,
+                                                 rhfOccupied,
+                                                 rangeCounters.get());
             }
 
             auto seam = qcx::driver::internal::MakeRksSeam(coulombHalf,
                                                            exchangeHalf,
                                                            coreHamiltonian,
-                                                           ksContext->functional.exchangeFraction,
+                                                           ksContext->functional.exchange,
                                                            ksContext->evaluator);
 
             if (!seam.has_value())
@@ -11344,6 +11854,7 @@ qcx::Result<WiredFockBuilder> WireRhfFockBuilder(
             ksWired.coulomb = std::move(seam->coulomb);
             ksWired.contribution = std::move(seam->contribution);
             ksWired.xcCounts = ksContext->xcCounts;
+            ksWired.rangeSeparatedCounters = std::move(rangeCounters);
             // Every carrier the Hartree-Fock arm below sets, set here as well:
             // a Kohn-Sham ri_j_link run is the same family on the same builder,
             // so its record must state the same budget, the same engine
@@ -11501,16 +12012,36 @@ qcx::Result<WiredFockBuilder> WireRhfFockBuilder(
             return std::unexpected(coulombBuilder.error());
         }
 
+        std::shared_ptr<qcx::driver::internal::RangeSeparatedExchangeCounters> rangeCounters;
+
+        if (ksContext->functional.IsRangeSeparated())
+        {
+            rangeCounters =
+                std::make_shared<qcx::driver::internal::RangeSeparatedExchangeCounters>();
+        }
+
         qcx::driver::internal::HalfFockFn coulombHalf =
-            MakeDirectKsHalf(*coulombBuilder, statsSink, 0, boundAccum);
+            MakeDirectKsHalf(*coulombBuilder, statsSink, 0, boundAccum, rangeCounters.get());
         qcx::driver::internal::HalfFockFn exchangeHalf;
         std::optional<qcx::integrals::FockModeInfo> exchangeModeInfo;
 
-        if (ksContext->functional.exchangeFraction > 0.0)
+        if (ksContext->functional.HasExactExchange())
         {
             qcx::integrals::FockBuildOptions exchangeOptions = directOptions;
             exchangeOptions.buildCoulombOnly = false;
             exchangeOptions.buildExchangeOnly = true;
+
+            if (ksContext->functional.IsRangeSeparated())
+            {
+                // The kernel walk runs the plain FastPath: the class table and
+                // its strong form are not composed with BuildJkMany, and the
+                // ERI cache is bypassed.
+                exchangeOptions.symmetryReduction = nullptr;
+                exchangeOptions.symmetryStrongForm = false;
+                exchangeOptions.maxCacheBytes = 0;
+                exchangeOptions.engineDecorator = std::nullopt;
+            }
+
             auto exchangeBuilder = qcx::integrals::DirectJkFockBuilder::Create(
                 molecule, basis, coreTensor, exchangeOptions);
 
@@ -11525,14 +12056,35 @@ qcx::Result<WiredFockBuilder> WireRhfFockBuilder(
                 return std::unexpected(exchangeBuilder.error());
             }
 
-            exchangeHalf = MakeDirectKsHalf(*exchangeBuilder, statsSink, rhfOccupied, boundAccum);
+            if (ksContext->functional.IsRangeSeparated())
+            {
+                auto fastPath =
+                    RefuseRangeSeparatedLightPath(exchangeBuilder->ModeInfo(), "direct exchange");
+
+                if (!fastPath.has_value())
+                {
+                    return std::unexpected(fastPath.error());
+                }
+
+                exchangeHalf = MakeDirectKernelKsHalf(*exchangeBuilder,
+                                                      ToMatrix(coreTensor),
+                                                      *ksContext->exchangeKernel,
+                                                      statsSink,
+                                                      rhfOccupied,
+                                                      rangeCounters.get());
+            } else
+            {
+                exchangeHalf =
+                    MakeDirectKsHalf(*exchangeBuilder, statsSink, rhfOccupied, boundAccum);
+            }
+
             exchangeModeInfo = exchangeBuilder->ModeInfo();
         }
 
         auto seam = qcx::driver::internal::MakeRksSeam(coulombHalf,
                                                        exchangeHalf,
                                                        ToMatrix(coreTensor),
-                                                       ksContext->functional.exchangeFraction,
+                                                       ksContext->functional.exchange,
                                                        ksContext->evaluator);
 
         if (!seam.has_value())
@@ -11547,6 +12099,7 @@ qcx::Result<WiredFockBuilder> WireRhfFockBuilder(
         ksWired.coulomb = std::move(seam->coulomb);
         ksWired.contribution = std::move(seam->contribution);
         ksWired.xcCounts = std::move(ksContext->xcCounts);
+        ksWired.rangeSeparatedCounters = std::move(rangeCounters);
         return ksWired;
     }
 
@@ -11696,6 +12249,7 @@ qcx::Result<void> FillUhfRunOutcome(
     // held when the loop returned: the Kohn-Sham block, empty on every
     // Hartree-Fock run (which wired no collector).
     std::optional<qcx::io::RunXcScreening> xcScreening,
+    const qcx::driver::internal::RangeSeparatedExchangeCounters* rangeSeparatedCounters,
     const std::vector<std::size_t>& canonicalOrder,
     const std::optional<std::map<int, qcx::scf::AtomicUhfInputs>>& atomicInputs,
     const qcx::io::RunInput& input,
@@ -11721,6 +12275,7 @@ qcx::Result<void> FillUhfRunOutcome(
                   scf.numRemovedOverlapDirections);
     result.spinSquared = scf.spinSquared;
     result.xcScreening = std::move(xcScreening);
+    result.exactExchange = MakeRunExactExchange(input, rangeSeparatedCounters);
 
     // The full-group labeling stage: the per-MO labels of both
     // spin channels; absent when the stage did not run (a C1 molecule,
@@ -12490,6 +13045,84 @@ qcx::Result<RunOutcome> RunAsGiven(const qcx::io::RunInput& input,
         // request/outcome disagreement the record exists to prevent.
         selection->reasoning +=
             "; the [builder] half keys decide the build: " + fockPlan->reasoning;
+    }
+
+    // The range-separated exact-exchange admission: the long-range operator
+    // is wired on the direct FastPath and ri_j_link (and their mixed pair)
+    // only. A functional whose ExactExchangeParts() carry a long-range term
+    // is refused by name on every builder that cannot build K[erf] yet -
+    // before any pre-gate setup or SCF work - and its properties that still
+    // consume the full-range scalar are refused rather than mis-scaled.
+    if (input.method.functional.has_value())
+    {
+        const auto rangePath = ResolveScfPath(input.method.method);
+
+        if (rangePath.has_value() && IsKohnShamPath(*rangePath))
+        {
+            auto rangeFunctional =
+                qcx::driver::internal::ResolveKsFunctional(*input.method.functional);
+
+            if (!rangeFunctional.has_value())
+            {
+                return refuse(rangeFunctional.error());
+            }
+
+            if (rangeFunctional->IsRangeSeparated())
+            {
+                bool routeAdmitted = false;
+
+                if (fockPlan.has_value() && fockPlan->mixed)
+                {
+                    routeAdmitted = fockPlan->exchange.has_value() &&
+                                    fockPlan->exchange->provider == "ri_j_link";
+                } else
+                {
+                    routeAdmitted = (selection->kind == qcx::io::BuilderKind::kDirect &&
+                                     !selection->leanMember) ||
+                                    selection->kind == qcx::io::BuilderKind::kRiJLink;
+                }
+
+                if (!routeAdmitted)
+                {
+                    return refuse(qcx::Refuse(
+                        refusal::kRangeSeparatedBuilderUnserved,
+                        "method.functional = \"" + *input.method.functional +
+                            "\" needs range-separated exact exchange, which is wired on the "
+                            "direct FastPath and ri_j_link builders only; this run resolved to " +
+                            std::string(qcx::io::ToString(selection->kind)) +
+                            (selection->leanMember ? " (lean member)" : "") +
+                            ". Request [builder] integral_family = \"direct\" or \"ri_j_link\", "
+                            "or use a global hybrid"));
+                }
+
+                if (input.properties.xcGradient || input.properties.totalGradient)
+                {
+                    return refuse(qcx::Refuse(
+                        refusal::kRangeSeparatedGradientUnserved,
+                        "analytic gradients of a range-separated functional are not wired yet: "
+                        "the long-range exchange kernel's derivative terms are deferred, so the "
+                        "run is refused before SCF rather than built with them dropped"));
+                }
+
+                if (input.method.enforceCertifiedBound || input.method.forceCertifiedLane)
+                {
+                    return refuse(qcx::Refuse(
+                        refusal::kRangeSeparatedPrecisionRequestUnserved,
+                        "the certified fp32 lane and certified-bound enforcement requests are "
+                        "not wired on the range-separated kernel walk: the walk runs fp64, so "
+                        "the request is refused rather than ignored"));
+                }
+
+                if (!input.properties.nocvFragments.empty())
+                {
+                    return refuse(qcx::Refuse(
+                        refusal::kRangeSeparatedNocvUnserved,
+                        "properties.nocv_fragments on a range-separated functional: ETS-NOCV "
+                        "consumes the full-range exchange fraction only, so the run is refused "
+                        "rather than built with the long-range part dropped"));
+                }
+            }
+        }
     }
 
     // The COMPUTE TARGET's profile . Both probes were taken at
@@ -13302,6 +13935,7 @@ qcx::Result<RunOutcome> RunAsGiven(const qcx::io::RunInput& input,
                                              run->scf,
                                              run->scfLoopMs,
                                              std::move(run->xcScreening),
+                                             run->rangeSeparatedCounters.get(),
                                              canonicalOrder,
                                              atomicInputs,
                                              input,
@@ -13401,6 +14035,7 @@ qcx::Result<RunOutcome> RunAsGiven(const qcx::io::RunInput& input,
                                              run->scf,
                                              run->scfLoopMs,
                                              std::move(run->xcScreening),
+                                             run->rangeSeparatedCounters.get(),
                                              canonicalOrder,
                                              atomicInputs,
                                              input,
@@ -13479,6 +14114,7 @@ qcx::Result<RunOutcome> RunAsGiven(const qcx::io::RunInput& input,
                                              run->scf,
                                              run->scfLoopMs,
                                              std::move(run->xcScreening),
+                                             run->rangeSeparatedCounters.get(),
                                              canonicalOrder,
                                              atomicInputs,
                                              input,
@@ -13569,6 +14205,7 @@ qcx::Result<RunOutcome> RunAsGiven(const qcx::io::RunInput& input,
                                              run->scf,
                                              run->scfLoopMs,
                                              std::move(run->xcScreening),
+                                             run->rangeSeparatedCounters.get(),
                                              canonicalOrder,
                                              atomicInputs,
                                              input,
@@ -13780,6 +14417,7 @@ qcx::Result<RunOutcome> RunAsGiven(const qcx::io::RunInput& input,
         // Fock-seam wrapper the loop received. Empty on a Hartree-Fock run,
         // which wired no collector.
         result.xcScreening = SnapshotXcScreening(wired->xcCounts);
+        result.exactExchange = MakeRunExactExchange(input, wired->rangeSeparatedCounters.get());
 
         // The full-group labeling stage: the per-MO labels; absent
         // when the stage did not run (a C1 molecule, the [symmetry]

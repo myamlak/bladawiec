@@ -62,9 +62,13 @@ public:
     /// \returns Whether the kernel is the bare Coulomb operator.
     bool IsPureCoulomb() const noexcept;
 
-    /// False when any kGaussianR2 term is present: that kind is not a
-    /// positive-definite interaction, so a Cauchy-Schwarz bound does not
-    /// hold for it.
+    /// For the Coulomb-plus-erf family K(r) = A/r + B erf(w r)/r (at most one
+    /// term of each kind) the exact positive-semidefinite cone is A >= 0 and
+    /// A + B >= 0 (the Fourier multiplier (4 pi / k^2)(A + B exp(-k^2/(4
+    /// w^2))) has its infimum at an endpoint of exp(-k^2/(4 w^2)) in (0, 1)).
+    /// Any other term list - a second Coulomb or erf term, or any other kind
+    /// such as a Gaussian - is not certified positive definite and answers
+    /// false.
     /// \returns Whether the Schwarz inequality bounds this kernel's integrals.
     bool IsPositiveDefinite() const noexcept;
 

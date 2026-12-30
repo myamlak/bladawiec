@@ -30,7 +30,9 @@
 #include <cstdlib>
 #include <filesystem>
 #include <gtest/gtest.h>
+#include <numbers>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -1153,6 +1155,177 @@ TEST(OneElectronTest, ElectronPotentialAtPointsIsBitIdenticalWithChunkedPairData
                     (1024.0 * 1024.0 * 1024.0));
     std::fflush(stdout);
     EXPECT_EQ(moved, 0u);
+}
+
+// The geometry with one atom displaced along one Cartesian axis.
+qcx::Result<qcx::molecule::Molecule> DisplaceAtom(const qcx::molecule::Molecule& molecule,
+                                                  std::size_t atom,
+                                                  std::size_t axis,
+                                                  double delta) {
+    auto coordinates = CpuTensor2::Create({molecule.AtomCount(), std::size_t{3}});
+
+    if (!coordinates.has_value())
+    {
+        return std::unexpected(coordinates.error());
+    }
+
+    for (std::size_t row = 0; row < molecule.AtomCount(); ++row)
+    {
+        for (std::size_t column = 0; column < 3; ++column)
+        {
+            (*coordinates)(row, column) = molecule.CoordinatesBohr()(row, column);
+        }
+    }
+
+    (*coordinates)(atom, axis) += delta;
+    coordinates->MarkHostDirty();
+    return qcx::molecule::Molecule::Create(
+        molecule.Atoms(), std::move(*coordinates), molecule.Charge(), molecule.Multiplicity());
+}
+
+TEST(OneElectronTest, MomentumMatrixIsAntisymmetricAndMatchesTheOverlapFiniteDifference) {
+    // <u| d/dr_k |v> is antisymmetric, and the overlap's derivative with
+    // respect to displacing atom A along k is
+    //     dS_uv/dR_Ak = ([u on A] - [v on A]) G_k(u, v),
+    // which pins every off-atom block of the matrix against the overlap
+    // builder. Molecule::Create canonically renumbers the atoms by (Z, x, y,
+    // z), so the basis-function ranges follow the sorted atom order:
+    // H2/STO-3G has H (0) and H (1); HF/STO-3G has H (0) and F (1..5);
+    // H2O/STO-3G has H (0), H (1) and O (2..6).
+    struct Case {
+        qcx::Result<qcx::molecule::Molecule> (*makeMolecule)();
+        qcx::Result<qcx::basisset::BasisSet> (*makeBasis)();
+        std::vector<std::pair<std::size_t, std::size_t>> ranges; // atom: [begin, end)
+    };
+
+    const std::vector<Case> cases = {{&MakeH2Sto3g, &MakeSto3gBasis, {{0, 1}, {1, 2}}},
+                                     {&MakeHfSto3g, &MakeHfSto3gBasis, {{0, 1}, {1, 6}}},
+                                     {&MakeH2oSto3g, &MakeH2oSto3gBasis, {{0, 1}, {1, 2}, {2, 7}}}};
+    constexpr double kStep = 1e-5;
+    constexpr double kFiniteDifferenceTolerance = 1e-8;
+    constexpr double kAntisymmetryTolerance = 1e-12;
+
+    for (const Case& testCase : cases)
+    {
+        const auto molecule = testCase.makeMolecule();
+        const auto basis = testCase.makeBasis();
+        ASSERT_TRUE(molecule.has_value() && basis.has_value());
+        auto momentum = qcx::integrals::BuildMomentumMatrix(*molecule, *basis);
+        ASSERT_TRUE(momentum.has_value()) << momentum.error().message;
+        const std::size_t n = static_cast<std::size_t>((*momentum)[0].Shape()[0]);
+        ASSERT_EQ(n, testCase.ranges.back().second);
+
+        for (std::size_t axis = 0; axis < 3; ++axis)
+        {
+            for (std::size_t u = 0; u < n; ++u)
+            {
+                for (std::size_t v = 0; v < n; ++v)
+                {
+                    EXPECT_NEAR(
+                        (*momentum)[axis](u, v), -(*momentum)[axis](v, u), kAntisymmetryTolerance)
+                        << "axis " << axis << " (" << u << "," << v << ")";
+                }
+            }
+        }
+
+        for (std::size_t atom = 0; atom < testCase.ranges.size(); ++atom)
+        {
+            const auto atomOf = [&testCase, atom](std::size_t function) {
+                return function >= testCase.ranges[atom].first &&
+                       function < testCase.ranges[atom].second;
+            };
+
+            for (std::size_t axis = 0; axis < 3; ++axis)
+            {
+                const auto plus = DisplaceAtom(*molecule, atom, axis, kStep);
+                const auto minus = DisplaceAtom(*molecule, atom, axis, -kStep);
+                ASSERT_TRUE(plus.has_value() && minus.has_value());
+                const auto overlapPlus = qcx::integrals::BuildOverlapMatrix(*plus, *basis);
+                const auto overlapMinus = qcx::integrals::BuildOverlapMatrix(*minus, *basis);
+                ASSERT_TRUE(overlapPlus.has_value() && overlapMinus.has_value());
+
+                for (std::size_t u = 0; u < n; ++u)
+                {
+                    for (std::size_t v = 0; v < n; ++v)
+                    {
+                        const double derivative =
+                            ((*overlapPlus)(u, v) - (*overlapMinus)(u, v)) / (2.0 * kStep);
+                        const double sign = (atomOf(u) ? 1.0 : 0.0) - (atomOf(v) ? 1.0 : 0.0);
+                        const double expected = sign * (*momentum)[axis](u, v);
+                        EXPECT_NEAR(derivative, expected, kFiniteDifferenceTolerance)
+                            << "atom " << atom << " axis " << axis << " (" << u << "," << v << ")";
+                    }
+                }
+            }
+        }
+    }
+}
+
+TEST(OneElectronTest, MomentumMatrixMatchesTheAnalyticSameCenterElement) {
+    // A single-atom basis with one primitive s (exponent 1) and one primitive
+    // p shell (exponent 1/2), both unit-normalised by the parser:
+    //     <s_a| d/dx |p_x^b> = N_s N_p (pi/p)^(3/2) a/p,   p = a + b,
+    //       N_s = (2a/pi)^(3/4), N_p = 2 sqrt(b) (2b/pi)^(3/4).
+    // The same-center block is the one the overlap finite difference cannot
+    // reach; the parity of the remaining components pins their zeros.
+    const auto basis = qcx::basisset::ParseNwchemText(R"(BASIS "ao basis" SPHERICAL PRINT
+He    S
+      1.0    1.0
+He    P
+      0.5    1.0
+END
+)");
+    ASSERT_TRUE(basis.has_value()) << basis.error().message;
+    const auto molecule = MakeHeAtom();
+    ASSERT_TRUE(molecule.has_value());
+    auto momentum = qcx::integrals::BuildMomentumMatrix(*molecule, *basis);
+    ASSERT_TRUE(momentum.has_value()) << momentum.error().message;
+    ASSERT_EQ((*momentum)[0].Shape()[0], 4u);
+
+    constexpr double kAlpha = 1.0;
+    constexpr double kBeta = 0.5;
+    const double p = kAlpha + kBeta;
+    const double ns = std::pow(2.0 * kAlpha / std::numbers::pi, 0.75);
+    const double np = 2.0 * std::sqrt(kBeta) * std::pow(2.0 * kBeta / std::numbers::pi, 0.75);
+    const double expected = ns * np * std::pow(std::numbers::pi / p, 1.5) * (kAlpha / p);
+    const double tolerance = 1e-12;
+
+    // Spherical basis order (m ascending -l..+l): s (0), p_y (1), p_z (2),
+    // p_x (3).
+    EXPECT_NEAR((*momentum)[0](0, 1), 0.0, tolerance);
+    EXPECT_NEAR((*momentum)[0](0, 2), 0.0, tolerance);
+    EXPECT_NEAR((*momentum)[0](0, 3), expected, tolerance);
+    EXPECT_NEAR((*momentum)[0](3, 0), -expected, tolerance);
+    EXPECT_NEAR((*momentum)[1](0, 1), expected, tolerance);
+    EXPECT_NEAR((*momentum)[1](1, 0), -expected, tolerance);
+    EXPECT_NEAR((*momentum)[1](0, 3), 0.0, tolerance);
+    EXPECT_NEAR((*momentum)[2](0, 2), expected, tolerance);
+    EXPECT_NEAR((*momentum)[2](2, 0), -expected, tolerance);
+    EXPECT_NEAR((*momentum)[2](0, 3), 0.0, tolerance);
+
+    for (std::size_t axis = 0; axis < 3; ++axis)
+    {
+        for (std::size_t u = 0; u < 4; ++u)
+        {
+            for (std::size_t v = 0; v < 4; ++v)
+            {
+                EXPECT_NEAR((*momentum)[axis](u, v), -(*momentum)[axis](v, u), tolerance);
+            }
+        }
+    }
+
+    // No p-p element along any axis: the derivative of a linear Gaussian is
+    // odd on every component.
+    for (std::size_t axis = 0; axis < 3; ++axis)
+    {
+        for (std::size_t u = 1; u < 4; ++u)
+        {
+            for (std::size_t v = 1; v < 4; ++v)
+            {
+                EXPECT_NEAR((*momentum)[axis](u, v), 0.0, tolerance);
+            }
+        }
+    }
 }
 
 } // namespace

@@ -437,6 +437,20 @@ if (QCX_ENABLE_CUDA AND TARGET qcx-integrals-cuda-md)
     target_link_libraries(qcx-bench-option-combinations PRIVATE qcx-integrals-cuda-md)
 endif()
 qcx_apply_blas_runtime(qcx-bench-option-combinations)
+# Exact HF/CIS solver verification: deterministic runner for the
+# 26-molecule 6-31+G* table. It writes per-molecule JSON and optional AO
+# transition densities for tools/bench/hf_cis_solver_verification.py; no
+# density fitting and no XC grid are used.
+add_executable(qcx-bench-solver-verification solver_verification.cpp)
+target_compile_features(qcx-bench-solver-verification PRIVATE cxx_std_23)
+target_compile_definitions(qcx-bench-solver-verification PRIVATE
+    NOMINMAX
+    QcxBasisDataDir="${CMAKE_SOURCE_DIR}/data/basis")
+target_link_libraries(qcx-bench-solver-verification PRIVATE qcx-properties)
+target_precompile_headers(qcx-bench-solver-verification PRIVATE
+    <qcx/properties/excited_states.hpp>
+    <Eigen/Core>)
+qcx_apply_blas_runtime(qcx-bench-solver-verification)
 
 # Shared mode: every benchmark links the composed qcx image instead of the
 # module archives, so the timing instrument measures the image the mode

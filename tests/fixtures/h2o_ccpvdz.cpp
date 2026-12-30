@@ -17,6 +17,11 @@ qcx::Result<qcx::basisset::BasisSet> MakeH2oCcpvdzRifitBasis() {
     return qcx::basisset::ParseNwchemDirectory((root / "cc-pvdz-rifit").string());
 }
 
+qcx::Result<qcx::basisset::BasisSet> MakeH2o321gBasis() {
+    const std::filesystem::path root(QcxBasisDataDir);
+    return qcx::basisset::ParseNwchemDirectory((root / "3-21g").string());
+}
+
 qcx::Result<qcx::molecule::Molecule> MakeH2oCcpvdz() {
     // The molecule is basis-independent: the same experimental H2O the
     // STO-3G fixture builds.

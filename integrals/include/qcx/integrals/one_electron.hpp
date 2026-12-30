@@ -191,6 +191,26 @@ qcx::Result<std::array<qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>, 3>>
     const qcx::basisset::BasisSet& basisSet,
     const std::array<double, 3>& origin = {0.0, 0.0, 0.0});
 
+/// Builds the three Cartesian derivative-operator matrices
+/// G_k(u, v) = <u| d/dr_k |v> (the derivative acting on the ket function),
+/// one per direction (index 0 = x, 1 = y, 2 = z), each {n, n} antisymmetric
+/// through the Hermite derivative identity
+///     d/dr_k chi_v = b_k chi_{v-e_k} - 2 beta (r_k - B_k) chi_v,
+/// giving the pair block
+///     b_k E_0^{(a,b-e_k)} - 2 beta [(P_k - B_k) E_0^{(a,b)} + E_{e_k}^{(a,b)}]
+/// times the Gaussian prefactor (internal/md_one_electron.hpp). The momentum
+/// operator is p = -i G; the velocity-form transition moments contract these
+/// matrices with the (X - Y) amplitude combination.
+/// \param molecule Molecule providing the atom coordinates (Bohr).
+/// \param basisSet Basis set; every shell must satisfy l <= 6.
+/// \returns The three matrices, or an Error (kUnimplemented for a shell
+/// beyond the parser cap, kInvalidArgument when an atom has no basis
+/// entry).
+/// \ingroup qcx-integrals
+qcx::Result<std::array<qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>, 3>>
+BuildMomentumMatrix(const qcx::molecule::Molecule& molecule,
+                    const qcx::basisset::BasisSet& basisSet);
+
 /// Builds the six upper-triangle quadrupole-integral matrices
 /// Q_kl(u, v) = <u| (r_k - R_k)(r_l - R_l) |v> for kl = xx, xy, xz, yy,
 /// yz, zz (component order), each {n, n} symmetric. The off-diagonal kl

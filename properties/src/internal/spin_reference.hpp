@@ -51,7 +51,7 @@ struct SpinReferenceBuildOptions {
 /// The built spin reference: the two Focks, their MO blocks in a paired
 /// response reference, and the grid engine a Kohn-Sham kernel reads.
 struct SpinReferenceData {
-    double exchangeFraction = 1.0; ///< c_HF of the functional, 1 on Hartree-Fock.
+    double exchangeFraction = 1.0; ///< Full-range c_HF of the functional, 1 on Hartree-Fock.
     response::ExactExchangeSplit exchange{1.0, 0.0, 0.0}; ///< Full exact-exchange split.
     std::shared_ptr<grid::XcGridEngine> engine; ///< Null on Hartree-Fock.
     std::array<Eigen::MatrixXd, 2> focks; ///< AO spin Focks at the reference densities.

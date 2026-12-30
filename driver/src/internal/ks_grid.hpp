@@ -94,6 +94,8 @@ struct KsGrid {
 /// \param settings The resolved `[grid]` settings the engine is created with.
 /// \param tolerance The screening tolerance the energy path passes.
 /// \param symmetry The symmetry of the molecule; empty for a molecule without.
+/// \param support What the consuming run can build; a range-separated
+/// functional resolves only when it carries rangeSeparatedExchange = true.
 /// \returns The grid, or an Error: whatever XcGridEngine::Create refuses, or the
 /// geometry translation's own refusal.
 /// \ingroup qcx-driver
@@ -102,8 +104,10 @@ inline qcx::Result<KsGrid> CreateKsGrid(const qcx::molecule::Molecule& molecule,
                                         std::string_view functionalName,
                                         const qcx::grid::XcGridSettings& settings,
                                         double tolerance,
-                                        const qcx::grid::XcSymmetry& symmetry = {}) {
-    auto engine = qcx::grid::XcGridEngine::Create(molecule, basis, functionalName, settings);
+                                        const qcx::grid::XcSymmetry& symmetry = {},
+                                        const excgrid::ConsumerSupport& support = {}) {
+    auto engine = qcx::grid::XcGridEngine::Create(
+        molecule, basis, functionalName, settings, qcx::grid::XcSymmetry{}, support);
 
     if (!engine.has_value())
     {
@@ -121,8 +125,8 @@ inline qcx::Result<KsGrid> CreateKsGrid(const qcx::molecule::Molecule& molecule,
 
     if (!symmetry.permutation.empty())
     {
-        auto reduced =
-            qcx::grid::XcGridEngine::Create(molecule, basis, functionalName, settings, symmetry);
+        auto reduced = qcx::grid::XcGridEngine::Create(
+            molecule, basis, functionalName, settings, symmetry, support);
 
         if (!reduced.has_value())
         {

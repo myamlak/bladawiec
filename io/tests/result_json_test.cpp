@@ -262,7 +262,41 @@ TEST(ResultJsonTest, SchemaVersionIsFiftyOne) {
     // are added, each present only when its `[properties]` key was requested.
     // v57 -> v58: `orientation` is added, present only for a run in a turned
     // orientation.
-    EXPECT_EQ(qcx::io::RunResult::kSchemaVersion, 58);
+    // v58 -> v59: `exact_exchange` is added, present exactly when the run
+    // integrated a range-separated functional (ExactExchangeParts and the
+    // kernel-walk screening counters).
+    EXPECT_EQ(qcx::io::RunResult::kSchemaVersion, 59);
+}
+
+TEST(ResultJsonTest, TheExactExchangeBlockCarriesThePartsAndTheKernelCounters) {
+    qcx::io::RunResult result;
+    result.exactExchange = qcx::io::RunExactExchange{0.19,
+                                                     0.46,
+                                                     0.33,
+                                                     0x1234567890abcdefULL,
+                                                     12,
+                                                     12,
+                                                     345,
+                                                     678,
+                                                     90,
+                                                     91,
+                                                     92,
+                                                     92,
+                                                     92,
+                                                     184,
+                                                     5,
+                                                     "kTight",
+                                                     1e-12};
+    const std::string json = qcx::io::SerializeRunResultJson(result);
+    EXPECT_NE(json.find("\"exact_exchange\""), std::string::npos);
+    EXPECT_NE(json.find("\"full_range\": 0.19"), std::string::npos);
+    EXPECT_NE(json.find("\"long_range\": 0.46"), std::string::npos);
+    EXPECT_NE(json.find("\"omega\": 0.33"), std::string::npos);
+    EXPECT_NE(json.find("\"kernel_fingerprint\""), std::string::npos);
+    EXPECT_NE(json.find("\"exchange_pair_bound_count\": 12"), std::string::npos);
+    EXPECT_NE(json.find("\"k_candidate_quartets\": 90"), std::string::npos);
+    EXPECT_NE(json.find("\"erf_blocks_evaluated\": 92"), std::string::npos);
+    EXPECT_NE(json.find("\"screening_preset\": \"kTight\""), std::string::npos);
 }
 
 TEST(ResultJsonTest, TheBuildBlockStatesTheImagesIsaIdentity) {

@@ -8,7 +8,9 @@
 #include "qcx/molecule/molecule.hpp"
 
 #include <Eigen/Core>
+#include <array>
 #include <cstddef>
+#include <cstdint>
 #include <excgrid/grid.hpp>
 #include <excgrid/kernel.hpp>
 #include <span>
@@ -57,6 +59,30 @@ struct XcIntegrationThresholds {
         return XcIntegrationThresholds{settings.trimWeight, tolerance};
     }
 };
+
+/// One fixed quadrature grid, in the engine's walk order.
+///
+/// The arrays are parallel and the ordering is the exact order the engine
+/// walks: every coordinate is in Bohr, every weight includes the radial and
+/// Becke factors, and atomIndex names the owning atom's zero-based index.
+/// digest is the 64-bit FNV-1a fingerprint of the ordered point, weight and
+/// atom-index data (format version 1, little-endian integer image of every
+/// double, -0.0 normalized to +0.0); it is how two consumers prove they
+/// integrated the same grid.
+/// Public aggregate: the fields are the API (aggregate-struct exemption).
+/// \ingroup qcx-grid
+struct XcFixedGrid {
+    std::vector<std::array<double, 3>> points; ///< Bohr coordinates, walk order.
+    std::vector<double> weights; ///< Quadrature weights, walk order.
+    std::vector<std::size_t> atomIndex; ///< Owning atom index, walk order.
+    std::uint64_t digest = 0; ///< Ordered-array fingerprint.
+};
+
+/// The stable fingerprint of a fixed grid's ordered data.
+/// \param grid The grid; malformed size mismatches hash only the points present.
+/// \returns The 64-bit FNV-1a digest (format version 1).
+/// \ingroup qcx-grid
+[[nodiscard]] std::uint64_t XcFixedGridDigest(const XcFixedGrid& grid);
 
 /// What one integration actually did, in counted operations.
 ///
@@ -143,14 +169,16 @@ struct XcEvaluation {
 /// yields a silently wrong energy, so the caller owns the convention.
 ///
 /// The functional is a kernel-registry entry resolved by name through
-/// excgrid::ResolveFunctional with the default consumer support
-/// (excgrid::ConsumerSupport{}), and a name may denote a single component:
-/// "pbe" is PBE exchange without correlation, "pbe_c" its correlation. A
-/// range-separated functional name is refused by Create with
-/// kUnimplemented and the named row grid.xc.range-separated-exchange, because
-/// this engine builds no long-range exact-exchange operator. UsesGradient()
-/// and ExchangeFraction() are exposed because a hybrid's exact-exchange
-/// fraction is the SCF's business, not the engine's. The seven collinear
+/// excgrid::ResolveFunctional with the ConsumerSupport passed to Create (the
+/// default supports full-range exchange only), and a name may denote a single
+/// component: "pbe" is PBE exchange without correlation, "pbe_c" its
+/// correlation. A range-separated functional name is refused by Create with
+/// kUnimplemented and the named row grid.xc.range-separated-exchange unless
+/// the caller sets ConsumerSupport::rangeSeparatedExchange; the engine
+/// supplies only the semilocal part of such a functional, and the consumer
+/// owns the long-range exact-exchange operator. UsesGradient() and
+/// ExactExchangeParts() are exposed because a hybrid's exact exchange is the
+/// SCF's business, not the engine's. The seven collinear
 /// components above are the whole input set; a functional whose RequiredMask()
 /// names any other component is refused by Create, with the missing names in
 /// the message.
@@ -171,29 +199,35 @@ public:
     /// \param molecule The molecule that centers the grid.
     /// \param basis The basis set; must contain every element of the molecule.
     /// \param functionalName A functional name resolved by
-    /// excgrid::ResolveFunctional with the default consumer support
-    /// (excgrid::ConsumerSupport{}); unknown names are kInvalidArgument,
-    /// range-separated names are refused by their own name, and a functional
-    /// whose RequiredMask() names a component the engine does not supply is
-    /// refused at Create.
+    /// excgrid::ResolveFunctional with \p support; unknown names are
+    /// kInvalidArgument, range-separated names are refused by their own name
+    /// unless the caller declares range-separated exact-exchange support, and
+    /// a functional whose RequiredMask() names a component the engine does
+    /// not supply is refused at Create.
     /// \param settings The grid build parameters.
     /// \param symmetry The symmetry of the molecule; empty by default. With it
     /// the grid keeps one of every set of equivalent points, and the engine
     /// integrates only densities that have this symmetry (IsTotallySymmetric).
+    /// \param support What the consuming run can build. The engine itself
+    /// supplies only the semilocal part of a range-separated functional; a
+    /// caller sets `rangeSeparatedExchange = true` only when it also builds
+    /// the long-range exact-exchange operator.
     /// \returns The engine, or an Error: kInvalidArgument for an unknown
     /// functional name, a molecule whose coordinates are unusable, or grid
     /// parameters excgrid rejects; kUnimplemented for a range-separated name
-    /// (grid.xc.range-separated-exchange), a basis function whose angular
-    /// momentum the AO tier does not support, a heavier atom whose
-    /// Bragg-Slater radius is missing (grid.becke-partition.bragg-slater-radius),
-    /// or a functional whose RequiredMask() names a component the engine does
-    /// not supply (the message names them).
+    /// without support (grid.xc.range-separated-exchange), a basis function
+    /// whose angular momentum the AO tier does not support, a heavier atom
+    /// whose Bragg-Slater radius is missing
+    /// (grid.becke-partition.bragg-slater-radius), or a functional whose
+    /// RequiredMask() names a component the engine does not supply (the
+    /// message names them).
     /// \ingroup qcx-grid
     static qcx::Result<XcGridEngine> Create(const qcx::molecule::Molecule& molecule,
                                             const qcx::basisset::BasisSet& basis,
                                             std::string_view functionalName,
                                             const XcGridSettings& settings = {},
-                                            const XcSymmetry& symmetry = {});
+                                            const XcSymmetry& symmetry = {},
+                                            const excgrid::ConsumerSupport& support = {});
 
     /// Whether every operation of the engine's symmetry maps the density matrix
     /// to itself, to 1e-9 of its largest element. The Fock builders ask the
@@ -203,6 +237,34 @@ public:
     /// of another size.
     /// \ingroup qcx-grid
     [[nodiscard]] bool IsTotallySymmetric(const Eigen::MatrixXd& density) const;
+
+    /// Creates an engine over a caller-supplied fixed grid.
+    ///
+    /// The points, weights and atom indices are imported verbatim in walk
+    /// order, without rebuilding or reordering them, so two codes can integrate
+    /// the same exported grid. The blockTarget only chunks the walk's storage;
+    /// it does not change any point or weight. The functional is resolved and
+    /// validated exactly as Create does.
+    /// \param molecule The molecule the grid was built for.
+    /// \param basis The basis the AO evaluator evaluates.
+    /// \param functionalName The shipped excgrid functional name.
+    /// \param grid The fixed point set; arrays must have equal non-zero size,
+    /// finite points and weights, atom indices below AtomCount(), and a
+    /// matching digest when one is supplied.
+    /// \param blockTarget Points per storage block; must be positive.
+    /// \param support The consumer's functional capability declaration.
+    /// \returns The engine, or an Error.
+    static qcx::Result<XcGridEngine> CreateFromFixedGrid(
+        const qcx::molecule::Molecule& molecule,
+        const qcx::basisset::BasisSet& basis,
+        std::string_view functionalName,
+        const XcFixedGrid& grid,
+        std::size_t blockTarget = 1024,
+        const excgrid::ConsumerSupport& support = {});
+
+    /// Exports the engine's current grid in walk order.
+    /// \returns The fixed grid and its ordered-array digest.
+    [[nodiscard]] XcFixedGrid ExportFixedGrid() const;
 
     /// Move construction.
     XcGridEngine(XcGridEngine&&) = default;
@@ -391,6 +453,13 @@ public:
     }
 
 private:
+    static qcx::Result<XcGridEngine> Finish(const qcx::molecule::Molecule& molecule,
+                                            const qcx::basisset::BasisSet& basis,
+                                            const excgrid::XcFunctional* functional,
+                                            excgrid::BlockGrid grid,
+                                            excgrid::GridParams params,
+                                            const XcSymmetry& symmetry);
+
     XcGridEngine(excgrid::BlockGrid grid,
                  const excgrid::XcFunctional* functional,
                  AoEvaluator evaluator,

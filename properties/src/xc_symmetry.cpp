@@ -53,7 +53,8 @@ qcx::Result<qcx::grid::XcGridEngine> CreateXcGridEngine(const qcx::molecule::Mol
                                                         std::string_view functionalName,
                                                         const qcx::grid::XcGridSettings& settings,
                                                         const Eigen::MatrixXd& densityAlpha,
-                                                        const Eigen::MatrixXd& densityBeta) {
+                                                        const Eigen::MatrixXd& densityBeta,
+                                                        const excgrid::ConsumerSupport& support) {
     auto symmetry = BuildXcSymmetry(molecule, basis);
 
     if (!symmetry.has_value())
@@ -85,7 +86,8 @@ qcx::Result<qcx::grid::XcGridEngine> CreateXcGridEngine(const qcx::molecule::Mol
         }
     }
 
-    return qcx::grid::XcGridEngine::Create(molecule, basis, functionalName, settings, *symmetry);
+    return qcx::grid::XcGridEngine::Create(
+        molecule, basis, functionalName, settings, *symmetry, support);
 }
 
 } // namespace qcx::properties

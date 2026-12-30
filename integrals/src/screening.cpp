@@ -23,11 +23,13 @@
 
 #include "qcx/integrals/screening.hpp"
 
+#include "internal/kernel_validation.hpp"
 #include "internal/md_batch.hpp"
 #include "internal/md_derivative.hpp"
 #include "internal/md_engine.hpp"
 #include "internal/md_eri_derivative.hpp"
 #include "internal/md_one_electron.hpp"
+#include "internal/schwarz_diagonal.hpp"
 #include "internal/shells_flat.hpp"
 #include "qcx/integrals/eri_batch.hpp"
 #include "qcx/integrals/limits.hpp"
@@ -43,10 +45,12 @@
 #include <vector>
 
 namespace qcx::integrals {
+namespace {
 
-qcx::Result<std::vector<double>> ComputeSchwarzBounds(const qcx::molecule::Molecule& molecule,
-                                                      const qcx::basisset::BasisSet& basisSet,
-                                                      std::size_t chunkBytes) {
+qcx::Result<std::vector<double>> ComputeSchwarzBoundsImpl(const qcx::molecule::Molecule& molecule,
+                                                          const qcx::basisset::BasisSet& basisSet,
+                                                          const TwoElectronKernel* kernel,
+                                                          std::size_t chunkBytes) {
     auto pairList = BuildShellPairs(molecule, basisSet);
 
     if (!pairList.has_value())
@@ -86,15 +90,10 @@ qcx::Result<std::vector<double>> ComputeSchwarzBounds(const qcx::molecule::Molec
     internal::FillPairGeometry(store, *shells, *pairList);
 
     std::vector<std::size_t> chunkPairs;
-    std::vector<ShellQuartet> chunkQuartets;
-    std::vector<ShellQuartet> computed;
-    std::vector<double> values;
-    const std::size_t maxBatchBytes = EriBatchOptions{}.maxBatchBytes;
 
     for (std::size_t start = 0; start < nPairs;)
     {
         chunkPairs.clear();
-        chunkQuartets.clear();
         std::size_t chunkPayloadBytes = 0;
         std::size_t end = start;
 
@@ -112,87 +111,18 @@ qcx::Result<std::vector<double>> ComputeSchwarzBounds(const qcx::molecule::Molec
                 break;
             }
 
-            const ShellPairIndex& pairIndex = pairList->pairs[end];
-            const ShellQuartet diagonal{pairIndex.i, pairIndex.j, pairIndex.i, pairIndex.j};
             chunkPayloadBytes += payload;
             chunkPairs.push_back(end);
-            chunkQuartets.push_back(diagonal);
             ++end;
         }
 
         internal::BuildChunkPairData(store, *shells, *pairList, chunkPairs);
+        auto evaluated = internal::ComputeDiagonalSchwarzBounds(
+            *pairList, store, chunkPairs, kernel, EriBatchOptions{}.maxBatchBytes, bounds);
 
-        auto batches = internal::AssembleClassBatches(
-            store, *pairList, chunkQuartets, maxBatchBytes, computed);
-
-        if (!batches.has_value())
+        if (!evaluated.has_value())
         {
-            return std::unexpected(batches.error());
-        }
-
-        std::size_t total = 0;
-
-        for (const internal::MdClassBatch& batch : *batches)
-        {
-            for (const internal::MdQuartetTask& task : batch.tasks)
-            {
-                total += store[task.braPair].nFuncs * store[task.ketPair].nFuncs;
-            }
-        }
-
-        values.assign(total, 0.0);
-        std::size_t base = 0;
-
-        for (internal::MdClassBatch& batch : *batches)
-        {
-            batch.outF64 = values.data() + base;
-
-            for (const internal::MdQuartetTask& task : batch.tasks)
-            {
-                base += store[task.braPair].nFuncs * store[task.ketPair].nFuncs;
-            }
-        }
-
-        auto run = internal::RunBatches(*batches);
-
-        if (!run.has_value())
-        {
-            return std::unexpected(run.error());
-        }
-
-        // The batch reports the computed quartets in output order (the
-        // assembly may permute them); each is a diagonal (i,j,i,j) block.
-        std::size_t offset = 0;
-
-        for (const ShellQuartet& quartet : computed)
-        {
-            const ShellInfo& shellI = pairList->shells[quartet.i];
-            const ShellInfo& shellJ = pairList->shells[quartet.j];
-            const std::size_t nI =
-                shellI.contractionCount *
-                (shellI.isSpherical ? static_cast<std::size_t>(2 * shellI.angularMomentum + 1)
-                                    : static_cast<std::size_t>((shellI.angularMomentum + 1) *
-                                                               (shellI.angularMomentum + 2) / 2));
-            const std::size_t nJ =
-                shellJ.contractionCount *
-                (shellJ.isSpherical ? static_cast<std::size_t>(2 * shellJ.angularMomentum + 1)
-                                    : static_cast<std::size_t>((shellJ.angularMomentum + 1) *
-                                                               (shellJ.angularMomentum + 2) / 2));
-            // The diagonal elements (fg|fg) of the (ab|ab) block: the packed
-            // layout offset ((fb*nI + fa)*nJ + fb)*nI + fa.
-            double maxDiagonal = 0.0;
-
-            for (std::size_t fa = 0; fa < nI; ++fa)
-            {
-                for (std::size_t fb = 0; fb < nJ; ++fb)
-                {
-                    const std::size_t index = ((fb * nI + fa) * nJ + fb) * nI + fa;
-                    maxDiagonal = std::max(maxDiagonal, values[offset + index]);
-                }
-            }
-
-            bounds[PairIndexOf(quartet.i, quartet.j, *pairList)] = std::sqrt(maxDiagonal);
-            offset += nI * nJ * nI * nJ;
+            return std::unexpected(evaluated.error());
         }
 
         // The arena teardown: the chunk's payload is RELEASED, not merely
@@ -206,6 +136,152 @@ qcx::Result<std::vector<double>> ComputeSchwarzBounds(const qcx::molecule::Molec
     }
 
     return bounds;
+}
+
+} // namespace
+
+namespace internal {
+
+qcx::Result<void> ComputeDiagonalSchwarzBounds(const ShellPairList& pairList,
+                                               const std::vector<MdPairData>& store,
+                                               const std::vector<std::size_t>& pairIndices,
+                                               const TwoElectronKernel* kernel,
+                                               std::size_t maxBatchBytes,
+                                               std::vector<double>& bounds) {
+    std::vector<ShellQuartet> chunkQuartets;
+    chunkQuartets.reserve(pairIndices.size());
+
+    for (const std::size_t pair : pairIndices)
+    {
+        const ShellPairIndex& pairIndex = pairList.pairs[pair];
+        chunkQuartets.push_back(ShellQuartet{pairIndex.i, pairIndex.j, pairIndex.i, pairIndex.j});
+    }
+
+    const bool combined = kernel != nullptr && !kernel->IsPureCoulomb();
+    std::optional<TwoElectronKernel> majorant;
+    const TwoElectronKernel* evaluationKernel = kernel;
+
+    if (combined)
+    {
+        double coulombCoefficient = 0.0;
+        double erfCoefficient = 0.0;
+
+        for (const KernelTerm& term : kernel->Terms())
+        {
+            if (term.kind == KernelKind::kCoulomb)
+            {
+                coulombCoefficient = term.coefficient;
+            } else if (term.kind == KernelKind::kErf)
+            { erfCoefficient = term.coefficient; }
+        }
+
+        // K(r) = A/r + B erf(w r)/r <= max(A, A + B)/r pointwise inside the
+        // admitted cone (A >= 0, A + B >= 0): the positive Coulomb majorant
+        // carries every channel's rounding, so a cancellation between the two
+        // channels can never leave the diagonal bound below the true value.
+        const double majorantCoefficient =
+            std::max(coulombCoefficient, coulombCoefficient + erfCoefficient);
+        auto created =
+            TwoElectronKernel::Create({KernelTerm{KernelKind::kCoulomb, majorantCoefficient, 0.0}});
+
+        if (!created.has_value())
+        {
+            return std::unexpected(created.error());
+        }
+
+        majorant = std::move(*created);
+        evaluationKernel = &*majorant;
+    }
+
+    std::vector<ShellQuartet> computed;
+    auto batches = AssembleClassBatches(store, pairList, chunkQuartets, maxBatchBytes, computed);
+
+    if (!batches.has_value())
+    {
+        return std::unexpected(batches.error());
+    }
+
+    std::size_t total = 0;
+
+    for (const MdClassBatch& batch : *batches)
+    {
+        for (const MdQuartetTask& task : batch.tasks)
+        {
+            total += store[task.braPair].nFuncs * store[task.ketPair].nFuncs;
+        }
+    }
+
+    std::vector<double> values(total, 0.0);
+    std::size_t base = 0;
+
+    for (MdClassBatch& batch : *batches)
+    {
+        batch.outF64 = values.data() + base;
+        batch.kernel = evaluationKernel;
+
+        for (const MdQuartetTask& task : batch.tasks)
+        {
+            base += store[task.braPair].nFuncs * store[task.ketPair].nFuncs;
+        }
+    }
+
+    auto run = RunBatches(*batches);
+
+    if (!run.has_value())
+    {
+        return std::unexpected(run.error());
+    }
+
+    const double boundInflation = combined ? kCombinedSchwarzBoundInflation : 1.0;
+    std::size_t offset = 0;
+
+    for (const ShellQuartet& quartet : computed)
+    {
+        const ShellInfo& shellI = pairList.shells[quartet.i];
+        const ShellInfo& shellJ = pairList.shells[quartet.j];
+        const std::size_t nI = ShellFunctionCount(shellI);
+        const std::size_t nJ = ShellFunctionCount(shellJ);
+        // The diagonal elements (fg|fg) of the (ab|ab) block: the packed
+        // layout offset ((fb*nI + fa)*nJ + fb)*nI + fa.
+        double maxDiagonal = 0.0;
+
+        for (std::size_t fa = 0; fa < nI; ++fa)
+        {
+            for (std::size_t fb = 0; fb < nJ; ++fb)
+            {
+                const std::size_t index = ((fb * nI + fa) * nJ + fb) * nI + fa;
+                maxDiagonal = std::max(maxDiagonal, values[offset + index]);
+            }
+        }
+
+        bounds[PairIndexOf(quartet.i, quartet.j, pairList)] =
+            std::sqrt(maxDiagonal) * boundInflation;
+        offset += nI * nJ * nI * nJ;
+    }
+
+    return {};
+}
+
+} // namespace internal
+
+qcx::Result<std::vector<double>> ComputeSchwarzBounds(const qcx::molecule::Molecule& molecule,
+                                                      const qcx::basisset::BasisSet& basisSet,
+                                                      std::size_t chunkBytes) {
+    return ComputeSchwarzBoundsImpl(molecule, basisSet, nullptr, chunkBytes);
+}
+
+qcx::Result<std::vector<double>> ComputeSchwarzBounds(const qcx::molecule::Molecule& molecule,
+                                                      const qcx::basisset::BasisSet& basisSet,
+                                                      const TwoElectronKernel& kernel,
+                                                      std::size_t chunkBytes) {
+    auto admitted = internal::ValidateServedKernel(kernel);
+
+    if (!admitted.has_value())
+    {
+        return std::unexpected(admitted.error());
+    }
+
+    return ComputeSchwarzBoundsImpl(molecule, basisSet, &kernel, chunkBytes);
 }
 
 namespace {

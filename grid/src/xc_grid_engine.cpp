@@ -8,7 +8,10 @@
 #include <Eigen/Core>
 #include <algorithm>
 #include <array>
+#include <bit>
+#include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <span>
 #include <string>
@@ -23,9 +26,10 @@ namespace {
 // The Fock builders use the same tolerance for the symmetry of a density.
 constexpr double kDensitySymmetryTolerance = 1e-9;
 
-// The full-range names qcx can build, comma-separated, for the unknown-name
-// message. The range-separated names are refused by their own row and are
-// not advertised as usable here.
+// The default-support full-range names qcx can build, comma-separated, for
+// the unknown-name message. The range-separated names are refused by their
+// own row unless the caller declares support for them and are not advertised
+// as usable with the default ConsumerSupport.
 std::string ShippedFunctionalNames() {
     std::string names;
 
@@ -290,6 +294,101 @@ void AccumulateSelectedPotential(
 
 } // namespace
 
+namespace {
+
+constexpr std::uint64_t kFixedGridHashOffset = 14695981039346656037ULL;
+constexpr std::uint64_t kFixedGridHashPrime = 1099511628211ULL;
+
+void HashFixedGridWord(std::uint64_t& hash, std::uint64_t word) noexcept {
+    for (int byte = 0; byte < 8; ++byte)
+    {
+        hash ^= (word >> (8 * byte)) & 0xFFU;
+        hash *= kFixedGridHashPrime;
+    }
+}
+
+std::uint64_t FixedGridDoubleBits(double value) noexcept {
+    if (value == 0.0)
+    {
+        value = 0.0;
+    }
+
+    return std::bit_cast<std::uint64_t>(value);
+}
+
+} // namespace
+
+std::uint64_t XcFixedGridDigest(const XcFixedGrid& grid) {
+    std::uint64_t hash = kFixedGridHashOffset;
+    HashFixedGridWord(hash, static_cast<std::uint64_t>(grid.points.size()));
+
+    for (const std::array<double, 3>& point : grid.points)
+    {
+        for (const double coordinate : point)
+        {
+            HashFixedGridWord(hash, FixedGridDoubleBits(coordinate));
+        }
+    }
+
+    HashFixedGridWord(hash, static_cast<std::uint64_t>(grid.weights.size()));
+
+    for (const double weight : grid.weights)
+    {
+        HashFixedGridWord(hash, FixedGridDoubleBits(weight));
+    }
+
+    HashFixedGridWord(hash, static_cast<std::uint64_t>(grid.atomIndex.size()));
+
+    for (const std::size_t atomIndex : grid.atomIndex)
+    {
+        HashFixedGridWord(hash, static_cast<std::uint64_t>(atomIndex));
+    }
+
+    return hash;
+}
+
+qcx::Result<XcGridEngine> XcGridEngine::Finish(const qcx::molecule::Molecule& molecule,
+                                               const qcx::basisset::BasisSet& basis,
+                                               const excgrid::XcFunctional* functional,
+                                               excgrid::BlockGrid grid,
+                                               excgrid::GridParams params,
+                                               const XcSymmetry& symmetry) {
+    auto geometry = ToExcgridGeometry(molecule);
+
+    if (!geometry.has_value())
+    {
+        return std::unexpected(geometry.error());
+    }
+
+    auto evaluator = AoEvaluator::Create(molecule, basis);
+
+    if (!evaluator.has_value())
+    {
+        return std::unexpected(evaluator.error());
+    }
+
+    auto envelopes = BuildShellEnvelopes(molecule, basis, evaluator->ShellRanges());
+
+    if (!envelopes.has_value())
+    {
+        return std::unexpected(envelopes.error());
+    }
+
+    auto average = SymmetryAverage::Create(symmetry, *geometry, evaluator->AOCount());
+
+    if (!average.has_value())
+    {
+        return std::unexpected(average.error());
+    }
+
+    return XcGridEngine(std::move(grid),
+                        functional,
+                        std::move(*evaluator),
+                        std::move(*envelopes),
+                        std::move(params),
+                        std::move(*average));
+}
+
 XcGridEngine::XcGridEngine(excgrid::BlockGrid grid,
                            const excgrid::XcFunctional* functional,
                            AoEvaluator evaluator,
@@ -327,8 +426,9 @@ qcx::Result<XcGridEngine> XcGridEngine::Create(const qcx::molecule::Molecule& mo
                                                const qcx::basisset::BasisSet& basis,
                                                std::string_view functionalName,
                                                const XcGridSettings& settings,
-                                               const XcSymmetry& symmetry) {
-    const auto resolved = excgrid::ResolveFunctional(functionalName, excgrid::ConsumerSupport{});
+                                               const XcSymmetry& symmetry,
+                                               const excgrid::ConsumerSupport& support) {
+    const auto resolved = excgrid::ResolveFunctional(functionalName, support);
 
     if (!resolved.has_value())
     {
@@ -337,7 +437,9 @@ qcx::Result<XcGridEngine> XcGridEngine::Create(const qcx::molecule::Molecule& mo
             return std::unexpected(qcx::Refuse(
                 refusal::kXcRangeSeparatedExchange,
                 "XcGridEngine::Create: functional '" + std::string(functionalName) +
-                    "' needs range-separated exact exchange, which qcx does not build yet"));
+                    "' needs range-separated exact exchange, which this grid build was not "
+                    "created with; the consuming run must declare range-separated exchange "
+                    "support and build the long-range exact-exchange operator itself"));
         }
 
         return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
@@ -380,37 +482,133 @@ qcx::Result<XcGridEngine> XcGridEngine::Create(const qcx::molecule::Molecule& mo
             TranslateExcgridError(grid.error(), "XcGridEngine::Create: block grid"));
     }
 
-    auto evaluator = AoEvaluator::Create(molecule, basis);
+    return Finish(molecule, basis, functional, std::move(*grid), std::move(params), symmetry);
+}
 
-    if (!evaluator.has_value())
+qcx::Result<XcGridEngine> XcGridEngine::CreateFromFixedGrid(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basis,
+    std::string_view functionalName,
+    const XcFixedGrid& grid,
+    std::size_t blockTarget,
+    const excgrid::ConsumerSupport& support) {
+    if (blockTarget == 0)
     {
-        return std::unexpected(evaluator.error());
+        return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                                          "XcGridEngine::CreateFromFixedGrid: blockTarget must be "
+                                          "positive"});
     }
 
-    // The screening envelopes are density-independent, so they are built once
-    // here and reused by every screened integration. The builder checks the
-    // ranges against the basis rather than trusting that the two orders agree:
-    // a mismatch would screen the wrong shells and fail silently.
-    auto envelopes = BuildShellEnvelopes(molecule, basis, evaluator->ShellRanges());
-
-    if (!envelopes.has_value())
+    if (grid.points.empty() || grid.weights.size() != grid.points.size() ||
+        grid.atomIndex.size() != grid.points.size())
     {
-        return std::unexpected(envelopes.error());
+        return std::unexpected(qcx::Error{
+            qcx::ErrorCode::kInvalidArgument,
+            "XcGridEngine::CreateFromFixedGrid: the points, weights and atom indices must be "
+            "non-empty and have equal size"});
     }
 
-    auto average = SymmetryAverage::Create(symmetry, *geometry, evaluator->AOCount());
+    const std::size_t atomCount = molecule.AtomCount();
 
-    if (!average.has_value())
+    for (std::size_t index = 0; index < grid.points.size(); ++index)
     {
-        return std::unexpected(average.error());
+        const std::array<double, 3>& point = grid.points[index];
+
+        if (!std::isfinite(point[0]) || !std::isfinite(point[1]) || !std::isfinite(point[2]) ||
+            !std::isfinite(grid.weights[index]) || grid.atomIndex[index] >= atomCount)
+        {
+            return std::unexpected(qcx::Error{
+                qcx::ErrorCode::kInvalidArgument,
+                "XcGridEngine::CreateFromFixedGrid: the fixed grid carries a non-finite point "
+                "or weight, or an atom index outside the molecule"});
+        }
     }
 
-    return XcGridEngine(std::move(*grid),
-                        functional,
-                        std::move(*evaluator),
-                        std::move(*envelopes),
-                        std::move(params),
-                        std::move(*average));
+    const std::uint64_t computedDigest = XcFixedGridDigest(grid);
+
+    if (grid.digest != 0 && grid.digest != computedDigest)
+    {
+        return std::unexpected(qcx::Error{
+            qcx::ErrorCode::kInvalidArgument,
+            "XcGridEngine::CreateFromFixedGrid: the supplied grid digest does not match the "
+            "ordered points, weights and atom indices"});
+    }
+
+    const auto resolved = excgrid::ResolveFunctional(functionalName, support);
+
+    if (!resolved.has_value())
+    {
+        if (resolved.error() == excgrid::ErrorCode::kUnsupported)
+        {
+            return std::unexpected(qcx::Refuse(
+                refusal::kXcRangeSeparatedExchange,
+                "XcGridEngine::CreateFromFixedGrid: functional '" + std::string(functionalName) +
+                    "' needs range-separated exact exchange, which this grid build was not "
+                    "created with; the consuming run must declare range-separated exchange "
+                    "support and build the long-range exact-exchange operator itself"));
+        }
+
+        return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                                          "XcGridEngine::CreateFromFixedGrid: unknown XC "
+                                          "functional '" +
+                                              std::string(functionalName) +
+                                              "'; shipped names: " + ShippedFunctionalNames()});
+    }
+
+    const excgrid::XcFunctional* functional = *resolved;
+    const excgrid::ComponentMask unsupplied{functional->RequiredMask().bits &
+                                            ~kSuppliedComponents.bits};
+
+    if (unsupplied.bits != 0)
+    {
+        return std::unexpected(qcx::Refuse(
+            refusal::kXcEngineComponents,
+            "XcGridEngine::CreateFromFixedGrid: functional '" + std::string(functionalName) +
+                "' requires components this engine does not supply: " +
+                ComponentNames(unsupplied)));
+    }
+
+    std::vector<excgrid::Block> blocks;
+
+    for (std::size_t start = 0; start < grid.points.size(); start += blockTarget)
+    {
+        const std::size_t count = std::min(blockTarget, grid.points.size() - start);
+        excgrid::Block block;
+        block.pointCount = count;
+        block.points.assign(grid.points.begin() + static_cast<std::ptrdiff_t>(start),
+                            grid.points.begin() + static_cast<std::ptrdiff_t>(start + count));
+        block.weights.assign(grid.weights.begin() + static_cast<std::ptrdiff_t>(start),
+                             grid.weights.begin() + static_cast<std::ptrdiff_t>(start + count));
+        block.atomIndex.assign(grid.atomIndex.begin() + static_cast<std::ptrdiff_t>(start),
+                               grid.atomIndex.begin() + static_cast<std::ptrdiff_t>(start + count));
+        blocks.push_back(std::move(block));
+    }
+
+    auto fixed = excgrid::BlockGrid::CreateFromBlocks(std::move(blocks));
+
+    if (!fixed.has_value())
+    {
+        return std::unexpected(
+            qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                       "XcGridEngine::CreateFromFixedGrid: excgrid refused the fixed grid blocks"});
+    }
+
+    return Finish(molecule, basis, functional, std::move(*fixed), excgrid::GridParams{}, {});
+}
+
+XcFixedGrid XcGridEngine::ExportFixedGrid() const {
+    XcFixedGrid exported;
+
+    for (const excgrid::Block& block : _grid.Blocks())
+    {
+        exported.points.insert(exported.points.end(), block.points.begin(), block.points.end());
+        exported.weights.insert(exported.weights.end(), block.weights.begin(), block.weights.end());
+        exported.atomIndex.insert(
+            exported.atomIndex.end(), block.atomIndex.begin(), block.atomIndex.end());
+    }
+
+    exported.digest = XcFixedGridDigest(exported);
+    return exported;
 }
 
 qcx::Result<XcEvaluation> XcGridEngine::Evaluate(const Eigen::MatrixXd& densityAlpha,
