@@ -173,6 +173,7 @@ response is solved.
 | `execution_backend` | string | — | `cpu`, or `gpu` to run the direct family on the device |
 | `coulomb_half` | string | — | the family whose half adapter supplies the Coulomb half |
 | `exchange_half` | string | — | the family whose half adapter supplies the exchange half |
+| `exchange_screen` | string | `quartet` | `quartet`, `link` or `none` — the screen that chooses the exchange quartets |
 
 The three axes are one request: write at most one word per axis, and the result's
 `builder_axes` block records the triple that ran. `[method] fock_builder` is also accepted
@@ -181,12 +182,14 @@ as a single-word shorthand for these axes (`direct`, `in_memory`, `lean`, `ri_j_
 the `[builder]` axes; see `docs/qcx-run-schema.md` §8.1.
 
 The two half keys refine the family axis per half, with the same four family
-words. An unwritten half takes the family axis's family, or the size ladder's
-pick when no family axis is written; a half-only request leaves the whole
-selection to the ladder. The role is the key's: `exchange_half = "ri_jk"` asks
-for the full-RI family's exchange half (a density-fitted K), while
-`exchange_half = "ri_j_link"` asks for the RI-J link family's exchange half,
-which is the exact nested direct kernel. A half whose provider cannot supply
+words; `exchange_half` additionally accepts `sn_k`, the exchange-only
+semi-numerical exchange provider (`integral_family = "sn_k"` and
+`coulomb_half = "sn_k"` are refused). An unwritten half takes the family axis's
+family, or the size ladder's pick when no family axis is written; a half-only
+request leaves the whole selection to the ladder. The role is the key's:
+`exchange_half = "ri_jk"` asks for the full-RI family's exchange half (a
+density-fitted K), while `exchange_half = "ri_j_link"` asks for the RI-J link
+family's exchange half, which is the exact nested direct kernel. A half whose provider cannot supply
 what the other half needs — a Kohn-Sham energy seam with no separate J, a
 per-spin method with no adapter, no auxiliary basis for a fitted half, the disk
 rung, or the device backend — is refused by name. For example, a direct
@@ -199,6 +202,21 @@ exchange_half = "ri_jk"
 ```
 
 The decision is recorded in the result's `fock_plan` block.
+
+`exchange_screen = "link"` selects the LinK exchange screen: it builds the quartets
+for the exchange half from sorted shell lists at the preset's density threshold,
+without a Schwarz neighbour list, and keeps exactly the quartets the default
+exchange screen keeps. It needs the exchange half on the direct kernel and an
+exchange-only build paired with a separate Coulomb half: the wired pairings are
+`coulomb_half = "ri_j_link"` or `"qfmm"` with `exchange_half = "direct"`, or a
+separate direct J and direct K (`coulomb_half = "direct"` with `exchange_half =
+"direct"`). A fused J+K request is refused by name
+(`integrals.link-coulomb-unserved`), as are the device builder
+(`integrals.link-device-unserved`), the LightPath and precision-ladder routes
+(`integrals.link-route-unserved`) and exchange kernels other than Coulomb
+(`integrals.link-kernel-unserved`). `exchange_screen = "none"` is the exact
+unscreened exchange reference used to check the screen. The default, `quartet`,
+is the density-weighted gate over the Schwarz neighbour list.
 
 A few further axis words exist but cannot be asked for at these keys, and each is refused by name
 rather than quietly resolved to something else. `storage_tier = "disk"` is refused with the key
@@ -327,6 +345,22 @@ The Lebedev sizes this build carries are 6, 14, 26, 38, 50, 74, 86, 110, 146, 17
 302, 350 and 434. An unknown size is refused with that list. The grids cover the elements
 with a tabulated Bragg-Slater radius, Z = 1..94; a heavier atom is refused by name
 (`grid.becke-partition.bragg-slater-radius`).
+
+### `[snk]`
+
+The semi-numerical exchange (sn-K) grid and fit settings, read only when
+`[builder] exchange_half = "sn_k"`; writing the block on any other plan is
+refused rather than silently ignored.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `level` | integer | `2` | sn-K grid catalogue level: `1` coarse, `2` default, `3` fine |
+| `fit` | string | `"symmetric"` | `symmetric` (the symmetric overlap fit) or `none` (the unfitted negative control, recorded) |
+| `trim_weight` | float | `1e-15` | finite and at least 0; excgrid point trim |
+| `tau_ao` | float | `1e-10` | finite and at least 0; AO shell screen threshold |
+| `tau_density` | float | `1e-8` | finite and at least 0; density (F) screen threshold |
+| `point_batch` | integer | `128` | points per batch; at least 1 |
+| `start_level` | integer | — | reserved for a later multi-grid start; writing it is refused (`integrals.snk-start-level`) |
 
 ### `[dispersion]`
 

@@ -514,7 +514,7 @@ bumped whenever a consumer must notice a change (§7).
 
 | Key | Type | Meaning |
 |---|---|---|
-| `schema_version` | int | The schema version; currently 60 (`RunResult::kSchemaVersion`) |
+| `schema_version` | int | The schema version; currently 61 (`RunResult::kSchemaVersion`) |
 | `build` | object | The image's instruction-set identity: `isa_tiers_carried` — the tiers the binary carries, baseline first (`["baseline"]`, `["avx2"]`, or both in a dispatch image) — and `isa_selected` — the tier this host selected (`"avx2"` or `"baseline"`). **Always present**: every run is produced by an image that can answer both, so a consumer never has to tell an absent block from a baseline one. It is the record's own evidence of which instruction-set lane produced the numbers, which is what the cross-tier claim is checked against |
 | `molecule_units` | string | The unit the run's geometry was **read under** — the RESOLVED `[molecule] units` value, `"angstrom"` or `"bohr"`, never a request left for a consumer to apply. **Always present**, and `"angstrom"` is the value an absent key resolves to (the parser's default is a judgement, and the disclosure rule makes a judgement stateable). It exists so a record is self-describing on the one convention that is easy to misread (Ångström versus Bohr): a reader holding the JSON alone can tell at what scale the geometry was read without consulting the input file. It describes the INPUT, not the numbers — the internal geometry is Bohr under either value |
 | `converged` | bool | True when a convergence criterion fired |
@@ -1252,7 +1252,8 @@ kLoose, C24 kNormal — each to the number its own run recorded):
 ### 3.11 `fock_plan`
 
 The Fock-build planner's decision, present exactly when the input wrote
-`[builder] coulomb_half` or `[builder] exchange_half` (§8.6):
+`[builder] coulomb_half`, `[builder] exchange_half` (§8.6) or
+`[builder] exchange_screen` (§8.7):
 
 ```json
 "fock_plan": {
@@ -1393,6 +1394,57 @@ attenuated kernel walk with `Q^K` bounds. `coulomb_blocks_evaluated` and
 `erf_blocks_evaluated` count each evaluated block once per channel whose
 coefficient is non-zero, because the dual-channel recurrence evaluates both
 channels in the same block.
+
+### 3.14 `plan`
+
+The resolved algorithm plan: the SCF axes the run chose, where each value came
+from, the deterministic planning pass's counted work, and one human log line.
+Present on every run that reached the plan resolution.
+
+```json
+"plan": {
+  "version": 1,
+  "source": "fallback",
+  "calibration": null,
+  "axes": [
+    {"name": "coulomb", "value": "direct", "source": "fallback"},
+    {"name": "exchange", "value": "direct", "source": "fallback"},
+    {"name": "exchangeScreen", "value": "quartet", "source": "fallback"},
+    {"name": "integralStore", "value": "lean", "source": "fallback"},
+    {"name": "responseStore", "value": "in_memory", "source": "fallback"},
+    {"name": "device", "value": "cpu", "source": "fallback"},
+    {"name": "responseBatch", "value": 32, "source": "fallback"}
+  ],
+  "nIter": null,
+  "crossoverIterations": null,
+  "counts": {"pairs": 0, "w_q": [0, 0, 0, 0, 0, 0, 0, 0, 0], "visits": 0,
+             "w_3c": [0, 0, 0, 0, 0, 0, 0, 0, 0], "farPairs": 0, "m2l": 0, "storeBytes": 0},
+  "admissible": [],
+  "log": "plan: direct/direct/quartet integralStore=lean device=cpu by the size ladder (no calibration installed); no time prediction"
+}
+```
+
+- `source` is `"model"`, `"mixed"` or `"fallback"`. Without an installed
+  calibration it is `"fallback"`, `calibration` is null, and no prediction key
+  (`estimatedSeconds` on the block, `predictedSeconds` on an axis or an
+  admissible entry) is emitted - the fallback claims no prediction rather than
+  reporting a zero.
+- `axes` lists every v1 axis in the fixed order: `coulomb` (`direct` | `ri_j`
+  | `qfmm`), `exchange` (`direct` | `ri_jk`), `exchangeScreen` (`quartet` |
+  `link` | `none`), `integralStore` and `responseStore` (`lean` | `in_memory` |
+  `blocked` | `disk`), `device` (`cpu` | `gpu` | `gpu_split`) and
+  `responseBatch` (integer). Each axis's `source` is `user`, `preset`, `model`
+  or `fallback`.
+- `counts` is the deterministic planning pass's integer work count (no
+  timing): `pairs` canonical shell pairs, `w_q` the quartet work unit summed
+  per L bucket, `visits` the candidate visits (for a mixed plan such as
+  ri_j_link the sum of the RI candidate triples and the direct exchange
+  candidate quartets), `w_3c` the 3-index work unit summed per L bucket,
+  `farPairs` and `m2l` the QFMM far-field interaction and M2L term counts, and
+  `storeBytes` the counted integral-store bytes (store bytes only, not a
+  peak-resident estimate).
+- `admissible` lists the admissible plans the model considered; empty in the
+  fallback.
 
 ## 4. Units
 
@@ -1740,6 +1792,10 @@ Always present, at the top level beside `method` and `functional`:
 | `requested_by` | string | `axes` \| `fock_builder` \| `ladder` — which input form produced it |
 | `legacy_spelling` | string | the single-word `[method] fock_builder` setting when that form was used; absent otherwise |
 | `deprecated_key` | string | `method.fock_builder`; present exactly with `legacy_spelling` |
+| `exchange_screen` | string | `quartet` \| `link` \| `none` — the exchange screen the run used |
+| `link_threshold` | number | present for `link`: the preset's density threshold tau |
+| `link_walk_threshold` | number | present for `link`: tau/4, the LinK walk's internal threshold |
+| `link_quartets` | integer | present when the LinK screen ran: the run's total kept canonical quartets |
 
 All members are read from the resolved selection, not from the input. The rung
 records under `resources_resolved` report the disk and blocked tiers; this
@@ -1752,7 +1808,7 @@ Two optional keys refine the whole-builder selection per half:
 | key | values | meaning |
 |---|---|---|
 | `[builder] coulomb_half` | `direct` \| `ri_j_link` \| `ri_jk` \| `qfmm` | the family whose half adapter supplies J |
-| `[builder] exchange_half` | the same four words | the family whose half adapter supplies K |
+| `[builder] exchange_half` | the same four words plus `sn_k` | the family whose half adapter supplies K; `sn_k` is the exchange-only semi-numerical provider |
 
 An unwritten half defaults to the resolved whole-selection family (the
 `integral_family` axis if written, otherwise the size ladder's pick), so one
@@ -1773,7 +1829,12 @@ exchange_half = "ri_jk"
 `ri_jk` is the tree's density-fitted K (occ-RI-K from the full-RI builder).
 `exchange_half = "ri_j_link"` is also accepted and names the RI-J link
 family's exchange half, the nested direct kernel; the record's
-`fock_plan.exchange.kernel` says `"exact"` there.
+`fock_plan.exchange.kernel` says `"exact"` there. `exchange_half = "sn_k"` names
+the semi-numerical exchange provider (provider class `semi_numerical`, kernel
+`semi_numerical`, bare `K` accounting); it is exchange-only, so
+`integral_family = "sn_k"` and `coulomb_half = "sn_k"` are refused. The provider
+table entry carries `capabilities.secondDerivatives = false`, so a plan that
+needs second derivatives (Hessian, CPHF-on-nuclei) is refused before costing.
 
 A half key is refused together with `[method] fock_builder`, and a pair that breaks
 a constraint is refused naming the constraint and the half: the separate
@@ -1781,6 +1842,56 @@ Kohn-Sham J[D] energy seam, a per-spin lane whose provider has no per-spin
 adapter, a fitted half with no auxiliary basis, the RI disk rung, the device
 backend, and the whole-builder keys `method.ri_orbit_expansion` and
 `method.eri_cache_store` on a mixed plan. Mixed pairs run only on the
-restricted lanes (`rhf`, `rks`), and only for `direct` with `ri_j_link` or
-`ri_jk`; other mixed pairs are refused by name rather than substituted. The
-record's `fock_plan` block (§3.11) states the resolved plan.
+restricted lanes (`rhf`, `rks`): a `direct` Coulomb half against a `ri_j_link`,
+`ri_jk` or separate `direct` exchange half, or an `ri_j_link` or `qfmm` Coulomb
+half against a separate `direct` exchange half; other mixed pairs are refused by
+name rather than substituted. The record's `fock_plan` block (§3.11) states the
+resolved plan.
+
+### 8.7 The exchange screen key: `exchange_screen`
+
+| key | values | default | meaning |
+|---|---|---|---|
+| `[builder] exchange_screen` | `quartet` \| `link` \| `none` | `quartet` | the screen that chooses the exchange quartets |
+
+`quartet` is the density-weighted gate over the Schwarz neighbour list (the
+direct builder's default). `link` is the LinK exchange screen: the sorted
+shell-list candidate walk over the exchange-only density gate, whose kept
+quartet set equals the default exchange-only gate's and whose routing is
+unchanged. It needs the direct exchange kernel (`exchange_half = "direct"` or
+`"ri_j_link"`, whose exchange is the nested direct kernel) and pairs with a
+separate Coulomb half: `coulomb_half = "ri_j_link"`, `"qfmm"`, or a separate
+direct J (`coulomb_half = "direct"` with `exchange_half = "direct"` runs two
+direct builders on the restricted lanes). All three pairings are executed by the
+restricted-lane mixed wiring. A fused J+K request is refused with
+`integrals.link-coulomb-unserved`; the device builder with
+`integrals.link-device-unserved`; the LightPath chunk loop and the precision
+ladder with `integrals.link-route-unserved`; and attenuated or Gaussian exchange
+kernels with `integrals.link-kernel-unserved`. `none` is the exact unscreened
+exchange reference on an exchange-only build (the general kernel's comparison
+arm). A custom screen on a pure Kohn-Sham functional that builds no exchange is
+refused (`driver.fock-plan.exchange-half-on-pure-kohn-sham`), and `storage_tier =
+"lean"` is refused with it because the lean member has no alternative exchange
+screen.
+
+The record's `builder_axes` block carries `exchange_screen` (the screen actually
+used) and, for `link`, `link_threshold` (the preset's density threshold tau),
+`link_walk_threshold` (tau/4, the walk's internal threshold) and
+`link_quartets` (the run's total kept canonical quartets over its exchange
+builds). The per-call `.stats` trace line carries `exchange_screen`,
+`link_quartets`, `link_walk_visits`, `link_emitted`, `link_list_entries` and
+`link_density_kind` (`scf-full` or `scf-increment`, the density provenance of
+the driver's SCF rows; the CI-lite library test labels its own synthetic row
+`model_banded`, so it never reads as converged-SCF evidence).
+
+
+### 8.8 The semi-numerical exchange block: `[snk]`
+
+The `[snk]` block configures the sn-K grid and fit when `[builder] exchange_half =
+"sn_k"`; on any other plan the block is refused rather than silently ignored.
+Every key is optional and defaults to the sn-K catalogue defaults:
+`level = 2` (1 coarse, 2 default, 3 fine), `fit = "symmetric"` (`symmetric` or
+`none`, the recorded negative control), `trim_weight = 1e-15`,
+`tau_ao = 1e-10`, `tau_density = 1e-8`, and `point_batch = 128`. The key
+`start_level` is reserved for a later multi-grid start and is refused with
+`integrals.snk-start-level` when written.

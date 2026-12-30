@@ -16,6 +16,7 @@
 #include "internal/md_batch.hpp"
 #include "internal/md_vrr_3c.hpp"
 #include "internal/ri_orbit_action.hpp"
+#include "internal/ri_product_space.hpp"
 #include "internal/tensor_eigen_bridge.hpp"
 #include "qcx/backend/cpu_backend.hpp"
 #include "qcx/integrals/eri_batch.hpp"
@@ -2330,6 +2331,7 @@ qcx::Result<RiJkFockBuilder> RiJkFockBuilder::Create(
 
     FockBuildOptions exchangeOptions;
     exchangeOptions.accuracy = options.accuracy;
+    exchangeOptions.exchangeScreen = options.exchangeScreen;
     exchangeOptions.maxBatchBytes = effectiveOptions.maxBatchBytes;
     exchangeOptions.useDensityScreening = true;
     exchangeOptions.useCertifiedMixedPrecision = options.accuracy != AccuracyPreset::kTight;
@@ -2680,6 +2682,163 @@ qcx::Result<qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>> RiJkFockBuilde
     return std::move(*tensor);
 }
 
+qcx::Result<std::vector<qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>>>
+RiJkFockBuilder::BuildCoulombMany(
+    std::span<const qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>> densities) const {
+    const State& state = *_state;
+
+    if (densities.empty())
+    {
+        return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                                          "BuildCoulombMany needs at least one density"});
+    }
+
+    const std::size_t n = state._exchange.CoreHamiltonian().Shape()[0];
+    const Eigen::Index n2 = static_cast<Eigen::Index>(n * n);
+    std::vector<qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>> results;
+    results.reserve(densities.size());
+
+    for (std::size_t index = 0; index < densities.size(); ++index)
+    {
+        if (densities[index].Shape()[0] != n || densities[index].Shape()[1] != n)
+        {
+            return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                                              "BuildCoulombMany density " + std::to_string(index) +
+                                                  " is not nBasis x nBasis for this basis set"});
+        }
+
+        auto output = qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>::Create({n, n});
+
+        if (!output.has_value())
+        {
+            return std::unexpected(output.error());
+        }
+
+        results.push_back(std::move(*output));
+    }
+
+    if (_state->_lightRung.has_value())
+    {
+        for (std::size_t index = 0; index < densities.size(); ++index)
+        {
+            const auto& density = densities[index];
+            Eigen::VectorXd dVec(n2);
+
+            for (std::size_t u = 0; u < n; ++u)
+            {
+                for (std::size_t v = 0; v < n; ++v)
+                {
+                    dVec(static_cast<Eigen::Index>(u * n + v)) = density(u, v);
+                }
+            }
+
+            auto coulombVector = BuildRiCoulombVector(dVec, n);
+
+            if (!coulombVector.has_value())
+            {
+                return std::unexpected(coulombVector.error());
+            }
+
+            for (std::size_t u = 0; u < n; ++u)
+            {
+                for (std::size_t v = 0; v < n; ++v)
+                {
+                    results[index](u, v) = (*coulombVector)(static_cast<Eigen::Index>(u * n + v));
+                }
+            }
+
+            results[index].MarkHostDirty();
+        }
+
+        return results;
+    }
+
+    const auto product = [&state](const Eigen::MatrixXd& a, const Eigen::MatrixXd& b) {
+#ifdef QcxHasCuda
+        if (state._options.useCudaGemm)
+        {
+            return CublasProduct(a, b);
+        }
+#endif
+        return qcx::linalg::DenseMultiply(a, b);
+    };
+
+    const Eigen::Index bytesPerDensity = 8 * n2;
+
+    for (std::size_t start = 0; start < densities.size();)
+    {
+        std::size_t count = static_cast<std::size_t>(std::max<Eigen::Index>(
+            1, static_cast<Eigen::Index>(state._options.maxBatchBytes) / bytesPerDensity));
+        count = std::min(count, densities.size() - start);
+        Eigen::MatrixXd dMatrix(n2, static_cast<Eigen::Index>(count));
+
+        for (std::size_t offset = 0; offset < count; ++offset)
+        {
+            const auto& density = densities[start + offset];
+            const Eigen::Index column = static_cast<Eigen::Index>(offset);
+
+            for (std::size_t u = 0; u < n; ++u)
+            {
+                for (std::size_t v = 0; v < n; ++v)
+                {
+                    dMatrix(static_cast<Eigen::Index>(u * n + v), column) = density(u, v);
+                }
+            }
+        }
+
+        const Eigen::MatrixXd riTranspose = state._riMatrix.transpose();
+        auto vColumns = product(riTranspose, dMatrix);
+
+        if (!vColumns.has_value())
+        {
+            return std::unexpected(vColumns.error());
+        }
+
+        const Eigen::MatrixXd transformed =
+            state._metricEigenvectors * (state._inverseMetricEigenvalues.asDiagonal() *
+                                         (state._metricEigenvectors.transpose() * *vColumns));
+        auto jColumns = product(state._riMatrix, transformed);
+
+        if (!jColumns.has_value())
+        {
+            return std::unexpected(jColumns.error());
+        }
+
+        for (std::size_t offset = 0; offset < count; ++offset)
+        {
+            const Eigen::Index column = static_cast<Eigen::Index>(offset);
+
+            for (std::size_t u = 0; u < n; ++u)
+            {
+                for (std::size_t v = 0; v < n; ++v)
+                {
+                    results[start + offset](u, v) =
+                        2.0 * (*jColumns)(static_cast<Eigen::Index>(u * n + v), column);
+                }
+            }
+
+            results[start + offset].MarkHostDirty();
+        }
+
+        start += count;
+    }
+
+    return results;
+}
+
+qcx::Result<JkManyResult> RiJkFockBuilder::BuildExchangeMany(
+    std::span<const JkRequest> requests) const {
+    std::vector<JkRequest> exchangeRequests;
+    exchangeRequests.reserve(requests.size());
+
+    for (const JkRequest& request : requests)
+    {
+        exchangeRequests.push_back(JkRequest{request.density, request.symmetry, false, true});
+    }
+
+    return _state->_exchange.BuildJkMany(exchangeRequests);
+}
+
 qcx::Result<Eigen::VectorXd> RiJkFockBuilder::BuildRiCoulombVector(
     const Eigen::VectorXd& densityVector, std::size_t n) const {
     const State& state = *_state;
@@ -2804,5 +2963,97 @@ qcx::Result<Eigen::VectorXd> RiJkFockBuilder::BuildRiCoulombVector(
     // it.
     return 2.0 * j;
 }
+
+namespace internal {
+
+class ProductSpaceBuilderFactory {
+public:
+    static qcx::Result<RiJkFockBuilder> Create(
+        const qcx::molecule::Molecule& molecule,
+        const qcx::basisset::BasisSet& basisSet,
+        const qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>& coreHamiltonian,
+        const Eigen::MatrixXd& riMatrix,
+        const Eigen::MatrixXd& metric,
+        const RiEngineOptions& options) {
+        if (options.maxBatchBytes == 0)
+        {
+            return std::unexpected(
+                qcx::Error{qcx::ErrorCode::kInvalidArgument, "maxBatchBytes must be positive"});
+        }
+
+        const Eigen::Index basis = coreHamiltonian.Shape()[0];
+
+        if (riMatrix.rows() != basis * basis || metric.rows() != metric.cols() ||
+            riMatrix.cols() != metric.rows())
+        {
+            return std::unexpected(qcx::Error{
+                qcx::ErrorCode::kInvalidArgument,
+                "exact product-space RI: the dense contraction and metric shapes do not match "
+                "the basis"});
+        }
+
+        const Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> solver(metric);
+
+        if (solver.info() != Eigen::Success)
+        {
+            return std::unexpected(
+                qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                           "exact product-space RI: metric eigenproblem failed"});
+        }
+
+        const Eigen::VectorXd& eigenvalues = solver.eigenvalues();
+        const double lambdaMax = eigenvalues.maxCoeff();
+        const double floor = options.metricFloorEpsilon * lambdaMax;
+        Eigen::VectorXd inverse(eigenvalues.size());
+
+        for (Eigen::Index i = 0; i < eigenvalues.size(); ++i)
+        {
+            inverse(i) = eigenvalues(i) >= floor ? 1.0 / eigenvalues(i) : 0.0;
+        }
+
+        if (lambdaMax <= 0.0 || !(inverse.array() > 0.0).any())
+        {
+            return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                                              "exact product-space RI: the product metric is "
+                                              "degenerate below the floor"});
+        }
+
+        FockBuildOptions exchangeOptions;
+        exchangeOptions.accuracy = options.accuracy;
+        exchangeOptions.maxBatchBytes = options.maxBatchBytes;
+        exchangeOptions.useDensityScreening = true;
+        exchangeOptions.useCertifiedMixedPrecision = options.accuracy != AccuracyPreset::kTight;
+        exchangeOptions.buildExchangeOnly = true;
+        exchangeOptions.workspaceBudget = options.workspaceBudget;
+        auto exchange =
+            DirectJkFockBuilder::Create(molecule, basisSet, coreHamiltonian, exchangeOptions);
+
+        if (!exchange.has_value())
+        {
+            return std::unexpected(exchange.error());
+        }
+
+        auto state = std::make_shared<RiJkFockBuilder::State>(riMatrix,
+                                                              solver.eigenvectors(),
+                                                              std::move(inverse),
+                                                              std::move(*exchange),
+                                                              options,
+                                                              std::nullopt);
+        return RiJkFockBuilder(std::move(state));
+    }
+};
+
+qcx::Result<RiJkFockBuilder> CreateExactProductSpaceBuilderForTesting(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basisSet,
+    const qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>& coreHamiltonian,
+    const Eigen::MatrixXd& riMatrix,
+    const Eigen::MatrixXd& metric,
+    const RiEngineOptions& options) {
+    return ProductSpaceBuilderFactory::Create(
+        molecule, basisSet, coreHamiltonian, riMatrix, metric, options);
+}
+
+} // namespace internal
 
 } // namespace qcx::integrals

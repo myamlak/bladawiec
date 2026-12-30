@@ -658,8 +658,8 @@ fock_builder = "qfmm"
 )",
                                         kRequest));
     ASSERT_FALSE(outcome.has_value()) << "a qfmm reference was differentiated";
-    EXPECT_EQ(outcome.error().code, qcx::ErrorCode::kUnimplemented);
-    EXPECT_EQ(outcome.error().id, qcx::driver::refusal::kQfmmGradientBuilderUnserved.id)
+    EXPECT_EQ(outcome.error().code, qcx::ErrorCode::kInvalidArgument);
+    EXPECT_EQ(outcome.error().id, qcx::driver::refusal::kPlanExplicitInadmissible.id)
         << outcome.error().message;
 }
 
@@ -681,7 +681,7 @@ fock_builder = "ri_j_link"
 
 TEST(TotalGradientTest, ASpinMultipoleRunIsRefusedByName) {
     // The same admission on the multipole family: no open-shell gradient
-    // route exists, and the four-index energy is not the run's.
+    // route exists, and the algorithm plan refuses the explicit choice.
     const auto path = TempInputPath("spin-qfmm");
     auto outcome = RunFile(path,
                            HydrogenToml(R"(type = "uhf"
@@ -689,8 +689,8 @@ fock_builder = "qfmm"
 )",
                                         kRequest));
     ASSERT_FALSE(outcome.has_value()) << "a qfmm open-shell reference was differentiated";
-    EXPECT_EQ(outcome.error().code, qcx::ErrorCode::kUnimplemented);
-    EXPECT_EQ(outcome.error().id, qcx::driver::refusal::kQfmmGradientBuilderUnserved.id)
+    EXPECT_EQ(outcome.error().code, qcx::ErrorCode::kInvalidArgument);
+    EXPECT_EQ(outcome.error().id, qcx::driver::refusal::kPlanExplicitInadmissible.id)
         << outcome.error().message;
 }
 

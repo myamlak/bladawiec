@@ -271,4 +271,140 @@ TEST(FockPlannerTest, TheDeviceBackendCannotServeAHalf) {
     EXPECT_EQ(plan.error().id, qcx::driver::refusal::kDeviceHalfRequestUnserved.id);
 }
 
+TEST(FockPlannerTest, LinkScreenKeepsTheDirectHalvesSeparate) {
+    FockPlanRequest request;
+    request.coulombFamily = IntegralFamily::kDirect;
+    request.exchangeFamily = IntegralFamily::kDirect;
+    request.exchangeScreen = qcx::integrals::ExchangeScreen::kLink;
+
+    auto plan = PlanFockBuild(request);
+
+    ASSERT_TRUE(plan.has_value());
+    EXPECT_TRUE(plan->mixed);
+    EXPECT_TRUE(plan->separateDirectHalves);
+    EXPECT_FALSE(plan->sameProvider);
+    EXPECT_EQ(plan->exchangeScreen, "link");
+    ASSERT_TRUE(plan->exchange.has_value());
+    EXPECT_EQ(plan->exchange->provider, "direct");
+    EXPECT_NE(std::find(plan->constraintsChecked.begin(),
+                        plan->constraintsChecked.end(),
+                        "exchange_screen"),
+              plan->constraintsChecked.end());
+}
+
+TEST(FockPlannerTest, LinkScreenPairsWithARiJLinkCoulombHalf) {
+    FockPlanRequest request;
+    request.coulombFamily = IntegralFamily::kRiJLink;
+    request.exchangeFamily = IntegralFamily::kDirect;
+    request.coulombAuxBasis = std::string("def2-universal-jfit");
+    request.exchangeScreen = qcx::integrals::ExchangeScreen::kLink;
+
+    auto plan = PlanFockBuild(request);
+
+    ASSERT_TRUE(plan.has_value());
+    EXPECT_TRUE(plan->mixed);
+    EXPECT_FALSE(plan->separateDirectHalves);
+    EXPECT_EQ(plan->exchangeScreen, "link");
+    EXPECT_EQ(plan->coulomb.provider, "ri_j_link");
+    ASSERT_TRUE(plan->exchange.has_value());
+    EXPECT_EQ(plan->exchange->provider, "direct");
+}
+
+TEST(FockPlannerTest, LinkScreenOnAPureKohnShamRunIsRefused) {
+    FockPlanRequest request;
+    request.coulombFamily = IntegralFamily::kDirect;
+    request.kohnSham = true;
+    request.exchangeRequired = false;
+    request.exchangeScreen = qcx::integrals::ExchangeScreen::kLink;
+
+    auto plan = PlanFockBuild(request);
+
+    ASSERT_FALSE(plan.has_value());
+    EXPECT_EQ(plan.error().id, qcx::driver::refusal::kExchangeHalfOnPureKohnSham.id);
+}
+
+TEST(FockPlannerTest, LinkScreenNeedsAnExactExchangeHalf) {
+    FockPlanRequest request;
+    request.coulombFamily = IntegralFamily::kDirect;
+    request.exchangeFamily = IntegralFamily::kRiJk;
+    request.exchangeAuxBasis = std::string("def2-universal-jkfit");
+    request.exchangeScreen = qcx::integrals::ExchangeScreen::kLink;
+
+    auto plan = PlanFockBuild(request);
+
+    ASSERT_FALSE(plan.has_value());
+    EXPECT_EQ(plan.error().code, qcx::ErrorCode::kInvalidArgument);
+    EXPECT_NE(plan.error().message.find("exchange_screen"), std::string::npos);
+}
+
+TEST(FockPlannerTest, SemiNumericalExchangeIsTheNinthExchangeOnlyProvider) {
+    const auto providers = qcx::driver::FockHalfProviders();
+    ASSERT_EQ(providers.size(), 9u);
+
+    const auto exchange =
+        qcx::driver::FindFockHalfProvider(IntegralFamily::kSemiNumericalK, FockHalfRole::kExchange);
+    ASSERT_TRUE(exchange.has_value());
+    EXPECT_EQ(exchange->providerClass, FockProviderClass::kSemiNumerical);
+    EXPECT_EQ(exchange->accounting, FockHalfAccounting::kExchangeBare);
+    EXPECT_TRUE(exchange->capabilities.exposesHalf);
+    EXPECT_TRUE(exchange->capabilities.perSpinAdapter);
+    EXPECT_FALSE(exchange->capabilities.auxiliaryRequired);
+    EXPECT_FALSE(exchange->capabilities.diskRungSuppliesHalf);
+    EXPECT_FALSE(exchange->capabilities.coulombOnly);
+    EXPECT_FALSE(exchange->capabilities.exactKernel);
+    EXPECT_FALSE(exchange->capabilities.secondDerivatives);
+
+    EXPECT_FALSE(
+        qcx::driver::FindFockHalfProvider(IntegralFamily::kSemiNumericalK, FockHalfRole::kCoulomb)
+            .has_value());
+
+    FockPlanRequest request;
+    request.coulombFamily = IntegralFamily::kDirect;
+    request.exchangeFamily = IntegralFamily::kSemiNumericalK;
+    auto plan = PlanFockBuild(request);
+    ASSERT_TRUE(plan.has_value()) << plan.error().message;
+    EXPECT_TRUE(plan->mixed);
+    ASSERT_TRUE(plan->exchange.has_value());
+    EXPECT_EQ(plan->exchange->provider, "sn_k");
+    EXPECT_EQ(plan->exchange->providerClass, "semi_numerical");
+    EXPECT_EQ(plan->exchange->kernel, "semi_numerical");
+    EXPECT_EQ(plan->exchange->accounting, "K");
+    EXPECT_FALSE(plan->exchange->auxBasis.has_value());
+}
+
+TEST(FockPlannerTest, SecondDerivativePlansExcludeSemiNumericalAndFullRi) {
+    FockPlanRequest snk;
+    snk.coulombFamily = IntegralFamily::kDirect;
+    snk.exchangeFamily = IntegralFamily::kSemiNumericalK;
+    snk.secondDerivatives = true;
+
+    auto refused = PlanFockBuild(snk);
+    ASSERT_FALSE(refused.has_value());
+    EXPECT_EQ(refused.error().code, qcx::ErrorCode::kUnimplemented);
+    EXPECT_EQ(refused.error().id, qcx::driver::refusal::kHalfSecondDerivativeUnserved.id);
+    EXPECT_NE(refused.error().message.find("sn_k"), std::string::npos);
+
+    FockPlanRequest fullRi;
+    fullRi.coulombFamily = IntegralFamily::kDirect;
+    fullRi.exchangeFamily = IntegralFamily::kRiJk;
+    fullRi.exchangeAuxBasis = std::string("def2-universal-jkfit");
+    fullRi.secondDerivatives = true;
+
+    auto refusedRi = PlanFockBuild(fullRi);
+    ASSERT_FALSE(refusedRi.has_value());
+    EXPECT_EQ(refusedRi.error().code, qcx::ErrorCode::kUnimplemented);
+
+    FockPlanRequest direct;
+    direct.coulombFamily = IntegralFamily::kDirect;
+    direct.exchangeFamily = IntegralFamily::kDirect;
+    direct.secondDerivatives = true;
+
+    auto allowed = PlanFockBuild(direct);
+    ASSERT_TRUE(allowed.has_value()) << allowed.error().message;
+    EXPECT_NE(std::find(allowed->constraintsChecked.begin(),
+                        allowed->constraintsChecked.end(),
+                        "second_derivatives"),
+              allowed->constraintsChecked.end());
+}
+
 } // namespace

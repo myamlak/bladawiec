@@ -32,6 +32,9 @@ QcxRefusal(KohnShamCoulombHalfUnserved, "driver.fock-plan.kohn-sham-coulomb-half
 QcxRefusal(PerSpinHalfAdapterAbsent, "driver.fock-plan.per-spin-half-adapter-absent", kUnimplemented,
            kPhase2,
            "a half's provider has no per-spin adapter for the per-spin Fock assembly")
+QcxRefusal(HalfSecondDerivativeUnserved, "driver.fock-plan.half-second-derivative-unserved",
+           kUnimplemented, kPhase2,
+           "a plan for second derivatives names a provider without an analytic second-derivative route")
 QcxRefusal(FittedHalfAuxiliaryBasisAbsent, "driver.fock-plan.fitted-half-aux-basis-absent",
            kInvalidArgument, kContract,
            "a fitted half requires an auxiliary basis and none could be resolved for it")
@@ -114,3 +117,7 @@ QcxRefusal(CertifiedLaneTightPreset, "driver.certified-lane.k-tight-preset", kIn
            "force_certified_lane is refused at accuracy = kTight, whose mixed-precision gate admits no quartet")
 QcxRefusal(DistributedStorageRoute, "driver.distributed-storage-route", kUnimplemented, kPhase2,
            "a distributed run refuses the storage-backed routes whose store file every rank would write")
+QcxRefusal(PlanExplicitInadmissible, "driver.plan.explicit-inadmissible", kInvalidArgument, kContract,
+           "an explicit plan choice that cannot serve the requested property, accuracy or budget is refused, never demoted")
+QcxRefusal(PlanBudgetExceeded, "driver.plan.budget-exceeded", kInvalidArgument, kContract,
+           "the plan's counted bytes exceed the run's memory or disk budget")

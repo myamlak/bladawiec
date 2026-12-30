@@ -16,6 +16,7 @@
 #include "qcx/io/run_input.hpp"
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -2086,6 +2087,16 @@ struct RunBuilderAxes {
     /// disclose, because a device requirement that cannot be met is a refusal
     /// rather than an arrangement.
     std::optional<std::string> device;
+    /// The exchange screen the run performed: "quartet" | "link" | "none".
+    std::string exchangeScreen = "quartet";
+    /// The LinK screen's density threshold tau (= DensityThreshold(accuracy))
+    /// and the walk's internal threshold tau/4, present when the run used the
+    /// LinK exchange screen.
+    std::optional<double> linkThreshold;
+    std::optional<double> linkWalkThreshold;
+    /// The run's total LinK kept canonical quartets over its exchange builds,
+    /// present when the LinK exchange screen ran.
+    std::optional<std::size_t> linkQuartets;
 };
 
 /// One half of the Fock-build plan (schema 49): the provider that supplies it
@@ -2151,6 +2162,69 @@ struct RunFockPlan {
     /// The planner's one-sentence reasoning: the request, the provider per
     /// half, and whether an intermediate was shared.
     std::string reasoning;
+};
+
+/// One axis of the algorithm plan record (schema 57): its name, chosen
+/// value, source ("user" | "preset" | "model" | "fallback") and - only when
+/// a calibration predicted it - its predicted seconds. A fallback axis has
+/// no predictedSeconds key: the fallback claims no prediction.
+/// \ingroup qcx-io
+struct RunPlanAxis {
+    std::string name; ///< "coulomb" | "exchange" | "exchangeScreen" | "integralStore" |
+                      ///< "responseStore" | "device" | "responseBatch".
+    std::string value; ///< The chosen value's record word.
+    std::string source; ///< "user" | "preset" | "model" | "fallback".
+    std::optional<double> predictedSeconds; ///< Present only when a model predicted it.
+};
+
+/// The algorithm plan's counted work (schema 57): the deterministic planning
+/// pass's integer counts. Every field is a count, never a time.
+/// \ingroup qcx-io
+struct RunPlanCounts {
+    std::uint64_t pairs = 0; ///< Canonical shell pairs.
+    std::array<std::uint64_t, 9>
+        wQ{}; ///< Quartet work-unit sums per L bucket (direct or QFMM near).
+    std::uint64_t visits = 0; ///< Candidate-quartet (or 3-index) visits.
+    std::array<std::uint64_t, 9> w3c{}; ///< 3-index work-unit sums per L bucket (RI plans).
+    std::uint64_t farPairs = 0; ///< QFMM far-field node pairs.
+    std::uint64_t m2l = 0; ///< QFMM M2L terms.
+    std::uint64_t storeBytes = 0; ///< Counted integral-store bytes.
+};
+
+/// The calibration identity an applied model used (schema 57).
+/// \ingroup qcx-io
+struct RunPlanCalibration {
+    std::string id; ///< Calibration record identifier.
+    std::string sha256; ///< Digest of the record.
+};
+
+/// One admissible plan the model considered (schema 57). The fallback lists
+/// none; when a calibration is installed the list carries each admissible
+/// plan's label and predicted seconds.
+/// \ingroup qcx-io
+struct RunPlanAdmissible {
+    std::string plan; ///< Axis label ("coulomb/exchange/screen").
+    std::optional<double> predictedSeconds; ///< Predicted seconds when calibrated.
+};
+
+/// The algorithm plan block (schema 57), serialized as "plan": the resolved
+/// axes, their sources and (when calibrated) predicted seconds, the counted
+/// work of the planning pass, and one human log line. Present on every run
+/// that reached the plan resolution. Without an installed calibration the
+/// source is "fallback", `calibration` is absent, and every prediction key
+/// is absent (never zero): the fallback claims no prediction.
+/// \ingroup qcx-io
+struct RunPlan {
+    int version = 1; ///< Plan record version.
+    std::string source; ///< "model" | "mixed" | "fallback".
+    std::optional<RunPlanCalibration> calibration; ///< Present only when a record was applied.
+    std::vector<RunPlanAxis> axes; ///< Every axis, in the fixed order.
+    std::optional<double> estimatedSeconds; ///< Total prediction; absent in the fallback.
+    std::optional<int> nIter; ///< Calibration iteration count; absent in the fallback.
+    std::optional<int> crossoverIterations; ///< Iteration crossover; absent without a model.
+    RunPlanCounts counts; ///< The planning pass's counted work.
+    std::vector<RunPlanAdmissible> admissible; ///< Admissible plans; empty in the fallback.
+    std::string log; ///< One human log line.
 };
 
 /// The dispersion correction a run applied (schema 41), serialized as
@@ -2533,7 +2607,12 @@ struct RunResult {
     ///
     /// Schema 60 adds `excited_states` (RunExcitedStates), present exactly
     /// when the input has an `[excited_states]` block.
-    static constexpr int kSchemaVersion = 60;
+    ///
+    /// Schema 61 adds `plan` (RunPlan): the resolved algorithm plan with the
+    /// source of every axis, the counted work of the planning pass and one log
+    /// line. Without an installed calibration the source is "fallback" and no
+    /// prediction key is written.
+    static constexpr int kSchemaVersion = 61;
 
     /// The turn into the symmetry axes; absent for a molecule calculated as given.
     std::optional<RunOrientation> orientation;
@@ -2836,6 +2915,13 @@ struct RunResult {
     /// than a model. Appended last so the aggregate's earlier fields keep
     /// their positions.
     std::optional<RunXcScreening> xcScreening;
+
+    /// The algorithm plan block (schema 57, RunPlan), serialized as "plan".
+    /// Present on every run that reached the plan resolution; its
+    /// calibration and prediction keys are absent when no calibration is
+    /// installed. Appended last so the aggregate's earlier fields keep their
+    /// positions.
+    std::optional<RunPlan> plan;
 };
 
 /// Serializes a run result to the JSON schema (see the header note).

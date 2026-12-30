@@ -15,6 +15,7 @@
 #include "qcx/error.hpp"
 #include "qcx/integrals/accuracy.hpp"
 #include "qcx/integrals/fock_build.hpp"
+#include "qcx/integrals/jk_many.hpp"
 #include "qcx/integrals/symmetry_reduction.hpp"
 #include "qcx/memory/tensor.hpp"
 #include "qcx/molecule/molecule.hpp"
@@ -23,14 +24,24 @@
 #include <cstddef>
 #include <memory>
 #include <optional>
+#include <span>
 #include <vector>
 
 namespace qcx::integrals {
+
+namespace internal {
+class ProductSpaceBuilderFactory;
+}
 
 /// RI engine settings.
 /// \ingroup qcx-integrals
 struct RiEngineOptions {
     AccuracyPreset accuracy = AccuracyPreset::kNormal; ///< Passed to the direct-exchange side.
+    /// The exchange screen the nested direct-exchange half runs: kQuartet (the
+    /// default) or kLink (the LinK sorted-list walk). kNone is the exact
+    /// reference. Forwarded verbatim to the nested exchange-only
+    /// DirectJkFockBuilder's options.
+    ExchangeScreen exchangeScreen = ExchangeScreen::kQuartet;
     std::size_t maxBatchBytes = 512 * 1024 * 1024; ///< Per-class batch cap (512 MB).
     /// The exchange kernel of the K half: absent or the pure Coulomb kernel
     /// keeps the direct exchange-only BuildFock path unchanged; a
@@ -475,6 +486,37 @@ public:
         const qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>& density,
         FockBuildStats* statsOut = nullptr) const;
 
+    /// Builds the RI-J Coulomb half for a bounded batch of densities, one
+    /// result per input in input order, each equal to BuildCoulombOnly on the
+    /// same density (2 J_RI(density), the factor-of-two convention above).
+    ///
+    /// The batch is split into panels whose packed densities fit
+    /// `options.maxBatchBytes` (one panel at least, so a single density heavier
+    /// than the cap is its own panel, as in the derivative block cap); the
+    /// materialized rung contracts each panel against the one metric
+    /// eigenfactor and the one 3c matrix Create built, and the light rung
+    /// recomputes the panels through its retained payload without forming an
+    /// all-RHS tensor. No density is copied beyond one panel.
+    /// \param densities The densities, all n x n host-canonical tensors. At
+    /// least one is required.
+    /// \returns One Coulomb matrix per input, or an Error: kInvalidArgument
+    /// for an empty batch or a mis-shaped density, the light rung's or the
+    /// contraction's own error otherwise.
+    qcx::Result<std::vector<qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>>> BuildCoulombMany(
+        std::span<const qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>> densities) const;
+
+    /// Builds the exact-exchange half K(rho) for a bounded batch of
+    /// densities through the nested direct-exchange builder Create owns (the
+    /// same builder, accuracy preset and settings the fused and split
+    /// exchange calls use). Each result's `exchange` matrix is K(density);
+    /// `coulomb` stays empty.
+    /// \param requests The densities and their asserted symmetries; the
+    /// coulomb flag is ignored (only exchange is built).
+    /// \returns The exchange matrices and the direct build's counters, or an
+    /// Error: the nested builder's (request count 1..32, shape, symmetry or
+    /// route refusal).
+    qcx::Result<JkManyResult> BuildExchangeMany(std::span<const JkRequest> requests) const;
+
     /// Builds the exchange half on its own: the nested direct-exchange
     /// builder's result verbatim - H - K(rho), the exchange-only mode of
     /// fock_build.hpp's DirectJkFockBuilder that Create configured
@@ -547,6 +589,8 @@ public:
     const RiTermCounters& TermCounters() const noexcept;
 
 private:
+    friend class internal::ProductSpaceBuilderFactory;
+
     // The implementation state lives in the .cpp (Eigen stays
     // implementation-only).
     struct State;

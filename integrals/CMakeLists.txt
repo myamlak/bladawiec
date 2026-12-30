@@ -41,6 +41,7 @@ add_library(qcx-integrals ${QCX_MODULE_LIBRARY_TYPE}
   src/fock_contract_simd.cpp
   src/lean_fock_build.cpp
   src/incremental_fock.cpp
+  src/plan_counts.cpp
   src/precision_policy.cpp
   src/ri_engine.cpp
   src/ri_engine_chunk.cpp
@@ -58,6 +59,8 @@ add_library(qcx-integrals ${QCX_MODULE_LIBRARY_TYPE}
   src/internal/qfmm_multipole.cpp
   src/qfmm_fock_build.cpp
   src/qfmm_hf_build.cpp
+  src/snk_exchange.cpp
+  src/snk_grid.cpp
 )
 target_include_directories(qcx-integrals PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -72,7 +75,7 @@ target_compile_features(qcx-integrals PUBLIC cxx_std_23)
 # the internal kernel headers.
 target_link_libraries(qcx-integrals
   PUBLIC qcx-core qcx-molecule qcx-basisset qcx-memory ${_qcxBoysLibrary}
-  PRIVATE eigen qcx-linalg qcx-backend)
+  PRIVATE eigen qcx-linalg qcx-backend qcx-grid qcx-symmetry)
 # The engine caps consumed by the public limits.hpp and the internal
 # dispatch table (QcxIntegralsF32=0 is defined too so #if guards are
 # uniform).
@@ -275,6 +278,11 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
         tests/eri_cache_test.cpp
         tests/fock_build_test.cpp
         tests/fock_contract_body_test.cpp
+        tests/link_walk_test.cpp
+        tests/link_exchange_test.cpp
+        tests/link_scale_test.cpp
+        tests/snk_exchange_test.cpp
+        tests/snk_fit_adjoint_test.cpp
         tests/jk_many_test.cpp
         tests/distributed_fock_test.cpp
         tests/lean_direct_fock_builder_test.cpp
@@ -313,7 +321,7 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
     # qcx-backend is named explicitly: it is PRIVATE on qcx-integrals, so the
     # execution context header distributed_fock_test.cpp includes would not
     # otherwise reach this target's compile.
-    target_link_libraries(qcx-integrals-tests PRIVATE ${QCX_LINK_integrals} ${QCX_LINK_linalg} qcx-backend gtest gtest_main qcx-test-fixtures)
+    target_link_libraries(qcx-integrals-tests PRIVATE ${QCX_LINK_integrals} ${QCX_LINK_linalg} qcx-backend qcx-grid gtest gtest_main qcx-test-fixtures)
     # qcx-linalg is PRIVATE on qcx-integrals but its headers are required
     # at compile time here: screening_test.cpp reaches md_transform.hpp's
     # qcx/linalg/batched_ops.hpp through internal/fock_screen.hpp (the same

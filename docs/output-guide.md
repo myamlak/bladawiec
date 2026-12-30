@@ -92,7 +92,7 @@ its line endings are LF.
 ### The JSON document
 
 The same result goes to stdout as one JSON document, indented two spaces, with its keys in
-alphabetical order. It carries an integer `schema_version` (60 in this build); read that number
+alphabetical order. It carries an integer `schema_version` (61 in this build); read that number
 and ignore keys you do not use. The opening entries of one run's document, with the entries
 between them left out:
 
@@ -111,7 +111,7 @@ between them left out:
   "converged": true,
   "method": "rhf",
   "molecule_units": "angstrom",
-  "schema_version": 60,
+  "schema_version": 61,
   ...
 ```
 

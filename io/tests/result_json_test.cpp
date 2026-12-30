@@ -267,7 +267,8 @@ TEST(ResultJsonTest, SchemaVersionIsFiftyOne) {
     // kernel-walk screening counters).
     // v59 -> v60: `excited_states` is added, present exactly when the input
     // has an `[excited_states]` block.
-    EXPECT_EQ(qcx::io::RunResult::kSchemaVersion, 60);
+    // v60 -> v61: the top-level `plan` block (RunPlan) is added.
+    EXPECT_EQ(qcx::io::RunResult::kSchemaVersion, 61);
 }
 
 TEST(ResultJsonTest, TheExactExchangeBlockCarriesThePartsAndTheKernelCounters) {

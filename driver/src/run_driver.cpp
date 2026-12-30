@@ -19,6 +19,7 @@
 #include "qcx/backend/isa_tier.hpp"
 #include "qcx/backend/topology_profile.hpp"
 #include "qcx/basisset/basis_set.hpp"
+#include "qcx/driver/algorithm_plan.hpp"
 #include "qcx/driver/basis_counts.hpp"
 #include "qcx/driver/fock_planner.hpp"
 #include "qcx/driver/process_caps.hpp"
@@ -26,6 +27,7 @@
 #include "qcx/driver/selection_heuristic.hpp"
 #include "qcx/driver/selection_resolution.hpp"
 #include "qcx/grid/molecular_grid.hpp"
+#include "qcx/integrals/accuracy.hpp"
 #include "qcx/integrals/aux_basis.hpp"
 #include "qcx/integrals/eri_dense.hpp"
 #include "qcx/integrals/fock_build.hpp"
@@ -37,6 +39,7 @@
 #include "qcx/integrals/qfmm_hf_build.hpp"
 #include "qcx/integrals/ri_engine.hpp"
 #include "qcx/integrals/ri_full_fock.hpp"
+#include "qcx/integrals/snk_exchange.hpp"
 #include "qcx/io/molden_export.hpp"
 #include "qcx/io/result_json.hpp"
 #include "qcx/io/validate_input.hpp"
@@ -846,6 +849,10 @@ struct UhfRun {
     /// The range-separated exact-exchange work record, set when the run's
     /// functional is range-separated (the WiredUhfBuilders carrier).
     std::shared_ptr<qcx::driver::internal::RangeSeparatedExchangeCounters> rangeSeparatedCounters;
+
+    /// The run's total LinK kept canonical quartets over its recorded calls
+    /// (the per-call stats stream's sum), filled by the shared UHF tail.
+    std::size_t linkQuartetsTotal = 0;
 };
 
 qcx::Result<UhfRun> RunDirectUhfScf(
@@ -2681,9 +2688,22 @@ public:
         return _callCount;
     }
 
+    /// The run's total LinK kept quartets over the recorded calls: the sum of
+    /// FockBuildStats::linkQuartets over the calls whose exchange screen ran
+    /// the LinK walk.
+    /// \returns The total kept canonical quartets.
+    std::size_t LinkQuartetsTotal() const noexcept {
+        return _linkQuartetsTotal;
+    }
+
     void Record(const qcx::integrals::FockBuildStats& stats,
                 std::size_t exchangeOccupied,
                 std::chrono::nanoseconds totalWall) {
+        if (stats.exchangeScreen == qcx::integrals::ExchangeScreen::kLink)
+        {
+            _linkQuartetsTotal += stats.linkQuartets;
+        }
+
         if (!_stream.is_open())
         {
             return;
@@ -2713,7 +2733,13 @@ public:
                 << " np=" << stats.significantPairCount << " g=" << stats.primitiveProductSum
                 << " xvol=" << significantQuartets * exchangeOccupied << " merge=" << std::fixed
                 << std::setprecision(6) << mergeSeconds << std::defaultfloat
-                << " fpb=" << eriIntensity << '\n';
+                << " fpb=" << eriIntensity
+                << " exchange_screen=" << qcx::io::ToString(stats.exchangeScreen)
+                << " link_quartets=" << stats.linkQuartets
+                << " link_walk_visits=" << stats.linkWalkVisits
+                << " link_emitted=" << stats.linkEmitted
+                << " link_list_entries=" << stats.linkListEntries << " link_density_kind="
+                << (stats.linkDensityIncrement ? "scf-increment" : "scf-full") << '\n';
         _stream.flush();
     }
 
@@ -2880,6 +2906,7 @@ private:
     std::ofstream _stream;
     std::chrono::steady_clock::time_point _epoch{};
     long long _callCount = 0;
+    std::size_t _linkQuartetsTotal = 0;
 };
 
 // The silent-empty-trace guard: a run asked for a per-call trace
@@ -3977,6 +4004,52 @@ qcx::driver::internal::HalfFockFn MakeDirectKernelKsHalf(
         }
 
         return Eigen::MatrixXd(coreHamiltonian - ToMatrix(*built->matrices[0].exchange));
+    };
+}
+
+// The semi-numerical exchange half: bare K_sn(rho) symmetrised (the SCF
+// Fock is 1/2(K_sn + K_sn^T)), converted to the composition's exchange-half
+// accounting H - K(rho). The RHF composition subtracts the one duplicate core
+// Hamiltonian; the Kohn-Sham seam uses H - K(rho) directly. The grid and fit
+// are the caller's, built once from the [snk] block before the SCF starts.
+qcx::driver::internal::HalfFockFn MakeSnkKsHalf(const qcx::molecule::Molecule& molecule,
+                                                const qcx::basisset::BasisSet& basis,
+                                                const Eigen::MatrixXd& coreHamiltonian,
+                                                const qcx::integrals::SnkGrid& grid,
+                                                const qcx::integrals::SnkOptions& options) {
+    struct State {
+        const qcx::molecule::Molecule* molecule = nullptr;
+        const qcx::basisset::BasisSet* basis = nullptr;
+        Eigen::MatrixXd core;
+        qcx::integrals::SnkGrid grid;
+        qcx::integrals::SnkOptions options;
+    };
+
+    auto state = std::make_shared<State>();
+    state->molecule = &molecule;
+    state->basis = &basis;
+    state->core = coreHamiltonian;
+    state->grid = grid;
+    state->options = options;
+    return [state](const Eigen::MatrixXd& spatialDensity) -> qcx::Result<Eigen::MatrixXd> {
+        auto rho = ToTensor(spatialDensity);
+
+        if (!rho.has_value())
+        {
+            return std::unexpected(rho.error());
+        }
+
+        auto k = qcx::integrals::BuildSnkExchangeMatrix(
+            *state->molecule, *state->basis, *rho, state->grid, state->options);
+
+        if (!k.has_value())
+        {
+            return std::unexpected(k.error());
+        }
+
+        const Eigen::MatrixXd raw = ToMatrix(*k);
+        const Eigen::MatrixXd symmetrised = 0.5 * (raw + raw.transpose());
+        return state->core - symmetrised;
     };
 }
 
@@ -5347,6 +5420,7 @@ qcx::Result<UhfRun> RunUhfScfWithBuilder(
     // wired no collector.
     run.xcScreening = SnapshotXcScreening(wired.xcCounts);
     run.rangeSeparatedCounters = std::move(wired.rangeSeparatedCounters);
+    run.linkQuartetsTotal = statsStream.LinkQuartetsTotal();
     return run;
 }
 
@@ -5612,6 +5686,8 @@ qcx::Result<UhfRun> RunDirectUhfScf(
     exchangeOptions.buildExchangeOnly = true;
     exchangeOptions.deviceComputeProfile = deviceComputeProfile;
     exchangeOptions.useCertifiedMixedPrecision = certifiedLaneRequest;
+    exchangeOptions.exchangeScreen =
+        input.builder.exchangeScreen.value_or(qcx::integrals::ExchangeScreen::kQuartet);
 
     // The cap's leftover sizes the coulomb/exchange ERI caches below the
     // cap. An explicit `method.eri_cache_bytes` (schema 43) OVERRIDES that
@@ -6357,6 +6433,8 @@ qcx::Result<UhfRun> RunRiJLinkUhfScf(
         }
     }
 
+    riOptions.exchangeScreen =
+        input.builder.exchangeScreen.value_or(qcx::integrals::ExchangeScreen::kQuartet);
     // The Coulomb half is spin-independent (the J of the run is one
     // contraction on the spin-summed density), so the orbit expansion
     // reduces the same task grid an RHF run reduces - the RHF arm's block,
@@ -6678,6 +6756,8 @@ qcx::Result<UhfRun> RunRiJkUhfScf(
     qcx::integrals::RiEngineOptions riOptions;
     riOptions.accuracy = input.method.accuracy;
     riOptions.workspaceBudget = workspaceBudget.get();
+    riOptions.exchangeScreen =
+        input.builder.exchangeScreen.value_or(qcx::integrals::ExchangeScreen::kQuartet);
 
     // The point-group reduction CARRIER, carried rather than dropped for the
     // restricted arm's reason (see this runner's note above): the builder
@@ -7644,6 +7724,18 @@ qcx::Result<std::optional<qcx::io::RunTotalGradient>> BuildTotalGradientBlock(
     {
         options.ri = qcx::properties::TotalGradientRiOptions{&*auxBasis};
     }
+
+    reference->fockProvenance.family =
+        route == qcx::properties::TwoElectronGradientRoute::kRiJLink
+            ? "ri_j_link"
+            : (route == qcx::properties::TwoElectronGradientRoute::kRiJk ? "ri_jk" : "direct");
+    reference->fockProvenance.auxiliaryBasisDigest =
+        auxBasis.has_value() ? qcx::basisset::BasisSetDigest(*auxBasis) : 0U;
+    reference->fockProvenance.metricFloorEpsilon =
+        options.ri.has_value() ? options.ri->metricFloorEpsilon : 0.0;
+    reference->fockProvenance.accuracyPreset =
+        qcx::integrals::AccuracyPresetName(options.eri.accuracy);
+    reference->fockProvenance.oneBodyTermDigest = reference->oneBodyTermDigest;
 
     // The restricted Kohn-Sham reference's own keys: the functional, the
     // `[grid]` block and the screening tolerance, resolved exactly as the
@@ -10261,13 +10353,18 @@ qcx::Result<WiredFockBuilder> WireMixedHalfRestrictedFockBuilder(
                 "must dispatch a whole-provider plan to the whole-family arm"));
     }
 
-    if (plan.coulomb.provider != "direct" ||
-        (plan.exchange->provider != "ri_j_link" && plan.exchange->provider != "ri_jk"))
+    if (!((plan.coulomb.provider == "direct" &&
+           (plan.exchange->provider == "ri_j_link" || plan.exchange->provider == "ri_jk" ||
+            plan.exchange->provider == "direct" || plan.exchange->provider == "sn_k")) ||
+          ((plan.coulomb.provider == "ri_j_link" || plan.coulomb.provider == "qfmm") &&
+           (plan.exchange->provider == "direct" || plan.exchange->provider == "sn_k"))))
     {
         return std::unexpected(
             qcx::Refuse(refusal::kMixedHalfCompositionUnserved,
                         "the mixed-half composition is wired for a direct Coulomb half against an "
-                        "ri_j_link or ri_jk exchange half: this plan joins \"" +
+                        "ri_j_link, ri_jk, separate direct or sn_k exchange half, or an ri_j_link "
+                        "or qfmm Coulomb half against a separate direct or sn_k exchange half: "
+                        "this plan joins \"" +
                             plan.coulomb.provider + "\" and \"" + plan.exchange->provider +
                             "\", so it is refused rather than built by the wrong adapters"));
     }
@@ -10330,8 +10427,103 @@ qcx::Result<WiredFockBuilder> WireMixedHalfRestrictedFockBuilder(
     // own result at the spatial density.
     qcx::driver::internal::HalfFockFn coulombHalf;
     std::optional<qcx::integrals::FockModeInfo> coulombModeInfo;
+    std::optional<qcx::integrals::RiJkFockBuilder> riJkBuilder;
+    std::optional<qcx::integrals::QfmmModelRecord> qfmmModel;
 
-    if (leanMember)
+    if (plan.coulomb.provider == "qfmm")
+    {
+        // The QFMM Coulomb half on its own; the plan pairs it with a separate
+        // direct exchange half (the LinK or exact screen).
+        qcx::integrals::QfmmOptions qfmmOptions;
+        qfmmOptions.accuracy = input.method.accuracy;
+
+        if (input.method.theta.has_value())
+        {
+            qfmmOptions.theta = *input.method.theta;
+        }
+
+        if (input.method.lMult.has_value())
+        {
+            qfmmOptions.lMult = *input.method.lMult;
+        }
+
+        if (input.method.maxLeafSize.has_value())
+        {
+            qfmmOptions.maxLeafSize = *input.method.maxLeafSize;
+        }
+
+        if (input.method.crossoverBasisFunctionCount.has_value())
+        {
+            qfmmOptions.crossoverBasisFunctionCount = *input.method.crossoverBasisFunctionCount;
+        }
+
+        qfmmOptions.useCertifiedMixedPrecision = input.method.qfmmNearFieldCertifiedLane.value_or(
+            qcx::integrals::QfmmOptions{}.useCertifiedMixedPrecision);
+        qfmmOptions.exchangeScreen =
+            input.builder.exchangeScreen.value_or(qcx::integrals::ExchangeScreen::kQuartet);
+        qfmmOptions.workspaceBudget = workspaceBudget.get();
+
+        auto builder =
+            qcx::integrals::QfmmHfFockBuilder::Create(molecule, basis, coreTensor, qfmmOptions);
+
+        if (!builder.has_value())
+        {
+            if (workspaceBudget != nullptr)
+            {
+                return std::unexpected(qcx::WithContext(
+                    builder.error(), "", qcx::driver::DirectReinstatementClause()));
+            }
+
+            return std::unexpected(builder.error());
+        }
+
+        coulombHalf = MakeQfmmKsHalf(*builder, QfmmKsHalf::kCoulomb);
+        coulombModeInfo = builder->ModeInfo();
+        qfmmModel = builder->ModelRecord();
+    } else if (plan.coulomb.provider == "ri_j_link")
+    {
+        auto auxName = AuxNameInEffect(input, qcx::io::BuilderKind::kRiJLink);
+
+        if (!auxName.has_value())
+        {
+            return std::unexpected(auxName.error());
+        }
+
+        if (auxName->empty())
+        {
+            return std::unexpected(
+                Err(qcx::ErrorCode::kInvalidArgument,
+                    "the mixed-half plan's ri_j_link Coulomb half needs the family's auxiliary "
+                    "basis, and none could be resolved; specify [basis].aux explicitly"));
+        }
+
+        auto auxBasis = qcx::basisset::ParseNwchemDirectoryFiltered((root / *auxName).string(),
+                                                                    UniqueAtomicNumbers(molecule));
+
+        if (!auxBasis.has_value())
+        {
+            return std::unexpected(auxBasis.error());
+        }
+
+        qcx::integrals::RiEngineOptions riOptions;
+        riOptions.accuracy = input.method.accuracy;
+        riOptions.workspaceBudget = workspaceBudget.get();
+        riOptions.exchangeScreen =
+            input.builder.exchangeScreen.value_or(qcx::integrals::ExchangeScreen::kQuartet);
+
+        auto builder = qcx::integrals::RiJkFockBuilder::Create(
+            molecule, basis, *auxBasis, coreTensor, riOptions);
+
+        if (!builder.has_value())
+        {
+            return std::unexpected(builder.error());
+        }
+
+        coulombHalf =
+            MakeRiJLinkKsHalf(*builder, coreHamiltonian, RiJLinkKsHalf::kCoulomb, statsSink, 0);
+        coulombModeInfo = builder->ModeInfo();
+        riJkBuilder = *builder;
+    } else if (leanMember)
     {
         qcx::integrals::LeanFockBuildOptions leanOptions;
         leanOptions.accuracy = input.method.accuracy;
@@ -10412,7 +10604,6 @@ qcx::Result<WiredFockBuilder> WireMixedHalfRestrictedFockBuilder(
     qcx::driver::internal::HalfFockFn exchangeHalf;
     std::optional<qcx::integrals::FockModeInfo> exchangeModeInfo;
     std::optional<qcx::integrals::RiFullFockModeInfo> riJkModeInfo;
-    std::optional<qcx::integrals::RiJkFockBuilder> riJkBuilder;
 
     if (plan.exchange->provider == "ri_jk")
     {
@@ -10464,6 +10655,80 @@ qcx::Result<WiredFockBuilder> WireMixedHalfRestrictedFockBuilder(
         exchangeHalf = MakeRiFullKsHalf(
             *builder, coreHamiltonian, RiFullKsHalf::kExchange, rhfOccupied, pairCache, statsSink);
         riJkModeInfo = builder->ModeInfo();
+    } else if (plan.exchange->provider == "direct")
+    {
+        // The direct exchange half on its own, with the requested exchange
+        // screen (LinK or the exact reference) and its own builder.
+        qcx::integrals::FockBuildOptions exchangeOptions;
+        exchangeOptions.accuracy = input.method.accuracy;
+        exchangeOptions.deviceComputeProfile = deviceComputeProfile;
+        exchangeOptions.useCertifiedMixedPrecision = certifiedLaneRequest;
+        exchangeOptions.enforceCertifiedBoundBudget = input.method.enforceCertifiedBound;
+        exchangeOptions.workspaceBudget = workspaceBudget.get();
+        exchangeOptions.buildExchangeOnly = true;
+        exchangeOptions.exchangeScreen =
+            input.builder.exchangeScreen.value_or(qcx::integrals::ExchangeScreen::kQuartet);
+
+        if (input.method.eriCacheBytes.has_value())
+        {
+            exchangeOptions.maxCacheBytes = *input.method.eriCacheBytes;
+        }
+
+        auto reduction = qcx::scf::BuildSymmetryReduction(molecule, basis);
+
+        if (!reduction.has_value() && !qcx::scf::IsSymmetryUnavailable(reduction.error()))
+        {
+            return std::unexpected(reduction.error());
+        }
+
+        if (reduction.has_value() && reduction->groupOrder > 1)
+        {
+            exchangeOptions.symmetryReduction = &*reduction;
+            exchangeOptions.symmetryStrongForm = true;
+        }
+
+        auto builder = qcx::integrals::DirectJkFockBuilder::Create(
+            molecule, basis, coreTensor, exchangeOptions);
+
+        if (!builder.has_value())
+        {
+            if (workspaceBudget != nullptr)
+            {
+                return std::unexpected(qcx::WithContext(
+                    builder.error(), "", qcx::driver::DirectReinstatementClause()));
+            }
+
+            return std::unexpected(builder.error());
+        }
+
+        exchangeHalf = MakeDirectKsHalf(*builder, statsSink, rhfOccupied, boundAccum);
+        exchangeModeInfo = builder->ModeInfo();
+    } else if (plan.exchange->provider == "sn_k")
+    {
+        // The semi-numerical exchange half: its own grid catalogue and the
+        // symmetric overlap fit, with the [snk] block's defaults when absent.
+        const qcx::io::RunSnkInput snk = input.snk.value_or(qcx::io::RunSnkInput{});
+        qcx::integrals::SnkGridBuildOptions gridOptions;
+        gridOptions.level = static_cast<std::uint16_t>(snk.level);
+        gridOptions.trimWeight = snk.trimWeight;
+
+        auto grid = qcx::integrals::BuildSnkGrid(molecule, gridOptions);
+
+        if (!grid.has_value())
+        {
+            return std::unexpected(grid.error());
+        }
+
+        qcx::integrals::SnkOptions snkOptions;
+        snkOptions.overlapFit = snk.fit == qcx::io::SnkFitKind::kSymmetric
+                                    ? qcx::integrals::SnkOverlapFit::kSymmetric
+                                    : qcx::integrals::SnkOverlapFit::kNone;
+        // The grid build already applied the excgrid trim; the builder must
+        // not trim the same points a second time.
+        snkOptions.trimWeight = 0.0;
+        snkOptions.aoThreshold = snk.tauAo;
+        snkOptions.densityThreshold = snk.tauDensity;
+        exchangeHalf = MakeSnkKsHalf(molecule, basis, coreHamiltonian, grid->grid, snkOptions);
     } else
     {
         // The RI-J link's exchange half: the exact nested direct kernel. Its
@@ -10496,6 +10761,8 @@ qcx::Result<WiredFockBuilder> WireMixedHalfRestrictedFockBuilder(
         qcx::integrals::RiEngineOptions riOptions;
         riOptions.accuracy = input.method.accuracy;
         riOptions.workspaceBudget = workspaceBudget.get();
+        riOptions.exchangeScreen =
+            input.builder.exchangeScreen.value_or(qcx::integrals::ExchangeScreen::kQuartet);
 
         if (mixedFunctional.has_value() && mixedFunctional->IsRangeSeparated())
         {
@@ -10602,6 +10869,7 @@ qcx::Result<WiredFockBuilder> WireMixedHalfRestrictedFockBuilder(
     wired.exchangeModeInfo = exchangeModeInfo;
     wired.riJkModeInfo = riJkModeInfo;
     wired.riJkBuilder = std::move(riJkBuilder);
+    wired.qfmmModel = std::move(qfmmModel);
     return wired;
 }
 
@@ -11718,6 +11986,8 @@ qcx::Result<WiredFockBuilder> WireRhfFockBuilder(
         qcx::integrals::RiEngineOptions riOptions;
         riOptions.accuracy = input.method.accuracy;
         riOptions.workspaceBudget = workspaceBudget.get();
+        riOptions.exchangeScreen =
+            input.builder.exchangeScreen.value_or(qcx::integrals::ExchangeScreen::kQuartet);
         bool wiredOrbitExpansion = false;
 
         if (isKs)
@@ -12093,6 +12363,8 @@ qcx::Result<WiredFockBuilder> WireRhfFockBuilder(
                 exchangeOptions.engineDecorator = std::nullopt;
             }
 
+            exchangeOptions.exchangeScreen =
+                input.builder.exchangeScreen.value_or(qcx::integrals::ExchangeScreen::kQuartet);
             auto exchangeBuilder = qcx::integrals::DirectJkFockBuilder::Create(
                 molecule, basis, coreTensor, exchangeOptions);
 
@@ -12887,12 +13159,60 @@ qcx::Result<RunOutcome> RunAsGiven(const qcx::io::RunInput& input,
                                                                 nPairs,
                                                                 qcx::backend::DefaultOmpTeamSize(),
                                                                 perSpinLegs};
-    auto selection = qcx::driver::ResolveBuilderSelection(resolutionInput);
+    // The plan resolution: the fallback ladder (the same policy the selection
+    // used) plus the planning pass's counted work and the admissibility
+    // checks. The plan's wiring resolution is the selection the rest of the
+    // driver consumes, so the plan and the builders that run cannot disagree.
+    qcx::driver::PlanRequest planRequest;
+    planRequest.resolution = resolutionInput;
+    planRequest.molecule = &*molecule;
+    planRequest.basisSet = &*basis;
+    planRequest.accuracy = input.method.accuracy;
+    planRequest.gradientRequested = input.properties.totalGradient || input.properties.xcGradient;
 
-    if (!selection.has_value())
+    if (input.resources.memoryCapGiB > 0.0)
     {
-        return refuse(selection.error());
+        planRequest.memoryBudgetBytes =
+            static_cast<std::uint64_t>(input.resources.memoryCapGiB * 1073741824.0);
     }
+
+    auto plan = qcx::driver::ResolvePlan(planRequest);
+
+    if (!plan.has_value())
+    {
+        return refuse(plan.error());
+    }
+
+    // The planning counts of a fitted plan read the auxiliary basis; parse it
+    // opportunistically for the counts only (the wiring parses its own and
+    // owns the refusals), so a plan whose aux name cannot resolve here keeps
+    // its zero fitted counts and the wiring reports the failure in its terms.
+    if (plan->coulomb.value == qcx::driver::CoulombBuilder::kRiJ)
+    {
+        auto auxName = AuxNameInEffect(input, plan->resolved.kind);
+
+        if (auxName.has_value())
+        {
+            auto auxBasis = qcx::basisset::ParseNwchemDirectoryFiltered(
+                (root / *auxName).string(), UniqueAtomicNumbers(*molecule));
+
+            if (auxBasis.has_value())
+            {
+                planRequest.auxBasisSet = &*auxBasis;
+                auto replanned = qcx::driver::ResolvePlan(planRequest);
+
+                if (!replanned.has_value())
+                {
+                    return refuse(replanned.error());
+                }
+
+                plan = std::move(*replanned);
+                planRequest.auxBasisSet = nullptr;
+            }
+        }
+    }
+
+    std::optional<qcx::driver::ResolvedBuilderSelection> selection = plan->resolved;
 
     if (!selection->warning.empty())
     {
@@ -12967,7 +13287,8 @@ qcx::Result<RunOutcome> RunAsGiven(const qcx::io::RunInput& input,
     // plan (the direct half needs no aux), else the resolved kind.
     std::optional<qcx::io::BuilderKind> auxConsumerKind;
 
-    if (input.builder.coulombHalf.has_value() || input.builder.exchangeHalf.has_value())
+    if (input.builder.coulombHalf.has_value() || input.builder.exchangeHalf.has_value() ||
+        input.builder.exchangeScreen.has_value())
     {
         const qcx::io::BuilderAxes resolvedAxes =
             qcx::io::AxesOfBuilder(selection->kind, selection->leanMember);
@@ -12987,6 +13308,12 @@ qcx::Result<RunOutcome> RunAsGiven(const qcx::io::RunInput& input,
 
             case qcx::io::IntegralFamily::kQfmm:
                 return qcx::io::BuilderKind::kQfmm;
+
+            case qcx::io::IntegralFamily::kSemiNumericalK:
+                // Sn-K consumes no auxiliary basis; this mapping is only read
+                // for the auxiliary-resolution question, where the direct
+                // family's no-aux answer is the right one.
+                return qcx::io::BuilderKind::kDirect;
             }
 
             return qcx::io::BuilderKind::kDirect;
@@ -13046,6 +13373,8 @@ qcx::Result<RunOutcome> RunAsGiven(const qcx::io::RunInput& input,
             GpuFamily(selection->kind) ? qcx::io::ExecutionBackend::kGpu
                                        : qcx::io::ExecutionBackend::kCpu);
         request.leanMemberRequested = leanRequested;
+        request.exchangeScreen =
+            input.builder.exchangeScreen.value_or(qcx::integrals::ExchangeScreen::kQuartet);
 
         const bool ksExchangeRequired = !ksLane || !IsNonHybridKohnSham(input);
         request.exchangeRequired = ksExchangeRequired;
@@ -13090,14 +13419,23 @@ qcx::Result<RunOutcome> RunAsGiven(const qcx::io::RunInput& input,
                         "half adapter. Run one family for both halves, or use rhf/rks"));
             }
 
-            if (fockPlan->coulomb.provider != "direct" || !fockPlan->exchange.has_value() ||
-                (fockPlan->exchange->provider != "ri_j_link" &&
-                 fockPlan->exchange->provider != "ri_jk"))
+            if (!fockPlan->exchange.has_value() ||
+                !((fockPlan->coulomb.provider == "direct" &&
+                   (fockPlan->exchange->provider == "ri_j_link" ||
+                    fockPlan->exchange->provider == "ri_jk" ||
+                    fockPlan->exchange->provider == "direct" ||
+                    fockPlan->exchange->provider == "sn_k")) ||
+                  ((fockPlan->coulomb.provider == "ri_j_link" ||
+                    fockPlan->coulomb.provider == "qfmm") &&
+                   (fockPlan->exchange->provider == "direct" ||
+                    fockPlan->exchange->provider == "sn_k"))))
             {
                 return refuse(qcx::Refuse(
                     refusal::kMixedHalfCompositionUnserved,
                     "the mixed-half composition is wired for a direct Coulomb half against an "
-                    "ri_j_link or ri_jk exchange half: this plan joins \"" +
+                    "ri_j_link, ri_jk, separate direct or sn_k exchange half, or an ri_j_link or "
+                    "qfmm Coulomb half against a separate direct or sn_k exchange half: this plan "
+                    "joins \"" +
                         fockPlan->coulomb.provider + "\" and \"" +
                         (fockPlan->exchange.has_value() ? fockPlan->exchange->provider
                                                         : std::string("none")) +
@@ -13109,9 +13447,12 @@ qcx::Result<RunOutcome> RunAsGiven(const qcx::io::RunInput& input,
             // cannot state. The member choice stays the resolution's own (the
             // ladder's lean default at nBasis <= 1000 included), raised by an
             // explicit lean request.
-            selection->kind = qcx::io::BuilderKind::kDirect;
-            selection->leanMember = selection->leanMember || leanRequested;
-            auxConsumerKind = kindOfProvider(fockPlan->exchange->provider);
+            selection->kind = kindOfProvider(fockPlan->coulomb.provider);
+            selection->leanMember = selection->kind == qcx::io::BuilderKind::kDirect &&
+                                    (selection->leanMember || leanRequested);
+            auxConsumerKind = kindOfProvider(fockPlan->exchange->provider == "direct"
+                                                 ? fockPlan->coulomb.provider
+                                                 : fockPlan->exchange->provider);
         } else
         {
             // Both halves from one family: the existing whole-family arm runs
@@ -13119,6 +13460,16 @@ qcx::Result<RunOutcome> RunAsGiven(const qcx::io::RunInput& input,
             selection->kind = kindOfProvider(fockPlan->coulomb.provider);
             selection->leanMember = selection->kind == qcx::io::BuilderKind::kDirect &&
                                     (selection->leanMember || leanRequested);
+        }
+
+        if (input.builder.exchangeScreen.has_value() &&
+            *input.builder.exchangeScreen != qcx::integrals::ExchangeScreen::kQuartet &&
+            selection->kind == qcx::io::BuilderKind::kDirect && !fockPlan->mixed)
+        {
+            // The per-spin direct lanes already build their two halves
+            // separately through the machinery member; the lean member has no
+            // alternative exchange screen.
+            selection->leanMember = false;
         }
 
         // The whole-selection reasoning is rewritten rather than left as the
@@ -13673,7 +14024,7 @@ qcx::Result<RunOutcome> RunAsGiven(const qcx::io::RunInput& input,
         input.builder.legacyFockBuilderWord.has_value() ? "fock_builder"
         : (input.builder.integralFamily.has_value() || input.builder.storageTier.has_value() ||
            input.builder.executionBackend.has_value() || input.builder.coulombHalf.has_value() ||
-           input.builder.exchangeHalf.has_value())
+           input.builder.exchangeHalf.has_value() || input.builder.exchangeScreen.has_value())
             ? "axes"
             : "ladder";
 
@@ -13683,15 +14034,19 @@ qcx::Result<RunOutcome> RunAsGiven(const qcx::io::RunInput& input,
         std::string(qcx::io::ToString(resolvedAxes.executionBackend)),
         input.builder.legacyFockBuilderWord,
         requestedBy,
-        // The device the run REQUIRED, in the selector vocabulary the file
-        // wrote (schema 39). Absent when the key was absent - an omitted key
-        // is not a requirement - and present only on the runs that reached
-        // serialization with the requirement already answered against the
-        // resolved kind above, so a document carrying it is a document whose
-        // kernels executed where the input said they must.
         input.builder.device.has_value()
             ? std::optional<std::string>(qcx::io::DeviceSelectorText(*input.builder.device))
             : std::nullopt};
+    const qcx::integrals::ExchangeScreen exchangeScreen =
+        input.builder.exchangeScreen.value_or(qcx::integrals::ExchangeScreen::kQuartet);
+    result.builderAxes.exchangeScreen = std::string(qcx::io::ToString(exchangeScreen));
+
+    if (exchangeScreen == qcx::integrals::ExchangeScreen::kLink)
+    {
+        const double tau = qcx::integrals::DensityThreshold(input.method.accuracy);
+        result.builderAxes.linkThreshold = tau;
+        result.builderAxes.linkWalkThreshold = 0.25 * tau;
+    }
 
     // The Fock-build planner's decision (schema 49): present exactly when the
     // input wrote a half key. The plan's words are copied verbatim - the
@@ -13848,6 +14203,86 @@ qcx::Result<RunOutcome> RunAsGiven(const qcx::io::RunInput& input,
     }
 
     result.resourcesResolved.selection = std::move(runSelection);
+    // The algorithm plan block (schema 57): the axes and sources, the
+    // planning pass's counted work and the log line. The axes are re-read
+    // from the FINAL selection (a mixed half plan or a disclosed demotion may
+    // have refined it after the plan resolution), so they name what runs.
+    // The fallback source is explicit and its prediction keys are absent.
+    {
+        qcx::driver::SyncPlanAxesWithSelection(*plan, *selection, input);
+        qcx::io::RunPlan planRecord;
+        planRecord.version = plan->version;
+        planRecord.source = std::string(qcx::driver::PlanSourceWord(*plan));
+
+        if (plan->calibration.has_value())
+        {
+            qcx::io::RunPlanCalibration calibration;
+            calibration.id = *plan->calibration;
+            planRecord.calibration = std::move(calibration);
+        }
+
+        const auto addAxis = [&planRecord](std::string name,
+                                           std::string value,
+                                           qcx::driver::PlanSource source,
+                                           const std::optional<double>& predictedSeconds) {
+            qcx::io::RunPlanAxis axis;
+            axis.name = std::move(name);
+            axis.value = std::move(value);
+            axis.source = std::string(qcx::driver::ToString(source));
+            axis.predictedSeconds = predictedSeconds;
+            planRecord.axes.push_back(std::move(axis));
+        };
+
+        addAxis("coulomb",
+                std::string(qcx::driver::ToString(plan->coulomb.value)),
+                plan->coulomb.source,
+                plan->coulomb.predictedSeconds);
+        addAxis("exchange",
+                std::string(qcx::driver::ToString(plan->exchange.value)),
+                plan->exchange.source,
+                plan->exchange.predictedSeconds);
+        addAxis("exchangeScreen",
+                std::string(qcx::driver::ToString(plan->exchangeScreen.value)),
+                plan->exchangeScreen.source,
+                plan->exchangeScreen.predictedSeconds);
+        addAxis("integralStore",
+                std::string(qcx::io::ToString(plan->integralStore.value)),
+                plan->integralStore.source,
+                plan->integralStore.predictedSeconds);
+        addAxis("responseStore",
+                std::string(qcx::io::ToString(plan->responseStore.value)),
+                plan->responseStore.source,
+                plan->responseStore.predictedSeconds);
+        addAxis("device",
+                std::string(qcx::io::ToString(plan->device.value)),
+                plan->device.source,
+                plan->device.predictedSeconds);
+        addAxis("responseBatch",
+                std::to_string(plan->responseBatch.value),
+                plan->responseBatch.source,
+                plan->responseBatch.predictedSeconds);
+
+        planRecord.estimatedSeconds = plan->estimatedSeconds;
+        planRecord.nIter = plan->nIter;
+        planRecord.crossoverIterations = plan->crossoverIterations;
+        planRecord.counts.pairs = plan->counts.pairs;
+        planRecord.counts.wQ = plan->counts.wQ;
+        planRecord.counts.visits = plan->counts.visits;
+        planRecord.counts.w3c = plan->counts.w3c;
+        planRecord.counts.farPairs = plan->counts.farPairs;
+        planRecord.counts.m2l = plan->counts.m2l;
+        planRecord.counts.storeBytes = plan->counts.storeBytes;
+
+        for (const std::string& label : plan->admissiblePlans)
+        {
+            qcx::io::RunPlanAdmissible entry;
+            entry.plan = label;
+            planRecord.admissible.push_back(std::move(entry));
+        }
+
+        planRecord.log = plan->log;
+        result.plan = std::move(planRecord);
+    }
 
     // The certified fp32 lane's DECIDED record: the
     // numbers its default was read off, the verdict those numbers resolved to,
@@ -14031,6 +14466,11 @@ qcx::Result<RunOutcome> RunAsGiven(const qcx::io::RunInput& input,
             {
                 return refuse(outcome.error());
             }
+
+            if (exchangeScreen == qcx::integrals::ExchangeScreen::kLink)
+            {
+                result.builderAxes.linkQuartets = run->linkQuartetsTotal;
+            }
         } else if (selection->kind == qcx::io::BuilderKind::kRiJk)
         {
             // The unrestricted composed-full-RI path (the per-spin adapter):
@@ -14131,6 +14571,11 @@ qcx::Result<RunOutcome> RunAsGiven(const qcx::io::RunInput& input,
             {
                 return refuse(outcome.error());
             }
+
+            if (exchangeScreen == qcx::integrals::ExchangeScreen::kLink)
+            {
+                result.builderAxes.linkQuartets = run->linkQuartetsTotal;
+            }
         } else if (selection->kind == qcx::io::BuilderKind::kQfmm)
         {
             // The composed-QFMM UHF path: F_sigma = H + J(P_tot) -
@@ -14209,6 +14654,11 @@ qcx::Result<RunOutcome> RunAsGiven(const qcx::io::RunInput& input,
             if (!outcome.has_value())
             {
                 return refuse(outcome.error());
+            }
+
+            if (exchangeScreen == qcx::integrals::ExchangeScreen::kLink)
+            {
+                result.builderAxes.linkQuartets = run->linkQuartetsTotal;
             }
         } else
         {
@@ -14300,6 +14750,11 @@ qcx::Result<RunOutcome> RunAsGiven(const qcx::io::RunInput& input,
             if (!outcome.has_value())
             {
                 return refuse(outcome.error());
+            }
+
+            if (exchangeScreen == qcx::integrals::ExchangeScreen::kLink)
+            {
+                result.builderAxes.linkQuartets = run->linkQuartetsTotal;
             }
         }
     } else
@@ -14481,6 +14936,11 @@ qcx::Result<RunOutcome> RunAsGiven(const qcx::io::RunInput& input,
         // the empty .stats file must never be the only evidence that no
         // timing limb came out of the run.
         WarnOnEmptyTrace(input, statsStream, selection->kind);
+
+        if (exchangeScreen == qcx::integrals::ExchangeScreen::kLink)
+        {
+            result.builderAxes.linkQuartets = statsStream.LinkQuartetsTotal();
+        }
 
         PublishRestrictedState(*molecule, *scf, input.method.method);
 

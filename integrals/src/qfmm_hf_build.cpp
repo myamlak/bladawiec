@@ -85,6 +85,7 @@ qcx::Result<QfmmHfFockBuilder> QfmmHfFockBuilder::Create(
     FockBuildOptions exchangeOptions;
     exchangeOptions.accuracy = options.accuracy;
     exchangeOptions.buildExchangeOnly = true;
+    exchangeOptions.exchangeScreen = options.exchangeScreen;
     exchangeOptions.useDensityScreening = options.useDensityScreening;
     exchangeOptions.useCertifiedMixedPrecision = options.useCertifiedMixedPrecision;
     exchangeOptions.maxParallelChunks = options.maxParallelChunks;

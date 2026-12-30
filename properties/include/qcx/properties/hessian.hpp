@@ -3,10 +3,11 @@
 /// \file
 /// The closed-shell analytic nuclear Hessian for RHF and RKS references.
 ///
-/// The two-electron part differentiates the exact four-index route only; a
-/// fitted route is refused by the paired-response reference builder. The
-/// first-order identity follows the usual analytic-derivative formulation
-/// [Pople1979]:
+/// The two-electron part differentiates either the exact four-index route
+/// (kExact) or the fitted RI-J-link route (kRiJLink: RI-J Coulomb plus direct
+/// exchange through one shared builder context); other fitted builders are
+/// refused by name. The first-order identity follows the usual analytic-
+/// derivative formulation [Pople1979]:
 ///
 /// The assembly uses the first-order identity
 ///     H_xy = E_xy|_D - Tr(W S^xy) + 1/2 (T_xy + T_yx),
@@ -34,6 +35,7 @@
 /// is not determined (`properties.hessian-orbital-irrep-unknown`).
 
 #include "qcx/error.hpp"
+#include "qcx/integrals/ri_gradient.hpp"
 #include "qcx/properties/gradient.hpp"
 
 #include <Eigen/Core>
@@ -60,6 +62,14 @@ struct TotalHessianOptions {
     /// Whether the two-electron walks screen their quartets. Off is the exact
     /// contraction.
     bool useDensityScreening = true;
+    /// The two-electron energy the Hessian differentiates. kExact is the
+    /// four-index route; kRiJLink differentiates RI-J Coulomb plus direct
+    /// exact exchange through a shared fitted builder context; kRiJk with
+    /// nonzero exact exchange, QFMM and sn-K are refused by name.
+    TwoElectronGradientRoute route = TwoElectronGradientRoute::kExact;
+    /// The fitted route's auxiliary set and settings; required when route is
+    /// kRiJLink and refused (kInvalidArgument) when absent there.
+    std::optional<TotalGradientRiOptions> ri;
     /// The exchange-correlation keys (functional, grid, screening tolerance,
     /// batch). Empty is the Hartree-Fock route; present, the reference is a
     /// restricted Kohn-Sham one and the grid-motion Hessian, kernel action and
@@ -102,6 +112,11 @@ struct TotalHessianCounts {
     std::size_t responseDensities = 0; ///< Trial densities built.
     std::size_t responseKernelCalls = 0; ///< Kernel calls (A + B) applied.
     std::size_t responseGridPasses = 0; ///< Grid passes of those kernel calls.
+    /// Fitted-route integral counts: the retained three-index tasks of the
+    /// RI-J Hessian and of the RI-J derivative Fock blocks.
+    std::size_t riCoulombTensorQuartets = 0;
+    std::size_t riCoulombMetricQuartets = 0;
+    std::size_t riFockDerivativeTensorQuartets = 0;
 };
 
 /// The closed-shell analytic Hessian and its record.
@@ -161,6 +176,23 @@ struct TotalHessian {
     std::vector<double> responseResiduals;
     /// The counted work.
     TotalHessianCounts counts;
+    /// The two-electron family differentiated: "direct" or "ri_j_link".
+    std::string builderFamily = "direct";
+    /// The exact-exchange fraction the fixed-density exchange and response
+    /// terms carry (1.0 on Hartree-Fock, the functional's c_HF on Kohn-Sham).
+    double exchangeFraction = 1.0;
+    /// The auxiliary metric's relative floor on the fitted route; 0.0 on the
+    /// direct route.
+    double metricFloorEpsilon = 0.0;
+    /// The auxiliary-metric eigen-spectrum gate on the fitted route; default
+    /// zero on the direct route.
+    integrals::RiMetricGate metricGate;
+    /// The screening-boundary gate on the fitted route; inactive on the exact
+    /// route and when density screening is off.
+    integrals::RiScreeningGate screeningGate;
+    /// The fitted Coulomb energy 1/2 d^T M^-1 d the RI-J Hessian differentiates;
+    /// 0.0 on the direct route.
+    double riCoulombEnergy = 0.0;
 };
 
 /// Assembles the closed-shell analytic nuclear Hessian at a converged

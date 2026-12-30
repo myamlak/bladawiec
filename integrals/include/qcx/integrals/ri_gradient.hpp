@@ -98,6 +98,29 @@ struct RiCoulombDerivativeOptions {
     std::size_t maxBatchBytes = 512 * 1024 * 1024;
 };
 
+/// The auxiliary-metric eigen-spectrum gate of one RI derivative assembly.
+/// Public aggregate: the fields are the API (aggregate-struct exemption).
+/// \ingroup qcx-integrals
+struct RiMetricGate {
+    double largestEigenvalue = 0.0; ///< Largest auxiliary-metric eigenvalue.
+    double smallestRetainedEigenvalue = 0.0; ///< Smallest eigenvalue above the floor.
+    double floorThreshold = 0.0; ///< floorEpsilon * largestEigenvalue.
+    std::size_t truncatedEigenvalues = 0; ///< Eigenvalues zeroed by the floor.
+    double distanceToFloor = 0.0; ///< smallestRetainedEigenvalue - floorThreshold.
+};
+
+/// The screening-boundary gate of one RI derivative assembly.
+/// Public aggregate: the fields are the API (aggregate-struct exemption).
+/// \ingroup qcx-integrals
+struct RiScreeningGate {
+    bool active = false; ///< False when density screening was off.
+    double threshold = 0.0; ///< The task-retention threshold.
+    double minimumRelativeMargin = 0.0; ///< min |score - threshold| / threshold.
+    std::size_t tasksOffered = 0; ///< pairs * auxiliary shells.
+    std::size_t tasksRetained = 0; ///< Tasks the retained set kept.
+    bool boundary = false; ///< A task's score sits within the boundary band.
+};
+
 /// What one RI Coulomb derivative assembly counted.
 /// Public aggregate: the fields are the API (aggregate-struct exemption).
 /// \ingroup qcx-integrals
@@ -131,6 +154,10 @@ struct RiCoulombDerivative {
     double energy = 0.0;
     /// The counted cost of this assembly.
     RiCoulombDerivativeCounts counts;
+    /// The auxiliary-metric spectrum at the floor this assembly used.
+    RiMetricGate metricGate;
+    /// The task-screen boundary status; inactive when screening was off.
+    RiScreeningGate screeningGate;
 };
 
 /// Assembles requested nuclear-coordinate derivatives of the fitted Coulomb
@@ -217,6 +244,82 @@ qcx::Result<RiCoulombDerivative> ComputeRiCoulombDerivative(
     const qcx::basisset::BasisSet& auxBasisSet,
     const qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>& density,
     const RiCoulombDerivativeOptions& options = {});
+
+/// The settings and counted work of the fitted Coulomb derivative Fock blocks.
+/// \ingroup qcx-integrals
+struct RiCoulombFockDerivativeOptions {
+    AccuracyPreset accuracy = AccuracyPreset::kNormal; ///< Schwarz screening preset.
+    bool useDensityScreening =
+        true; ///< Screen the three-index tasks; off differentiates every task.
+    double metricFloorEpsilon = 1e-10; ///< The energy path's metric floor.
+    std::size_t maxBatchBytes = 512 * 1024 * 1024; ///< Per-class derivative batch cap.
+};
+
+/// What one fitted Coulomb derivative Fock-block assembly counted.
+/// Public aggregate: the fields are the API (aggregate-struct exemption).
+/// \ingroup qcx-integrals
+struct RiCoulombFockDerivativeCounts {
+    std::size_t orbitalPairs = 0; ///< Canonical orbital pairs.
+    std::size_t auxShells = 0; ///< Auxiliary shells.
+    std::size_t tensorQuartets = 0; ///< Retained three-index tasks walked.
+    std::size_t metricQuartets = 0; ///< Auxiliary metric pairs.
+    std::size_t coordinates = 0; ///< Flat coordinates (3 * atoms).
+};
+
+/// The fitted Coulomb Fock matrix's nuclear derivatives in the MO basis at
+/// fixed density.
+///
+/// The Fock Coulomb matrix the fitted builder adds for the spin-summed density
+/// D is J_RI(D) = B^T w with d_P = sum_uv D_uv (uv|P), w = M^-1 d; the builder's
+/// BuildFock(D/2) adds this same matrix (2 J_RI(D/2) = J_RI(D)). Writing
+/// w^(a) = M^-1 (d^(a) - M^(a) w), the derivative with respect to coordinate a is
+///
+///   J'_RI(D)^(a)_uv = sum_P w_P d(uv|P)^(a) + sum_P w^(a)_P (uv|P).
+///
+/// Both terms use the same retained task set and floored metric inverse as the
+/// energy and its scalar derivatives. The blocks have the layout of
+/// TwoElectronFockDerivative: row (3 * atom + axis) * numVirtual + a, column i,
+/// and row (3 * atom + axis) * numOccupied + j, column i.
+/// Public aggregate: the fields are the API (aggregate-struct exemption).
+/// \ingroup qcx-integrals
+struct RiCoulombFockDerivative {
+    /// (C^T J'_RI C) in the occupied-virtual block, virtual rows, occupied columns.
+    Eigen::MatrixXd occupiedVirtual;
+    /// (C^T J'_RI C) in the occupied-occupied block.
+    Eigen::MatrixXd occupiedOccupied;
+    /// The fitted Coulomb energy 1/2 d^T w the derivatives belong to.
+    double energy = 0.0;
+    /// The counted cost.
+    RiCoulombFockDerivativeCounts counts;
+    /// The auxiliary-metric spectrum at the floor this assembly used.
+    RiMetricGate metricGate;
+    /// The task-screen boundary status; inactive when screening was off.
+    RiScreeningGate screeningGate;
+};
+
+/// Assembles the fitted Coulomb derivative Fock blocks at fixed density.
+/// \param molecule Molecule providing the atom coordinates (Bohr).
+/// \param basisSet Orbital basis set; every shell must satisfy l <= kMaxEngineL.
+/// \param auxBasisSet Auxiliary basis set, the energy path's own.
+/// \param density The spin-summed density matrix, nBasis x nBasis, symmetric.
+/// \param moCoefficients The MO coefficients, row-major, nBasis x (numOccupied + numVirtual).
+/// \param numOccupied The occupied orbital count.
+/// \param numVirtual The virtual orbital count.
+/// \param options The assembly settings.
+/// \returns The blocks, energy and counted cost, or an Error: kInvalidArgument
+/// for a shape mismatch or degenerate auxiliary metric, kUnimplemented for a
+/// shell beyond kMaxEngineL or a quartet past the derivative tier, and the
+/// metric builders' own errors otherwise.
+/// \ingroup qcx-integrals
+qcx::Result<RiCoulombFockDerivative> ComputeRiCoulombFockDerivative(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basisSet,
+    const qcx::basisset::BasisSet& auxBasisSet,
+    const qcx::memory::Tensor<double, 2, qcx::backend::CpuTag>& density,
+    std::span<const double> moCoefficients,
+    std::size_t numOccupied,
+    std::size_t numVirtual,
+    const RiCoulombFockDerivativeOptions& options = {});
 
 /// Assembles the nuclear-coordinate gradient of the fitted Coulomb term.
 ///

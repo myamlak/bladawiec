@@ -37,6 +37,7 @@
 
 #include "qcx/driver/refusals.hpp"
 #include "qcx/error.hpp"
+#include "qcx/integrals/refusals.hpp"
 #include "qcx/io/run_input.hpp"
 
 #include <array>
@@ -66,7 +67,8 @@ enum class FockProviderClass {
     kDirectScreened, ///< Exact screened quartets (the direct family, lean included).
     kDensityFitted, ///< Both halves through one auxiliary fit (occ-RI-K included).
     kCombined, ///< A fitted Coulomb half beside an exact exchange half (the RI-J link).
-    kFastMultipole ///< The QFMM far field (both halves from the composed builder).
+    kFastMultipole, ///< The QFMM far field (both halves from the composed builder).
+    kSemiNumerical ///< The semi-numerical exchange (sn-K / COSX): exchange half only.
 };
 
 /// A provider's NATIVE accounting: what the family's own builder returns,
@@ -115,6 +117,10 @@ struct FockHalfCapabilities {
     /// approximated half; the record states the word so a mixed plan's result
     /// class is visible.
     bool exactKernel = false;
+    /// Whether the family's kernel has a second-derivative route (analytic
+    /// Hessian / CPHF-on-nuclei). Read before costing so a provider without
+    /// one is excluded by name from plans that need second derivatives.
+    bool secondDerivatives = false;
 };
 
 /// One registered half provider: the family, the half it supplies, its
@@ -132,25 +138,26 @@ struct FockHalfProvider {
 
 /// The registered providers, in the family vocabulary's order.
 ///
-/// Eight entries: the direct family's two halves, the RI-J link's two, the
-/// full-RI family's two, and the QFMM pair. A family with no entry for a role
-/// cannot supply that half, and the planner refuses the request by name.
+/// Nine entries: the direct family's two halves, the RI-J link's two, the
+/// full-RI family's two, the QFMM pair, and the semi-numerical exchange
+/// provider (exchange only). A family with no entry for a role cannot supply
+/// that half, and the planner refuses the request by name.
 /// \returns The provider table.
 /// \ingroup qcx-driver
 inline std::span<const FockHalfProvider> FockHalfProviders() noexcept {
-    static constexpr std::array<FockHalfProvider, 8> kProviders{{
+    static constexpr std::array<FockHalfProvider, 9> kProviders{{
         // The direct family: exact screened quartets, the composition's own
         // native accounting (both halves carry one full H).
         {qcx::io::IntegralFamily::kDirect,
          FockHalfRole::kCoulomb,
          FockProviderClass::kDirectScreened,
          FockHalfAccounting::kCoulombWithCore,
-         {true, true, false, true, false, true}},
+         {true, true, false, true, false, true, true}},
         {qcx::io::IntegralFamily::kDirect,
          FockHalfRole::kExchange,
          FockProviderClass::kDirectScreened,
          FockHalfAccounting::kExchangeWithCore,
-         {true, true, false, true, false, true}},
+         {true, true, false, true, false, true, true}},
         // The RI-J link: fitted Coulomb (bare 2 J_RI) beside an exact nested
         // direct exchange (the sole H carrier). Its disk rung is the driver's
         // documented no-half route.
@@ -158,24 +165,24 @@ inline std::span<const FockHalfProvider> FockHalfProviders() noexcept {
          FockHalfRole::kCoulomb,
          FockProviderClass::kCombined,
          FockHalfAccounting::kCoulombBare,
-         {true, true, true, false, false, false}},
+         {true, true, true, false, false, false, true}},
         {qcx::io::IntegralFamily::kRiJLink,
          FockHalfRole::kExchange,
          FockProviderClass::kCombined,
          FockHalfAccounting::kExchangeWithCore,
-         {true, true, true, false, false, true}},
+         {true, true, true, false, false, true, true}},
         // The full-RI family: both halves bare and fitted, one traversal of
-        // the auxiliary index.
+        // the auxiliary index. Its second-derivative route is not served yet.
         {qcx::io::IntegralFamily::kRiJk,
          FockHalfRole::kCoulomb,
          FockProviderClass::kDensityFitted,
          FockHalfAccounting::kCoulombBare,
-         {true, true, true, true, false, false}},
+         {true, true, true, true, false, false, false}},
         {qcx::io::IntegralFamily::kRiJk,
          FockHalfRole::kExchange,
          FockProviderClass::kDensityFitted,
          FockHalfAccounting::kExchangeBare,
-         {true, true, true, true, false, false}},
+         {true, true, true, true, false, false, false}},
         // The QFMM far field: both halves are exposed by the composed builder
         // (BuildCoulombOnly / BuildExchangeOnly), each already carrying one
         // full H copy. The exchange half is K only, so it is a mixed plan's
@@ -184,12 +191,21 @@ inline std::span<const FockHalfProvider> FockHalfProviders() noexcept {
          FockHalfRole::kCoulomb,
          FockProviderClass::kFastMultipole,
          FockHalfAccounting::kCoulombWithCore,
-         {true, true, false, true, true, false}},
+         {true, true, false, true, true, false, false}},
         {qcx::io::IntegralFamily::kQfmm,
          FockHalfRole::kExchange,
          FockProviderClass::kFastMultipole,
          FockHalfAccounting::kExchangeWithCore,
-         {true, true, false, true, false, false}},
+         {true, true, false, true, false, false, false}},
+        // The semi-numerical exchange: K on the sn-K grid with the symmetric
+        // overlap fit. Exchange only (a Coulomb half is drawn from another
+        // family), per-spin via one K per spin density, no auxiliary basis, no
+        // disk rung, not exact, and no second-derivative route yet.
+        {qcx::io::IntegralFamily::kSemiNumericalK,
+         FockHalfRole::kExchange,
+         FockProviderClass::kSemiNumerical,
+         FockHalfAccounting::kExchangeBare,
+         {true, true, false, false, false, false, false}},
     }};
 
     return kProviders;
@@ -237,6 +253,10 @@ struct FockPlanRequest {
     /// absent and the run needs an exchange, the resolved family supplied no K
     /// half and the planner refuses by name.
     std::optional<qcx::io::IntegralFamily> exchangeFamily;
+    /// The exchange screen requested: kQuartet (the default), kLink (the LinK
+    /// sorted-list walk on the exact direct exchange kernel), or kNone (the
+    /// exact unscreened reference).
+    qcx::integrals::ExchangeScreen exchangeScreen = qcx::integrals::ExchangeScreen::kQuartet;
     /// True when the run builds an exchange term at all: always on Hartree-Fock,
     /// and on a Kohn-Sham run exactly when the functional carries a non-zero
     /// exact-exchange fraction.
@@ -262,6 +282,10 @@ struct FockPlanRequest {
     qcx::io::ExecutionBackend backend = qcx::io::ExecutionBackend::kCpu;
     /// True when the resolved selection wires the direct family's lean member.
     bool leanMemberRequested = false;
+    /// True when the consumer needs second derivatives (a Hessian,
+    /// CPHF-on-nuclei or a frequency plan): a half whose provider has no
+    /// second-derivative route is refused before costing.
+    bool secondDerivatives = false;
 };
 
 /// One half of a resolved plan, in the record's own words.
@@ -272,7 +296,7 @@ struct FockHalfPlan {
     /// The family word of the provider that supplies it.
     std::string provider;
     /// The provider's equivalence class: "direct_screened" | "density_fitted" |
-    /// "combined" | "fast_multipole".
+    /// "combined" | "fast_multipole" | "semi_numerical".
     std::string providerClass;
     /// The half's kernel: "exact" | "density_fitted" | "fast_multipole".
     std::string kernel;
@@ -298,6 +322,12 @@ struct FockBuildPlan {
     /// True when the two halves come from different providers. The halves are
     /// then separate builders and share no intermediate.
     bool mixed = false;
+    /// The exchange screen the plan runs: "quartet" | "link" | "none".
+    std::string exchangeScreen = "quartet";
+    /// True when the two direct halves run as two builders (separate direct J
+    /// and direct exchange with the LinK or exact screen) rather than one
+    /// fused direct builder.
+    bool separateDirectHalves = false;
     /// The constraints the planner evaluated, in check order, machine words:
     /// "coulomb_matrix", "per_spin_adapter", "auxiliary_basis", "disk_rung",
     /// "device_boundary", "option_scope", "exchange_capability".
@@ -308,7 +338,8 @@ struct FockBuildPlan {
 
 /// The provider class word the record carries.
 /// \param providerClass The class.
-/// \returns "direct_screened" | "density_fitted" | "combined" | "fast_multipole".
+/// \returns "direct_screened" | "density_fitted" | "combined" | "fast_multipole" |
+/// "semi_numerical".
 /// \ingroup qcx-driver
 inline std::string_view ToString(FockProviderClass providerClass) noexcept {
     switch (providerClass)
@@ -324,6 +355,9 @@ inline std::string_view ToString(FockProviderClass providerClass) noexcept {
 
     case FockProviderClass::kFastMultipole:
         return "fast_multipole";
+
+    case FockProviderClass::kSemiNumerical:
+        return "semi_numerical";
     }
 
     return "direct_screened";
@@ -368,7 +402,7 @@ inline qcx::Error PlanError(qcx::ErrorCode code, std::string message) {
 
 /// The kernel word a provider's half carries.
 /// \param provider The half provider.
-/// \returns "exact" | "density_fitted" | "fast_multipole".
+/// \returns "exact" | "density_fitted" | "fast_multipole" | "semi_numerical".
 inline std::string_view KernelWord(const FockHalfProvider& provider) noexcept {
     if (provider.capabilities.exactKernel)
     {
@@ -378,6 +412,11 @@ inline std::string_view KernelWord(const FockHalfProvider& provider) noexcept {
     if (provider.providerClass == FockProviderClass::kFastMultipole)
     {
         return "fast_multipole";
+    }
+
+    if (provider.providerClass == FockProviderClass::kSemiNumerical)
+    {
+        return "semi_numerical";
     }
 
     return "density_fitted";
@@ -501,8 +540,95 @@ inline qcx::Result<FockBuildPlan> PlanFockBuild(const FockPlanRequest& request,
                             detail::RoleProviderList(providers, FockHalfRole::kExchange) + ")"));
     }
 
+    // Second-derivative consumers (Hessians, CPHF-on-nuclei, frequencies) are
+    // refused before any costing when a selected provider has no analytic
+    // second-derivative route: sn-K is explicitly excluded until its route
+    // exists, and the refusal names every offending half.
+    if (request.secondDerivatives)
+    {
+        const bool coulombServes = coulomb->capabilities.secondDerivatives;
+        const bool exchangeServes =
+            !exchange.has_value() || exchange->capabilities.secondDerivatives;
+
+        if (!coulombServes || !exchangeServes)
+        {
+            const std::string_view half = !coulombServes ? "coulomb" : "exchange";
+            const FockHalfProvider& provider = !coulombServes ? *coulomb : *exchange;
+            return std::unexpected(qcx::Refuse(
+                refusal::kHalfSecondDerivativeUnserved,
+                "this plan needs analytic second derivatives, and its " + std::string(half) +
+                    " half's provider (\"" + std::string(qcx::io::ToString(provider.family)) +
+                    "\") has none: choose a provider that has them"));
+        }
+    }
+
+    const bool customExchangeScreen =
+        request.exchangeScreen != qcx::integrals::ExchangeScreen::kQuartet;
+
+    if (customExchangeScreen && request.leanMemberRequested)
+    {
+        return std::unexpected(detail::PlanError(
+            qcx::ErrorCode::kInvalidArgument,
+            "builder.exchange_screen = \"" +
+                std::string(qcx::io::ToString(request.exchangeScreen)) +
+                "\" needs the direct family's machinery member: the lean member has no "
+                "alternative exchange screen, so drop storage_tier = \"lean\" or use the quartet "
+                "screen"));
+    }
+
+    if (customExchangeScreen && !request.exchangeRequired)
+    {
+        return std::unexpected(qcx::Refuse(
+            refusal::kExchangeHalfOnPureKohnSham,
+            "builder.exchange_screen = \"" +
+                std::string(qcx::io::ToString(request.exchangeScreen)) +
+                "\" was requested, but this run builds no exchange term (a pure Kohn-Sham "
+                "functional carries no exact-exchange fraction), so the screen would never be "
+                "used: the request is refused rather than dropped"));
+    }
+
+    if (customExchangeScreen && exchange.has_value())
+    {
+        const bool exactExchangeKernel = exchange->family == qcx::io::IntegralFamily::kDirect ||
+                                         exchange->family == qcx::io::IntegralFamily::kRiJLink;
+
+        if (!exactExchangeKernel)
+        {
+            return std::unexpected(detail::PlanError(
+                qcx::ErrorCode::kInvalidArgument,
+                "builder.exchange_screen = \"" +
+                    std::string(qcx::io::ToString(request.exchangeScreen)) +
+                    "\" needs the direct exchange kernel (exchange_half = \"direct\", or "
+                    "\"ri_j_link\" whose exchange is the nested direct kernel), and the plan's "
+                    "exchange half is \"" +
+                    std::string(qcx::io::ToString(exchange->family)) + "\""));
+        }
+
+        if (coulomb->family == qcx::io::IntegralFamily::kRiJk)
+        {
+            return std::unexpected(qcx::Refuse(
+                qcx::integrals::refusal::kLinkCoulombUnserved,
+                "LinK screens the exchange half; pair it with a Coulomb half (ri_j_link, qfmm, "
+                "or a separate direct J): builder.coulomb_half = \"ri_jk\" is not a supported "
+                "Coulomb half beside exchange_screen = \"" +
+                    std::string(qcx::io::ToString(request.exchangeScreen)) + "\""));
+        }
+    }
+
     FockBuildPlan plan;
-    plan.constraintsChecked.reserve(7);
+    plan.constraintsChecked.reserve(9);
+
+    if (request.secondDerivatives)
+    {
+        plan.constraintsChecked.emplace_back("second_derivatives");
+    }
+
+    plan.exchangeScreen = std::string(qcx::io::ToString(request.exchangeScreen));
+
+    if (customExchangeScreen)
+    {
+        plan.constraintsChecked.emplace_back("exchange_screen");
+    }
 
     // The Kohn-Sham energy seam contracts J[D] separately from the Fock, so the
     // Coulomb half must be callable on its own. This is the constraint the
@@ -577,7 +703,17 @@ inline qcx::Result<FockBuildPlan> PlanFockBuild(const FockPlanRequest& request,
     // here rather than after the device check because the disk-rung rule below
     // needs it - the rung is one whole-family builder's storage route, and a
     // mixed plan has no single builder to put on it.
-    const bool mixed = exchange.has_value() && exchange->family != coulomb->family;
+    // A custom exchange screen on the direct exchange kernel needs an
+    // exchange-only build; when both halves are the direct family the plan
+    // therefore runs two builders (a separate direct J and direct K) on the
+    // restricted lanes. The per-spin lanes already build the direct halves
+    // separately, so they keep the same-provider answer.
+    const bool separateDirectHalves = customExchangeScreen && exchange.has_value() &&
+                                      exchange->family == qcx::io::IntegralFamily::kDirect &&
+                                      coulomb->family == qcx::io::IntegralFamily::kDirect &&
+                                      !request.perSpin;
+    const bool mixed =
+        exchange.has_value() && (exchange->family != coulomb->family || separateDirectHalves);
 
     // The disk rung is a rung of the RI-J link family, and the driver's disk
     // route exposes no per-iteration half to either the energy seam or the
@@ -670,6 +806,7 @@ inline qcx::Result<FockBuildPlan> PlanFockBuild(const FockPlanRequest& request,
 
     plan.sameProvider = exchange.has_value() && !mixed;
     plan.mixed = mixed;
+    plan.separateDirectHalves = separateDirectHalves;
     plan.reasoning =
         "builder.coulomb_half = \"" + plan.coulomb.provider + "\", builder.exchange_half = \"" +
         (plan.exchange.has_value() ? plan.exchange->provider : std::string("none")) +

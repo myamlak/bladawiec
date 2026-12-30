@@ -90,10 +90,26 @@ struct JkManyStats {
     /// Canonical pairs in the combined-kernel Q^K Schwarz bound table.
     std::size_t exchangePairBoundCount = 0;
     std::size_t parts = 0; ///< Screened (request, J-or-K) parts: one screen each.
+    /// The density parts requesting J: one per J part built, so
+    /// coulombParts + exchangeParts == parts. An antisymmetric density's J is
+    /// exact zero and builds no part. Parts, not builder calls.
+    std::size_t coulombParts = 0;
+    /// The density parts requesting K: one per exchange part built. Parts, not
+    /// builder calls (one BuildJkMany call can build many parts).
+    std::size_t exchangeParts = 0;
     std::size_t candidateQuartets = 0; ///< The Schwarz neighbor list's quartets (per screen).
     /// Per part, the quartets its own density-weighted screen kept, in part
     /// order (request order; J before K within a request).
     std::vector<std::size_t> partQuartets;
+    /// Per part, the LinK walk's loop visits (loop terminating tests
+    /// included); zero for parts screened by the neighbor list or the exact
+    /// reference. Parallel to partQuartets.
+    std::vector<std::size_t> partWalkVisits;
+    /// Per part, the LinK walk's emitted tuples before the dedupe; zero for
+    /// non-LinK parts. Parallel to partQuartets.
+    std::vector<std::size_t> partWalkEmitted;
+    /// The number of exchange parts screened by the LinK walk.
+    std::size_t linkParts = 0;
     std::size_t unionQuartets = 0; ///< Distinct quartets over all parts.
     std::size_t quartetPasses = 0; ///< Cursor walks over the union (1 when any part is non-empty).
     std::size_t quartetsEvaluated = 0; ///< Integral blocks evaluated (assembled).
