@@ -6,11 +6,13 @@ add_library(qcx-response ${QCX_MODULE_LIBRARY_TYPE}
   src/response_band.cpp
   src/response_state.cpp
   src/matrix_free_eri_derivative.cpp
+  src/response_builder.cpp
   src/direct_paired_response.cpp
   src/spin_flip_response.cpp
   src/block_solver.cpp
   src/eigen_solver.cpp
   src/excitation_solver.cpp
+  src/vector_store.cpp
   src/transition_properties.cpp
 )
 target_include_directories(qcx-response PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -40,10 +42,12 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
       tests/response_state_test.cpp
       tests/paired_response_test.cpp
       tests/direct_paired_response_test.cpp
+      tests/response_builder_test.cpp
       tests/spin_flip_response_test.cpp
       tests/block_solver_test.cpp
       tests/eigen_solver_test.cpp
       tests/excitation_solver_test.cpp
+      tests/excitation_storage_test.cpp
       tests/transition_properties_test.cpp
     )
     # The C1 anchor runs the real H2/STO-3G SCF at three field strengths, so the
@@ -57,6 +61,8 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
     # scf in the module order).
     target_link_libraries(qcx-response-tests PRIVATE
         ${QCX_LINK_response} ${QCX_LINK_scf} ${QCX_LINK_integrals} ${QCX_LINK_grid} gtest gtest_main qcx-test-fixtures)
+    target_compile_definitions(qcx-response-tests PRIVATE
+        QcxBasisDataDir="${CMAKE_SOURCE_DIR}/data/basis")
     target_precompile_headers(qcx-response-tests PRIVATE
         <gtest/gtest.h>
         <qcx/response/response_solver.hpp>)

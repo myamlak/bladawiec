@@ -1,17 +1,21 @@
 #include "qcx/response/excitation_solver.hpp"
 
 #include "internal/davidson_orthonormalization.hpp"
+#include "internal/vector_store.hpp"
 #include "qcx/response/refusals.hpp"
 
 #include <Eigen/Core>
 #include <Eigen/Eigenvalues>
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <iomanip>
 #include <limits>
 #include <map>
+#include <memory>
+#include <span>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -27,7 +31,274 @@ using internal::Dot;
 using internal::kOrthogonalizationFloor;
 using internal::kOrthogonalizationRelativeFloor;
 using internal::Norm;
-using internal::Orthonormalize;
+using internal::VectorList;
+using internal::VectorStore;
+using internal::WorkVectors;
+
+using Status = qcx::Result<void>;
+
+// Vectors of one or more lists that are at hand now: pointers into a list kept
+// in memory, or buffers filled from files.
+struct Loaded {
+    std::vector<const std::vector<double>*> vectors;
+    WorkVectors buffers;
+
+    const std::vector<double>& operator[](std::size_t index) const {
+        return *vectors[index];
+    }
+};
+
+qcx::Result<Loaded> LoadRange(VectorStore& store,
+                              const VectorList& list,
+                              std::size_t begin,
+                              std::size_t end) {
+    Loaded loaded;
+    std::vector<double> unused;
+
+    if (store.UsesFiles())
+    {
+        loaded.buffers = WorkVectors(store, end - begin);
+    }
+
+    for (std::size_t index = begin; index < end; ++index)
+    {
+        auto read = list.Read(index, store.UsesFiles() ? loaded.buffers[index - begin] : unused);
+
+        if (!read.has_value())
+        {
+            return std::unexpected(read.error());
+        }
+
+        loaded.vectors.push_back(*read);
+    }
+
+    return loaded;
+}
+
+// Calls visit(index, vector) for every vector of the list in order, holding
+// one of them at a time.
+template <typename Visit>
+Status ForEach(VectorStore& store, const VectorList& list, std::size_t end, Visit&& visit) {
+    WorkVectors buffer(store, store.UsesFiles() ? 1 : 0);
+    std::vector<double> unused;
+
+    for (std::size_t index = 0; index < end; ++index)
+    {
+        auto read = list.Read(index, store.UsesFiles() ? buffer[0] : unused);
+
+        if (!read.has_value())
+        {
+            return std::unexpected(read.error());
+        }
+
+        visit(index, **read);
+    }
+
+    return {};
+}
+
+// Orthonormalises the vector against one or two orthonormal lists: two passes
+// of modified Gram-Schmidt, then the two floors of
+// davidson_orthonormalization.hpp. An image, when given with the images of the
+// first list, takes the same combination. False when the direction is dropped.
+qcx::Result<bool> Orthonormalize(VectorStore& store,
+                                 std::vector<double>& vector,
+                                 const VectorList& first,
+                                 const VectorList* second = nullptr,
+                                 std::vector<double>* image = nullptr,
+                                 const VectorList* firstImages = nullptr) {
+    const double originalNorm = Norm(vector);
+
+    if (!(originalNorm > 0.0))
+    {
+        return false;
+    }
+
+    std::vector<double> projections(image != nullptr ? first.Size() : 0, 0.0);
+    const auto project = [&](std::size_t index, const std::vector<double>& column) {
+        const double projection = Dot(vector, column);
+
+        for (std::size_t entry = 0; entry < vector.size(); ++entry)
+        {
+            vector[entry] -= projection * column[entry];
+        }
+
+        if (image != nullptr)
+        {
+            projections[index] = projection;
+        }
+    };
+
+    for (std::size_t pass = 0; pass < 2; ++pass)
+    {
+        Status done = ForEach(store, first, first.Size(), project);
+
+        if (done.has_value() && image != nullptr)
+        {
+            done = ForEach(store,
+                           *firstImages,
+                           first.Size(),
+                           [&](std::size_t index, const std::vector<double>& column) {
+                               for (std::size_t entry = 0; entry < image->size(); ++entry)
+                               {
+                                   (*image)[entry] -= projections[index] * column[entry];
+                               }
+                           });
+        }
+
+        if (done.has_value() && second != nullptr)
+        {
+            done = ForEach(store, *second, second->Size(), project);
+        }
+
+        if (!done.has_value())
+        {
+            return std::unexpected(done.error());
+        }
+    }
+
+    const double norm = Norm(vector);
+
+    if (!(norm > kOrthogonalizationFloor) || norm <= kOrthogonalizationRelativeFloor * originalNorm)
+    {
+        return false;
+    }
+
+    for (double& entry : vector)
+    {
+        entry /= norm;
+    }
+
+    if (image != nullptr)
+    {
+        for (double& entry : *image)
+        {
+            entry /= norm;
+        }
+    }
+
+    return true;
+}
+
+// How many vectors are worked on at once.
+std::size_t BlockOf(const ExcitationOptions& options, std::size_t count) {
+    const std::size_t block = options.blockVectors == 0 ? count : options.blockVectors;
+    return std::max<std::size_t>(1, std::min(block, count));
+}
+
+// Which entries of a product matrix are needed.
+enum class Triangle : std::uint8_t { kBoth, kLower };
+
+// Extends products(row, column) = <left[row], right[column]> from the leading
+// `done` rows and columns to the full size of the lists. Old entries are kept:
+// their vectors have not changed.
+Status ExtendProducts(VectorStore& store,
+                      const VectorList& left,
+                      const VectorList& right,
+                      std::size_t block,
+                      Triangle triangle,
+                      Eigen::MatrixXd& products) {
+    const auto done = static_cast<std::size_t>(products.rows());
+    const std::size_t size = left.Size();
+    products.conservativeResize(static_cast<Eigen::Index>(size), static_cast<Eigen::Index>(size));
+
+    for (std::size_t begin = done; begin < size && triangle == Triangle::kBoth; begin += block)
+    {
+        const std::size_t end = std::min(size, begin + block);
+        auto columns = LoadRange(store, right, begin, end);
+
+        if (!columns.has_value())
+        {
+            return std::unexpected(columns.error());
+        }
+
+        Status rows =
+            ForEach(store, left, size, [&](std::size_t row, const std::vector<double>& vector) {
+                for (std::size_t column = begin; column < end; ++column)
+                {
+                    products(static_cast<Eigen::Index>(row), static_cast<Eigen::Index>(column)) =
+                        Dot(vector, (*columns)[column - begin]);
+                }
+            });
+
+        if (!rows.has_value())
+        {
+            return rows;
+        }
+    }
+
+    const std::size_t columnCount = triangle == Triangle::kBoth ? done : size;
+
+    for (std::size_t begin = done; begin < size && columnCount > 0; begin += block)
+    {
+        const std::size_t end = std::min(size, begin + block);
+        auto rows = LoadRange(store, left, begin, end);
+
+        if (!rows.has_value())
+        {
+            return std::unexpected(rows.error());
+        }
+
+        Status columns = ForEach(
+            store, right, columnCount, [&](std::size_t column, const std::vector<double>& vector) {
+                for (std::size_t row = begin; row < end; ++row)
+                {
+                    products(static_cast<Eigen::Index>(row), static_cast<Eigen::Index>(column)) =
+                        Dot((*rows)[row - begin], vector);
+                }
+            });
+
+        if (!columns.has_value())
+        {
+            return columns;
+        }
+    }
+
+    return {};
+}
+
+// targets[k] = sum over the list of coefficients(k)[index] * vector[index].
+template <typename CoefficientsOf>
+Status Combine(VectorStore& store,
+               const VectorList& list,
+               std::span<const std::size_t> roots,
+               CoefficientsOf&& coefficientsOf,
+               WorkVectors& targets) {
+    return ForEach(
+        store, list, list.Size(), [&](std::size_t index, const std::vector<double>& vector) {
+            for (std::size_t target = 0; target < roots.size(); ++target)
+            {
+                const double coefficient = coefficientsOf(roots[target])[index];
+
+                if (coefficient == 0.0)
+                {
+                    continue;
+                }
+
+                std::vector<double>& sum = targets[target];
+
+                for (std::size_t entry = 0; entry < sum.size(); ++entry)
+                {
+                    sum[entry] += coefficient * vector[entry];
+                }
+            }
+        });
+}
+
+// Calls work(begin, end) for consecutive blocks of [0, count).
+template <typename Work> Status InBlocks(std::size_t count, std::size_t block, Work&& work) {
+    for (std::size_t begin = 0; begin < count; begin += block)
+    {
+        Status done = work(begin, std::min(count, begin + block));
+
+        if (!done.has_value())
+        {
+            return done;
+        }
+    }
+
+    return {};
+}
 
 // Builds the initial seed basis. Diagonal unit guesses cover the lowest
 // diagonal shell. When the rotation space declares symmetry blocks, every
@@ -38,27 +309,51 @@ using internal::Orthonormalize;
 // larger than the initial guess set (bounded extra work); a caller with larger
 // decoupled blocks supplies RotationSpace::blockLabels.
 struct InitialSeeds {
-    std::vector<std::vector<double>> vectors;
+    VectorList vectors;
     std::vector<int> blocks;
 };
 
-InitialSeeds InitialBasisSeeds(const RotationSpace& space,
-                               const std::vector<std::size_t>& order,
-                               std::size_t guessCount) {
+qcx::Result<InitialSeeds> InitialBasisSeeds(VectorStore& store,
+                                            const RotationSpace& space,
+                                            const std::vector<std::size_t>& order,
+                                            std::size_t guessCount) {
     const std::size_t dimension = space.Dimension();
     const bool blockAware = !space.blockLabels.empty();
     InitialSeeds seeds;
-    seeds.vectors.reserve(dimension);
-    seeds.blocks.reserve(dimension);
+    seeds.vectors = store.NewList();
     constexpr std::size_t kBlockExhaustiveSeedLimit = 8;
+    // Adds a seed unless the ones before it span it.
+    const auto add = [&](std::vector<double> vector, int label, bool orthogonal) -> Status {
+        if (!orthogonal)
+        {
+            auto kept = Orthonormalize(store, vector, seeds.vectors);
+
+            if (!kept.has_value())
+            {
+                return std::unexpected(kept.error());
+            }
+
+            if (!*kept)
+            {
+                return {};
+            }
+        }
+
+        seeds.blocks.push_back(label);
+        return seeds.vectors.Append(std::move(vector));
+    };
 
     for (std::size_t guess = 0; guess < guessCount; ++guess)
     {
         const std::size_t coordinate = order[guess];
         std::vector<double> unit(dimension, 0.0);
         unit[coordinate] = 1.0;
-        seeds.vectors.push_back(std::move(unit));
-        seeds.blocks.push_back(blockAware ? space.blockLabels[coordinate] : -1);
+        Status added = add(std::move(unit), blockAware ? space.blockLabels[coordinate] : -1, true);
+
+        if (!added.has_value())
+        {
+            return std::unexpected(added.error());
+        }
     }
 
     if (blockAware)
@@ -94,10 +389,11 @@ InitialSeeds InitialBasisSeeds(const RotationSpace& space,
                     std::vector<double> unit(dimension, 0.0);
                     unit[coordinate] = 1.0;
 
-                    if (Orthonormalize(unit, seeds.vectors))
+                    Status added = add(std::move(unit), label, false);
+
+                    if (!added.has_value())
                     {
-                        seeds.vectors.push_back(std::move(unit));
-                        seeds.blocks.push_back(label);
+                        return std::unexpected(added.error());
                     }
                 }
 
@@ -124,10 +420,11 @@ InitialSeeds InitialBasisSeeds(const RotationSpace& space,
                 probe[coordinate] = value;
             }
 
-            if (Orthonormalize(probe, seeds.vectors))
+            Status added = add(std::move(probe), label, false);
+
+            if (!added.has_value())
             {
-                seeds.vectors.push_back(std::move(probe));
-                seeds.blocks.push_back(label);
+                return std::unexpected(added.error());
             }
         }
     } else if (dimension - guessCount <= guessCount)
@@ -137,10 +434,11 @@ InitialSeeds InitialBasisSeeds(const RotationSpace& space,
             std::vector<double> unit(dimension, 0.0);
             unit[order[position]] = 1.0;
 
-            if (Orthonormalize(unit, seeds.vectors))
+            Status added = add(std::move(unit), -1, false);
+
+            if (!added.has_value())
             {
-                seeds.vectors.push_back(std::move(unit));
-                seeds.blocks.push_back(-1);
+                return std::unexpected(added.error());
             }
         }
     }
@@ -379,596 +677,6 @@ void AccumulateWork(PairedApplyStats& total, const PairedApplyStats& added) {
     total.jk.certifiedLaneDemoted = total.jk.certifiedLaneDemoted || added.jk.certifiedLaneDemoted;
 }
 
-// Clears the entries outside the symmetry block of a root. The residual has
-// only rounding noise there. When the rest of it is as small, the normalisation
-// would turn the noise into a trial vector that couples the blocks, while the
-// projected matrices are diagonalised block by block.
-void KeepBlock(std::vector<double>& vector, const RotationSpace& space, int block) {
-    if (space.blockLabels.empty())
-    {
-        return;
-    }
-
-    for (std::size_t entry = 0; entry < vector.size(); ++entry)
-    {
-        if (space.blockLabels[entry] != block)
-        {
-            vector[entry] = 0.0;
-        }
-    }
-}
-
-qcx::Result<ExcitationResult> SolveRpa(const PairedResponseOperator& op,
-                                       const ExcitationOptions& options);
-
-} // namespace
-
-qcx::Result<ExcitationResult> SolveExcitations(const PairedResponseOperator& op,
-                                               ExcitationMethod method,
-                                               const ExcitationOptions& options) {
-    if (method == ExcitationMethod::kRpa)
-    {
-        return SolveRpa(op, options);
-    }
-
-    if (method != ExcitationMethod::kTda)
-    {
-        return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
-                                          "excitation solver: unknown excitation method"});
-    }
-
-    if (!(options.residualTolerance > 0.0) || !(options.energyTolerance >= 0.0) ||
-        !(options.degenerateTolerance >= 0.0) || options.maxIterations == 0 ||
-        options.maxSubspace == 0)
-    {
-        return std::unexpected(
-            qcx::Error{qcx::ErrorCode::kInvalidArgument,
-                       "excitation solver: the residual tolerance, iteration cap and subspace "
-                       "cap must be positive and the energy and degeneracy tolerances "
-                       "non-negative"});
-    }
-
-    if (options.roots == 0)
-    {
-        return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
-                                          "excitation solver: at least one root is required"});
-    }
-
-    const RotationSpace& rotationSpace = op.Space();
-    const std::size_t dimension = rotationSpace.Dimension();
-
-    if (dimension == 0)
-    {
-        return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
-                                          "excitation solver: the rotation space is empty"});
-    }
-
-    if (!rotationSpace.blockLabels.empty() && rotationSpace.blockLabels.size() != dimension)
-    {
-        return std::unexpected(
-            qcx::Error{qcx::ErrorCode::kInvalidArgument,
-                       "excitation solver: the rotation-space block labels do not match its "
-                       "dimension"});
-    }
-
-    if (options.roots > dimension)
-    {
-        return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
-                                          "excitation solver: the root count exceeds the "
-                                          "rotation-space dimension"});
-    }
-
-    constexpr ResponseSymmetry kSymmetry = ResponseSymmetry::kTamm;
-    auto diagonal = op.Diagonal(kSymmetry);
-
-    if (!diagonal.has_value())
-    {
-        return std::unexpected(diagonal.error());
-    }
-
-    if (diagonal->size() != dimension)
-    {
-        return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
-                                          "excitation solver: the operator's diagonal has the "
-                                          "wrong size"});
-    }
-
-    std::vector<double> diagonalValues = *diagonal;
-    std::vector<std::size_t> order(dimension, 0);
-
-    for (std::size_t entry = 0; entry < dimension; ++entry)
-    {
-        order[entry] = entry;
-    }
-
-    std::sort(order.begin(), order.end(), [&diagonalValues](std::size_t left, std::size_t right) {
-        return diagonalValues[left] < diagonalValues[right];
-    });
-
-    // The guess set: max(2n, n + 8, n + 1) unit vectors on the lowest diagonal
-    // entries, completed over every degenerate diagonal shell of the last
-    // selected entry. The extra n + 1 vector is the first lookahead root; a
-    // larger final shell is grown dynamically below.
-    const std::size_t requestedGuesses = std::max({std::size_t{2} * options.roots,
-                                                   options.roots + 8,
-                                                   std::min(dimension, options.roots + 1)});
-    std::size_t guessCount = std::min(dimension, requestedGuesses);
-
-    while (guessCount < dimension &&
-           std::abs(diagonalValues[order[guessCount]] - diagonalValues[order[guessCount - 1]]) <=
-               kDegenerateDiagonalTolerance)
-    {
-        ++guessCount;
-    }
-
-    std::size_t nextGuess = guessCount;
-    InitialSeeds seeds = InitialBasisSeeds(rotationSpace, order, guessCount);
-    std::vector<std::vector<double>> basis = std::move(seeds.vectors);
-    std::vector<int> basisBlocks = std::move(seeds.blocks);
-    const bool blockAware = !rotationSpace.blockLabels.empty();
-
-    std::vector<std::vector<double>> images(basis.size(), std::vector<double>(dimension, 0.0));
-    ExcitationResult result;
-    result.guesses = basis.size();
-    {
-        auto applied = op.ApplyMany(kSymmetry, basis, images);
-
-        if (!applied.has_value())
-        {
-            return std::unexpected(applied.error());
-        }
-
-        AccumulateWork(result.work, *applied);
-    }
-
-    const auto expandBasis = [&](std::size_t target) -> qcx::Result<bool> {
-        std::vector<std::vector<double>> newUnits;
-        std::vector<int> newUnitBlocks;
-
-        while (basis.size() + newUnits.size() < target && nextGuess < dimension)
-        {
-            const std::size_t coordinate = order[nextGuess];
-            ++nextGuess;
-            std::vector<double> unit(dimension, 0.0);
-            unit[coordinate] = 1.0;
-
-            if (!Orthonormalize(unit, basis, &newUnits))
-            {
-                continue;
-            }
-
-            newUnits.push_back(std::move(unit));
-            newUnitBlocks.push_back(blockAware ? rotationSpace.blockLabels[coordinate] : -1);
-        }
-
-        if (newUnits.empty())
-        {
-            return false;
-        }
-
-        std::vector<std::vector<double>> newImages(newUnits.size(),
-                                                   std::vector<double>(dimension, 0.0));
-        auto applied = op.ApplyMany(kSymmetry, newUnits, newImages);
-
-        if (!applied.has_value())
-        {
-            return std::unexpected(applied.error());
-        }
-
-        AccumulateWork(result.work, *applied);
-
-        for (std::size_t index = 0; index < newUnits.size(); ++index)
-        {
-            basis.push_back(std::move(newUnits[index]));
-            images.push_back(std::move(newImages[index]));
-            basisBlocks.push_back(newUnitBlocks[index]);
-        }
-
-        result.guesses += newUnits.size();
-        return true;
-    };
-
-    std::vector<double> previousValues;
-    bool havePrevious = false;
-    std::size_t iteration = 0;
-    std::vector<double> lastValues;
-    std::size_t lastRequired = options.roots;
-    std::size_t lastCandidate = options.roots;
-
-    while (iteration < options.maxIterations)
-    {
-        ++iteration;
-        const std::size_t subspace = basis.size();
-        Eigen::MatrixXd projected = Eigen::MatrixXd::Zero(static_cast<Eigen::Index>(subspace),
-                                                          static_cast<Eigen::Index>(subspace));
-
-        for (std::size_t row = 0; row < subspace; ++row)
-        {
-            for (std::size_t column = 0; column <= row; ++column)
-            {
-                const double value = Dot(basis[column], images[row]);
-                projected(static_cast<Eigen::Index>(row), static_cast<Eigen::Index>(column)) =
-                    value;
-                projected(static_cast<Eigen::Index>(column), static_cast<Eigen::Index>(row)) =
-                    value;
-            }
-        }
-
-        auto projectedRoots = DiagonalizeTammSubspace(projected, basisBlocks, blockAware);
-
-        if (!projectedRoots.has_value())
-        {
-            return std::unexpected(projectedRoots.error());
-        }
-
-        const std::vector<ProjectedRoot>& ritzRoots = *projectedRoots;
-
-        if (!options.signedRoots && !ritzRoots.empty() && ritzRoots.front().value < 0.0)
-        {
-            std::ostringstream value;
-            value << std::scientific << ritzRoots.front().value;
-            return std::unexpected(qcx::Refuse(
-                refusal::kReferenceUnstable,
-                "excitation solver: the Tamm-Dancoff operator has a negative Ritz value " +
-                    value.str() +
-                    " in the subspace, so the reference is unstable; run the stability "
-                    "analysis on it rather than reading a negative excitation energy"));
-        }
-
-        std::vector<double> values(subspace, 0.0);
-
-        for (std::size_t index = 0; index < subspace; ++index)
-        {
-            values[index] = ritzRoots[index].value;
-        }
-
-        const std::size_t requiredRoots =
-            std::max(options.roots,
-                     CompletedBoundaryCount(values, options.roots, options.degenerateTolerance));
-        const std::size_t needed = std::min(
-            dimension,
-            requiredRoots < dimension ? requiredRoots + std::max<std::size_t>(1, options.guardRoots)
-                                      : requiredRoots);
-
-        if (subspace < needed)
-        {
-            auto expanded = expandBasis(needed);
-
-            if (!expanded.has_value())
-            {
-                return std::unexpected(expanded.error());
-            }
-
-            if (*expanded)
-            {
-                --iteration;
-                continue;
-            }
-
-            return std::unexpected(
-                qcx::Refuse(refusal::kExcitationNotConverged,
-                            "excitation solver: the subspace cannot supply the lookahead root " +
-                                SolverDiagnostic(values, options.roots, needed, requiredRoots)));
-        }
-
-        const std::size_t convergenceCount = needed;
-        std::vector<std::size_t> activeRoots;
-
-        for (std::size_t root = 0; root < convergenceCount; ++root)
-        {
-            activeRoots.push_back(root);
-        }
-
-        if (blockAware)
-        {
-            std::map<int, std::size_t> lowestByBlock;
-
-            for (std::size_t root = 0; root < subspace; ++root)
-            {
-                lowestByBlock.emplace(ritzRoots[root].block, root);
-            }
-
-            for (const auto& entry : lowestByBlock)
-            {
-                if (entry.second >= convergenceCount)
-                {
-                    activeRoots.push_back(entry.second);
-                }
-            }
-
-            std::sort(activeRoots.begin(), activeRoots.end());
-            activeRoots.erase(std::unique(activeRoots.begin(), activeRoots.end()),
-                              activeRoots.end());
-        }
-
-        const std::size_t maxActiveRoot = activeRoots.back();
-        const std::size_t keepCount = std::min(subspace,
-                                               std::max({options.roots + options.guardRoots,
-                                                         convergenceCount + options.guardRoots,
-                                                         maxActiveRoot + 1}));
-        std::vector<std::vector<double>> ritzVectors(keepCount,
-                                                     std::vector<double>(dimension, 0.0));
-        std::vector<std::vector<double>> ritzImages(keepCount, std::vector<double>(dimension, 0.0));
-        std::vector<int> rootBlocks(keepCount, -1);
-
-        for (std::size_t ritz = 0; ritz < keepCount; ++ritz)
-        {
-            rootBlocks[ritz] = ritzRoots[ritz].block;
-
-            for (std::size_t column = 0; column < subspace; ++column)
-            {
-                const double coefficient = ritzRoots[ritz].coefficients[column];
-
-                if (coefficient == 0.0)
-                {
-                    continue;
-                }
-
-                for (std::size_t entry = 0; entry < dimension; ++entry)
-                {
-                    ritzVectors[ritz][entry] += coefficient * basis[column][entry];
-                    ritzImages[ritz][entry] += coefficient * images[column][entry];
-                }
-            }
-        }
-
-        std::vector<double> residuals(keepCount, 0.0);
-
-        for (std::size_t root = 0; root < keepCount; ++root)
-        {
-            double residualSquared = 0.0;
-
-            for (std::size_t entry = 0; entry < dimension; ++entry)
-            {
-                const double residual =
-                    ritzImages[root][entry] - values[root] * ritzVectors[root][entry];
-                residualSquared += residual * residual;
-            }
-
-            residuals[root] = std::sqrt(residualSquared);
-        }
-
-        bool residualConverged = true;
-        bool energyConverged = havePrevious;
-
-        for (const std::size_t root : activeRoots)
-        {
-            if (!(residuals[root] <= options.residualTolerance))
-            {
-                residualConverged = false;
-            }
-
-            if (root >= previousValues.size())
-            {
-                energyConverged = false;
-            } else if (energyConverged &&
-                       std::abs(values[root] - previousValues[root]) > options.energyTolerance)
-            { energyConverged = false; }
-        }
-
-        result.iterations = iteration;
-        lastValues = values;
-        lastRequired = requiredRoots;
-        lastCandidate = convergenceCount;
-
-        if (residualConverged && energyConverged)
-        {
-            std::vector<ExcitedState> states;
-            states.reserve(requiredRoots);
-
-            for (std::size_t root = 0; root < requiredRoots; ++root)
-            {
-                ExcitedState state;
-                state.energy = values[root];
-                state.x = ritzVectors[root];
-                state.residual = residuals[root];
-                states.push_back(std::move(state));
-            }
-
-            FinalizeResult(
-                result, std::move(states), options.roots, options.degenerateTolerance, dimension);
-            return result;
-        }
-
-        previousValues.assign(values.begin(), values.end());
-        havePrevious = true;
-
-        std::vector<std::vector<double>> corrections;
-        std::vector<int> correctionBlocks;
-        corrections.reserve(activeRoots.size());
-        correctionBlocks.reserve(activeRoots.size());
-
-        for (const std::size_t root : activeRoots)
-        {
-            if (residuals[root] <= options.residualTolerance)
-            {
-                continue;
-            }
-
-            std::vector<double> correction(dimension, 0.0);
-
-            for (std::size_t entry = 0; entry < dimension; ++entry)
-            {
-                const double residual =
-                    ritzImages[root][entry] - values[root] * ritzVectors[root][entry];
-                double denominator = diagonalValues[entry] - values[root];
-
-                if (std::abs(denominator) < kPreconditionerFloor)
-                {
-                    denominator = denominator >= 0.0 ? kPreconditionerFloor : -kPreconditionerFloor;
-                }
-
-                correction[entry] = residual / denominator;
-            }
-
-            KeepBlock(correction, rotationSpace, rootBlocks[root]);
-
-            if (!Orthonormalize(correction, basis, &corrections))
-            {
-                std::vector<double> residualVector(dimension, 0.0);
-
-                for (std::size_t entry = 0; entry < dimension; ++entry)
-                {
-                    residualVector[entry] =
-                        ritzImages[root][entry] - values[root] * ritzVectors[root][entry];
-                }
-
-                KeepBlock(residualVector, rotationSpace, rootBlocks[root]);
-
-                if (!Orthonormalize(residualVector, basis, &corrections))
-                {
-                    ++result.droppedVectors;
-                    continue;
-                }
-
-                corrections.push_back(std::move(residualVector));
-                correctionBlocks.push_back(rootBlocks[root]);
-                continue;
-            }
-
-            corrections.push_back(std::move(correction));
-            correctionBlocks.push_back(rootBlocks[root]);
-        }
-
-        if (corrections.empty())
-        {
-            if (residualConverged)
-            {
-                continue;
-            }
-
-            return std::unexpected(qcx::Refuse(
-                refusal::kExcitationNotConverged,
-                "excitation solver: no correction direction survived orthogonalisation; the "
-                "iteration stagnated before reaching the residual tolerance (" +
-                    SolverDiagnostic(values, options.roots, convergenceCount, requiredRoots) +
-                    ")"));
-        }
-
-        const std::size_t effectiveCap = std::min(
-            dimension,
-            std::max(
-                {options.maxSubspace, convergenceCount + options.guardRoots, maxActiveRoot + 1}));
-
-        if (basis.size() + corrections.size() > effectiveCap)
-        {
-            const std::size_t keep = std::min(subspace,
-                                              std::max({options.roots + options.guardRoots,
-                                                        convergenceCount + options.guardRoots,
-                                                        maxActiveRoot + 1}));
-            basis.assign(ritzVectors.begin(),
-                         ritzVectors.begin() + static_cast<std::ptrdiff_t>(keep));
-            images.assign(ritzImages.begin(),
-                          ritzImages.begin() + static_cast<std::ptrdiff_t>(keep));
-            basisBlocks.assign(rootBlocks.begin(),
-                               rootBlocks.begin() + static_cast<std::ptrdiff_t>(keep));
-
-            std::vector<std::vector<double>> filtered;
-            std::vector<int> filteredBlocks;
-            filtered.reserve(corrections.size());
-            filteredBlocks.reserve(corrections.size());
-
-            for (std::size_t index = 0; index < corrections.size(); ++index)
-            {
-                if (!Orthonormalize(corrections[index], basis, &filtered))
-                {
-                    ++result.droppedVectors;
-                    continue;
-                }
-
-                filtered.push_back(std::move(corrections[index]));
-                filteredBlocks.push_back(correctionBlocks[index]);
-            }
-
-            corrections = std::move(filtered);
-            correctionBlocks = std::move(filteredBlocks);
-
-            if (corrections.empty())
-            {
-                return std::unexpected(qcx::Refuse(
-                    refusal::kExcitationNotConverged,
-                    "excitation solver: the restart produced no new direction before the "
-                    "residual tolerance was reached (" +
-                        SolverDiagnostic(values, options.roots, convergenceCount, requiredRoots) +
-                        ")"));
-            }
-        }
-
-        if (basis.size() + corrections.size() > dimension)
-        {
-            const std::size_t allowed = dimension - basis.size();
-            result.droppedVectors += corrections.size() - allowed;
-            corrections.resize(allowed);
-            correctionBlocks.resize(allowed);
-
-            if (corrections.empty())
-            {
-                if (residualConverged)
-                {
-                    continue;
-                }
-
-                return std::unexpected(qcx::Refuse(
-                    refusal::kExcitationNotConverged,
-                    "excitation solver: the subspace spans the rotation space but the "
-                    "residual tolerance is not met (" +
-                        SolverDiagnostic(values, options.roots, convergenceCount, requiredRoots) +
-                        ")"));
-            }
-        }
-
-        std::vector<std::vector<double>> newImages(corrections.size(),
-                                                   std::vector<double>(dimension, 0.0));
-        auto applied = op.ApplyMany(kSymmetry, corrections, newImages);
-
-        if (!applied.has_value())
-        {
-            return std::unexpected(applied.error());
-        }
-
-        AccumulateWork(result.work, *applied);
-
-        for (std::size_t index = 0; index < corrections.size(); ++index)
-        {
-            basis.push_back(std::move(corrections[index]));
-            images.push_back(std::move(newImages[index]));
-            basisBlocks.push_back(correctionBlocks[index]);
-        }
-    }
-
-    return std::unexpected(qcx::Refuse(
-        refusal::kExcitationNotConverged,
-        "excitation solver: the iteration reached its budget of " +
-            std::to_string(options.maxIterations) +
-            " without meeting the residual and energy tolerances (" +
-            SolverDiagnostic(lastValues, options.roots, lastCandidate, lastRequired) + ")"));
-}
-
-namespace {
-
-std::vector<double> CombineVectors(const std::vector<std::vector<double>>& basis,
-                                   const Eigen::VectorXd& coefficients,
-                                   std::size_t dimension) {
-    std::vector<double> result(dimension, 0.0);
-
-    for (std::size_t column = 0; column < basis.size(); ++column)
-    {
-        const double coefficient = coefficients(static_cast<Eigen::Index>(column));
-
-        if (coefficient == 0.0)
-        {
-            continue;
-        }
-
-        for (std::size_t entry = 0; entry < dimension; ++entry)
-        {
-            result[entry] += coefficient * basis[column][entry];
-        }
-    }
-
-    return result;
-}
-
 qcx::Result<Eigen::MatrixXd> InverseSquareRoot(const Eigen::MatrixXd& matrix, const char* label) {
     Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> solver(matrix);
 
@@ -1131,8 +839,111 @@ qcx::Result<std::vector<RpaProjectedRoot>> DiagonalizeRpaSubspace(
     return roots;
 }
 
-qcx::Result<ExcitationResult> SolveRpa(const PairedResponseOperator& op,
-                                       const ExcitationOptions& options) {
+// The parts of a solve that both methods share.
+class Solve {
+public:
+    // Checks the input, orders the diagonal and opens the store.
+    static qcx::Result<std::unique_ptr<Solve>> Create(const PairedResponseOperator& op,
+                                                      ExcitationMethod method,
+                                                      const ExcitationOptions& options);
+
+    qcx::Result<ExcitationResult> RunTda();
+    qcx::Result<ExcitationResult> RunRpa();
+
+private:
+    Solve(const PairedResponseOperator& op, const ExcitationOptions& options) :
+        _op(op), _options(options), _dimension(op.Space().Dimension()),
+        _blockAware(!op.Space().blockLabels.empty()) {}
+
+    std::string Identity(ExcitationMethod method) const;
+    std::size_t GuessCount() const;
+
+    int LabelOf(std::size_t coordinate) const {
+        return _blockAware ? _op.Space().blockLabels[coordinate] : -1;
+    }
+
+    // The next unit vectors on the diagonal, in every trial space at once.
+    std::vector<double> Unit(std::size_t coordinate) const {
+        std::vector<double> unit(_dimension, 0.0);
+        unit[coordinate] = 1.0;
+        return unit;
+    }
+
+    // Whether an entry belongs to the symmetry block of a root. A correction is
+    // made of these entries alone: the residual has only rounding noise in the
+    // others, and when the rest of it is as small, the normalisation would turn
+    // the noise into a trial vector that couples the blocks.
+    bool InBlock(std::size_t entry, int block) const {
+        return !_blockAware || _op.Space().blockLabels[entry] == block;
+    }
+
+    double Preconditioned(double residual, std::size_t entry, double root) const {
+        double denominator = _diagonal[entry] - root;
+
+        if (std::abs(denominator) < kPreconditionerFloor)
+        {
+            denominator = denominator >= 0.0 ? kPreconditionerFloor : -kPreconditionerFloor;
+        }
+
+        return residual / denominator;
+    }
+
+    // Writes the state at the top of the iteration, and reads it back.
+    Status Save(const std::vector<const VectorList*>& lists);
+    bool Restore(const std::string& state);
+
+    // The roots to converge: the wanted ones with their lookahead, and the
+    // lowest one of every symmetry block.
+    template <typename Root>
+    std::vector<std::size_t> ActiveRoots(const std::vector<Root>& roots,
+                                         std::size_t convergenceCount) const;
+
+    // Whether the energies and residuals meet the tolerances.
+    void Judge(const std::vector<std::size_t>& activeRoots,
+               const std::vector<double>& values,
+               const std::vector<double>& residuals,
+               bool& residualConverged,
+               bool& energyConverged);
+
+    ExcitationResult Finish(std::vector<ExcitedState> states);
+
+    std::string Diagnostic(const std::vector<double>& values,
+                           std::size_t candidate,
+                           std::size_t lastRequired) const {
+        std::ostringstream message;
+        message << SolverDiagnostic(values, _options.roots, candidate, lastRequired)
+                << ", largest residual " << std::scientific << std::setprecision(3)
+                << _largestResidual << ", " << _blocks.size() << " trial vectors in a space of "
+                << _dimension;
+        return message.str();
+    }
+
+    std::unexpected<qcx::Error> NotConverged(const std::string& message) const {
+        return std::unexpected(
+            qcx::Refuse(refusal::kExcitationNotConverged, "excitation solver: " + message));
+    }
+
+    const PairedResponseOperator& _op;
+    const ExcitationOptions& _options;
+    std::size_t _dimension = 0;
+    bool _blockAware = false;
+    std::vector<double> _diagonal;
+    std::vector<std::size_t> _order; // Coordinates by ascending diagonal.
+    std::unique_ptr<VectorStore> _store;
+
+    // The state of the iteration, as a checkpoint keeps it.
+    std::size_t _iteration = 0;
+    std::size_t _nextGuess = 0;
+    std::vector<int> _blocks; // Symmetry block of every trial vector.
+    std::vector<double> _previousValues;
+    bool _havePrevious = false;
+    double _largestResidual = 0.0; // Over the roots of the last iteration.
+    ExcitationResult _result;
+};
+
+qcx::Result<std::unique_ptr<Solve>> Solve::Create(const PairedResponseOperator& op,
+                                                  ExcitationMethod method,
+                                                  const ExcitationOptions& options) {
     if (!(options.residualTolerance > 0.0) || !(options.energyTolerance >= 0.0) ||
         !(options.degenerateTolerance >= 0.0) || options.maxIterations == 0 ||
         options.maxSubspace == 0)
@@ -1188,174 +999,1059 @@ qcx::Result<ExcitationResult> SolveRpa(const PairedResponseOperator& op,
                                           "wrong size"});
     }
 
-    const std::vector<double> diagonalValues = *diagonal;
-    std::vector<std::size_t> order(dimension, 0);
+    std::unique_ptr<Solve> solve(new Solve(op, options));
+    solve->_diagonal = std::move(*diagonal);
+    solve->_order.resize(dimension);
 
     for (std::size_t entry = 0; entry < dimension; ++entry)
     {
-        order[entry] = entry;
+        solve->_order[entry] = entry;
     }
 
-    std::sort(order.begin(), order.end(), [&diagonalValues](std::size_t left, std::size_t right) {
-        return diagonalValues[left] < diagonalValues[right];
-    });
+    const std::vector<double>& values = solve->_diagonal;
+    std::sort(
+        solve->_order.begin(), solve->_order.end(), [&values](std::size_t left, std::size_t right) {
+            return values[left] < values[right];
+        });
 
-    const std::size_t requestedGuesses = std::max({std::size_t{2} * options.roots,
-                                                   options.roots + 8,
-                                                   std::min(dimension, options.roots + 1)});
-    std::size_t guessCount = std::min(dimension, requestedGuesses);
+    if (options.storage.directory.empty())
+    {
+        solve->_store = VectorStore::InMemory(dimension);
+        return solve;
+    }
 
-    while (guessCount < dimension &&
-           std::abs(diagonalValues[order[guessCount]] - diagonalValues[order[guessCount - 1]]) <=
+    auto store = VectorStore::OnDisk(dimension,
+                                     options.storage.directory,
+                                     options.storage.diskLimitBytes,
+                                     options.storage.resume,
+                                     solve->Identity(method));
+
+    if (!store.has_value())
+    {
+        return std::unexpected(store.error());
+    }
+
+    solve->_store = std::move(*store);
+    return solve;
+}
+
+// One line that is equal for two solves exactly when one may continue the
+// other: the method, every setting that steers the iteration, the diagonal and
+// the caller's key. The iteration budget is left out, because raising it is a
+// reason to continue.
+std::string Solve::Identity(ExcitationMethod method) const {
+    std::uint64_t hash = internal::HashBytes(_diagonal.data(), _diagonal.size() * sizeof(double));
+    const std::vector<int>& labels = _op.Space().blockLabels;
+    hash = internal::HashBytes(labels.data(), labels.size() * sizeof(int), hash);
+    const std::string& key = _options.storage.runKey;
+    hash = internal::HashBytes(key.data(), key.size(), hash);
+    std::ostringstream text;
+    text << (method == ExcitationMethod::kRpa ? "rpa" : "tda") << ' ' << _options.roots << ' '
+         << _options.guardRoots << ' ' << std::bit_cast<std::uint64_t>(_options.residualTolerance)
+         << ' ' << std::bit_cast<std::uint64_t>(_options.energyTolerance) << ' '
+         << _options.maxSubspace << ' '
+         << std::bit_cast<std::uint64_t>(_options.degenerateTolerance) << ' '
+         << _options.signedRoots << ' ' << _options.blockVectors << ' ' << hash;
+    return text.str();
+}
+
+// The guess set: max(2n, n + 8, n + 1) unit vectors on the lowest diagonal
+// entries, completed over every degenerate diagonal shell of the last
+// selected entry. The extra n + 1 vector is the first lookahead root; a
+// larger final shell is grown dynamically below.
+std::size_t Solve::GuessCount() const {
+    const std::size_t requested = std::max({std::size_t{2} * _options.roots,
+                                            _options.roots + 8,
+                                            std::min(_dimension, _options.roots + 1)});
+    std::size_t count = std::min(_dimension, requested);
+
+    while (count < _dimension &&
+           std::abs(_diagonal[_order[count]] - _diagonal[_order[count - 1]]) <=
                kDegenerateDiagonalTolerance)
     {
-        ++guessCount;
+        ++count;
     }
 
-    std::size_t nextGuess = guessCount;
-    InitialSeeds seeds = InitialBasisSeeds(rotationSpace, order, guessCount);
-    std::vector<std::vector<double>> pBasis = std::move(seeds.vectors);
-    std::vector<std::vector<double>> mBasis = pBasis;
-    std::vector<int> basisBlocks = std::move(seeds.blocks);
-    const bool blockAware = !rotationSpace.blockLabels.empty();
+    return count;
+}
 
-    std::vector<std::vector<double>> pImages(pBasis.size(), std::vector<double>(dimension, 0.0));
-    std::vector<std::vector<double>> mImages(mBasis.size(), std::vector<double>(dimension, 0.0));
-    ExcitationResult result;
-    result.guesses = pBasis.size();
+Status Solve::Save(const std::vector<const VectorList*>& lists) {
+    if (!_store->UsesFiles())
     {
-        auto applied = op.ApplyPairMany(pBasis, pImages, mBasis, mImages);
-
-        if (!applied.has_value())
-        {
-            return std::unexpected(applied.error());
-        }
-
-        AccumulateWork(result.work, *applied);
+        return {};
     }
 
-    const auto expandBases = [&](std::size_t target) -> qcx::Result<bool> {
-        std::vector<std::vector<double>> newP;
-        std::vector<std::vector<double>> newM;
-        std::vector<int> newBlocks;
+    std::ostringstream text;
+    text << _iteration << ' ' << _nextGuess << ' ' << _result.guesses << ' '
+         << _result.droppedVectors << ' ' << _havePrevious << ' ' << _previousValues.size();
 
-        while (std::min(pBasis.size() + newP.size(), mBasis.size() + newM.size()) < target &&
-               nextGuess < dimension)
+    for (const double value : _previousValues)
+    {
+        text << ' ' << std::bit_cast<std::uint64_t>(value);
+    }
+
+    text << ' ' << _blocks.size();
+
+    for (const int block : _blocks)
+    {
+        text << ' ' << block;
+    }
+
+    return _store->WriteCheckpoint(text.str(), lists);
+}
+
+bool Solve::Restore(const std::string& state) {
+    std::istringstream text(state);
+    std::size_t values = 0;
+    std::size_t blocks = 0;
+    text >> _iteration >> _nextGuess >> _result.guesses >> _result.droppedVectors >>
+        _havePrevious >> values;
+
+    for (std::size_t index = 0; index < values && text; ++index)
+    {
+        std::uint64_t bits = 0;
+        text >> bits;
+        _previousValues.push_back(std::bit_cast<double>(bits));
+    }
+
+    text >> blocks;
+
+    for (std::size_t index = 0; index < blocks && text; ++index)
+    {
+        int block = 0;
+        text >> block;
+        _blocks.push_back(block);
+    }
+
+    _result.resumedIterations = _iteration;
+    return static_cast<bool>(text);
+}
+
+template <typename Root>
+std::vector<std::size_t> Solve::ActiveRoots(const std::vector<Root>& roots,
+                                            std::size_t convergenceCount) const {
+    std::vector<std::size_t> active;
+
+    for (std::size_t root = 0; root < convergenceCount; ++root)
+    {
+        active.push_back(root);
+    }
+
+    if (!_blockAware)
+    {
+        return active;
+    }
+
+    std::map<int, std::size_t> lowestByBlock;
+
+    for (std::size_t root = 0; root < roots.size(); ++root)
+    {
+        lowestByBlock.emplace(roots[root].block, root);
+    }
+
+    for (const auto& entry : lowestByBlock)
+    {
+        if (entry.second >= convergenceCount)
         {
-            const std::size_t coordinate = order[nextGuess];
-            ++nextGuess;
-            std::vector<double> candidateP(dimension, 0.0);
-            std::vector<double> candidateM(dimension, 0.0);
-            candidateP[coordinate] = 1.0;
-            candidateM[coordinate] = 1.0;
+            active.push_back(entry.second);
+        }
+    }
 
-            if (!Orthonormalize(candidateP, pBasis, &newP))
-            {
-                continue;
-            }
+    std::sort(active.begin(), active.end());
+    active.erase(std::unique(active.begin(), active.end()), active.end());
+    return active;
+}
 
-            if (!Orthonormalize(candidateM, mBasis, &newM))
-            {
-                continue;
-            }
+void Solve::Judge(const std::vector<std::size_t>& activeRoots,
+                  const std::vector<double>& values,
+                  const std::vector<double>& residuals,
+                  bool& residualConverged,
+                  bool& energyConverged) {
+    residualConverged = true;
+    _largestResidual = 0.0;
+    energyConverged = _havePrevious;
 
-            newP.push_back(std::move(candidateP));
-            newM.push_back(std::move(candidateM));
-            newBlocks.push_back(blockAware ? rotationSpace.blockLabels[coordinate] : -1);
+    for (const std::size_t root : activeRoots)
+    {
+        _largestResidual = std::max(_largestResidual, residuals[root]);
+
+        if (!(residuals[root] <= _options.residualTolerance))
+        {
+            residualConverged = false;
         }
 
-        if (newP.empty() && newM.empty())
+        if (root >= _previousValues.size() ||
+            std::abs(values[root] - _previousValues[root]) > _options.energyTolerance)
+        {
+            energyConverged = false;
+        }
+    }
+}
+
+ExcitationResult Solve::Finish(std::vector<ExcitedState> states) {
+    FinalizeResult(
+        _result, std::move(states), _options.roots, _options.degenerateTolerance, _dimension);
+    _store->RemoveCheckpoint();
+    const internal::VectorStoreWork& work = _store->Work();
+    _result.storage.vectorsWritten = work.vectorsWritten;
+    _result.storage.vectorsRead = work.vectorsRead;
+    _result.storage.bytesWritten = work.bytesWritten;
+    _result.storage.bytesRead = work.bytesRead;
+    _result.storage.peakDiskBytes = work.peakDiskBytes;
+    _result.storage.peakMemoryBytes = work.peakMemoryBytes;
+    _result.storage.checkpoints = work.checkpoints;
+    return std::move(_result);
+}
+
+// The Ritz vectors of some roots with their images.
+struct TammWindow {
+    std::vector<std::size_t> roots;
+    WorkVectors vectors;
+    WorkVectors images;
+};
+
+qcx::Result<ExcitationResult> Solve::RunTda() {
+    constexpr ResponseSymmetry kSymmetry = ResponseSymmetry::kTamm;
+    VectorStore& store = *_store;
+    VectorList basis = store.NewList();
+    VectorList images = store.NewList();
+
+    // Applies the operator to the first `count` new vectors and adds both.
+    const auto grow = [&](VectorList& added, std::size_t count) -> Status {
+        return InBlocks(
+            count, BlockOf(_options, count), [&](std::size_t begin, std::size_t end) -> Status {
+                WorkVectors trial(store, end - begin);
+                WorkVectors image(store, end - begin);
+
+                for (std::size_t index = begin; index < end; ++index)
+                {
+                    std::vector<double>& target = trial[index - begin];
+                    auto read = added.Read(index, target);
+
+                    if (!read.has_value())
+                    {
+                        return std::unexpected(read.error());
+                    }
+
+                    if (*read != &target)
+                    {
+                        target = **read;
+                    }
+                }
+
+                auto applied = _op.ApplyMany(kSymmetry, trial.Vectors(), image.Vectors());
+
+                if (!applied.has_value())
+                {
+                    return std::unexpected(applied.error());
+                }
+
+                AccumulateWork(_result.work, *applied);
+
+                for (std::size_t index = 0; index < trial.Size(); ++index)
+                {
+                    Status kept = basis.Append(trial.Take(index));
+
+                    if (kept.has_value())
+                    {
+                        kept = images.Append(image.Take(index));
+                    }
+
+                    if (!kept.has_value())
+                    {
+                        return kept;
+                    }
+                }
+
+                return {};
+            });
+    };
+
+    auto found = store.TakeCheckpoint();
+
+    if (found.has_value())
+    {
+        if (found->lists.size() != 2 || !Restore(found->state) ||
+            _blocks.size() != found->lists[0].Size() || _blocks.size() != found->lists[1].Size())
+        {
+            return std::unexpected(
+                qcx::Refuse(refusal::kSubspaceFileCorrupt,
+                            "excitation solver: the state in the checkpoint is not complete"));
+        }
+
+        basis = std::move(found->lists[0]);
+        images = std::move(found->lists[1]);
+    } else
+    {
+        _nextGuess = GuessCount();
+        auto seeds = InitialBasisSeeds(store, _op.Space(), _order, _nextGuess);
+
+        if (!seeds.has_value())
+        {
+            return std::unexpected(seeds.error());
+        }
+
+        _blocks = std::move(seeds->blocks);
+        _result.guesses = seeds->vectors.Size();
+        Status ready = grow(seeds->vectors, seeds->vectors.Size());
+
+        if (ready.has_value())
+        {
+            ready = Save({&basis, &images});
+        }
+
+        if (!ready.has_value())
+        {
+            return std::unexpected(ready.error());
+        }
+    }
+
+    const auto expandBasis = [&](std::size_t target) -> qcx::Result<bool> {
+        VectorList units = store.NewList();
+
+        while (basis.Size() + units.Size() < target && _nextGuess < _dimension)
+        {
+            const std::size_t coordinate = _order[_nextGuess];
+            ++_nextGuess;
+            std::vector<double> unit = Unit(coordinate);
+            auto kept = Orthonormalize(store, unit, basis, &units);
+
+            if (!kept.has_value())
+            {
+                return kept;
+            }
+
+            if (!*kept)
+            {
+                continue;
+            }
+
+            Status added = units.Append(std::move(unit));
+
+            if (!added.has_value())
+            {
+                return std::unexpected(added.error());
+            }
+
+            _blocks.push_back(LabelOf(coordinate));
+        }
+
+        if (units.Size() == 0)
         {
             return false;
         }
 
-        std::vector<std::vector<double>> newPImages(newP.size(),
-                                                    std::vector<double>(dimension, 0.0));
-        std::vector<std::vector<double>> newMImages(newM.size(),
-                                                    std::vector<double>(dimension, 0.0));
-        auto applied = op.ApplyPairMany(newP, newPImages, newM, newMImages);
+        Status grown = grow(units, units.Size());
 
-        if (!applied.has_value())
+        if (!grown.has_value())
         {
-            return std::unexpected(applied.error());
+            return std::unexpected(grown.error());
         }
 
-        AccumulateWork(result.work, *applied);
-
-        for (std::size_t index = 0; index < newP.size(); ++index)
-        {
-            pBasis.push_back(std::move(newP[index]));
-            pImages.push_back(std::move(newPImages[index]));
-            basisBlocks.push_back(newBlocks[index]);
-        }
-
-        for (std::size_t index = 0; index < newM.size(); ++index)
-        {
-            mBasis.push_back(std::move(newM[index]));
-            mImages.push_back(std::move(newMImages[index]));
-        }
-
-        result.guesses += std::min(newP.size(), newM.size());
+        _result.guesses += units.Size();
         return true;
     };
 
-    std::vector<double> previousValues;
-    bool havePrevious = false;
-    std::size_t iteration = 0;
+    // Products <basis, images>, extended as the basis grows.
+    Eigen::MatrixXd products;
     std::vector<double> lastValues;
-    std::size_t lastRequired = options.roots;
-    std::size_t lastCandidate = options.roots;
+    std::size_t lastRequired = _options.roots;
+    std::size_t lastCandidate = _options.roots;
 
-    while (iteration < options.maxIterations)
+    while (_iteration < _options.maxIterations)
     {
-        ++iteration;
-        const std::size_t pSize = pBasis.size();
-        const std::size_t mSize = mBasis.size();
+        ++_iteration;
+        const std::size_t subspace = basis.Size();
+        Status extended =
+            ExtendProducts(store,
+                           images,
+                           basis,
+                           BlockOf(_options, subspace - static_cast<std::size_t>(products.rows())),
+                           Triangle::kLower,
+                           products);
 
-        if (pSize != mSize || pImages.size() != pSize || mImages.size() != mSize ||
-            basisBlocks.size() != pSize)
+        if (!extended.has_value())
+        {
+            return std::unexpected(extended.error());
+        }
+
+        // The operator is symmetric; the lower triangle stands for both.
+        const Eigen::MatrixXd projected = products.selfadjointView<Eigen::Lower>();
+        auto projectedRoots = DiagonalizeTammSubspace(projected, _blocks, _blockAware);
+
+        if (!projectedRoots.has_value())
+        {
+            return std::unexpected(projectedRoots.error());
+        }
+
+        const std::vector<ProjectedRoot>& ritzRoots = *projectedRoots;
+
+        if (!_options.signedRoots && !ritzRoots.empty() && ritzRoots.front().value < 0.0)
+        {
+            std::ostringstream value;
+            value << std::scientific << ritzRoots.front().value;
+            return std::unexpected(qcx::Refuse(
+                refusal::kReferenceUnstable,
+                "excitation solver: the Tamm-Dancoff operator has a negative Ritz value " +
+                    value.str() +
+                    " in the subspace, so the reference is unstable; run the stability "
+                    "analysis on it rather than reading a negative excitation energy"));
+        }
+
+        std::vector<double> values(subspace, 0.0);
+
+        for (std::size_t index = 0; index < subspace; ++index)
+        {
+            values[index] = ritzRoots[index].value;
+        }
+
+        const std::size_t requiredRoots =
+            std::max(_options.roots,
+                     CompletedBoundaryCount(values, _options.roots, _options.degenerateTolerance));
+        const std::size_t needed =
+            std::min(_dimension,
+                     requiredRoots < _dimension
+                         ? requiredRoots + std::max<std::size_t>(1, _options.guardRoots)
+                         : requiredRoots);
+
+        if (subspace < needed)
+        {
+            auto expanded = expandBasis(needed);
+
+            if (!expanded.has_value())
+            {
+                return std::unexpected(expanded.error());
+            }
+
+            if (*expanded)
+            {
+                --_iteration;
+                Status saved = Save({&basis, &images});
+
+                if (!saved.has_value())
+                {
+                    return std::unexpected(saved.error());
+                }
+
+                continue;
+            }
+
+            return NotConverged("the subspace cannot supply the lookahead root " +
+                                Diagnostic(values, needed, requiredRoots));
+        }
+
+        const std::size_t convergenceCount = needed;
+        const std::vector<std::size_t> activeRoots = ActiveRoots(ritzRoots, convergenceCount);
+        const std::size_t maxActiveRoot = activeRoots.back();
+        const std::size_t keepCount = std::min(subspace,
+                                               std::max({_options.roots + _options.guardRoots,
+                                                         convergenceCount + _options.guardRoots,
+                                                         maxActiveRoot + 1}));
+        const std::size_t block = BlockOf(_options, keepCount);
+        TammWindow window;
+
+        // Makes the Ritz vectors and images of these roots available.
+        const auto load = [&](std::span<const std::size_t> roots) -> Status {
+            if (std::equal(roots.begin(), roots.end(), window.roots.begin(), window.roots.end()))
+            {
+                return {};
+            }
+
+            window = TammWindow{};
+            window.vectors = WorkVectors(store, roots.size());
+            window.images = WorkVectors(store, roots.size());
+            const auto coefficients = [&](std::size_t root) -> const std::vector<double>& {
+                return ritzRoots[root].coefficients;
+            };
+            Status combined = Combine(store, basis, roots, coefficients, window.vectors);
+
+            if (combined.has_value())
+            {
+                combined = Combine(store, images, roots, coefficients, window.images);
+            }
+
+            window.roots.assign(roots.begin(), roots.end());
+            return combined;
+        };
+        const auto residualAt = [&](std::size_t slot, std::size_t entry) {
+            return window.images[slot][entry] -
+                   values[window.roots[slot]] * window.vectors[slot][entry];
+        };
+        const std::span<const std::size_t> active(activeRoots);
+        std::vector<double> residuals(keepCount, 0.0);
+        Status judged =
+            InBlocks(active.size(), block, [&](std::size_t begin, std::size_t end) -> Status {
+                Status loaded = load(active.subspan(begin, end - begin));
+
+                if (!loaded.has_value())
+                {
+                    return loaded;
+                }
+
+                for (std::size_t slot = 0; slot < window.roots.size(); ++slot)
+                {
+                    double squared = 0.0;
+
+                    for (std::size_t entry = 0; entry < _dimension; ++entry)
+                    {
+                        const double residual = residualAt(slot, entry);
+                        squared += residual * residual;
+                    }
+
+                    residuals[window.roots[slot]] = std::sqrt(squared);
+                }
+
+                return {};
+            });
+
+        if (!judged.has_value())
+        {
+            return std::unexpected(judged.error());
+        }
+
+        bool residualConverged = false;
+        bool energyConverged = false;
+        Judge(activeRoots, values, residuals, residualConverged, energyConverged);
+        _result.iterations = _iteration;
+        lastValues = values;
+        lastRequired = requiredRoots;
+        lastCandidate = convergenceCount;
+
+        if (residualConverged && energyConverged)
+        {
+            std::vector<ExcitedState> states;
+            Status collected =
+                InBlocks(active.size(), block, [&](std::size_t begin, std::size_t end) -> Status {
+                    if (activeRoots[begin] >= requiredRoots)
+                    {
+                        return {};
+                    }
+
+                    Status loaded = load(active.subspan(begin, end - begin));
+
+                    if (!loaded.has_value())
+                    {
+                        return loaded;
+                    }
+
+                    for (std::size_t slot = 0; slot < window.roots.size(); ++slot)
+                    {
+                        const std::size_t root = window.roots[slot];
+
+                        if (root < requiredRoots)
+                        {
+                            ExcitedState state;
+                            state.energy = values[root];
+                            state.x = window.vectors[slot];
+                            state.residual = residuals[root];
+                            states.push_back(std::move(state));
+                        }
+                    }
+
+                    return {};
+                });
+
+            if (!collected.has_value())
+            {
+                return std::unexpected(collected.error());
+            }
+
+            return Finish(std::move(states));
+        }
+
+        _previousValues = values;
+        _havePrevious = true;
+        VectorList corrections = store.NewList();
+        std::vector<int> correctionBlocks;
+        Status corrected =
+            InBlocks(active.size(), block, [&](std::size_t begin, std::size_t end) -> Status {
+                const std::span<const std::size_t> roots = active.subspan(begin, end - begin);
+
+                if (std::ranges::all_of(roots, [&](std::size_t root) {
+                        return residuals[root] <= _options.residualTolerance;
+                    }))
+                {
+                    return {};
+                }
+
+                Status loaded = load(roots);
+
+                if (!loaded.has_value())
+                {
+                    return loaded;
+                }
+
+                for (std::size_t slot = 0; slot < window.roots.size(); ++slot)
+                {
+                    const std::size_t root = window.roots[slot];
+
+                    if (residuals[root] <= _options.residualTolerance)
+                    {
+                        continue;
+                    }
+
+                    // The preconditioned residual, or the bare one when that
+                    // direction is already in the basis.
+                    bool kept = false;
+
+                    for (const bool precondition : {true, false})
+                    {
+                        WorkVectors correction(store, 1);
+
+                        for (std::size_t entry = 0; entry < _dimension; ++entry)
+                        {
+                            if (!InBlock(entry, ritzRoots[root].block))
+                            {
+                                continue;
+                            }
+
+                            const double residual = residualAt(slot, entry);
+                            correction[0][entry] =
+                                precondition ? Preconditioned(residual, entry, values[root])
+                                             : residual;
+                        }
+
+                        auto accepted = Orthonormalize(store, correction[0], basis, &corrections);
+
+                        if (!accepted.has_value())
+                        {
+                            return std::unexpected(accepted.error());
+                        }
+
+                        if (*accepted)
+                        {
+                            Status added = corrections.Append(correction.Take(0));
+
+                            if (!added.has_value())
+                            {
+                                return added;
+                            }
+
+                            correctionBlocks.push_back(ritzRoots[root].block);
+                            kept = true;
+                            break;
+                        }
+                    }
+
+                    if (!kept)
+                    {
+                        ++_result.droppedVectors;
+                    }
+                }
+
+                return {};
+            });
+
+        if (!corrected.has_value())
+        {
+            return std::unexpected(corrected.error());
+        }
+
+        if (corrections.Size() == 0)
+        {
+            if (residualConverged)
+            {
+                continue;
+            }
+
+            return NotConverged("no correction direction survived orthogonalisation; the "
+                                "iteration stagnated before reaching the residual tolerance (" +
+                                Diagnostic(values, convergenceCount, requiredRoots) + ")");
+        }
+
+        const std::size_t effectiveCap = std::min(
+            _dimension,
+            std::max(
+                {_options.maxSubspace, convergenceCount + _options.guardRoots, maxActiveRoot + 1}));
+
+        if (subspace + corrections.Size() > effectiveCap)
+        {
+            VectorList restartedBasis = store.NewList();
+            VectorList restartedImages = store.NewList();
+            std::vector<std::size_t> kept(keepCount, 0);
+
+            for (std::size_t root = 0; root < keepCount; ++root)
+            {
+                kept[root] = root;
+            }
+
+            Status restarted =
+                InBlocks(keepCount, block, [&](std::size_t begin, std::size_t end) -> Status {
+                    Status loaded =
+                        load(std::span<const std::size_t>(kept).subspan(begin, end - begin));
+
+                    for (std::size_t slot = 0; slot < window.roots.size() && loaded.has_value();
+                         ++slot)
+                    {
+                        loaded = restartedBasis.Append(window.vectors.Take(slot));
+
+                        if (loaded.has_value())
+                        {
+                            loaded = restartedImages.Append(window.images.Take(slot));
+                        }
+                    }
+
+                    window = TammWindow{};
+                    return loaded;
+                });
+
+            if (!restarted.has_value())
+            {
+                return std::unexpected(restarted.error());
+            }
+
+            basis = std::move(restartedBasis);
+            images = std::move(restartedImages);
+            products.resize(0, 0);
+            _blocks.clear();
+
+            for (const std::size_t root : kept)
+            {
+                _blocks.push_back(ritzRoots[root].block);
+            }
+
+            VectorList filtered = store.NewList();
+            std::vector<int> filteredBlocks;
+
+            for (std::size_t index = 0; index < corrections.Size(); ++index)
+            {
+                WorkVectors correction(store, 1);
+                auto read = corrections.Read(index, correction[0]);
+
+                if (!read.has_value())
+                {
+                    return std::unexpected(read.error());
+                }
+
+                if (*read != &correction[0])
+                {
+                    correction[0] = **read;
+                }
+
+                auto accepted = Orthonormalize(store, correction[0], basis, &filtered);
+
+                if (!accepted.has_value())
+                {
+                    return std::unexpected(accepted.error());
+                }
+
+                if (!*accepted)
+                {
+                    ++_result.droppedVectors;
+                    continue;
+                }
+
+                Status added = filtered.Append(correction.Take(0));
+
+                if (!added.has_value())
+                {
+                    return std::unexpected(added.error());
+                }
+
+                filteredBlocks.push_back(correctionBlocks[index]);
+            }
+
+            corrections = std::move(filtered);
+            correctionBlocks = std::move(filteredBlocks);
+
+            if (corrections.Size() == 0)
+            {
+                return NotConverged("the restart produced no new direction before the "
+                                    "residual tolerance was reached (" +
+                                    Diagnostic(values, convergenceCount, requiredRoots) + ")");
+            }
+        }
+
+        const std::size_t accepted = std::min(corrections.Size(), _dimension - basis.Size());
+        _result.droppedVectors += corrections.Size() - accepted;
+
+        if (accepted == 0)
+        {
+            if (residualConverged)
+            {
+                continue;
+            }
+
+            return NotConverged("the subspace spans the rotation space but the "
+                                "residual tolerance is not met (" +
+                                Diagnostic(values, convergenceCount, requiredRoots) + ")");
+        }
+
+        window = TammWindow{};
+        Status grown = grow(corrections, accepted);
+        _blocks.insert(_blocks.end(),
+                       correctionBlocks.begin(),
+                       correctionBlocks.begin() + static_cast<std::ptrdiff_t>(accepted));
+
+        if (grown.has_value())
+        {
+            grown = Save({&basis, &images});
+        }
+
+        if (!grown.has_value())
+        {
+            return std::unexpected(grown.error());
+        }
+    }
+
+    return NotConverged("the iteration reached its budget of " +
+                        std::to_string(_options.maxIterations) +
+                        " without meeting the residual and energy tolerances (" +
+                        Diagnostic(lastValues, lastCandidate, lastRequired) + ")");
+}
+
+// Paired Ritz vectors of some roots with their images.
+struct PairWindow {
+    std::vector<std::size_t> roots;
+    WorkVectors p;
+    WorkVectors pImages;
+    WorkVectors m;
+    WorkVectors mImages;
+};
+
+// The trial vectors of one of the two spaces, or of both.
+struct PairedLists {
+    VectorList p;
+    VectorList m;
+};
+
+qcx::Result<ExcitationResult> Solve::RunRpa() {
+    VectorStore& store = *_store;
+    PairedLists basis{store.NewList(), store.NewList()};
+    PairedLists images{store.NewList(), store.NewList()};
+
+    const auto copyInto =
+        [](const VectorList& list, std::size_t index, std::vector<double>& target) -> Status {
+        auto read = list.Read(index, target);
+
+        if (!read.has_value())
+        {
+            return std::unexpected(read.error());
+        }
+
+        if (*read != &target)
+        {
+            target = **read;
+        }
+
+        return {};
+    };
+
+    // Applies the operator to the first `count` new pairs and adds them.
+    const auto grow = [&](const VectorList& addedP, const VectorList& addedM, std::size_t count) {
+        return InBlocks(
+            count, BlockOf(_options, count), [&](std::size_t begin, std::size_t end) -> Status {
+                PairWindow trial;
+                trial.p = WorkVectors(store, end - begin);
+                trial.pImages = WorkVectors(store, end - begin);
+                trial.m = WorkVectors(store, end - begin);
+                trial.mImages = WorkVectors(store, end - begin);
+                Status done;
+
+                for (std::size_t index = begin; index < end && done.has_value(); ++index)
+                {
+                    done = copyInto(addedP, index, trial.p[index - begin]);
+
+                    if (done.has_value())
+                    {
+                        done = copyInto(addedM, index, trial.m[index - begin]);
+                    }
+                }
+
+                if (!done.has_value())
+                {
+                    return done;
+                }
+
+                auto applied = _op.ApplyPairMany(trial.p.Vectors(),
+                                                 trial.pImages.Vectors(),
+                                                 trial.m.Vectors(),
+                                                 trial.mImages.Vectors());
+
+                if (!applied.has_value())
+                {
+                    return std::unexpected(applied.error());
+                }
+
+                AccumulateWork(_result.work, *applied);
+
+                for (std::size_t index = 0; index < end - begin; ++index)
+                {
+                    for (auto [list, vectors] : {std::pair{&basis.p, &trial.p},
+                                                 std::pair{&images.p, &trial.pImages},
+                                                 std::pair{&basis.m, &trial.m},
+                                                 std::pair{&images.m, &trial.mImages}})
+                    {
+                        done = list->Append(vectors->Take(index));
+
+                        if (!done.has_value())
+                        {
+                            return done;
+                        }
+                    }
+                }
+
+                return {};
+            });
+    };
+    const auto save = [&] { return Save({&basis.p, &images.p, &basis.m, &images.m}); };
+    auto found = store.TakeCheckpoint();
+
+    if (found.has_value())
+    {
+        bool complete = found->lists.size() == 4 && Restore(found->state);
+
+        for (const VectorList& list : found->lists)
+        {
+            complete = complete && list.Size() == _blocks.size();
+        }
+
+        if (!complete)
         {
             return std::unexpected(
-                qcx::Error{qcx::ErrorCode::kInternalError,
-                           "excitation solver: the RPA plus and minus bases diverged"});
+                qcx::Refuse(refusal::kSubspaceFileCorrupt,
+                            "excitation solver: the state in the checkpoint is not complete"));
         }
 
-        Eigen::MatrixXd gPlus(static_cast<Eigen::Index>(pSize), static_cast<Eigen::Index>(pSize));
-        Eigen::MatrixXd gMinus(static_cast<Eigen::Index>(mSize), static_cast<Eigen::Index>(mSize));
-        Eigen::MatrixXd overlap(static_cast<Eigen::Index>(pSize), static_cast<Eigen::Index>(mSize));
+        basis.p = std::move(found->lists[0]);
+        images.p = std::move(found->lists[1]);
+        basis.m = std::move(found->lists[2]);
+        images.m = std::move(found->lists[3]);
+    } else
+    {
+        _nextGuess = GuessCount();
+        auto seeds = InitialBasisSeeds(store, _op.Space(), _order, _nextGuess);
 
-        for (std::size_t row = 0; row < pSize; ++row)
+        if (!seeds.has_value())
         {
-            for (std::size_t column = 0; column < pSize; ++column)
+            return std::unexpected(seeds.error());
+        }
+
+        _blocks = std::move(seeds->blocks);
+        _result.guesses = seeds->vectors.Size();
+        Status ready = grow(seeds->vectors, seeds->vectors, seeds->vectors.Size());
+
+        if (ready.has_value())
+        {
+            ready = save();
+        }
+
+        if (!ready.has_value())
+        {
+            return std::unexpected(ready.error());
+        }
+    }
+
+    // Orthonormalises a pair against its two bases and the pairs taken before
+    // it, and keeps it when both directions survive.
+    const auto accept =
+        [&](std::vector<double> p, std::vector<double> m, PairedLists& taken) -> qcx::Result<bool> {
+        auto keptP = Orthonormalize(store, p, basis.p, &taken.p);
+
+        if (!keptP.has_value())
+        {
+            return keptP;
+        }
+
+        auto keptM = Orthonormalize(store, m, basis.m, &taken.m);
+
+        if (!keptM.has_value())
+        {
+            return keptM;
+        }
+
+        if (!*keptP || !*keptM)
+        {
+            return false;
+        }
+
+        Status added = taken.p.Append(std::move(p));
+
+        if (added.has_value())
+        {
+            added = taken.m.Append(std::move(m));
+        }
+
+        if (!added.has_value())
+        {
+            return std::unexpected(added.error());
+        }
+
+        return true;
+    };
+
+    const auto expandBases = [&](std::size_t target) -> qcx::Result<bool> {
+        PairedLists units{store.NewList(), store.NewList()};
+
+        while (basis.p.Size() + units.p.Size() < target && _nextGuess < _dimension)
+        {
+            const std::size_t coordinate = _order[_nextGuess];
+            ++_nextGuess;
+            auto kept = accept(Unit(coordinate), Unit(coordinate), units);
+
+            if (!kept.has_value())
             {
-                gPlus(static_cast<Eigen::Index>(row), static_cast<Eigen::Index>(column)) =
-                    Dot(pBasis[row], pImages[column]);
+                return kept;
+            }
+
+            if (*kept)
+            {
+                _blocks.push_back(LabelOf(coordinate));
             }
         }
 
-        for (std::size_t row = 0; row < mSize; ++row)
+        if (units.p.Size() == 0)
         {
-            for (std::size_t column = 0; column < mSize; ++column)
-            {
-                gMinus(static_cast<Eigen::Index>(row), static_cast<Eigen::Index>(column)) =
-                    Dot(mBasis[row], mImages[column]);
-            }
+            return false;
         }
 
-        for (std::size_t row = 0; row < pSize; ++row)
+        Status grown = grow(units.p, units.m, units.p.Size());
+
+        if (!grown.has_value())
         {
-            for (std::size_t column = 0; column < mSize; ++column)
-            {
-                overlap(static_cast<Eigen::Index>(row), static_cast<Eigen::Index>(column)) =
-                    Dot(pBasis[row], mBasis[column]);
-            }
+            return std::unexpected(grown.error());
         }
 
-        gPlus = 0.5 * (gPlus + gPlus.transpose());
-        gMinus = 0.5 * (gMinus + gMinus.transpose());
+        _result.guesses += units.p.Size();
+        return true;
+    };
 
-        auto projectedRoots =
-            DiagonalizeRpaSubspace(gPlus, gMinus, overlap, basisBlocks, blockAware);
+    // Products of the trial vectors, extended as the bases grow.
+    Eigen::MatrixXd plusProducts;
+    Eigen::MatrixXd minusProducts;
+    Eigen::MatrixXd overlap;
+    std::vector<double> lastValues;
+    std::size_t lastRequired = _options.roots;
+    std::size_t lastCandidate = _options.roots;
+
+    while (_iteration < _options.maxIterations)
+    {
+        ++_iteration;
+        const std::size_t size = basis.p.Size();
+        const std::size_t fresh =
+            BlockOf(_options, size - static_cast<std::size_t>(overlap.rows()));
+        Status extended =
+            ExtendProducts(store, basis.p, images.p, fresh, Triangle::kBoth, plusProducts);
+
+        if (extended.has_value())
+        {
+            extended =
+                ExtendProducts(store, basis.m, images.m, fresh, Triangle::kBoth, minusProducts);
+        }
+
+        if (extended.has_value())
+        {
+            extended = ExtendProducts(store, basis.p, basis.m, fresh, Triangle::kBoth, overlap);
+        }
+
+        if (!extended.has_value())
+        {
+            return std::unexpected(extended.error());
+        }
+
+        const Eigen::MatrixXd gPlus = 0.5 * (plusProducts + plusProducts.transpose());
+        const Eigen::MatrixXd gMinus = 0.5 * (minusProducts + minusProducts.transpose());
+        auto projectedRoots = DiagonalizeRpaSubspace(gPlus, gMinus, overlap, _blocks, _blockAware);
 
         if (!projectedRoots.has_value())
         {
@@ -1364,22 +2060,23 @@ qcx::Result<ExcitationResult> SolveRpa(const PairedResponseOperator& op,
 
         const std::vector<RpaProjectedRoot>& ritzRoots = *projectedRoots;
         const std::size_t available = ritzRoots.size();
-        std::vector<double> projectedValues(available, 0.0);
+        std::vector<double> values(available, 0.0);
 
         for (std::size_t ritz = 0; ritz < available; ++ritz)
         {
-            projectedValues[ritz] = ritzRoots[ritz].value;
+            values[ritz] = ritzRoots[ritz].value;
         }
 
-        const std::size_t requiredRoots = std::max(
-            options.roots,
-            CompletedBoundaryCount(projectedValues, options.roots, options.degenerateTolerance));
-        const std::size_t needed = std::min(
-            dimension,
-            requiredRoots < dimension ? requiredRoots + std::max<std::size_t>(1, options.guardRoots)
-                                      : requiredRoots);
+        const std::size_t requiredRoots =
+            std::max(_options.roots,
+                     CompletedBoundaryCount(values, _options.roots, _options.degenerateTolerance));
+        const std::size_t needed =
+            std::min(_dimension,
+                     requiredRoots < _dimension
+                         ? requiredRoots + std::max<std::size_t>(1, _options.guardRoots)
+                         : requiredRoots);
 
-        if (pSize < needed)
+        if (size < needed)
         {
             auto expanded = expandBases(needed);
 
@@ -1390,446 +2087,509 @@ qcx::Result<ExcitationResult> SolveRpa(const PairedResponseOperator& op,
 
             if (*expanded)
             {
-                --iteration;
+                --_iteration;
+                Status saved = save();
+
+                if (!saved.has_value())
+                {
+                    return std::unexpected(saved.error());
+                }
+
                 continue;
             }
 
-            return std::unexpected(qcx::Refuse(
-                refusal::kExcitationNotConverged,
-                "excitation solver: the RPA subspaces cannot supply the lookahead root " +
-                    SolverDiagnostic(projectedValues, options.roots, needed, requiredRoots)));
+            return NotConverged("the RPA subspaces cannot supply the lookahead root " +
+                                Diagnostic(values, needed, requiredRoots));
         }
 
         const std::size_t convergenceCount = needed;
-        std::vector<std::size_t> activeRoots;
-
-        for (std::size_t root = 0; root < convergenceCount; ++root)
-        {
-            activeRoots.push_back(root);
-        }
-
-        if (blockAware)
-        {
-            std::map<int, std::size_t> lowestByBlock;
-
-            for (std::size_t root = 0; root < available; ++root)
-            {
-                lowestByBlock.emplace(ritzRoots[root].block, root);
-            }
-
-            for (const auto& entry : lowestByBlock)
-            {
-                if (entry.second >= convergenceCount)
-                {
-                    activeRoots.push_back(entry.second);
-                }
-            }
-
-            std::sort(activeRoots.begin(), activeRoots.end());
-            activeRoots.erase(std::unique(activeRoots.begin(), activeRoots.end()),
-                              activeRoots.end());
-        }
-
+        const std::vector<std::size_t> activeRoots = ActiveRoots(ritzRoots, convergenceCount);
         const std::size_t maxActiveRoot = activeRoots.back();
         const std::size_t keepCount = std::min(available,
-                                               std::max({options.roots + options.guardRoots,
-                                                         convergenceCount + options.guardRoots,
+                                               std::max({_options.roots + _options.guardRoots,
+                                                         convergenceCount + _options.guardRoots,
                                                          maxActiveRoot + 1}));
-        std::vector<std::vector<double>> ritzP(keepCount, std::vector<double>(dimension, 0.0));
-        std::vector<std::vector<double>> ritzM(keepCount, std::vector<double>(dimension, 0.0));
-        std::vector<std::vector<double>> ritzPImages(keepCount,
-                                                     std::vector<double>(dimension, 0.0));
-        std::vector<std::vector<double>> ritzMImages(keepCount,
-                                                     std::vector<double>(dimension, 0.0));
-        std::vector<double> ritzValues(keepCount, 0.0);
-        std::vector<int> rootBlocks(keepCount, -1);
 
         for (std::size_t ritz = 0; ritz < keepCount; ++ritz)
         {
             if (!ritzRoots[ritz].positive)
             {
-                return std::unexpected(qcx::Refuse(
-                    refusal::kExcitationNotConverged,
-                    "excitation solver: the projected RPA matrix has a zero singular value"));
-            }
-
-            ritzValues[ritz] = ritzRoots[ritz].value;
-            rootBlocks[ritz] = ritzRoots[ritz].block;
-
-            for (std::size_t column = 0; column < pSize; ++column)
-            {
-                const double pCoefficient = ritzRoots[ritz].pCoefficients[column];
-                const double mCoefficient = ritzRoots[ritz].mCoefficients[column];
-
-                if (pCoefficient == 0.0 && mCoefficient == 0.0)
-                {
-                    continue;
-                }
-
-                for (std::size_t entry = 0; entry < dimension; ++entry)
-                {
-                    if (pCoefficient != 0.0)
-                    {
-                        ritzP[ritz][entry] += pCoefficient * pBasis[column][entry];
-                        ritzPImages[ritz][entry] += pCoefficient * pImages[column][entry];
-                    }
-
-                    if (mCoefficient != 0.0)
-                    {
-                        ritzM[ritz][entry] += mCoefficient * mBasis[column][entry];
-                        ritzMImages[ritz][entry] += mCoefficient * mImages[column][entry];
-                    }
-                }
+                return NotConverged("the projected RPA matrix has a zero singular value");
             }
         }
 
-        std::vector<std::vector<double>> residualP(keepCount);
-        std::vector<std::vector<double>> residualM(keepCount);
+        const std::size_t block = BlockOf(_options, keepCount);
+        PairWindow window;
+
+        // Makes the Ritz pairs and images of these roots available.
+        const auto load = [&](std::span<const std::size_t> roots) -> Status {
+            if (std::equal(roots.begin(), roots.end(), window.roots.begin(), window.roots.end()))
+            {
+                return {};
+            }
+
+            window = PairWindow{};
+            window.p = WorkVectors(store, roots.size());
+            window.pImages = WorkVectors(store, roots.size());
+            window.m = WorkVectors(store, roots.size());
+            window.mImages = WorkVectors(store, roots.size());
+            const auto ofP = [&](std::size_t root) -> const std::vector<double>& {
+                return ritzRoots[root].pCoefficients;
+            };
+            const auto ofM = [&](std::size_t root) -> const std::vector<double>& {
+                return ritzRoots[root].mCoefficients;
+            };
+            Status combined = Combine(store, basis.p, roots, ofP, window.p);
+
+            if (combined.has_value())
+            {
+                combined = Combine(store, images.p, roots, ofP, window.pImages);
+            }
+
+            if (combined.has_value())
+            {
+                combined = Combine(store, basis.m, roots, ofM, window.m);
+            }
+
+            if (combined.has_value())
+            {
+                combined = Combine(store, images.m, roots, ofM, window.mImages);
+            }
+
+            window.roots.assign(roots.begin(), roots.end());
+            return combined;
+        };
+        // (A + B) p - w m and (A - B) m - w p.
+        const auto plusResidual = [&](std::size_t slot, std::size_t entry) {
+            return window.pImages[slot][entry] - values[window.roots[slot]] * window.m[slot][entry];
+        };
+        const auto minusResidual = [&](std::size_t slot, std::size_t entry) {
+            return window.mImages[slot][entry] - values[window.roots[slot]] * window.p[slot][entry];
+        };
+        const std::span<const std::size_t> active(activeRoots);
         std::vector<double> residuals(keepCount, 0.0);
+        Status judged =
+            InBlocks(active.size(), block, [&](std::size_t begin, std::size_t end) -> Status {
+                Status loaded = load(active.subspan(begin, end - begin));
 
-        for (std::size_t root = 0; root < keepCount; ++root)
+                if (!loaded.has_value())
+                {
+                    return loaded;
+                }
+
+                for (std::size_t slot = 0; slot < window.roots.size(); ++slot)
+                {
+                    double squaredP = 0.0;
+                    double squaredM = 0.0;
+
+                    for (std::size_t entry = 0; entry < _dimension; ++entry)
+                    {
+                        const double plus = plusResidual(slot, entry);
+                        const double minus = minusResidual(slot, entry);
+                        squaredP += plus * plus;
+                        squaredM += minus * minus;
+                    }
+
+                    const std::size_t root = window.roots[slot];
+                    residuals[root] = std::sqrt(0.5 * values[root] * (squaredP + squaredM));
+                }
+
+                return {};
+            });
+
+        if (!judged.has_value())
         {
-            residualP[root].resize(dimension, 0.0);
-            residualM[root].resize(dimension, 0.0);
-            double squaredP = 0.0;
-            double squaredM = 0.0;
-            const double omega = ritzValues[root];
-
-            for (std::size_t entry = 0; entry < dimension; ++entry)
-            {
-                const double plusResidual = ritzPImages[root][entry] - omega * ritzM[root][entry];
-                const double minusResidual = ritzMImages[root][entry] - omega * ritzP[root][entry];
-                residualP[root][entry] = plusResidual;
-                residualM[root][entry] = minusResidual;
-                squaredP += plusResidual * plusResidual;
-                squaredM += minusResidual * minusResidual;
-            }
-
-            residuals[root] = std::sqrt(0.5 * omega * (squaredP + squaredM));
+            return std::unexpected(judged.error());
         }
 
-        bool residualConverged = true;
-        bool energyConverged = havePrevious;
-
-        for (const std::size_t root : activeRoots)
-        {
-            if (!(residuals[root] <= options.residualTolerance))
-            {
-                residualConverged = false;
-            }
-
-            if (root >= previousValues.size())
-            {
-                energyConverged = false;
-            } else if (energyConverged &&
-                       std::abs(ritzValues[root] - previousValues[root]) > options.energyTolerance)
-            { energyConverged = false; }
-        }
-
-        result.iterations = iteration;
-        lastValues = projectedValues;
+        bool residualConverged = false;
+        bool energyConverged = false;
+        Judge(activeRoots, values, residuals, residualConverged, energyConverged);
+        _result.iterations = _iteration;
+        lastValues = values;
         lastRequired = requiredRoots;
         lastCandidate = convergenceCount;
 
         if (residualConverged && energyConverged)
         {
             std::vector<ExcitedState> states;
-            states.reserve(requiredRoots);
+            Status collected =
+                InBlocks(active.size(), block, [&](std::size_t begin, std::size_t end) -> Status {
+                    if (activeRoots[begin] >= requiredRoots)
+                    {
+                        return {};
+                    }
 
-            for (std::size_t root = 0; root < requiredRoots; ++root)
+                    Status loaded = load(active.subspan(begin, end - begin));
+
+                    if (!loaded.has_value())
+                    {
+                        return loaded;
+                    }
+
+                    for (std::size_t slot = 0; slot < window.roots.size(); ++slot)
+                    {
+                        const std::size_t root = window.roots[slot];
+
+                        if (root >= requiredRoots)
+                        {
+                            continue;
+                        }
+
+                        ExcitedState state;
+                        state.energy = values[root];
+                        const double scale = 0.5 * std::sqrt(values[root]);
+                        state.x.resize(_dimension, 0.0);
+                        state.y.resize(_dimension, 0.0);
+
+                        for (std::size_t entry = 0; entry < _dimension; ++entry)
+                        {
+                            state.x[entry] =
+                                scale * (window.p[slot][entry] + window.m[slot][entry]);
+                            state.y[entry] =
+                                scale * (window.p[slot][entry] - window.m[slot][entry]);
+                        }
+
+                        state.residual = residuals[root];
+                        states.push_back(std::move(state));
+                    }
+
+                    return {};
+                });
+
+            if (!collected.has_value())
             {
-                ExcitedState state;
-                state.energy = ritzValues[root];
-                const double scale = 0.5 * std::sqrt(ritzValues[root]);
-                state.x.resize(dimension, 0.0);
-                state.y.resize(dimension, 0.0);
-
-                for (std::size_t entry = 0; entry < dimension; ++entry)
-                {
-                    state.x[entry] = scale * (ritzP[root][entry] + ritzM[root][entry]);
-                    state.y[entry] = scale * (ritzP[root][entry] - ritzM[root][entry]);
-                }
-
-                state.residual = residuals[root];
-                states.push_back(std::move(state));
+                return std::unexpected(collected.error());
             }
 
-            FinalizeResult(
-                result, std::move(states), options.roots, options.degenerateTolerance, dimension);
-            return result;
+            return Finish(std::move(states));
         }
 
-        previousValues.assign(ritzValues.begin(), ritzValues.end());
-        havePrevious = true;
-
-        std::vector<std::vector<double>> correctionsP;
-        std::vector<std::vector<double>> correctionsM;
+        _previousValues.assign(values.begin(),
+                               values.begin() + static_cast<std::ptrdiff_t>(keepCount));
+        _havePrevious = true;
+        PairedLists corrections{store.NewList(), store.NewList()};
         std::vector<int> correctionBlocks;
-        correctionsP.reserve(activeRoots.size());
-        correctionsM.reserve(activeRoots.size());
-        correctionBlocks.reserve(activeRoots.size());
+        Status corrected =
+            InBlocks(active.size(), block, [&](std::size_t begin, std::size_t end) -> Status {
+                const std::span<const std::size_t> roots = active.subspan(begin, end - begin);
 
-        for (const std::size_t root : activeRoots)
-        {
-            if (residuals[root] <= options.residualTolerance)
-            {
-                continue;
-            }
-
-            KeepBlock(residualP[root], rotationSpace, rootBlocks[root]);
-            KeepBlock(residualM[root], rotationSpace, rootBlocks[root]);
-            std::vector<double> correctionP(dimension, 0.0);
-            std::vector<double> correctionM(dimension, 0.0);
-
-            for (std::size_t entry = 0; entry < dimension; ++entry)
-            {
-                double denominator = diagonalValues[entry] - ritzValues[root];
-
-                if (std::abs(denominator) < kPreconditionerFloor)
+                if (std::ranges::all_of(roots, [&](std::size_t root) {
+                        return residuals[root] <= _options.residualTolerance;
+                    }))
                 {
-                    denominator = denominator >= 0.0 ? kPreconditionerFloor : -kPreconditionerFloor;
+                    return {};
                 }
 
-                correctionP[entry] = residualP[root][entry] / denominator;
-                correctionM[entry] = residualM[root][entry] / denominator;
-            }
+                Status loaded = load(roots);
 
-            const bool preconditionedP = Orthonormalize(correctionP, pBasis, &correctionsP);
-            const bool preconditionedM = Orthonormalize(correctionM, mBasis, &correctionsM);
+                if (!loaded.has_value())
+                {
+                    return loaded;
+                }
 
-            if (preconditionedP && preconditionedM)
-            {
-                correctionsP.push_back(std::move(correctionP));
-                correctionsM.push_back(std::move(correctionM));
-                correctionBlocks.push_back(rootBlocks[root]);
-                continue;
-            }
+                for (std::size_t slot = 0; slot < window.roots.size(); ++slot)
+                {
+                    const std::size_t root = window.roots[slot];
 
-            std::vector<double> fallbackP = residualP[root];
-            std::vector<double> fallbackM = residualM[root];
-            const bool rawP = Orthonormalize(fallbackP, pBasis, &correctionsP);
-            const bool rawM = Orthonormalize(fallbackM, mBasis, &correctionsM);
+                    if (residuals[root] <= _options.residualTolerance)
+                    {
+                        continue;
+                    }
 
-            if (rawP && rawM)
-            {
-                correctionsP.push_back(std::move(fallbackP));
-                correctionsM.push_back(std::move(fallbackM));
-                correctionBlocks.push_back(rootBlocks[root]);
-            } else
-            {
-                result.droppedVectors += 2;
-            }
+                    // The preconditioned residuals, or the bare ones when one
+                    // of the two directions is already in its basis.
+                    bool kept = false;
+
+                    for (const bool precondition : {true, false})
+                    {
+                        WorkVectors correction(store, 2);
+
+                        for (std::size_t entry = 0; entry < _dimension; ++entry)
+                        {
+                            if (!InBlock(entry, ritzRoots[root].block))
+                            {
+                                continue;
+                            }
+
+                            const double plus = plusResidual(slot, entry);
+                            const double minus = minusResidual(slot, entry);
+                            correction[0][entry] =
+                                precondition ? Preconditioned(plus, entry, values[root]) : plus;
+                            correction[1][entry] =
+                                precondition ? Preconditioned(minus, entry, values[root]) : minus;
+                        }
+
+                        auto accepted =
+                            accept(std::move(correction[0]), std::move(correction[1]), corrections);
+
+                        if (!accepted.has_value())
+                        {
+                            return std::unexpected(accepted.error());
+                        }
+
+                        if (*accepted)
+                        {
+                            correctionBlocks.push_back(ritzRoots[root].block);
+                            kept = true;
+                            break;
+                        }
+                    }
+
+                    if (!kept)
+                    {
+                        _result.droppedVectors += 2;
+                    }
+                }
+
+                return {};
+            });
+
+        if (!corrected.has_value())
+        {
+            return std::unexpected(corrected.error());
         }
 
-        if (correctionsP.empty())
+        if (corrections.p.Size() == 0)
         {
             if (residualConverged)
             {
                 continue;
             }
 
-            return std::unexpected(qcx::Refuse(
-                refusal::kExcitationNotConverged,
-                "excitation solver: no RPA correction direction survived orthogonalisation; the "
-                "iteration stagnated before reaching the residual tolerance (" +
-                    SolverDiagnostic(ritzValues, options.roots, convergenceCount, requiredRoots) +
-                    ")"));
+            return NotConverged("no RPA correction direction survived orthogonalisation; the "
+                                "iteration stagnated before reaching the residual tolerance (" +
+                                Diagnostic(values, convergenceCount, requiredRoots) + ")");
         }
 
         const std::size_t effectiveCap = std::min(
-            dimension,
+            _dimension,
             std::max(
-                {options.maxSubspace, convergenceCount + options.guardRoots, maxActiveRoot + 1}));
+                {_options.maxSubspace, convergenceCount + _options.guardRoots, maxActiveRoot + 1}));
 
-        if (pBasis.size() + correctionsP.size() > effectiveCap)
+        if (size + corrections.p.Size() > effectiveCap)
         {
-            std::vector<std::vector<double>> restartedP;
-            std::vector<std::vector<double>> restartedPImages;
-            std::vector<std::vector<double>> restartedM;
-            std::vector<std::vector<double>> restartedMImages;
+            PairedLists restarted{store.NewList(), store.NewList()};
+            PairedLists restartedImages{store.NewList(), store.NewList()};
             std::vector<int> restartedBlocks;
-            const auto orthonormalizePair = [](std::vector<double>& vector,
-                                               std::vector<double>& image,
-                                               const std::vector<std::vector<double>>& basis,
-                                               const std::vector<std::vector<double>>& images) {
-                const double originalNorm = Norm(vector);
+            std::vector<std::size_t> kept(keepCount, 0);
 
-                if (!(originalNorm > 0.0))
-                {
-                    return false;
-                }
-
-                for (std::size_t pass = 0; pass < 2; ++pass)
-                {
-                    for (std::size_t column = 0; column < basis.size(); ++column)
-                    {
-                        const double projection = Dot(vector, basis[column]);
-
-                        for (std::size_t entry = 0; entry < vector.size(); ++entry)
-                        {
-                            vector[entry] -= projection * basis[column][entry];
-                            image[entry] -= projection * images[column][entry];
-                        }
-                    }
-                }
-
-                const double norm = Norm(vector);
-
-                if (!(norm > kOrthogonalizationFloor) ||
-                    norm <= kOrthogonalizationRelativeFloor * originalNorm)
-                {
-                    return false;
-                }
-
-                for (std::size_t entry = 0; entry < vector.size(); ++entry)
-                {
-                    vector[entry] /= norm;
-                    image[entry] /= norm;
-                }
-
-                return true;
-            };
-
-            for (std::size_t index = 0; index < ritzP.size(); ++index)
+            for (std::size_t root = 0; root < keepCount; ++root)
             {
-                std::vector<double> pVector = ritzP[index];
-                std::vector<double> pImage = ritzPImages[index];
-                std::vector<double> mVector = ritzM[index];
-                std::vector<double> mImage = ritzMImages[index];
-
-                if (!orthonormalizePair(pVector, pImage, restartedP, restartedPImages))
-                {
-                    continue;
-                }
-
-                if (!orthonormalizePair(mVector, mImage, restartedM, restartedMImages))
-                {
-                    continue;
-                }
-
-                restartedP.push_back(std::move(pVector));
-                restartedPImages.push_back(std::move(pImage));
-                restartedM.push_back(std::move(mVector));
-                restartedMImages.push_back(std::move(mImage));
-                restartedBlocks.push_back(rootBlocks[index]);
+                kept[root] = root;
             }
 
-            pBasis = std::move(restartedP);
-            pImages = std::move(restartedPImages);
-            mBasis = std::move(restartedM);
-            mImages = std::move(restartedMImages);
-            basisBlocks = std::move(restartedBlocks);
+            Status done =
+                InBlocks(keepCount, block, [&](std::size_t begin, std::size_t end) -> Status {
+                    Status loaded =
+                        load(std::span<const std::size_t>(kept).subspan(begin, end - begin));
 
-            std::vector<std::vector<double>> filteredP;
-            std::vector<std::vector<double>> filteredM;
+                    if (!loaded.has_value())
+                    {
+                        return loaded;
+                    }
+
+                    for (std::size_t slot = 0; slot < window.roots.size(); ++slot)
+                    {
+                        auto keptP = Orthonormalize(store,
+                                                    window.p[slot],
+                                                    restarted.p,
+                                                    nullptr,
+                                                    &window.pImages[slot],
+                                                    &restartedImages.p);
+
+                        if (!keptP.has_value())
+                        {
+                            return std::unexpected(keptP.error());
+                        }
+
+                        if (!*keptP)
+                        {
+                            continue;
+                        }
+
+                        auto keptM = Orthonormalize(store,
+                                                    window.m[slot],
+                                                    restarted.m,
+                                                    nullptr,
+                                                    &window.mImages[slot],
+                                                    &restartedImages.m);
+
+                        if (!keptM.has_value())
+                        {
+                            return std::unexpected(keptM.error());
+                        }
+
+                        if (!*keptM)
+                        {
+                            continue;
+                        }
+
+                        for (auto [list, vectors] :
+                             {std::pair{&restarted.p, &window.p},
+                              std::pair{&restartedImages.p, &window.pImages},
+                              std::pair{&restarted.m, &window.m},
+                              std::pair{&restartedImages.m, &window.mImages}})
+                        {
+                            Status added = list->Append(vectors->Take(slot));
+
+                            if (!added.has_value())
+                            {
+                                return added;
+                            }
+                        }
+
+                        restartedBlocks.push_back(ritzRoots[window.roots[slot]].block);
+                    }
+
+                    window = PairWindow{};
+                    return {};
+                });
+
+            if (!done.has_value())
+            {
+                return std::unexpected(done.error());
+            }
+
+            basis = std::move(restarted);
+            images = std::move(restartedImages);
+            _blocks = std::move(restartedBlocks);
+            plusProducts.resize(0, 0);
+            minusProducts.resize(0, 0);
+            overlap.resize(0, 0);
+            PairedLists filtered{store.NewList(), store.NewList()};
             std::vector<int> filteredBlocks;
 
-            for (std::size_t index = 0; index < correctionsP.size(); ++index)
+            for (std::size_t index = 0; index < corrections.p.Size(); ++index)
             {
-                std::vector<double> pVector = std::move(correctionsP[index]);
-                std::vector<double> mVector = std::move(correctionsM[index]);
-                const bool pKept = Orthonormalize(pVector, pBasis, &filteredP);
-                const bool mKept = Orthonormalize(mVector, mBasis, &filteredM);
+                WorkVectors pair(store, 2);
+                Status read = copyInto(corrections.p, index, pair[0]);
 
-                if (pKept && mKept)
+                if (read.has_value())
                 {
-                    filteredP.push_back(std::move(pVector));
-                    filteredM.push_back(std::move(mVector));
+                    read = copyInto(corrections.m, index, pair[1]);
+                }
+
+                if (!read.has_value())
+                {
+                    return std::unexpected(read.error());
+                }
+
+                auto accepted = accept(std::move(pair[0]), std::move(pair[1]), filtered);
+
+                if (!accepted.has_value())
+                {
+                    return std::unexpected(accepted.error());
+                }
+
+                if (*accepted)
+                {
                     filteredBlocks.push_back(correctionBlocks[index]);
                 } else
                 {
-                    result.droppedVectors += 2;
+                    _result.droppedVectors += 2;
                 }
             }
 
-            correctionsP = std::move(filteredP);
-            correctionsM = std::move(filteredM);
+            corrections = std::move(filtered);
             correctionBlocks = std::move(filteredBlocks);
 
-            if (correctionsP.empty())
+            if (corrections.p.Size() == 0)
             {
                 if (residualConverged)
                 {
                     continue;
                 }
 
-                return std::unexpected(qcx::Refuse(
-                    refusal::kExcitationNotConverged,
-                    "excitation solver: the RPA restart produced no new direction before the "
-                    "residual tolerance was reached (" +
-                        SolverDiagnostic(
-                            ritzValues, options.roots, convergenceCount, requiredRoots) +
-                        ")"));
+                return NotConverged("the RPA restart produced no new direction before the "
+                                    "residual tolerance was reached (" +
+                                    Diagnostic(values, convergenceCount, requiredRoots) + ")");
             }
         }
 
-        if (pBasis.size() + correctionsP.size() > dimension)
-        {
-            const std::size_t allowed = dimension - pBasis.size();
-            result.droppedVectors += 2 * (correctionsP.size() - allowed);
-            correctionsP.resize(allowed);
-            correctionsM.resize(allowed);
-            correctionBlocks.resize(allowed);
-        }
+        const std::size_t accepted = std::min(corrections.p.Size(), _dimension - basis.p.Size());
+        _result.droppedVectors += 2 * (corrections.p.Size() - accepted);
 
-        if (correctionsP.empty())
+        if (accepted == 0)
         {
             if (residualConverged)
             {
                 continue;
             }
 
-            return std::unexpected(qcx::Refuse(
-                refusal::kExcitationNotConverged,
-                "excitation solver: the RPA subspaces span the rotation space but the residual "
-                "tolerance is not met (" +
-                    SolverDiagnostic(ritzValues, options.roots, convergenceCount, requiredRoots) +
-                    ")"));
+            return NotConverged("the RPA subspaces span the rotation space but the residual "
+                                "tolerance is not met (" +
+                                Diagnostic(values, convergenceCount, requiredRoots) + ")");
         }
 
-        if (correctionsP.size() != correctionsM.size() ||
-            correctionBlocks.size() != correctionsP.size())
+        window = PairWindow{};
+        Status grown = grow(corrections.p, corrections.m, accepted);
+        _blocks.insert(_blocks.end(),
+                       correctionBlocks.begin(),
+                       correctionBlocks.begin() + static_cast<std::ptrdiff_t>(accepted));
+
+        if (grown.has_value())
         {
-            return std::unexpected(
-                qcx::Error{qcx::ErrorCode::kInternalError,
-                           "excitation solver: the RPA correction pairs diverged"});
+            grown = save();
         }
 
-        std::vector<std::vector<double>> newPImages(correctionsP.size(),
-                                                    std::vector<double>(dimension, 0.0));
-        std::vector<std::vector<double>> newMImages(correctionsM.size(),
-                                                    std::vector<double>(dimension, 0.0));
-        auto appliedPair = op.ApplyPairMany(correctionsP, newPImages, correctionsM, newMImages);
-
-        if (!appliedPair.has_value())
+        if (!grown.has_value())
         {
-            return std::unexpected(appliedPair.error());
-        }
-
-        AccumulateWork(result.work, *appliedPair);
-
-        for (std::size_t index = 0; index < correctionsP.size(); ++index)
-        {
-            pBasis.push_back(std::move(correctionsP[index]));
-            pImages.push_back(std::move(newPImages[index]));
-            basisBlocks.push_back(correctionBlocks[index]);
-        }
-
-        for (std::size_t index = 0; index < correctionsM.size(); ++index)
-        {
-            mBasis.push_back(std::move(correctionsM[index]));
-            mImages.push_back(std::move(newMImages[index]));
+            return std::unexpected(grown.error());
         }
     }
 
-    return std::unexpected(qcx::Refuse(
-        refusal::kExcitationNotConverged,
-        "excitation solver: the RPA iteration reached its budget of " +
-            std::to_string(options.maxIterations) +
-            " without meeting the residual and energy tolerances (" +
-            SolverDiagnostic(lastValues, options.roots, lastCandidate, lastRequired) + ")"));
+    return NotConverged("the RPA iteration reached its budget of " +
+                        std::to_string(_options.maxIterations) +
+                        " without meeting the residual and energy tolerances (" +
+                        Diagnostic(lastValues, lastCandidate, lastRequired) + ")");
 }
 
 } // namespace
+
+qcx::Result<ExcitationResult> SolveExcitations(const PairedResponseOperator& op,
+                                               ExcitationMethod method,
+                                               const ExcitationOptions& options) {
+    if (method != ExcitationMethod::kTda && method != ExcitationMethod::kRpa)
+    {
+        return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                                          "excitation solver: unknown excitation method"});
+    }
+
+    auto solve = Solve::Create(op, method, options);
+
+    if (!solve.has_value())
+    {
+        return std::unexpected(solve.error());
+    }
+
+    return method == ExcitationMethod::kRpa ? (*solve)->RunRpa() : (*solve)->RunTda();
+}
+
+ExcitationStorageEstimate EstimateExcitationStorage(std::size_t dimension,
+                                                    ExcitationMethod method,
+                                                    const ExcitationOptions& options) {
+    const std::uint64_t vector = static_cast<std::uint64_t>(dimension) * sizeof(double);
+    const std::uint64_t pairs = method == ExcitationMethod::kRpa ? 2 : 1;
+    const std::uint64_t guard = std::max<std::size_t>(1, options.guardRoots);
+    const std::uint64_t kept =
+        std::min<std::uint64_t>(dimension, options.roots + guard + options.guardRoots);
+    const std::uint64_t guesses =
+        std::min<std::uint64_t>(dimension, std::max(2 * options.roots, options.roots + 8));
+    const std::uint64_t largest = std::min<std::uint64_t>(
+        dimension, std::max<std::uint64_t>({options.maxSubspace, kept, guesses}));
+    const std::uint64_t block = options.blockVectors == 0
+                                    ? std::max(kept, guesses)
+                                    : std::min<std::uint64_t>(options.blockVectors, largest);
+    // Basis and images; at a restart the kept roots and the corrections are
+    // written before the old ones go.
+    const std::uint64_t stored = pairs * (2 * largest + 6 * kept);
+    // Ritz vectors and images of a block, a correction and a read buffer.
+    const std::uint64_t working = pairs * (2 * block + 1) + 1;
+    ExcitationStorageEstimate estimate;
+    estimate.memoryBytes = (working + (options.storage.directory.empty() ? stored : 0)) * vector;
+    estimate.diskBytes = options.storage.directory.empty() ? 0 : stored * (vector + 64);
+    return estimate;
+}
 
 } // namespace qcx::response

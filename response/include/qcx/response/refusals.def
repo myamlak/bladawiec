@@ -28,3 +28,19 @@ QcxRefusal(DavidsonNotConverged, "response.davidson-not-converged", kConvergence
 QcxRefusal(ExcitationNotConverged, "response.excitation-not-converged", kConvergenceFailure,
            kContract,
            "the excitation solver did not converge within its iteration budget")
+QcxRefusal(BuilderAuxiliaryAbsent, "response.builder-auxiliary-absent", kInvalidArgument, kContract,
+           "a fitted half of the response needs an auxiliary basis or the fitted builder of the reference")
+QcxRefusal(BuilderSnkGridAbsent, "response.builder-snk-grid-absent", kInvalidArgument, kContract,
+           "semi-numerical response exchange needs the grid of the reference")
+QcxRefusal(BuilderKernelUnserved, "response.builder-kernel-unserved", kUnimplemented, kPhase4,
+           "LinK, RI-K and sn-K evaluate 1/r only; the exchange of a range-separated functional needs the direct family")
+QcxRefusal(SubspaceWriteFailed, "response.subspace-write-failed", kIOError, kContract,
+           "a file of the trial vectors or their checkpoint cannot be written")
+QcxRefusal(SubspaceFileCorrupt, "response.subspace-file-corrupt", kIOError, kContract,
+           "a file of the trial vectors or their checkpoint is missing, too short or fails its checksum")
+QcxRefusal(SubspaceDiskLimit, "response.subspace-disk-limit", kIOError, kContract,
+           "the trial vectors do not fit the disk space they are allowed")
+QcxRefusal(SubspaceDirectoryOccupied, "response.subspace-directory-occupied", kInvalidArgument, kContract,
+           "the directory for the trial vectors holds the checkpoint of an unfinished solve")
+QcxRefusal(SubspaceCheckpointForeign, "response.subspace-checkpoint-foreign", kInvalidArgument, kContract,
+           "the checkpoint belongs to another calculation or to other solver settings")

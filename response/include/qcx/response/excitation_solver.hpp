@@ -22,7 +22,9 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <optional>
+#include <string>
 #include <vector>
 
 namespace qcx::response {
@@ -32,6 +34,48 @@ namespace qcx::response {
 enum class ExcitationMethod : std::uint8_t {
     kTda = 0, ///< The Tamm-Dancoff approximation, `A X = w X`.
     kRpa = 1, ///< The random phase approximation, `(A+B)P = w M`, `(A-B)M = w P`.
+};
+
+/// \ingroup qcx-response
+/// Where the solver keeps its trial vectors and their images.
+///
+/// With a directory they are files, one per vector, and the solve continues
+/// after an interruption: the state of every iteration is kept until the next
+/// one is complete. The arithmetic is the same as in memory and in the same
+/// order, so with equal `blockVectors` both give the same bits, and so does a
+/// solve that was interrupted and resumed.
+/// Public aggregate: the fields are the API (aggregate-struct exemption).
+struct ExcitationStorage {
+    /// The directory of the files; empty keeps the vectors in memory. One solve
+    /// at a time may use a directory. The files are removed after a converged
+    /// solve and stay after any other end.
+    std::filesystem::path directory;
+    /// Continue from the checkpoint in the directory when there is one.
+    /// Without it, a directory with a checkpoint is refused.
+    bool resume = false;
+    /// Names everything about the operator that its diagonal may not show, such
+    /// as the reference file and the integral settings. A checkpoint is
+    /// continued only under an equal key, diagonal and solver settings;
+    /// `maxIterations` may differ.
+    std::string runKey;
+    /// Largest total size of the files in bytes; 0 for no limit.
+    std::uint64_t diskLimitBytes = 0;
+};
+
+/// \ingroup qcx-response
+/// Counted traffic and memory of a solve's trial vectors.
+/// Public aggregate: the fields are the API (aggregate-struct exemption).
+struct ExcitationStorageWork {
+    std::uint64_t vectorsWritten = 0; ///< Vectors written to files.
+    std::uint64_t vectorsRead = 0; ///< Vectors read from files.
+    std::uint64_t bytesWritten = 0; ///< Bytes of the vectors written.
+    std::uint64_t bytesRead = 0; ///< Bytes of the vectors read.
+    std::uint64_t peakDiskBytes = 0; ///< Largest size of the files together.
+    /// Most bytes of trial, image and work vectors in memory at once. The
+    /// diagonal, its order, the returned states and the operator's own memory
+    /// are not in it.
+    std::uint64_t peakMemoryBytes = 0;
+    std::size_t checkpoints = 0; ///< States written to continue from.
 };
 
 /// \ingroup qcx-response
@@ -69,6 +113,11 @@ struct ExcitationOptions {
     /// low-spin ground state, which usually lies below the high-spin reference;
     /// its caller sets this. Read by the Tamm-Dancoff method only.
     bool signedRoots = false;
+    /// How many vectors are worked on at once: given to the operator in one
+    /// call, and combined to Ritz vectors in one pass. 0 takes all. A smaller
+    /// number needs less memory and more passes over the trial vectors.
+    std::size_t blockVectors = 0;
+    ExcitationStorage storage; ///< Where the trial vectors are kept.
 };
 
 /// \ingroup qcx-response
@@ -113,9 +162,13 @@ struct ExcitationResult {
     std::vector<ExcitedState> states;
     /// Davidson iterations taken.
     std::size_t iterations = 0;
+    /// Iterations taken from a checkpoint; 0 for a solve from the start.
+    std::size_t resumedIterations = 0;
     /// Counted operator work summed over the initial guess batch and every
-    /// correction batch.
+    /// correction batch, without the work before a checkpoint.
     PairedApplyStats work;
+    /// Traffic and memory of the trial vectors, without those before a checkpoint.
+    ExcitationStorageWork storage;
     /// The number of initial seed vectors (diagonal unit guesses including
     /// the completed degenerate diagonal shell, plus symmetry-block or
     /// complement probes) and diagonal unit vectors added by the dynamic
@@ -186,7 +239,8 @@ struct ExcitationResult {
 /// `reachedRotationSpaceEnd` record the result.
 ///
 /// The Tamm-Dancoff solve applies `op.ApplyMany(ResponseSymmetry::kTamm, ...)`
-/// once to the guess batch and once per iteration to the correction batch. A
+/// once to the guess batch and once per iteration to the correction batch, or
+/// once per `blockVectors` of them. A
 /// negative Ritz value in the subspace is refused as
 /// `response.reference-unstable`.
 ///
@@ -202,7 +256,7 @@ struct ExcitationResult {
 /// projected eigenvalue of `G_+` or `G_-` is refused as
 /// `response.reference-unstable`, because it is a negative value of
 /// `(A + B)` or `(A - B)` in the trial subspace. Each iteration calls
-/// `op.ApplyPairMany` once with the plus and minus correction batches; a
+/// `op.ApplyPairMany` once per block with the plus and minus corrections; a
 /// correction pair is accepted only when both its P and M directions survive,
 /// a rejected pair falls back to the raw paired residuals, and the restart
 /// keeps the two bases the same size.
@@ -217,10 +271,34 @@ struct ExcitationResult {
 /// `response.excitation-not-converged` when the iteration budget is exhausted
 /// or the iteration stagnates; and `response.reference-unstable` when a Ritz
 /// value is negative (TDA) or a projected `(A + B)` or `(A - B)` matrix is
-/// not positive definite in the subspace (RPA).
+/// not positive definite in the subspace (RPA). With files also
+/// `response.subspace-write-failed`, `response.subspace-file-corrupt`,
+/// `response.subspace-disk-limit`, `response.subspace-directory-occupied` and
+/// `response.subspace-checkpoint-foreign`.
 [[nodiscard]] qcx::Result<ExcitationResult> SolveExcitations(
     const PairedResponseOperator& op,
     ExcitationMethod method = ExcitationMethod::kTda,
     const ExcitationOptions& options = {});
+
+/// \ingroup qcx-response
+/// What the trial vectors of a solve need.
+/// Public aggregate: the fields are the API (aggregate-struct exemption).
+struct ExcitationStorageEstimate {
+    std::uint64_t memoryBytes = 0; ///< Bytes in memory.
+    std::uint64_t diskBytes = 0; ///< Bytes in files.
+};
+
+/// \ingroup qcx-response
+/// Predicts the memory and the disk space of a solve from its settings alone.
+/// The numbers are upper bounds unless the solve completes a degenerate shell
+/// at the last root or carries roots of additional symmetry blocks; each root
+/// added in this way adds up to eight vectors (sixteen for RPA).
+/// \param dimension The dimension of the rotation space.
+/// \param method The excitation method.
+/// \param options The solver's settings.
+/// \returns The two sizes.
+[[nodiscard]] ExcitationStorageEstimate EstimateExcitationStorage(std::size_t dimension,
+                                                                  ExcitationMethod method,
+                                                                  const ExcitationOptions& options);
 
 } // namespace qcx::response

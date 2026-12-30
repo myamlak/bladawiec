@@ -1,5 +1,6 @@
 #include "qcx/response/direct_paired_response.hpp"
 
+#include "internal/resolve_response_builder.hpp"
 #include "qcx/grid/xc_kernel_many.hpp"
 #include "qcx/integrals/fock_build.hpp"
 #include "qcx/integrals/jk_many.hpp"
@@ -89,7 +90,7 @@ struct DirectPairedResponse::State {
     std::optional<integrals::TwoElectronKernel> exchangeKernel;
     SpinBlocks alpha; ///< Alpha (or the closed-shell spatial) blocks.
     std::optional<SpinBlocks> beta; ///< Beta blocks; present only for kUnrestricted.
-    std::optional<integrals::DirectJkFockBuilder> builder;
+    std::shared_ptr<const ResponseBuilder> builder;
     const qcx::grid::XcKernelMany* kernel = nullptr; ///< Optional XC kernel action.
     bool unrestricted = false;
 
@@ -266,38 +267,7 @@ qcx::Result<DirectPairedResponse> DirectPairedResponse::Create(
                                           "not match the basis"});
     }
 
-    // The builders carry a zero core: the action contracts the two-electron
-    // part alone, and the Fock blocks enter through the reference.
-    auto zeroCore = CpuTensor2::Create({basis, basis});
-
-    if (!zeroCore.has_value())
-    {
-        return std::unexpected(zeroCore.error());
-    }
-
-    for (std::size_t row = 0; row < basis; ++row)
-    {
-        for (std::size_t column = 0; column < basis; ++column)
-        {
-            (*zeroCore)(row, column) = 0.0;
-        }
-    }
-
-    zeroCore->MarkHostDirty();
-
-    integrals::FockBuildOptions buildOptions;
-    buildOptions.accuracy = options.accuracy;
-    buildOptions.useDensityScreening = options.useDensityScreening;
-    buildOptions.usePerElementScreening = options.usePerElementScreening;
-    // The action must not change its arithmetic between applications: the
-    // certified fp32 lane's routing depends on the trial density, so it is
-    // pinned off rather than left to the target's default.
-    buildOptions.useCertifiedMixedPrecision = false;
-    buildOptions.maxBatchBytes = options.maxBatchBytes;
-    buildOptions.maxParallelChunks = options.maxParallelChunks;
-
-    auto builder =
-        integrals::DirectJkFockBuilder::Create(molecule, basisSet, *zeroCore, buildOptions);
+    auto builder = internal::ResolveResponseBuilder(molecule, basisSet, options, basis);
 
     if (!builder.has_value())
     {
@@ -312,7 +282,7 @@ qcx::Result<DirectPairedResponse> DirectPairedResponse::Create(
     state->exchangeKernel = std::move(exchangeKernel);
     state->alpha = reference.alpha;
     state->beta = reference.beta;
-    state->builder.emplace(std::move(*builder));
+    state->builder = std::move(*builder);
     state->kernel = kernel;
     state->unrestricted = unrestricted;
     return DirectPairedResponse(std::move(state));
@@ -917,7 +887,7 @@ qcx::Result<PairedApplyStats> DirectPairedResponse::ApplyMany(
                 }
             }
 
-            auto built = _state->builder->BuildJkMany(requests, _state->ExchangeKernel());
+            auto built = _state->builder->Build(requests, _state->ExchangeKernel());
 
             if (!built.has_value())
             {
@@ -1655,7 +1625,7 @@ qcx::Result<PairedApplyStats> DirectPairedResponse::ApplyPairMany(
                     }
                 }
 
-                auto built = _state->builder->BuildJkMany(requests, _state->ExchangeKernel());
+                auto built = _state->builder->Build(requests, _state->ExchangeKernel());
 
                 if (!built.has_value())
                 {
@@ -2104,7 +2074,7 @@ qcx::Result<PairedApplyStats> DirectPairedResponse::ApplyPairMany(
                 &tensors[spec.tensorIndex], spec.symmetry, spec.coulomb, spec.exchange});
         }
 
-        auto built = _state->builder->BuildJkMany(requests, _state->ExchangeKernel());
+        auto built = _state->builder->Build(requests, _state->ExchangeKernel());
 
         if (!built.has_value())
         {

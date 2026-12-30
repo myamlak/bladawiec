@@ -1,5 +1,6 @@
 #include "qcx/response/spin_flip_response.hpp"
 
+#include "internal/resolve_response_builder.hpp"
 #include "qcx/basisset/basis_set.hpp"
 #include "qcx/integrals/fock_build.hpp"
 #include "qcx/integrals/jk_many.hpp"
@@ -93,7 +94,7 @@ struct SpinFlipResponse::State {
     Eigen::MatrixXd fockVir; ///< F^beta over the virtual orbitals.
     double exchangeScale = 1.0; ///< One when the kernel carries the fractions.
     std::optional<integrals::TwoElectronKernel> exchangeKernel;
-    std::optional<integrals::DirectJkFockBuilder> builder;
+    std::shared_ptr<const ResponseBuilder> builder;
 
     // Position of entry k of a trial vector in the full layout.
     [[nodiscard]] std::size_t Position(std::size_t entry) const {
@@ -214,31 +215,14 @@ qcx::Result<SpinFlipResponse> SpinFlipResponse::Create(const qcx::molecule::Mole
         state->exchangeScale = 1.0;
     }
 
-    auto zeroCore = TensorOf(Eigen::MatrixXd::Zero(Signed(basis), Signed(basis)));
-
-    if (!zeroCore.has_value())
-    {
-        return std::unexpected(zeroCore.error());
-    }
-
-    integrals::FockBuildOptions buildOptions;
-    buildOptions.accuracy = options.accuracy;
-    buildOptions.useDensityScreening = options.useDensityScreening;
-    buildOptions.usePerElementScreening = options.usePerElementScreening;
-    // The fp32 lane routes quartets by the trial density, which would change
-    // the operator from one application to the next.
-    buildOptions.useCertifiedMixedPrecision = false;
-    buildOptions.maxBatchBytes = options.maxBatchBytes;
-    buildOptions.maxParallelChunks = options.maxParallelChunks;
-    auto builder =
-        integrals::DirectJkFockBuilder::Create(molecule, basisSet, *zeroCore, buildOptions);
+    auto builder = internal::ResolveResponseBuilder(molecule, basisSet, options, basis);
 
     if (!builder.has_value())
     {
         return std::unexpected(builder.error());
     }
 
-    state->builder.emplace(std::move(*builder));
+    state->builder = std::move(*builder);
     return SpinFlipResponse(std::move(state));
 }
 
@@ -319,7 +303,7 @@ qcx::Result<PairedApplyStats> SpinFlipResponse::ApplyMany(
                 &density, integrals::DensitySymmetry::kAsymmetric, false, true});
         }
 
-        auto built = _state->builder->BuildJkMany(
+        auto built = _state->builder->Build(
             requests, _state->exchangeKernel.has_value() ? &*_state->exchangeKernel : nullptr);
 
         if (!built.has_value())

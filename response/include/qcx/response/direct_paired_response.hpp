@@ -29,7 +29,13 @@ namespace qcx::molecule {
 class Molecule;
 }
 
+namespace qcx::integrals {
+class RiJkFockBuilder;
+}
+
 namespace qcx::response {
+
+class ResponseBuilder;
 
 /// The screening and batching settings the direct paired operator runs under.
 /// They are the Fock builder's own settings, not a second accuracy scheme.
@@ -46,12 +52,21 @@ struct DirectPairedResponseOptions {
     /// The Fock builder's parallel chunk override: 0 = auto, 1 = serial, >= 2
     /// a fixed split.
     std::size_t maxParallelChunks = 0;
+    /// The builder of J and K (response_builder.hpp). Null: the direct family
+    /// with the settings above. Set, the settings above are not used. The
+    /// families must be those of the reference's Fock matrix.
+    std::shared_ptr<const ResponseBuilder> builder;
+    /// The fitted builder of the reference. A short form for a builder with
+    /// RI-J from this object and direct exchange with the settings above. Not
+    /// owned; it must outlive the operator. Not together with \c builder.
+    const integrals::RiJkFockBuilder* fittedBuilder = nullptr;
 };
 
-/// The direct paired response operator: the batched (A + B), (A - B) and
+/// The paired response operator on densities: the batched (A + B), (A - B) and
 /// Tamm-Dancoff (A alone) actions of the orbital-rotation Hessian, answered
 /// by one many-density two-electron build per batch and the reference's own
-/// Fock blocks.
+/// Fock blocks. The build is direct unless DirectPairedResponseOptions names
+/// another family.
 ///
 /// Supported couplings are the closed-shell singlet and triplet couplings
 /// (one spatial orbital set, no beta blocks) and the unrestricted coupling

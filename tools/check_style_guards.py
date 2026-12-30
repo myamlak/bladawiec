@@ -106,14 +106,15 @@ ALLOWED_TOKENS = frozenset({
     # macOS vm_statistics64 field names (Apple's, not ours)
     "inactive_count",
     "speculative_count",
-    "ADD_FAILURE", "INSTANTIATE_TEST_SUITE_P", "TEST_P", "next_permutation", "ASSERT_EQ", "ASSERT_FALSE", "ASSERT_GE", "ASSERT_GT",
+    "ADD_FAILURE", "INSTANTIATE_TEST_SUITE_P", "TEST_F", "TEST_P", "next_permutation", "ASSERT_EQ", "ASSERT_FALSE", "ASSERT_GE", "ASSERT_GT",
     "ASSERT_LE", "ASSERT_LT", "ASSERT_NE", "ASSERT_NEAR", "ASSERT_TRUE", "BENCHMARK_MAIN", "EXPECT_DOUBLE_EQ",
     "EXPECT_EQ", "EXPECT_FALSE", "EXPECT_FLOAT_EQ", "EXPECT_GE",
     "EXPECT_GT", "EXPECT_LE", "EXPECT_LT", "EXPECT_NE", "EXPECT_NEAR",
     "EXPECT_STREQ", "EXPECT_TRUE", "GTEST_SKIP", "SCOPED_TRACE", "and_then", "as_array", "initializer_list",
     # GTest's per-test accessors, called by the tensorstore tests' scratch
-    # fixtures (UnitTest::current_test_info, TestInfo::test_suite_name).
-    "current_test_info", "test_suite_name",
+    # fixtures (UnitTest::current_test_info, TestInfo::test_suite_name) and
+    # the excitation-storage fixture (UnitTest::random_seed).
+    "current_test_info", "random_seed", "test_suite_name",
     "is_table", "lock_guard", "node_view", "none_of",
     # The OpenMP runtime's entry points (omp.h). ABI names, not project
     # naming: the backend pins the runtime's thread maximum through
