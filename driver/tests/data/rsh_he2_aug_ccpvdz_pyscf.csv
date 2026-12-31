@@ -1,4 +1,5 @@
 # qcx RSH validation He2 aug-cc-pVDZ at 10 bohr: PySCF 2.14.0 WSL, qcx basis files, qcx excgrid grid
+# largest basis exponents (aug-cc-pvdz): He 38.36
 scalar,nuclear,0.40000000000000002
 scalar,etotal,-5.790661979027286
 scalar,eexact,-0.70048637953104997

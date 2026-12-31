@@ -271,6 +271,20 @@ TEST(DirectPairedResponseTest, TheUnservedCombinationsAreRefusedByName) {
     ASSERT_FALSE(withInvalidLongRange.has_value());
     EXPECT_EQ(withInvalidLongRange.error().code, qcx::ErrorCode::kInvalidArgument);
 
+    ResponseReference negativeTotal = fixture.reference;
+    negativeTotal.exchange = ExactExchangeSplit{0.25, -0.5, 0.33};
+    auto withNegativeTotal =
+        DirectPairedResponse::Create(*molecule, *basis, negativeTotal, fixture.space);
+    ASSERT_FALSE(withNegativeTotal.has_value());
+    EXPECT_EQ(withNegativeTotal.error().code, qcx::ErrorCode::kInvalidArgument);
+
+    ResponseReference aboveOneTotal = fixture.reference;
+    aboveOneTotal.exchange = ExactExchangeSplit{0.6, 0.6, 0.33};
+    auto withAboveOneTotal =
+        DirectPairedResponse::Create(*molecule, *basis, aboveOneTotal, fixture.space);
+    ASSERT_FALSE(withAboveOneTotal.has_value());
+    EXPECT_EQ(withAboveOneTotal.error().code, qcx::ErrorCode::kInvalidArgument);
+
     ResponseReference betaOnClosedShell = fixture.reference;
     betaOnClosedShell.beta = fixture.reference.alpha;
     auto withBeta =

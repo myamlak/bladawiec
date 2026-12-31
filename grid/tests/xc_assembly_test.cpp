@@ -98,7 +98,8 @@ double TraceProduct(const Eigen::MatrixXd& left, const Eigen::MatrixXd& right) {
 }
 
 // Creates the engine for H2/STO-3G with the named functional.
-qcx::Result<XcGridEngine> MakeEngine(std::string_view functionalName) {
+qcx::Result<XcGridEngine> MakeEngine(std::string_view functionalName,
+                                     excgrid::ConsumerSupport support = {}) {
     const auto molecule = qcx::testing::MakeH2Sto3g();
 
     if (!molecule.has_value())
@@ -113,7 +114,7 @@ qcx::Result<XcGridEngine> MakeEngine(std::string_view functionalName) {
         return std::unexpected(basis.error());
     }
 
-    return XcGridEngine::Create(*molecule, *basis, functionalName);
+    return XcGridEngine::Create(*molecule, *basis, functionalName, XcGridSettings{}, support);
 }
 
 // The finite-difference check for the closed-shell path: a central difference
@@ -505,6 +506,20 @@ TEST(XcGridEngineTest, RangeSeparatedFunctionalIsRefusedByName) {
     EXPECT_EQ(engine.error().id, refusal::kXcRangeSeparatedExchange.id);
     EXPECT_NE(engine.error().message.find("cam_b3lyp"), std::string::npos);
     EXPECT_NE(engine.error().message.find("range-separated"), std::string::npos);
+}
+
+TEST(XcGridEngineTest, RangeSeparatedFunctionalIsAcceptedWithSupport) {
+    const auto engine = MakeEngine("cam_b3lyp", excgrid::ConsumerSupport{true});
+    ASSERT_TRUE(engine.has_value()) << engine.error().message;
+    EXPECT_TRUE(engine->UsesGradient());
+    EXPECT_NEAR(engine->ExchangeFraction(), 0.19, 1e-12);
+    const excgrid::ExactExchange& parts = engine->Functional().ExactExchangeParts();
+    EXPECT_NEAR(parts.fullRange, 0.19, 1e-12);
+    EXPECT_NEAR(parts.longRange, 0.46, 1e-12);
+    EXPECT_NEAR(parts.omega, 0.33, 1e-12);
+    auto evaluation = engine->EvaluateClosedShell(H2ClosedShellDensity());
+    ASSERT_TRUE(evaluation.has_value()) << evaluation.error().message;
+    EXPECT_TRUE(std::isfinite(evaluation->energy));
 }
 
 TEST(XcGridEngineTest, DensityShapeIsChecked) {

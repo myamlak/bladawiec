@@ -63,13 +63,14 @@ qcx::Result<std::vector<double>> ComputeSchwarzBounds(const qcx::molecule::Molec
                                                       const qcx::basisset::BasisSet& basisSet,
                                                       std::size_t chunkBytes = kSchwarzChunkBytes);
 
-/// Computes the kernel Schwarz bound of every canonical pair, in
-/// ShellPairList::pairs order: Q_ab^K bounds |(mu nu | sigma lam)_K| for every
-/// quartet through the same combined operator the exchange build uses. The
-/// kernel is admitted by the value-engine contract (single Coulomb and/or
-/// single erf term inside the cone A >= 0, A + B >= 0; any other kernel
-/// refuses with [integrals.kernel-kind-unserved]). A pure Coulomb kernel gives
-/// the same bounds as the kernel-free overload. A combined kernel
+/// Computes the majorant kernel Schwarz diagonal bound Q_ab^K of every
+/// canonical pair, in ShellPairList::pairs order: the product Q_ab^K Q_cd^K
+/// bounds |(mu nu | sigma lam)_K| for every quartet. The bound is evaluated
+/// through the majorant M/r, not the combined operator itself. The kernel is
+/// admitted by the value-engine contract (single Coulomb and/or single erf
+/// term inside the cone A >= 0, A + B >= 0; any other kernel refuses with
+/// [integrals.kernel-kind-unserved]). A pure Coulomb kernel gives the same
+/// bounds as the kernel-free overload. A combined kernel
 /// K = A/r + B erf(w r)/r is bounded through the majorant M/r with
 /// M = max(A, A + B): the Fourier multiplier of K is at most M times that
 /// of 1/r, so (f|K|f) <= M (f|1/r|f) for every real density f (a pointwise

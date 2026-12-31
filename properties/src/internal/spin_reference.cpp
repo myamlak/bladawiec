@@ -124,6 +124,13 @@ qcx::Result<std::array<Eigen::MatrixXd, 2>> BuildFocks(
     const qcx::response::ExactExchangeSplit& exchange,
     const std::optional<Eigen::MatrixXd>& potentialAlpha,
     const std::optional<Eigen::MatrixXd>& potentialBeta) {
+    auto splitValid = qcx::response::ValidateExactExchangeSplit(exchange);
+
+    if (!splitValid.has_value())
+    {
+        return std::unexpected(qcx::WithContext(splitValid.error(), "spin reference: "));
+    }
+
     const std::size_t numBasis = reference.numBasisFunctions;
     const Eigen::Index basis = static_cast<Eigen::Index>(numBasis);
     auto core = BuildCoreTensor(molecule, basisSet, numBasis);

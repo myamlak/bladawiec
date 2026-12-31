@@ -101,6 +101,13 @@ struct ExchangeTreatment {
 
 qcx::Result<ExchangeTreatment> ResolveExchangeTreatment(
     const qcx::response::ExactExchangeSplit& exchange) {
+    auto splitValid = qcx::response::ValidateExactExchangeSplit(exchange);
+
+    if (!splitValid.has_value())
+    {
+        return std::unexpected(qcx::WithContext(splitValid.error(), "total hessian: "));
+    }
+
     ExchangeTreatment treatment;
     treatment.fraction = exchange.fullRange;
 

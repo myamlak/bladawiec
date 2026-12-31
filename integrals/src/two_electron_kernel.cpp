@@ -4,7 +4,6 @@
 
 #include <bit>
 #include <cmath>
-#include <string>
 #include <utility>
 
 namespace qcx::integrals {
@@ -70,9 +69,9 @@ qcx::Result<TwoElectronKernel> TwoElectronKernel::Create(std::vector<KernelTerm>
         if (term.kind != KernelKind::kCoulomb &&
             (!std::isfinite(term.parameter) || !(term.parameter > 0.0)))
         {
-            return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
-                                              "kernel term " + std::to_string(t) +
-                                                  " needs a positive finite parameter"});
+            return std::unexpected(qcx::Error{
+                qcx::ErrorCode::kInvalidArgument,
+                "a non-Coulomb two-electron kernel term needs a positive finite parameter"});
         }
     }
 

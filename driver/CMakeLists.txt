@@ -276,9 +276,9 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
         # carry the large label.
         TotalGradientTest.AUhfGradientNamesItsSpinReferenceAndMatchesTheEnergy
         TotalGradientTest.ARoksGradientNamesItsSpinReferenceAndMatchesTheEnergy
-        # The Q-785 range-separated Hessian oracles run the dense XC grid and
+        # The range-separated Hessian oracles run the dense XC grid and the
         # tight SCF at every stencil point: measured 3595 s (water) and 1676 s
-        # (NH2) on the compass Windows host, 2026-12-28.
+        # (NH2) on the reference Windows machine, 2026-12-28.
         RshScfTest.CamB3LypWaterUksHessianMatchesGradientFiniteDifference
         RshScfTest.CamB3LypNh2UksHessianMatchesGradientFiniteDifference)
 

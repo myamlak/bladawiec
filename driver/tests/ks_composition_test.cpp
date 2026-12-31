@@ -1753,7 +1753,7 @@ TEST(KsCompositionTest, RksRunConvergesToTheKohnShamEnergy) {
 }
 
 TEST(KsCompositionTest, RksEndpointHybridsAgreeWithGlobalHybrids) {
-    // T7 endpoint hybrids: omega -> 0 makes the erf long-range term vanish
+    // Endpoint hybrids: omega -> 0 makes the erf long-range term vanish
     // (K_total -> fullRange K_C) and omega -> infinity makes it the full
     // Coulomb kernel (K_total -> (fullRange + longRange) K_C). The SCF total
     // energy at each endpoint matches the corresponding global hybrid.

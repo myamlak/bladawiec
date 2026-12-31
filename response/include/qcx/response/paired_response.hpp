@@ -20,6 +20,7 @@
 #include "qcx/response/response_gradient.hpp"
 
 #include <Eigen/Core>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -48,15 +49,50 @@ enum class SpinCoupling : std::uint8_t {
 /// \ingroup qcx-response
 /// The exact exchange the response builds: c_x K[1/r] + c_lr K[erf(omega r)/r].
 ///
-/// A nonzero long-range part requires a positive finite omega and is built as
-/// the weighted combined kernel; the full-range fraction c_x is the
-/// functional's ExchangeFraction.
+/// The physical cone is SR = c_x in [0, 1] and LR = c_x + c_lr in [0, 1],
+/// both finite; a nonzero long-range part requires a positive finite omega and
+/// is built as the weighted combined kernel. The full-range fraction c_x is
+/// the functional's ExchangeFraction.
 /// Public aggregate: the fields are the API (aggregate-struct exemption).
 struct ExactExchangeSplit {
     double fullRange = 1.0; ///< c_x, the full-range exact-exchange fraction.
     double longRange = 0.0; ///< c_lr, the long-range fraction; nonzero requires omega > 0.
     double omega = 0.0; ///< Range-separation parameter omega, bohr^-1.
 };
+
+/// Checks an exact-exchange split against the physical cone: finite parts,
+/// SR = fullRange and LR = fullRange + longRange both in [0, 1], and omega > 0
+/// when longRange is nonzero.
+/// \param exchange The split to validate.
+/// \returns Success, or kInvalidArgument naming the violated condition.
+/// \ingroup qcx-response
+inline qcx::Result<void> ValidateExactExchangeSplit(const ExactExchangeSplit& exchange) {
+    if (!std::isfinite(exchange.fullRange) || !std::isfinite(exchange.longRange) ||
+        !std::isfinite(exchange.omega))
+    {
+        return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                                          "the exact-exchange fractions and omega must be finite"});
+    }
+
+    const double shortRange = exchange.fullRange;
+    const double longRangeTotal = exchange.fullRange + exchange.longRange;
+
+    if (!(shortRange >= 0.0 && shortRange <= 1.0) ||
+        !(longRangeTotal >= 0.0 && longRangeTotal <= 1.0))
+    {
+        return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                                          "the exact-exchange fractions must lie in [0, 1]: "
+                                          "fullRange and fullRange + longRange"});
+    }
+
+    if (exchange.longRange != 0.0 && !(exchange.omega > 0.0))
+    {
+        return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                                          "a range-separated exact-exchange part needs omega > 0"});
+    }
+
+    return {};
+}
 
 /// \ingroup qcx-response
 /// One spin's orbitals and Fock blocks: the data A and B are built from.

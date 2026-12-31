@@ -253,15 +253,17 @@ qcx::Result<void> ComputeDiagonalSchwarzBounds(const ShellPairList& pairList,
             for (std::size_t fb = 0; fb < nJ; ++fb)
             {
                 const std::size_t index = ((fb * nI + fa) * nJ + fb) * nI + fa;
-                maxDiagonal = std::max(maxDiagonal, values[offset + index]);
-            }
-        }
+                const double diagonal = values[offset + index];
 
-        if (!std::isfinite(maxDiagonal))
-        {
-            return std::unexpected(
-                qcx::Error{qcx::ErrorCode::kInternalError,
-                           "a Schwarz diagonal is not finite: the bound cannot be formed"});
+                if (!std::isfinite(diagonal))
+                {
+                    return std::unexpected(
+                        qcx::Error{qcx::ErrorCode::kInternalError,
+                                   "a Schwarz diagonal is not finite: the bound cannot be formed"});
+                }
+
+                maxDiagonal = std::max(maxDiagonal, diagonal);
+            }
         }
 
         bounds[PairIndexOf(quartet.i, quartet.j, pairList)] =

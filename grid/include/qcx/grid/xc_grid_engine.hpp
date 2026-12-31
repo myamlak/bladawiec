@@ -151,8 +151,8 @@ struct XcEvaluation {
 /// the caller sets ConsumerSupport::rangeSeparatedExchange; the engine
 /// supplies only the semilocal part of such a functional, and the consumer
 /// owns the long-range exact-exchange operator. UsesGradient() and
-/// ExactExchangeParts() are exposed because a hybrid's exact exchange is the
-/// SCF's business, not the engine's. The seven collinear
+/// Functional().ExactExchangeParts() are exposed because a hybrid's exact
+/// exchange is the SCF's business, not the engine's. The seven collinear
 /// components above are the whole input set; a functional whose RequiredMask()
 /// names any other component is refused by Create, with the missing names in
 /// the message.
@@ -312,8 +312,10 @@ public:
         return _functional->UsesGradient();
     }
 
-    /// The exact-exchange fraction a consumer routes through its HF path.
-    /// \returns The HF exchange fraction in [0, 1].
+    /// The full-range exact-exchange fraction a consumer routes through its
+    /// full-range HF path. A range-separated functional's long-range part is
+    /// not included; read Functional().ExactExchangeParts() for that.
+    /// \returns The full-range HF exchange fraction in [0, 1].
     [[nodiscard]] double ExchangeFraction() const noexcept {
         return _functional->ExchangeFraction();
     }

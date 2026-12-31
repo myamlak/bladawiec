@@ -9,6 +9,9 @@
 // No include guard: this file is an X-macro table, included once per expansion.
 QcxRefusal(GradientOpenShell, "properties.gradient.open-shell", kUnimplemented, kPhase2,
            "the closed-shell gradient entry serves closed-shell references; open-shell references use the spin-resolved entry")
+QcxRefusal(GradientRangeSeparatedRiJkUnserved, "properties.gradient.range-separated-ri-jk-unserved",
+           kUnimplemented, kPhase2,
+           "the analytic total gradient does not serve range-separated exact exchange on the ri_jk route")
 QcxRefusal(GradientNotStationary, "properties.gradient.not-stationary", kInvalidArgument, kContract,
            "the reference's max|2 F_ai| exceeds the stationarity gate")
 QcxRefusal(HessianReferenceNotStationary, "properties.hessian-reference-not-stationary", kInvalidArgument, kContract,

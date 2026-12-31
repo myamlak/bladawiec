@@ -5,10 +5,12 @@
 // Fock-is-the-energy-derivative check. The reference values are stored
 // fixtures generated with PySCF fed the qcx basis files and the excgrid grid
 // points (see driver/tests/data/rsh_*_pyscf.csv); the comparison layers are
-// the Q-747 protocol: layer 0 S/H/nuclear at 1e-12, layer 1 J and layer 2 K
-// at 1e-11 (energy 1e-10), layer 3 pointwise XC relative 1e-12 for rho >
-// 1e-8, layer 4 electron count/E_xc/V_xc at 1e-11/1e-10/1e-10, layer 5
-// total energy at 1e-8 Eh.
+// the validation protocol: layer 0 S/H/nuclear at 1e-12, layer 1 J and layer 2
+// K at 1e-11 (energy 1e-10), layer 3 pointwise XC relative 1e-12 + 1e-15/rho
+// for rho > 1e-8 (the SR-B88 regulariser's measured guard term), layer 4
+// electron count/E_xc/V_xc at 1e-11/1e-10/1e-10, layer 5 total energy at
+// 1e-8 Eh. Largest qcx basis exponents in the oracle files: aug-cc-pvdz
+// H 13.01, O 11720.0, He 38.36; cc-pvdz C 6665.0, H 13.01.
 
 #include "h2o_ccpvdz.hpp"
 #include "internal/ks_composition.hpp"

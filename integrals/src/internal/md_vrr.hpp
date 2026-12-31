@@ -57,6 +57,7 @@
 #include "md_batch.hpp"
 #include "md_boys.hpp"
 #include "md_defs.hpp"
+#include "md_eri_kernel.hpp"
 #include "md_kernel_span.hpp"
 #include "md_scatter_table.hpp"
 #include "md_transform.hpp"
@@ -340,21 +341,8 @@ void RunVrrQuadrupleAttenuated(const MdPrimPair& braPrim,
     // rho*kappa (kappa = w^2/(w^2+rho)) and a sqrt(kappa) prefactor, so the
     // erf seeds are sqrt(kappa) * B * F_m(rho*kappa*R^2) with the recurrence
     // parameter rho*kappa - a separate recurrence from the Coulomb rho one.
-    const double omegaSquared = omega * omega;
-    double kappa = 1.0;
-    double alphaOmega = rho;
-
-    if (rho <= omegaSquared)
-    {
-        const double ratio = rho / omegaSquared;
-        kappa = 1.0 / (1.0 + ratio);
-        alphaOmega = rho / (1.0 + ratio);
-    } else
-    {
-        const double reverse = omegaSquared / rho;
-        kappa = reverse / (1.0 + reverse);
-        alphaOmega = omegaSquared / (1.0 + reverse);
-    }
+    const double kappa = StableKappa(rho, omega);
+    const double alphaOmega = rho * kappa;
 
     const auto accumulateChannel = [&](const std::array<T, L + 1>& channelSeeds,
                                        double channelAlpha) {

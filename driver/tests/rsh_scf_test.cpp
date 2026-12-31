@@ -122,6 +122,7 @@ std::string CanonicalRshWaterToml(const std::array<std::array<double, 3>, 3>& po
 [molecule]
 charge = 0
 multiplicity = 1
+units = "bohr"
 atoms = [)") +
            atoms.str() + R"(]
 
@@ -156,6 +157,7 @@ std::string OhToml(const std::array<std::array<double, 3>, 2>& positions,
 [molecule]
 charge = 0
 multiplicity = 2
+units = "angstrom"
 atoms = [)") +
            atoms.str() + R"(]
 
@@ -236,7 +238,8 @@ fock_builder = "direct"
     // PySCF 2.14.0 (libxc CAM-B3LYP) loading the qcx STO-3G basis files
     // (never its built-in basis) on the SAME excgrid grid points: the
     // energy is -75.279537255535999 Eh. qcx: -75.279537255538, residual
-    // about 2e-12 Eh. (PySCF's built-in STO-3G rounds O's largest exponent
+    // about 2e-12 Eh. Largest qcx STO-3G exponents: H 3.425250914,
+    // O 130.7093214. (PySCF's built-in STO-3G rounds O's largest exponent
     // to 8 digits against the 10-digit qcx file, a 3.05e-8 Eh shift that
     // explained the earlier apparent residual.)
     EXPECT_NEAR(result.totalEnergyHartree, -75.279537255535999, 1e-8);
@@ -316,6 +319,27 @@ force_certified_lane = true
     EXPECT_EQ(precision.error().code, qcx::ErrorCode::kUnimplemented);
     EXPECT_EQ(precision.error().id,
               qcx::driver::refusal::kRangeSeparatedPrecisionRequestUnserved.id);
+
+    const auto enforcePath = TempInputPath("water-rs-enforce");
+    auto enforce = RunFile(enforcePath, WaterToml(R"(type = "rks"
+functional = "cam_b3lyp"
+fock_builder = "direct"
+enforce_certified_bound = true
+)"));
+    ASSERT_FALSE(enforce.has_value());
+    EXPECT_EQ(enforce.error().code, qcx::ErrorCode::kUnimplemented);
+    EXPECT_EQ(enforce.error().id, qcx::driver::refusal::kRangeSeparatedPrecisionRequestUnserved.id);
+
+    const auto nocvPath = TempInputPath("water-rs-nocv");
+    auto nocv = RunFile(nocvPath,
+                        WaterToml(R"(type = "rks"
+functional = "cam_b3lyp"
+fock_builder = "direct"
+)",
+                                  "[properties]\nnocv_fragments = [[0], [1, 2]]\n"));
+    ASSERT_FALSE(nocv.has_value());
+    EXPECT_EQ(nocv.error().code, qcx::ErrorCode::kUnimplemented);
+    EXPECT_EQ(nocv.error().id, qcx::driver::refusal::kRangeSeparatedNocvUnserved.id);
 }
 
 TEST(RshScfTest, MissingFunctionalRefusesCleanlyOnExplicitKohnShamRoutes) {
@@ -499,8 +523,7 @@ TEST(RshScfTest, CamB3LypWaterTotalGradientMatchesFiniteDifference) {
                 energies[side] = energy->result.totalEnergyHartree;
             }
 
-            const double difference =
-                (energies[0] - energies[1]) / (2.0 * kStep * qcx::molecule::kAngstromToBohr);
+            const double difference = (energies[0] - energies[1]) / (2.0 * kStep);
             const std::size_t entry = 3 * atom + direction;
             worst = std::max(worst, std::abs(total.gradient[entry] - difference));
             EXPECT_NEAR(total.gradient[entry], difference, kAgreement)
@@ -509,7 +532,38 @@ TEST(RshScfTest, CamB3LypWaterTotalGradientMatchesFiniteDifference) {
     }
 
     std::cout << "[cam-b3lyp gradient] h = " << kStep
-              << " Angstrom worst |analytic - finite| = " << worst << " Hartree/Bohr\n";
+              << " bohr worst |analytic - finite| = " << worst << " Hartree/Bohr\n";
+}
+
+TEST(RshScfTest, CamB3LypWaterRiJLinkTotalGradientRuns) {
+    constexpr std::array<std::array<double, 3>, 3> kPositions = {
+        {{-1.430428808474167, 1.107157044080814, 0.0}, {1.50, 1.02, 0.15}, {0.0, 0.0, 0.02}}};
+    std::string toml = CanonicalRshWaterToml(kPositions, "[properties]\ntotal_gradient = true\n");
+    const std::string orbital = "orbital = \"sto-3g\"";
+    const auto pos = toml.find(orbital);
+    ASSERT_NE(pos, std::string::npos);
+    toml.insert(pos + orbital.size(), "\naux = \"sto-3g\"");
+    const std::string builder = "fock_builder = \"direct\"";
+    const auto builderPos = toml.find(builder);
+    ASSERT_NE(builderPos, std::string::npos);
+    toml.replace(builderPos, builder.size(), "fock_builder = \"ri_j_link\"");
+    auto outcome = RunFile(TempInputPath("water-rs-rijlink-gradient"), toml);
+    ASSERT_TRUE(outcome.has_value()) << outcome.error().message;
+    const qcx::io::RunResult& result = outcome->result;
+    ASSERT_TRUE(result.properties.has_value());
+    ASSERT_TRUE(result.properties->totalGradient.has_value());
+    const qcx::io::RunTotalGradient& total = *result.properties->totalGradient;
+    ASSERT_EQ(total.gradient.size(), 9u);
+    ASSERT_TRUE(total.terms.xc.has_value());
+    double exchangeMagnitude = 0.0;
+
+    for (const double value : total.terms.exchange)
+    {
+        exchangeMagnitude += std::abs(value);
+    }
+
+    EXPECT_GT(exchangeMagnitude, 1e-4);
+    EXPECT_LE(total.energyResidualHartree, 1e-6);
 }
 
 TEST(RshScfTest, CamB3LypOhUksTotalGradientMatchesFiniteDifference) {
@@ -571,9 +625,9 @@ std::string RshWaterUksOracleToml(const std::array<std::array<double, 3>, 3>& po
               << ", " << positions[atom][1] << ", " << positions[atom][2] << "]";
     }
 
-    // Q-785 Hessian oracle: the SCF must sit far below the 1e-7 FD bar, so
-    // this gate is the tighter 1e-12/1e-11 pair rather than the kTight rung.
-    return "[molecule]\ncharge = 0\nmultiplicity = 1\natoms = [" + atoms.str() +
+    // Hessian oracle: the SCF must sit far below the 1e-7 FD bar, so this gate
+    // is the tighter 1e-12/1e-11 pair rather than the kTight rung.
+    return "[molecule]\ncharge = 0\nmultiplicity = 1\nunits = \"bohr\"\natoms = [" + atoms.str() +
            R"(]
 
 [basis]
@@ -592,7 +646,7 @@ max_iterations = 300
 )" + std::string(trailing);
 }
 
-// Q-785 oracle: the full water UKS Hessian against central gradients of the
+// Oracle: the full water UKS Hessian against central gradients of the
 // analytic total gradient at h_R = 4e-4 and 2e-4 bohr, Richardson-extrapolated.
 // The XC grid runs dense (screening_tolerance = 0) and the SCF to 1e-12/1e-11.
 TEST(RshScfTest, CamB3LypWaterUksHessianMatchesGradientFiniteDifference) {
@@ -637,8 +691,6 @@ TEST(RshScfTest, CamB3LypWaterUksHessianMatchesGradientFiniteDifference) {
 
     constexpr double kCoarseBohr = 4e-4;
     constexpr double kFineBohr = 2e-4;
-    const double coarseAngstrom = kCoarseBohr / qcx::molecule::kAngstromToBohr;
-    const double fineAngstrom = kFineBohr / qcx::molecule::kAngstromToBohr;
     double worst = 0.0;
 
     for (std::size_t coordinate = 0; coordinate < kCoordinates; ++coordinate)
@@ -649,10 +701,10 @@ TEST(RshScfTest, CamB3LypWaterUksHessianMatchesGradientFiniteDifference) {
         auto cm = kPositions;
         auto fp = kPositions;
         auto fm = kPositions;
-        cp[atom][direction] += coarseAngstrom;
-        cm[atom][direction] -= coarseAngstrom;
-        fp[atom][direction] += fineAngstrom;
-        fm[atom][direction] -= fineAngstrom;
+        cp[atom][direction] += kCoarseBohr;
+        cm[atom][direction] -= kCoarseBohr;
+        fp[atom][direction] += kFineBohr;
+        fm[atom][direction] -= kFineBohr;
         const auto gcp = gradientAt(cp);
         const auto gcm = gradientAt(cm);
         const auto gfp = gradientAt(fp);
@@ -695,8 +747,10 @@ std::string RshNh2UksOracleToml(const std::array<std::array<double, 3>, 3>& posi
               << ", " << positions[atom][1] << ", " << positions[atom][2] << "]";
     }
 
-    // Q-785 radical oracle: the same tighter-than-kTight gate as the water row.
-    return "[molecule]\ncharge = 0\nmultiplicity = 2\natoms = [" + atoms.str() +
+    // Radical oracle: the same tighter-than-kTight gate as the water row.
+    // The positions are in angstrom, which is also the parser's default.
+    return "[molecule]\ncharge = 0\nmultiplicity = 2\nunits = \"angstrom\"\natoms = [" +
+           atoms.str() +
            R"(]
 
 [basis]
@@ -715,8 +769,8 @@ max_iterations = 300
 )" + std::string(trailing);
 }
 
-// Q-785 radical oracle with the NH2 doublet surrogate: same settings as the
-// water Hessian row, including the dense grid and the 1e-7 Eh/bohr^2 bound.
+// Radical oracle with the NH2 doublet surrogate: same settings as the water
+// Hessian row, including the dense grid and the 1e-7 Eh/bohr^2 bound.
 TEST(RshScfTest, CamB3LypNh2UksHessianMatchesGradientFiniteDifference) {
     constexpr std::array<std::array<double, 3>, 3> kPositions = {
         {{-1.20, 0.80, 0.0}, {1.30, 0.70, 0.10}, {0.0, 0.0, 0.10}}};

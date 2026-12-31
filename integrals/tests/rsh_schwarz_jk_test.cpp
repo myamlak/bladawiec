@@ -1,6 +1,6 @@
 // The kernel Schwarz bound and the direct J/K builder with an attenuated
 // exchange kernel: the combined-kernel diagonal bounds every quartet element
-// (T5 fast set), the bound refuses kernels outside the served cone, and
+// on the fast set, the bound refuses kernels outside the served cone, and
 // BuildJkMany contracts a Coulomb J with a combined-kernel K, each on its own
 // Schwarz bounds.
 

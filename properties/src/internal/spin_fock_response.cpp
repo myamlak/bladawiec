@@ -74,11 +74,11 @@ qcx::Result<SpinFockResponse> SpinFockResponse::Create(
     const qcx::response::ExactExchangeSplit& exchange,
     const qcx::grid::XcKernelMany* kernel,
     const qcx::integrals::FockBuildOptions& buildOptions) {
-    if (!(exchange.fullRange >= 0.0 && exchange.fullRange <= 1.0))
+    auto splitValid = qcx::response::ValidateExactExchangeSplit(exchange);
+
+    if (!splitValid.has_value())
     {
-        return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
-                                          "spin Fock response: the exact-exchange fraction must "
-                                          "be in [0, 1]"});
+        return std::unexpected(qcx::WithContext(splitValid.error(), "spin Fock response: "));
     }
 
     SpinFockResponse response;

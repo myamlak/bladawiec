@@ -154,13 +154,11 @@ qcx::Result<DirectPairedResponse> DirectPairedResponse::Create(
         }
     }
 
-    const double exchangeFraction = reference.exchange.fullRange;
+    auto splitValid = ValidateExactExchangeSplit(reference.exchange);
 
-    if (!(exchangeFraction >= 0.0 && exchangeFraction <= 1.0))
+    if (!splitValid.has_value())
     {
-        return std::unexpected(
-            qcx::Error{qcx::ErrorCode::kInvalidArgument,
-                       "direct paired response: the exact-exchange fraction must be in [0, 1]"});
+        return std::unexpected(qcx::WithContext(splitValid.error(), "direct paired response: "));
     }
 
     std::optional<integrals::TwoElectronKernel> exchangeKernel;
@@ -299,7 +297,7 @@ qcx::Result<DirectPairedResponse> DirectPairedResponse::Create(
     auto state = std::make_unique<State>();
     state->space = space;
     state->numBasis = basis;
-    state->exchangeFraction = exchangeFraction;
+    state->exchangeFraction = reference.exchange.fullRange;
     state->exchangeKernel = std::move(exchangeKernel);
     state->alpha = reference.alpha;
     state->beta = reference.beta;

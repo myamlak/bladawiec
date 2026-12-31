@@ -1,6 +1,6 @@
 #pragma once
 
-// — the driver-side Kohn-Sham composition.
+// The driver-side Kohn-Sham composition.
 //
 // The scf module's energy seam the Kohn-Sham arm separates the energy the SCF
 // loop can form itself from the energy only the caller knows:

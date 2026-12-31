@@ -373,6 +373,13 @@ struct GradientExchange {
 qcx::Result<GradientExchange> MakeGradientExchange(const excgrid::ExactExchange& parts) {
     GradientExchange exchange;
     exchange.split = response::ExactExchangeSplit{parts.fullRange, parts.longRange, parts.omega};
+    auto splitValid = response::ValidateExactExchangeSplit(exchange.split);
+
+    if (!splitValid.has_value())
+    {
+        return std::unexpected(
+            qcx::WithContext(splitValid.error(), "total gradient exact exchange: "));
+    }
 
     if (parts.longRange == 0.0)
     {
@@ -867,9 +874,9 @@ qcx::Result<Eigen::MatrixXd> BuildFittedReferenceFock(
     const Eigen::MatrixXd* oneBody) {
     if (options.route == TwoElectronGradientRoute::kRiJk && exchange.kernel.has_value())
     {
-        return std::unexpected(qcx::Error{
-            qcx::ErrorCode::kUnimplemented,
-            "total gradient: range-separated exact exchange is not served on the ri_jk route"});
+        return std::unexpected(qcx::Refuse(
+            refusal::kGradientRangeSeparatedRiJkUnserved,
+            "total gradient: range-separated exact exchange is not served on the ri_jk route"));
     }
 
     const std::size_t numBasis = reference.numBasisFunctions;
@@ -1024,9 +1031,9 @@ qcx::Result<integrals::TwoElectronSkeletonGradient> FittedSkeleton(
     const GradientExchange& exchange) {
     if (options.route == TwoElectronGradientRoute::kRiJk && exchange.kernel.has_value())
     {
-        return std::unexpected(qcx::Error{
-            qcx::ErrorCode::kUnimplemented,
-            "total gradient: range-separated exact exchange is not served on the ri_jk route"});
+        return std::unexpected(qcx::Refuse(
+            refusal::kGradientRangeSeparatedRiJkUnserved,
+            "total gradient: range-separated exact exchange is not served on the ri_jk route"));
     }
 
     integrals::RiEngineOptions engine;

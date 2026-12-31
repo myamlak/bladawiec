@@ -17,6 +17,7 @@
 #include "qcx/memory/tensor.hpp"
 #include "qcx/molecule/molecule.hpp"
 #include "qcx/properties/gradient.hpp"
+#include "qcx/properties/refusals.hpp"
 #include "qcx/scf/gradient_reference.hpp"
 #include "qcx/scf/rhf.hpp"
 #include "tensor_conversions.hpp"
@@ -310,4 +311,24 @@ TEST(FittedGradientTest, AFittedRouteWithoutItsAuxiliarySetIsRefusedByName) {
         qcx::properties::ComputeTotalGradient(*molecule, *basis, *reference, options);
     ASSERT_FALSE(refused.has_value());
     EXPECT_NE(refused.error().message.find("auxiliary basis"), std::string::npos);
+}
+
+TEST(FittedGradientTest, ARangeSeparatedRiJkGradientIsRefusedByName) {
+    const auto basis = qcx::testing::MakeH2oSto3gBasis();
+    ASSERT_TRUE(basis.has_value());
+    const auto aux = AuxBasis();
+    ASSERT_TRUE(aux.has_value());
+    const auto molecule = MakeMolecule(0, 0.0);
+    ASSERT_TRUE(molecule.has_value());
+    const auto reference =
+        FittedReference(*molecule, *basis, *aux, TwoElectronGradientRoute::kRiJk);
+    ASSERT_TRUE(reference.has_value()) << reference.error().message;
+
+    qcx::properties::TotalGradientOptions options =
+        FittedOptions(TwoElectronGradientRoute::kRiJk, *aux);
+    options.xc = qcx::properties::TotalGradientXcOptions{"cam_b3lyp", {}, 0.0, {}};
+    const auto refused =
+        qcx::properties::ComputeTotalGradient(*molecule, *basis, *reference, options);
+    ASSERT_FALSE(refused.has_value());
+    EXPECT_EQ(refused.error().id, qcx::properties::refusal::kGradientRangeSeparatedRiJkUnserved.id);
 }

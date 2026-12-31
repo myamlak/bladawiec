@@ -630,6 +630,16 @@ TEST(SpinHessianTest, TheSpinFockResponseLongRangeLimitsAndSpinIsolation) {
     EXPECT_LE((rshBetaOnly->first[0] - legacyBetaOnly->first[0]).cwiseAbs().maxCoeff(), 1e-12);
     EXPECT_NEAR(
         (rshBetaOnly->second[0] - legacyBetaOnly->second[0]).cwiseAbs().maxCoeff(), 0.0, 1e-7);
+
+    for (const qcx::response::ExactExchangeSplit invalid :
+         {qcx::response::ExactExchangeSplit{0.25, -0.5, 0.33},
+          qcx::response::ExactExchangeSplit{0.6, 0.6, 0.33},
+          qcx::response::ExactExchangeSplit{0.5, 0.25, 0.0}})
+    {
+        const auto refused = applyWith(invalid, alphaDirections, betaDirections);
+        ASSERT_FALSE(refused.has_value());
+        EXPECT_EQ(refused.error().code, qcx::ErrorCode::kInvalidArgument);
+    }
 }
 
 } // namespace

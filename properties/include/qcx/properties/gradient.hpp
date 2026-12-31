@@ -9,9 +9,11 @@
 /// orthonormality term of the energy-weighted density, `dE_elec/dR =
 /// dTr(D h)/dR + dE_J/dR - (1/2) dE_K/dR - Tr(W dS/dR)` with
 /// `W = 1/2 D F D` for a Hartree-Fock reference [Pople1979], with the
-/// exchange scaled by the functional's exact-exchange fraction and the
-/// exchange-correlation skeleton `dE_xc/dR` added for a restricted Kohn-Sham
-/// one (whose `F` is the Kohn-Sham Fock). At a stationary reference the
+/// exchange carried by the functional's exact-exchange operator - the scalar
+/// `c_HF` fraction on a global hybrid, the weighted combined kernel on a
+/// range-separated functional - and the exchange-correlation skeleton
+/// `dE_xc/dR` added for a restricted Kohn-Sham one (whose `F` is the
+/// Kohn-Sham Fock). At a stationary reference the
 /// orbitals' response to a displacement enters only through `W`, so no
 /// coupled-perturbed equation is solved and no dense two-electron tensor is
 /// built. Every derivative integral comes from the integrals module's
@@ -302,8 +304,11 @@ inline constexpr std::string_view kRefusalOneBodyTermMismatch = "gradient.one-bo
 /// and the entry then never builds the full Fock.
 ///
 /// The exchange fraction and the kernel are the two values
-/// `ResponseState::Create` takes for a Kohn-Sham operator. The state copies
-/// the callback but not what it captures, so the caller keeps the grid engine
+/// `ResponseState::Create` takes for a Kohn-Sham operator. This struct carries
+/// a scalar fraction, so it serves Hartree-Fock and global-hybrid full-range
+/// exact exchange only; a range-separated functional's long-range part is not
+/// represented here and must not be passed through it. The state copies the
+/// callback but not what it captures, so the caller keeps the grid engine
 /// and the kernel action the callback reads alive for as long as the state is
 /// used.
 /// Public aggregate: the fields are the API (aggregate-struct exemption, G3).
@@ -419,7 +424,10 @@ qcx::Result<response::ResponseState> BuildResponseState(
 ///
 /// The potential is the restricted potential `V = (V_alpha + V_beta) / 2` at
 /// the reference density, evaluated on the run's own grid, and the exchange
-/// fraction is the functional's `c_HF`. The struct carries the evaluated
+/// fraction is the functional's `c_HF`. The scalar fraction serves
+/// Hartree-Fock and global-hybrid full-range exact exchange only; a
+/// range-separated functional must not be passed through this struct because
+/// its long-range part would be dropped. The struct carries the evaluated
 /// potential and fraction by value; no grid engine or kernel action is stored.
 /// Public aggregate: the fields are the API (aggregate-struct exemption, G3).
 /// \ingroup qcx-properties
@@ -478,10 +486,12 @@ qcx::Result<response::ResponseReference> BuildResponseReference(
 ///
 /// 1. `dTr(D h)/dR` from the one-electron derivative walk;
 /// 2. `dE_nuc/dR`, the analytic pair sum;
-/// 3. `dE_J/dR` and `-(1/2) c_HF dE_K/dR` from the two-electron skeleton walk
-///    (one call covers every displacement), `c_HF = 1` on the Hartree-Fock
-///    route and the functional's exact-exchange fraction on the Kohn-Sham
-///    one;
+/// 3. `dE_J/dR` and the exchange derivative from the two-electron skeleton
+///    walk (one call covers every displacement): `-(1/2) c_HF dE_K/dR`,
+///    with `c_HF = 1` on the Hartree-Fock route and the functional's
+///    full-range exact-exchange fraction on a global hybrid, or the
+///    `-(1/2) dE_Kernel/dR` of the weighted combined exchange kernel on a
+///    range-separated functional;
 /// 4. `dE_xc/dR` when a density functional is integrated, from the grid
 ///    module's exchange-correlation gradient walk at the fixed reference
 ///    density;
@@ -500,7 +510,9 @@ qcx::Result<response::ResponseReference> BuildResponseReference(
 /// against the Kohn-Sham Fock when a functional is integrated) and the
 /// derivative walks' own energies must reproduce the reference's electronic
 /// energy (within the option; the reconstruction adds `E_xc` and subtracts
-/// `(1/2) c_HF E_K` on the Kohn-Sham route). The first gate is the
+/// `(1/2) c_HF E_K` on the Hartree-Fock and global-hybrid routes, or the
+/// weighted combined exchange kernel's `(1/2) E_Kernel` on a range-separated
+/// one). The first gate is the
 /// orbital term's own precondition: `-Tr(W dS/dR)` stands for the orbital
 /// response only at a stationary point, with an error first order in the
 /// residual it reads. A refused call returns no partial result.
@@ -532,9 +544,11 @@ qcx::Result<TotalGradient> ComputeTotalGradient(const qcx::molecule::Molecule& m
 /// density resolved by spin:
 /// 1. `dTr(D_t h)/dR`, `D_t = D_alpha + D_beta`;
 /// 2. `dE_nuc/dR`;
-/// 3. `dE_J[D_t]/dR` and `-c_HF d/dR sum_s 1/2 Tr(D_s K[D_s])` from one
-///    two-electron skeleton walk, both spins' exchange contracted on each
-///    differentiated quartet;
+/// 3. `dE_J[D_t]/dR` and the exchange derivative from one two-electron
+///    skeleton walk, both spins' exchange contracted on each differentiated
+///    quartet: `-c_HF d/dR sum_s 1/2 Tr(D_s K[D_s])` for Hartree-Fock and a
+///    global hybrid, or `-d/dR sum_s 1/2 Tr(D_s K_weighted[D_s])` for the
+///    weighted combined exchange kernel of a range-separated functional;
 /// 4. `dE_xc[D_alpha, D_beta]/dR` when a density functional is integrated;
 /// 5. `-Tr(W dS/dR)`, `W = sum_s D_s F_s D_s` (AssembleLagrangian) - the
 ///    Lagrangian of all three kinds at a stationary reference, so no
@@ -542,11 +556,12 @@ qcx::Result<TotalGradient> ComputeTotalGradient(const qcx::molecule::Molecule& m
 /// 6. `dE_disp/dR` when requested.
 ///
 /// The spin Focks are the reference's own at its spin densities, by the
-/// direct builder's Coulomb-only and exchange-only modes. The stationarity
-/// gate reads SpinStationarityResidual over the rotations the reference's
-/// kind allows, and the energy gate rebuilds the electronic energy with the
-/// exchange at `-c_HF sum_s 1/2 Tr(D_s K[D_s])`; either refusal returns no
-/// partial result. A closed shell passed through this entry gives the
+/// direct builder's Coulomb-only and exchange-only modes, with the weighted
+/// combined kernel in place of the unit-Coulomb exchange on a range-separated
+/// functional. The stationarity gate reads SpinStationarityResidual over the
+/// rotations the reference's kind allows, and the energy gate rebuilds the
+/// electronic energy with the same exchange operator the reference used;
+/// either refusal returns no partial result. A closed shell passed through this entry gives the
 /// closed-shell entry's gradient to rounding: the spin halves are exact, but
 /// the Fock is assembled from split builds rather than the fused one.
 /// \param molecule The reference molecule; its electron count and

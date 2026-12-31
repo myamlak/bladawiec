@@ -47,15 +47,18 @@ public:
     /// \returns The one-term Coulomb kernel.
     static TwoElectronKernel Coulomb();
 
-    /// Builds a kernel from its terms.
-    /// \param terms The terms, in the caller's order (kept).
-    /// \returns The kernel, or an Error (kInvalidArgument) for an empty term
-    /// list, a non-finite coefficient, or a non-positive or non-finite
-    /// parameter on a kind that takes one.
+    /// Builds a kernel from its terms. Zero-coefficient terms carry no operator
+    /// and are removed before the remaining terms are validated.
+    /// \param terms The terms, in the caller's order; zero-coefficient terms
+    /// are omitted from the kernel.
+    /// \returns The kernel, or an Error (kInvalidArgument) for an empty list
+    /// after zero terms are removed, a non-finite coefficient, a non-positive
+    /// or non-finite parameter on a kind that takes one, or a non-finite
+    /// endpoint coefficient sum on a single-Coulomb/single-erf kernel.
     static qcx::Result<TwoElectronKernel> Create(std::vector<KernelTerm> terms);
 
-    /// The terms.
-    /// \returns The term list, in construction order.
+    /// The active terms.
+    /// \returns The non-zero terms, in the caller's order.
     std::span<const KernelTerm> Terms() const noexcept;
 
     /// True for one kCoulomb term of coefficient exactly 1.
