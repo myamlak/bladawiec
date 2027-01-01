@@ -1032,7 +1032,7 @@ jobs:
   linux-sanitizers:
     name: linux-sanitizers ${{ matrix.sanitizer }}
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
@@ -1061,13 +1061,14 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y ninja-build ccache libboost-dev libboost-graph-dev libhdf5-dev
-      # -O1, not Release's -O3: the generated spin correlation unit is too large for the
-      # runner's memory at -O3 under either sanitizer.
+      # EXCGRID_FORCE_INLINE=OFF: the sanitizers put checks into every function, and with forced
+      # inlining one evaluator file of excgrid then takes the compiler more than 9 GB; there are three.
+      # -g1 keeps the line numbers in the reports and halves the memory that is left.
       - name: Configure (${{ matrix.sanitizer }})
         run: |
           cmake -S . -B build/linux-sanitizers -G Ninja -DCMAKE_BUILD_TYPE=Release -DQCX_EXPECT_STD_MDSPAN=OFF \
-            -DCMAKE_CXX_FLAGS="${{ matrix.flags }} -fno-omit-frame-pointer -g" \
-            -DCMAKE_CXX_FLAGS_RELEASE="-O1 -DNDEBUG" \
+            -DEXCGRID_FORCE_INLINE=OFF \
+            -DCMAKE_CXX_FLAGS="${{ matrix.flags }} -fno-omit-frame-pointer -g1" \
             -DCMAKE_EXE_LINKER_FLAGS="${{ matrix.flags }}"
       - name: Assert the sanitizer is configured
         run: |
@@ -1075,9 +1076,8 @@ jobs:
             echo "the sanitizer flags are not in the CMake cache; this leg would run without ${{ matrix.sanitizer }}."
             exit 1
           fi
-      # Three jobs keeps the sanitized build within the runner's memory and finishes in time.
       - name: Build
-        run: cmake --build build/linux-sanitizers -j3
+        run: cmake --build build/linux-sanitizers -j"$(nproc)"
       - name: ccache stats
         run: ccache -s
       - name: Test (routine selection, large excluded)

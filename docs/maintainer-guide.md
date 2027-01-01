@@ -46,6 +46,10 @@ matches CI:
 | `wsl-gcc-shared`, `wsl-clang-shared` | the same configurations with one composed `libqcx.so`, local-only |
 | `wsl-gcc-shared-release`, `wsl-clang-shared-release` | the shared configurations in Release, for the link-mode comparison |
 
+A Debug build compiles the `excgrid` submodule with optimisation (`-O2`, `/O2`) and everything else
+without. Its functionals are templates of many one-line functions, and without optimisation the
+functional alone takes half of the exchange-correlation time with GCC and most of it with MSVC.
+
 The shared mode is one library per platform. The first-party modules are static
 archives in the shipped configuration; with `QCX_BUILD_SHARED` each module target is an
 OBJECT library and a single `qcx` shared library is composed from their objects, and
@@ -81,15 +85,6 @@ them.
 
 A multi-configuration generator is in use, so a module's test binary lands under its
 configuration: `build/windows-msvc/<module>/Release/qcx-<module>-tests.exe`.
-
-The vendored excgrid targets are compiled optimized in Debug as well. Its templated
-point evaluators are about 28 times slower when unoptimized in an MSVC Debug build
-than the generated scalar kernels of excgrid 0.36 (measured SVWN: 86 µs against
-3.1 µs per point; Release is 0.72 µs), which made the XC-heavy Debug tests two to
-three times slower and pushed the long cation Hessian test past its 2400 s ctest
-timeout. Debug runtime, debug information and assertions stay; only the optimization
-flag (and the incompatible MSVC `/RTC1`) is changed, and only for the vendored
-subdirectory.
 
 The shared presets are the exception: every first-party executable and the composed
 library land in `build/<preset>/bin` as `qcx.dll` (Windows) or `libqcx.so` (ELF), with
