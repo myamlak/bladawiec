@@ -14248,7 +14248,8 @@ qcx::Result<RunOutcome> RunDriverOutcome(const qcx::io::RunInput& input,
         // converged reference and energy route the SCF ran; the vibration
         // blocks are computed on the restricted closed-shell lanes and never
         // serialized until every requested block exists.
-        auto vibrationHessian = BuildTotalHessianBlock(*molecule, *basis, *scf, input, selection->kind);
+        auto vibrationHessian =
+            BuildTotalHessianBlock(*molecule, *basis, *scf, input, selection->kind);
 
         if (!vibrationHessian.has_value())
         {
