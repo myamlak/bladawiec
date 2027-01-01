@@ -41,12 +41,13 @@ qcx::Result<qcx::grid::XcSymmetry> BuildXcSymmetry(const qcx::molecule::Molecule
 /// functional resolves only when it carries rangeSeparatedExchange = true.
 /// \returns The engine, or an Error of BuildXcSymmetry or XcGridEngine::Create.
 /// \ingroup qcx-properties
-qcx::Result<qcx::grid::XcGridEngine> CreateXcGridEngine(const qcx::molecule::Molecule& molecule,
-                                                        const qcx::basisset::BasisSet& basis,
-                                                        std::string_view functionalName,
-                                                        const qcx::grid::XcGridSettings& settings,
-                                                        const Eigen::MatrixXd& densityAlpha,
-                                                        const Eigen::MatrixXd& densityBeta,
-                                                        const excgrid::ConsumerSupport& support = {});
+qcx::Result<qcx::grid::XcGridEngine> CreateXcGridEngine(
+    const qcx::molecule::Molecule& molecule,
+    const qcx::basisset::BasisSet& basis,
+    std::string_view functionalName,
+    const qcx::grid::XcGridSettings& settings,
+    const Eigen::MatrixXd& densityAlpha,
+    const Eigen::MatrixXd& densityBeta,
+    const excgrid::ConsumerSupport& support = {});
 
 } // namespace qcx::properties

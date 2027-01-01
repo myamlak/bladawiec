@@ -462,6 +462,7 @@ TEST(RshValidationTest, WaterAugCcpvdzMatchesPyscfLayers0To4) {
                                                   *basis,
                                                   "cam_b3lyp",
                                                   qcx::grid::XcGridSettings{},
+                                                  qcx::grid::XcSymmetry{},
                                                   excgrid::ConsumerSupport{true});
     ASSERT_TRUE(engine.has_value()) << engine.error().message;
     auto evaluation = engine->EvaluateClosedShell(D);
@@ -501,6 +502,7 @@ TEST(RshValidationTest, PointwiseXcMatchesPyscf) {
                                                   *basis,
                                                   "cam_b3lyp",
                                                   qcx::grid::XcGridSettings{},
+                                                  qcx::grid::XcSymmetry{},
                                                   excgrid::ConsumerSupport{true});
     ASSERT_TRUE(engine.has_value()) << engine.error().message;
     const excgrid::XcFunctional& functional = engine->Functional();

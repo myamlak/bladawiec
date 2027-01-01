@@ -114,7 +114,8 @@ qcx::Result<XcGridEngine> MakeEngine(std::string_view functionalName,
         return std::unexpected(basis.error());
     }
 
-    return XcGridEngine::Create(*molecule, *basis, functionalName, XcGridSettings{}, support);
+    return XcGridEngine::Create(
+        *molecule, *basis, functionalName, XcGridSettings{}, XcSymmetry{}, support);
 }
 
 // The finite-difference check for the closed-shell path: a central difference
