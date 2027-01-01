@@ -128,14 +128,15 @@ An `ri_tensor_mode` value of `"forced_disk"` is refused by name; the force is sp
 
 `rks`, `uks` and `roks` are the Kohn-Sham methods: a Kohn-Sham run folds an
 exchange-correlation potential into the Fock build. Such a run needs `functional`, and a run
-without one is refused with the list of names this build ships.
+without one is refused with the common usable names and a link to excgrid's full functional list,
+which also names the functionals qcx refuses.
 
 The [common functionals](https://github.com/myamlak/excgrid/blob/v1.1.0/docs/functionals.md)
 and the [list of other names](https://github.com/myamlak/excgrid/blob/v1.1.0/docs/functional-list.md)
-give every name, for example `pbe`, `blyp`, `b3lyp`, `pbe0`, `r2scan` and `m06_2x`. A name ending in
-`_x` or `_c` is only exchange or only correlation. For a hybrid, the exact exchange is built with
-its fraction. Functionals with range-separated exchange, such as `cam_b3lyp`, or with the nonlocal
-correlation VV10, such as `b97m_v`, are refused.
+describe the available functionals, for example `pbe`, `blyp`, `b3lyp`, `pbe0`, `r2scan` and
+`m06_2x`. A name ending in `_x` or `_c` is only exchange or only correlation. For a hybrid, the
+exact exchange is built with its fraction. Functionals with range-separated exchange, such as
+`cam_b3lyp`, or with the nonlocal correlation VV10, such as `b97m_v`, are refused.
 
 `functional`, `screening_tolerance` and the whole `[grid]` block belong to this family. Writing any
 of them on an `rhf`, `uhf` or `rohf` run is refused, never ignored: a `functional` on a Hartree-Fock
