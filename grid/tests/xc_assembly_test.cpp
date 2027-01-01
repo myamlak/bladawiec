@@ -582,7 +582,7 @@ TEST(GeometryTranslationTest, KeepsPointsBeyondTheExcgridDistanceCutoff) {
     // excgrid 1.2.0 defaults farthestPoint to 64 bohr; the mapping sets it to
     // infinity, so points of a stretched molecule beyond 64 bohr from every
     // nucleus stay in the grid. Two H atoms 200 bohr apart with an untrimmed
-    // coarse grid put every point of the outermost radial shell (radius 200
+    // coarse grid put most points of the outermost radial shell (radius 200
     // bohr at 20/21 through the MHL mapping) past the cutoff.
     const excgrid::Geometry geometry{{{1, {0.0, 0.0, 0.0}}, {1, {0.0, 0.0, 200.0}}}};
     XcGridSettings settings;

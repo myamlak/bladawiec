@@ -418,9 +418,10 @@ key rules follow from that one fact and from nothing else:
   labeling stage cannot preserve the closed/open split;
 - `guess restart` and `scf.checkpoint_file` are refused on both with the
   per-spin refusal above (the checkpoint read path is the RHF one);
-- `[properties] total_gradient` is refused on both: the assembly
-  differentiates a closed-shell reference and the open-shell response is not
-  implemented;
+- `[properties] total_gradient` is admitted on both through the spin assembly
+  (no response; the Lagrangian sum over spins of `D_s F_s D_s`); only
+  `total_hessian`, `static_polarizability` and `stability` are refused on
+  both;
 - `ets_nocv` is refused on both: the restricted reference needs a
   transition-state Fock built from the ROHF effective operators `F_c` and
   `F_o` and a channel pairing rule for a spectrum that is not `+-nu` paired,
