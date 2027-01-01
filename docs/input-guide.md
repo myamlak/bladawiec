@@ -304,8 +304,8 @@ partner within 1e-9 Bohr; the full-group symmetry-blocking and labeling stage ke
 1e-4 Bohr tolerance. Coordinates rounded to a few digits in an orientation off the axes have lost
 their symmetry: write them with all their digits, or place the molecule on the axes, where rounding
 keeps it. Operations that fail the 1e-9 test are dropped; when no nontrivial exact operation
-remains, the default SCF and grid paths run without symmetry, while
-`method.ri_orbit_expansion = true` still refuses the run by name.
+remains, the default integral and grid symmetry reduction is skipped without an error, while
+`method.ri_orbit_expansion = true` (on the RI-J link path) still refuses the run by name.
 
 A Kohn-Sham run integrates over the symmetry-unique points of the grid only when every spin density
 is invariant under the group's operations to 1e-9; otherwise it uses the full grid. The energy is
@@ -313,9 +313,11 @@ that of the full grid up to rounding for groups whose operations map the angular
 and within the grid error otherwise. The property blocks that integrate on the XC grid
 (`total_gradient`, `total_hessian`, `static_polarizability`, `stability` and `xc_gradient`) choose
 the reduced grid when the density is invariant and the full grid otherwise; `hirshfeld` and
-`voronoi` use their own full local grid, `esp` uses its own fit points, and a property whose
-occupied and virtual orbital subspaces are not each invariant under the group is refused by name
-(`grid.xc.reduced-grid`) rather than retrying on the full grid.
+`voronoi` use their own full local grid and `esp` uses its own fit points. The orbital-block
+Hessian kernels (`total_hessian`) also need the occupied and virtual orbital subspaces each
+invariant under the group and refuse by name (`grid.xc.reduced-grid`) when they are not;
+`static_polarizability` and `stability` act on density-matrix trials and need only self-inverse
+operations.
 
 ### `[grid]`
 
@@ -336,9 +338,9 @@ The Lebedev sizes this build carries are 6, 14, 26, 38, 50, 74, 86, 110, 146, 17
 partitions space with excgrid's nuclear-distance SSF partition, whose Bragg-Slater size shift uses
 the tabulated radii for Z = 1..94; a heavier atom is refused by name
 (`grid.becke-partition.bragg-slater-radius`). The local Becke grid used by Hirshfeld and Voronoi
-charges partitions by nuclear separation without the size shift. Relative to 0.29, the partition
-change moves pinned density-functional energies by about 2×10⁻⁷ to 2×10⁻⁶ hartree and changes
-Hirshfeld and Voronoi charges.
+charges partitions by nuclear separation without the size shift. The partition affects
+density-functional energies at the 2×10⁻⁷ to 2×10⁻⁶ hartree scale and changes Hirshfeld and
+Voronoi charges.
 
 ### `[dispersion]`
 

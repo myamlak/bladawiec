@@ -57,10 +57,10 @@ inline qcx::Result<void> CompleteOrbitalBlocks(const SymmetryAverage& average,
     if (!occupiedActions.has_value() || !virtualActions.has_value())
     {
         return std::unexpected(
-            qcx::Error{qcx::ErrorCode::kInvalidArgument,
-                       std::string(label) +
-                           ": the symmetry by which the grid is reduced mixes the orbitals with "
-                           "others; use an engine without symmetry"});
+            qcx::Refuse(qcx::grid::refusal::kXcReducedGrid,
+                        std::string(label) +
+                            ": the symmetry by which the grid is reduced mixes the orbitals with "
+                            "others; use an engine without symmetry"));
     }
 
     using RowMajor = Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;

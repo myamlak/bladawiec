@@ -136,7 +136,7 @@ statement, not as a missing value.
 |---|---|
 | identity | `schema_version`, `build`, `molecule_units`, `method`, `functional`, `xc_grid`, `dispersion` |
 | builder | `builder_axes`, `resources_resolved`, `fock_plan` |
-| SCF | `converged`, `iterations`, `total_energy_hartree`, `electronic_energy_hartree`, `energy_delta_hartree`, `rms_density_delta`, `spin_squared`, `num_removed_overlap_directions`, `xc_screening` |
+| SCF | `converged`, `iterations`, `total_energy_hartree`, `electronic_energy_hartree`, `energy_delta_hartree`, `rms_density_delta`, `spin_squared`, `num_removed_overlap_directions`, `guess`, `xc_screening` |
 | symmetry | `orientation`, `symmetry`, `symmetry_beta`, `symmetry_blocking` |
 | properties | `populations`, `moments`, `charges`, `esp`, `eddb`, `fukui`, `nalewajski`, `nocv`, `density_at_nuclei`, `qtaim`, `molden`, `xc_gradient`, `total_hessian`, `static_polarizability`, `stability` |
 | gradient | `total_gradient` |
