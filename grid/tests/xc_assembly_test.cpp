@@ -558,6 +558,26 @@ TEST(GeometryTranslationTest, CarriesSpeciesAndBohrCoordinatesInAtomOrder) {
     EXPECT_NEAR(std::sqrt(dx * dx + dy * dy + dz * dz), 1.4, 1e-12);
 }
 
+TEST(GeometryTranslationTest, CarriesTheGridSettingsAndHasNoDistanceLimit) {
+    XcGridSettings settings;
+    settings.radialPoints = 31;
+    settings.angularPoints = 110;
+    settings.alpha = 0.75;
+    settings.radialExponent = 3;
+    settings.trimWeight = 1e-12;
+    settings.blockTarget = 256;
+
+    const excgrid::GridParams params = ToExcgridParams(settings);
+    EXPECT_EQ(params.radialPoints, settings.radialPoints);
+    EXPECT_EQ(params.angularPoints, settings.angularPoints);
+    EXPECT_DOUBLE_EQ(params.alpha, settings.alpha);
+    EXPECT_EQ(params.radialExponent, settings.radialExponent);
+    EXPECT_DOUBLE_EQ(params.trimWeight, settings.trimWeight);
+    EXPECT_EQ(params.blockTarget, settings.blockTarget);
+    EXPECT_TRUE(std::isinf(params.farthestPoint));
+    EXPECT_GT(params.farthestPoint, 0.0);
+}
+
 TEST(GeometryTranslationTest, MapsExcgridErrorCodes) {
     EXPECT_EQ(TranslateExcgridError(excgrid::ErrorCode::kInvalidArgument, "probe").code,
               qcx::ErrorCode::kInvalidArgument);
