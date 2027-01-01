@@ -675,6 +675,51 @@ std::string SerializeRunResultJson(const RunResult& result) {
             {"electronic_entropy_j_mol_k", thermochemistry.electronicEntropyJPerMolK}};
     }
 
+    // The anharmonic VPT2/GVPT2 result (schema 59): absent unless the input
+    // wrote [vpt2], so absence is "not requested" and never a zero-filled
+    // spectrum.
+    if (result.vpt2.has_value())
+    {
+        const auto& vpt2 = *result.vpt2;
+        nlohmann::json resonances = nlohmann::json::array();
+
+        for (const auto& resonance : vpt2.resonances)
+        {
+            resonances.push_back({{"kind", resonance.kind},
+                                  {"left_modes", resonance.leftModes},
+                                  {"right_modes", resonance.rightModes},
+                                  {"harmonic_gap_cm1", resonance.harmonicGapCm},
+                                  {"coupling_cm1", resonance.couplingCm},
+                                  {"martin_cm1", resonance.martinCm}});
+        }
+
+        document["vpt2"] = nlohmann::json{
+            {"mode", vpt2.mode},
+            {"step", vpt2.step},
+            {"displaced_hessian_calls", vpt2.displacedHessianCalls},
+            {"total_hessian_calls", vpt2.totalHessianCalls},
+            {"central_gradient_norm_hartree_per_bohr", vpt2.centralGradientNormHartreePerBohr},
+            {"cubic", vpt2.cubic},
+            {"quartic", vpt2.quartic},
+            {"quartic_semi_diagonal", vpt2.quarticSemiDiagonal},
+            {"chi_cm1", vpt2.chiCm},
+            {"chi0_cm1", vpt2.chi0Cm},
+            {"fundamentals_deperturbed_cm1", vpt2.fundamentalsDeperturbedCm},
+            {"fundamentals_cm1", vpt2.fundamentalsCm},
+            {"overtones_deperturbed_cm1", vpt2.overtonesDeperturbedCm},
+            {"overtones_cm1", vpt2.overtonesCm},
+            {"combinations_deperturbed_cm1", vpt2.combinationsDeperturbedCm},
+            {"combinations_cm1", vpt2.combinationsCm},
+            {"zero_point_energy_harmonic_cm1", vpt2.zeroPointEnergyHarmonicCm},
+            {"zero_point_energy_anharmonic_cm1", vpt2.zeroPointEnergyAnharmonicCm},
+            {"zero_point_energy_anharmonic_hartree", vpt2.zeroPointEnergyAnharmonicHartree},
+            {"fermi_window_cm1", vpt2.fermiWindowCm},
+            {"fermi_martin_threshold_cm1", vpt2.fermiMartinThresholdCm},
+            {"darling_dennison_window_cm1", vpt2.darlingDennisonWindowCm},
+            {"darling_dennison_threshold_cm1", vpt2.darlingDennisonThresholdCm},
+            {"resonances", std::move(resonances)}};
+    }
+
     // The full-group labeling blocks: the single RHF channel, the
     // UHF beta channel. Absent when the stage did not run (a C1 molecule,
     // the [symmetry] full_group = false switch, or an unrealizable group)

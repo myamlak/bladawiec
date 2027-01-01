@@ -2816,6 +2816,127 @@ qcx::Result<RunInput> ParseRunInput(std::string_view tomlText) {
         input.thermochemistry = settings;
     }
 
+    // The anharmonic VPT2/GVPT2 request. A present table asks for the
+    // harmonic analysis and the semi-numerical force constants; the mode is
+    // the only enum, and missing keys take the Procrustics defaults.
+    const auto vpt2 = table["vpt2"];
+
+    if (vpt2.is_table())
+    {
+        RunVpt2Input settings;
+
+        auto modeName = ReadString(vpt2, "vpt2.mode");
+
+        if (!modeName.has_value())
+        {
+            return std::unexpected(modeName.error());
+        }
+
+        const std::string modeWord = modeName->value_or("dvpt2");
+
+        if (modeWord == "dvpt2")
+        {
+            settings.mode = RunVpt2Mode::kDvpt2;
+        } else if (modeWord == "gvpt2")
+        {
+            settings.mode = RunVpt2Mode::kGvpt2;
+        } else
+        {
+            return std::unexpected(Err(qcx::ErrorCode::kInvalidArgument,
+                                       "unknown vpt2.mode \"" + modeWord + "\" (dvpt2 | gvpt2)"));
+        }
+
+        auto step = ReadFiniteDouble(vpt2, "vpt2.step");
+
+        if (!step.has_value())
+        {
+            return std::unexpected(step.error());
+        }
+
+        settings.step = step->value_or(settings.step);
+
+        auto fermiWindow = ReadFiniteDouble(vpt2, "vpt2.fermi_window");
+
+        if (!fermiWindow.has_value())
+        {
+            return std::unexpected(fermiWindow.error());
+        }
+
+        settings.fermiWindow = fermiWindow->value_or(settings.fermiWindow);
+
+        auto fermiMartinThreshold = ReadFiniteDouble(vpt2, "vpt2.fermi_martin_threshold");
+
+        if (!fermiMartinThreshold.has_value())
+        {
+            return std::unexpected(fermiMartinThreshold.error());
+        }
+
+        settings.fermiMartinThreshold =
+            fermiMartinThreshold->value_or(settings.fermiMartinThreshold);
+
+        auto includeDarlingDennison = ReadBool(vpt2, "vpt2.include_darling_dennison");
+
+        if (!includeDarlingDennison.has_value())
+        {
+            return std::unexpected(includeDarlingDennison.error());
+        }
+
+        settings.includeDarlingDennison =
+            includeDarlingDennison->value_or(settings.includeDarlingDennison);
+
+        auto darlingDennisonWindow = ReadFiniteDouble(vpt2, "vpt2.darling_dennison_window");
+
+        if (!darlingDennisonWindow.has_value())
+        {
+            return std::unexpected(darlingDennisonWindow.error());
+        }
+
+        settings.darlingDennisonWindow =
+            darlingDennisonWindow->value_or(settings.darlingDennisonWindow);
+
+        auto darlingDennisonThreshold = ReadFiniteDouble(vpt2, "vpt2.darling_dennison_threshold");
+
+        if (!darlingDennisonThreshold.has_value())
+        {
+            return std::unexpected(darlingDennisonThreshold.error());
+        }
+
+        settings.darlingDennisonThreshold =
+            darlingDennisonThreshold->value_or(settings.darlingDennisonThreshold);
+
+        if (!(settings.step > 0.0))
+        {
+            return std::unexpected(
+                Err(qcx::ErrorCode::kInvalidArgument, "vpt2.step must be positive"));
+        }
+
+        if (settings.fermiWindow < 0.0)
+        {
+            return std::unexpected(
+                Err(qcx::ErrorCode::kInvalidArgument, "vpt2.fermi_window must be non-negative"));
+        }
+
+        if (settings.fermiMartinThreshold < 0.0)
+        {
+            return std::unexpected(Err(qcx::ErrorCode::kInvalidArgument,
+                                       "vpt2.fermi_martin_threshold must be non-negative"));
+        }
+
+        if (settings.darlingDennisonWindow < 0.0)
+        {
+            return std::unexpected(Err(qcx::ErrorCode::kInvalidArgument,
+                                       "vpt2.darling_dennison_window must be non-negative"));
+        }
+
+        if (settings.darlingDennisonThreshold < 0.0)
+        {
+            return std::unexpected(Err(qcx::ErrorCode::kInvalidArgument,
+                                       "vpt2.darling_dennison_threshold must be non-negative"));
+        }
+
+        input.vpt2 = settings;
+    }
+
     // The orthogonal axis vocabulary, resolved
     // LAST so it reads the deprecated key's own slot: the two spellings of the
     // selection are one request, and this is where they are held against each

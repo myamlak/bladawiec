@@ -263,7 +263,9 @@ TEST(ResultJsonTest, SchemaVersionIsFiftyOne) {
     // v57 -> v58: the top-level `frequencies` (RunFrequencies) and
     // `thermochemistry` (RunThermochemistry) blocks are added, each present
     // exactly when its input table asked for it.
-    EXPECT_EQ(qcx::io::RunResult::kSchemaVersion, 58);
+    // v58 -> v59: the top-level `vpt2` (RunVpt2) block is added, present
+    // exactly when the `[vpt2]` table was written.
+    EXPECT_EQ(qcx::io::RunResult::kSchemaVersion, 59);
 }
 
 TEST(ResultJsonTest, TheBuildBlockStatesTheImagesIsaIdentity) {
@@ -2566,6 +2568,56 @@ TEST(ResultJsonTest, ThermochemistryBlockCarriesTheResolvedControlsAndZeroWhenOf
     EXPECT_EQ(CountOccurrences(json, "\"vibrational_entropy_j_mol_k\": 0.03"), 1);
     EXPECT_EQ(CountOccurrences(json, "\"electronic_entropy_j_mol_k\": 0.0"), 1);
     EXPECT_EQ(json.find("\"frequencies\""), std::string::npos);
+}
+
+TEST(ResultJsonTest, Vpt2BlockIsAbsentWhenNotRequestedAndCarriesResonances) {
+    qcx::io::RunResult absent;
+    const std::string absentJson = qcx::io::SerializeRunResultJson(absent);
+    EXPECT_EQ(absentJson.find("\"vpt2\""), std::string::npos);
+
+    qcx::io::RunResult result;
+    qcx::io::RunVpt2 vpt2;
+    vpt2.mode = "gvpt2";
+    vpt2.step = 0.4;
+    vpt2.displacedHessianCalls = 12;
+    vpt2.totalHessianCalls = 13;
+    vpt2.centralGradientNormHartreePerBohr = 1.0e-9;
+    vpt2.cubic = {1.0, 2.0};
+    vpt2.quartic = {3.0};
+    vpt2.quarticSemiDiagonal = {4.0};
+    vpt2.chiCm = {5.0, 6.0, 6.0, 7.0};
+    vpt2.chi0Cm = -1.5;
+    vpt2.fundamentalsDeperturbedCm = {3650.0};
+    vpt2.fundamentalsCm = {3649.0};
+    vpt2.overtonesDeperturbedCm = {7200.0};
+    vpt2.overtonesCm = {7198.0};
+    vpt2.combinationsDeperturbedCm = {0.0, 5200.0, 5200.0, 0.0};
+    vpt2.combinationsCm = {0.0, 5198.0, 5198.0, 0.0};
+    vpt2.zeroPointEnergyHarmonicCm = 1234.5;
+    vpt2.zeroPointEnergyAnharmonicCm = 1200.0;
+    vpt2.zeroPointEnergyAnharmonicHartree = 0.005;
+    vpt2.fermiWindowCm = 200.0;
+    vpt2.fermiMartinThresholdCm = 1.0;
+    vpt2.darlingDennisonWindowCm = 100.0;
+    vpt2.darlingDennisonThresholdCm = 10.0;
+    qcx::io::RunVpt2Resonance resonance;
+    resonance.kind = "fermi_type_1";
+    resonance.leftModes = {0};
+    resonance.rightModes = {1, 1};
+    resonance.harmonicGapCm = 12.5;
+    resonance.couplingCm = 5.0;
+    resonance.martinCm = 2.0;
+    vpt2.resonances = {resonance};
+    result.vpt2 = vpt2;
+
+    const std::string json = qcx::io::SerializeRunResultJson(result);
+    EXPECT_EQ(CountOccurrences(json, "\"vpt2\""), 1);
+    EXPECT_NE(json.find("\"mode\": \"gvpt2\""), std::string::npos) << json;
+    EXPECT_NE(json.find("\"displaced_hessian_calls\": 12"), std::string::npos) << json;
+    EXPECT_NE(json.find("\"total_hessian_calls\": 13"), std::string::npos) << json;
+    EXPECT_NE(json.find("\"kind\": \"fermi_type_1\""), std::string::npos) << json;
+    EXPECT_NE(json.find("\"harmonic_gap_cm1\": 12.5"), std::string::npos) << json;
+    EXPECT_NE(json.find("\"fundamentals_cm1\": ["), std::string::npos) << json;
 }
 
 } // namespace

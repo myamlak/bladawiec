@@ -2169,6 +2169,50 @@ struct RunThermochemistry {
     double electronicEntropyJPerMolK = 0.0; ///< Electronic entropy, J/(mol K).
 };
 
+/// One detected Fermi or Darling-Dennison resonance from the VPT2 solver
+/// (schema 59). Mode indices are zero-based Procrustics mode indices.
+/// \ingroup qcx-io
+struct RunVpt2Resonance {
+    std::string kind; ///< fermi_type_1 | fermi_type_2 | darling_dennison_11 | darling_dennison_22
+    std::vector<std::uint32_t> leftModes; ///< Sorted excited modes of the left state.
+    std::vector<std::uint32_t> rightModes; ///< Sorted excited modes of the right state.
+    double harmonicGapCm = 0.0; ///< Harmonic separation, cm^-1.
+    double couplingCm = 0.0; ///< Variational matrix element, cm^-1.
+    double martinCm = 0.0; ///< Martin statistic K, cm^-1; 0 for DD rows.
+};
+
+/// The anharmonic VPT2/GVPT2 result (schema 59), serialized as the top-level
+/// `vpt2` block. Present exactly when the input wrote a `[vpt2]` table; absent
+/// otherwise. Force constants are in the Procrustics normal-coordinate layout
+/// and units; frequencies and energies are cm^-1 unless the key names Hartree.
+/// \ingroup qcx-io
+struct RunVpt2 {
+    std::string mode; ///< dvpt2 | gvpt2
+    double step = 0.0; ///< Force-constant normal-coordinate displacement.
+    std::size_t displacedHessianCalls = 0; ///< Displaced Hessians evaluated (2M).
+    std::size_t totalHessianCalls = 0; ///< Displaced plus centre Hessians (2M + 1).
+    double centralGradientNormHartreePerBohr = 0.0; ///< Central gradient Euclidean norm.
+    std::vector<double> cubic; ///< Cubic constants, M^3, Hartree.
+    std::vector<double> quartic; ///< Phi_i i j j matrix, M^2, Hartree.
+    std::vector<double> quarticSemiDiagonal; ///< Phi_a b c c tensor, M^3, Hartree.
+    std::vector<double> chiCm; ///< Symmetric anharmonicity matrix, M^2, cm^-1.
+    double chi0Cm = 0.0; ///< Constant term of the VPT2 expansion, cm^-1.
+    std::vector<double> fundamentalsDeperturbedCm; ///< Deperturbed fundamentals, cm^-1.
+    std::vector<double> fundamentalsCm; ///< Final fundamentals, cm^-1.
+    std::vector<double> overtonesDeperturbedCm; ///< Deperturbed overtones, cm^-1.
+    std::vector<double> overtonesCm; ///< Final overtones, cm^-1.
+    std::vector<double> combinationsDeperturbedCm; ///< Deperturbed combinations, M^2, cm^-1.
+    std::vector<double> combinationsCm; ///< Final combinations, M^2, cm^-1.
+    double zeroPointEnergyHarmonicCm = 0.0; ///< Harmonic ZPE, cm^-1.
+    double zeroPointEnergyAnharmonicCm = 0.0; ///< Deperturbed anharmonic ZPE, cm^-1.
+    double zeroPointEnergyAnharmonicHartree = 0.0; ///< Deperturbed anharmonic ZPE, Hartree.
+    double fermiWindowCm = 0.0; ///< Fermi window used, cm^-1.
+    double fermiMartinThresholdCm = 0.0; ///< Martin threshold used, cm^-1.
+    double darlingDennisonWindowCm = 0.0; ///< DD window used, cm^-1.
+    double darlingDennisonThresholdCm = 0.0; ///< DD threshold used, cm^-1.
+    std::vector<RunVpt2Resonance> resonances; ///< Detected resonances used in the result.
+};
+
 /// The machine-readable result of one run.
 /// \ingroup qcx-io
 
@@ -2466,7 +2510,12 @@ struct RunResult {
     /// (Pa, converted once from pressure_bar), rotational symmetry number,
     /// quasi-RRHO controls, and both the harmonic and used zero-point
     /// energies beside the total energy supplied.
-    static constexpr int kSchemaVersion = 58;
+    ///
+    /// Schema 59 adds the top-level `vpt2` block (RunVpt2): the VPT2/GVPT2
+    /// resonance diagnostics, force constants, anharmonicity matrix and
+    /// deperturbed/variational bands. It is present exactly when `[vpt2]` was
+    /// written, never zero-filled when absent.
+    static constexpr int kSchemaVersion = 59;
 
     bool converged = false; ///< True when a convergence criterion fired.
     int iterations = 0; ///< Iterations spent; the budget when not converged.
@@ -2772,6 +2821,11 @@ struct RunResult {
     /// when the input wrote `[thermochemistry]`; absent otherwise. Appended
     /// last so the aggregate's earlier fields keep their positions.
     std::optional<RunThermochemistry> thermochemistry;
+
+    /// The anharmonic VPT2/GVPT2 result (schema 59, RunVpt2), serialized as
+    /// "vpt2". Present exactly when the input wrote `[vpt2]`; absent otherwise.
+    /// Appended last so the aggregate's earlier fields keep their positions.
+    std::optional<RunVpt2> vpt2;
 };
 
 /// Serializes a run result to the JSON schema (see the header note).

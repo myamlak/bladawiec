@@ -131,6 +131,31 @@ struct RunGridInput {
 /// \ingroup qcx-io
 struct RunFrequenciesInput {};
 
+/// The `[vpt2] mode` vocabulary: deperturbed VPT2 (the default) or the
+/// variationally treated GVPT2 polyads.
+/// \ingroup qcx-io
+enum class RunVpt2Mode : std::uint8_t {
+    kDvpt2, ///< Martin-tested Fermi deperturbation, no polyad diagonalisation.
+    kGvpt2, ///< Deperturbation plus variational polyad diagonalisation.
+};
+
+/// The `[vpt2]` block: anharmonic VPT2/GVPT2 on the converged closed-shell
+/// reference. A present block requests the harmonic analysis and the
+/// semi-numerical cubic/quartic force constants; its defaults are the
+/// Procrustics defaults recorded verbatim in the result. Displacement `step`
+/// is in Procrustics normal-coordinate units and must be positive; the four
+/// resonance thresholds must be finite and non-negative.
+/// \ingroup qcx-io
+struct RunVpt2Input {
+    RunVpt2Mode mode = RunVpt2Mode::kDvpt2; ///< `mode`; "dvpt2" | "gvpt2".
+    double step = 0.4; ///< `step`; normal-coordinate displacement.
+    double fermiWindow = 200.0; ///< `fermi_window`; cm^-1.
+    double fermiMartinThreshold = 1.0; ///< `fermi_martin_threshold`; cm^-1.
+    bool includeDarlingDennison = true; ///< `include_darling_dennison`.
+    double darlingDennisonWindow = 100.0; ///< `darling_dennison_window`; cm^-1.
+    double darlingDennisonThreshold = 10.0; ///< `darling_dennison_threshold`; cm^-1.
+};
+
 /// The `[thermochemistry]` block: rigid-rotor harmonic-oscillator
 /// thermochemistry with optional quasi-RRHO vibrational entropy. A present
 /// block asks for thermochemistry even when every key is omitted, and implies
@@ -1282,6 +1307,9 @@ struct RunInput {
     /// The `[thermochemistry]` block: present exactly when the file wrote the
     /// table. Appended so the aggregate's earlier fields keep their positions.
     std::optional<RunThermochemistryInput> thermochemistry;
+    /// The `[vpt2]` block: present exactly when the file wrote the table.
+    /// Appended so the aggregate's earlier fields keep their positions.
+    std::optional<RunVpt2Input> vpt2;
 };
 
 /// \}

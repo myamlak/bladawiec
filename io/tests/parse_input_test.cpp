@@ -3095,3 +3095,55 @@ TEST(ParseInputTest, FrequenciesTableAloneRequestsHarmonicAnalysis) {
     EXPECT_TRUE(input->frequencies.has_value());
     EXPECT_FALSE(input->thermochemistry.has_value());
 }
+
+TEST(ParseInputTest, ParsesVpt2DefaultsAndExplicitValues) {
+    const auto defaults = ParseRunInput(std::string(kExampleH2Toml) + R"(
+[vpt2]
+)");
+    ASSERT_TRUE(defaults.has_value()) << defaults.error().message;
+    ASSERT_TRUE(defaults->vpt2.has_value());
+    EXPECT_EQ(defaults->vpt2->mode, qcx::io::RunVpt2Mode::kDvpt2);
+    EXPECT_DOUBLE_EQ(defaults->vpt2->step, 0.4);
+    EXPECT_DOUBLE_EQ(defaults->vpt2->fermiWindow, 200.0);
+    EXPECT_DOUBLE_EQ(defaults->vpt2->fermiMartinThreshold, 1.0);
+    EXPECT_TRUE(defaults->vpt2->includeDarlingDennison);
+    EXPECT_DOUBLE_EQ(defaults->vpt2->darlingDennisonWindow, 100.0);
+    EXPECT_DOUBLE_EQ(defaults->vpt2->darlingDennisonThreshold, 10.0);
+
+    const auto explicitInput = ParseRunInput(std::string(kExampleH2Toml) + R"(
+[vpt2]
+mode = "gvpt2"
+step = 0.2
+fermi_window = 150.0
+fermi_martin_threshold = 2.0
+include_darling_dennison = false
+darling_dennison_window = 50.0
+darling_dennison_threshold = 5.0
+)");
+    ASSERT_TRUE(explicitInput.has_value()) << explicitInput.error().message;
+    ASSERT_TRUE(explicitInput->vpt2.has_value());
+    EXPECT_EQ(explicitInput->vpt2->mode, qcx::io::RunVpt2Mode::kGvpt2);
+    EXPECT_DOUBLE_EQ(explicitInput->vpt2->step, 0.2);
+    EXPECT_DOUBLE_EQ(explicitInput->vpt2->fermiWindow, 150.0);
+    EXPECT_DOUBLE_EQ(explicitInput->vpt2->fermiMartinThreshold, 2.0);
+    EXPECT_FALSE(explicitInput->vpt2->includeDarlingDennison);
+    EXPECT_DOUBLE_EQ(explicitInput->vpt2->darlingDennisonWindow, 50.0);
+    EXPECT_DOUBLE_EQ(explicitInput->vpt2->darlingDennisonThreshold, 5.0);
+}
+
+TEST(ParseInputTest, RefusesInvalidVpt2Values) {
+    const auto checkRefused = [](const std::string& body) {
+        const auto input = ParseRunInput(std::string(kExampleH2Toml) + "[vpt2]\n" + body);
+        EXPECT_FALSE(input.has_value()) << "accepted: " << body;
+    };
+
+    checkRefused("mode = \"vci\"\n");
+    checkRefused("step = 0.0\n");
+    checkRefused("step = -0.4\n");
+    checkRefused("step = nan\n");
+    checkRefused("fermi_window = -1.0\n");
+    checkRefused("fermi_martin_threshold = -1.0\n");
+    checkRefused("darling_dennison_window = -1.0\n");
+    checkRefused("darling_dennison_threshold = -1.0\n");
+    checkRefused("include_darling_dennison = 1\n");
+}

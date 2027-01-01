@@ -532,7 +532,7 @@ bumped whenever a consumer must notice a change (§7).
 
 | Key | Type | Meaning |
 |---|---|---|
-| `schema_version` | int | The schema version; currently 58 (`RunResult::kSchemaVersion`) |
+| `schema_version` | int | The schema version; currently 59 (`RunResult::kSchemaVersion`) |
 | `build` | object | The image's instruction-set identity: `isa_tiers_carried` — the tiers the binary carries, baseline first (`["baseline"]`, `["avx2"]`, or both in a dispatch image) — and `isa_selected` — the tier this host selected (`"avx2"` or `"baseline"`). **Always present**: every run is produced by an image that can answer both, so a consumer never has to tell an absent block from a baseline one. It is the record's own evidence of which instruction-set lane produced the numbers, which is what the cross-tier claim is checked against |
 | `molecule_units` | string | The unit the run's geometry was **read under** — the RESOLVED `[molecule] units` value, `"angstrom"` or `"bohr"`, never a request left for a consumer to apply. **Always present**, and `"angstrom"` is the value an absent key resolves to (the parser's default is a judgement, and the disclosure rule makes a judgement stateable). It exists so a record is self-describing on the one convention that is easy to misread (Ångström versus Bohr): a reader holding the JSON alone can tell at what scale the geometry was read without consulting the input file. It describes the INPUT, not the numbers — the internal geometry is Bohr under either value |
 | `converged` | bool | True when a convergence criterion fired |
@@ -1605,7 +1605,7 @@ use_diis = true
       ]
     }
   },
-  "schema_version": 58,
+  "schema_version": 59,
   "spin_squared": null,
   "timings_ms": {
     "scf_loop": 0.839,
@@ -1646,7 +1646,13 @@ it and ignore keys they do not use: fields may be added in later versions. The
 number increments when a JSON consumer must notice a change: a key added or
 removed, a unit changed, or a nullability rule changed. An input alias that
 resolves to an existing canonical value does not change the record and does not
-increment it. This build writes `schema_version` **58**.
+increment it. This build writes `schema_version` **59**.
+
+Schema 59 adds the top-level `vpt2` block when a `[vpt2]` table is written:
+the VPT2/GVPT2 mode, displacement and Hessian counts, cubic and semi-diagonal
+quartic force constants, anharmonicity matrix, deperturbed and variational
+bands, zero-point energies, resonance thresholds and detected resonances. The
+block is absent when the table is absent.
 
 ## 8. Builder selection
 
