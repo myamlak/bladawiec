@@ -105,6 +105,7 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
         tests/total_gradient_test.cpp
         tests/spin_properties_test.cpp
         tests/vibrations_test.cpp
+        tests/vpt2_test.cpp
         tests/ecp_run_test.cpp
         tests/distributed_driver_test.cpp)
     # src PRIVATE: ks_composition_test.cpp includes the driver-internal
@@ -125,7 +126,8 @@ if (QCX_BUILD_TESTS AND TARGET gtest)
     # claim is about the JSON TEXT a consumer reads, not only the C++ record,
     # and qcx-io keeps nlohmann PRIVATE, so the target is named here.
     target_link_libraries(qcx-driver-tests PRIVATE
-        ${QCX_LINK_driver} ${QCX_LINK_grid} qcx-test-fixtures json gtest gtest_main qcx-backend)
+        ${QCX_LINK_driver} ${QCX_LINK_grid} qcx-test-fixtures json gtest gtest_main qcx-backend
+        procrustics::procrustics)
     # A driver test asserts a refusal by its id, and the id constants of a
     # properties-owned refusal live in qcx/properties/refusals.hpp: the driver
     # links properties PRIVATE, so its tests name the module themselves

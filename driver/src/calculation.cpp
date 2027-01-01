@@ -59,7 +59,8 @@ qcx::Result<std::shared_ptr<const CalculationSnapshot>> MakeSnapshot(
     const qcx::io::RunResult& record,
     const std::vector<std::size_t>& canonicalOrder,
     const qcx::io::RunInput& input,
-    std::uint64_t generation) {
+    std::uint64_t generation,
+    const std::optional<Eigen::MatrixXd>& hessianCartesian) {
     auto snapshot = std::make_shared<CalculationSnapshot>();
     snapshot->generation = generation;
     snapshot->method = input.method.method;
@@ -133,6 +134,43 @@ qcx::Result<std::shared_ptr<const CalculationSnapshot>> MakeSnapshot(
         }
 
         snapshot->gradient = std::move(gradient);
+    }
+
+    if (hessianCartesian.has_value())
+    {
+        const auto dimension = 3 * atoms;
+
+        if (hessianCartesian->rows() != dimension || hessianCartesian->cols() != dimension)
+        {
+            return std::unexpected(qcx::Refuse(
+                refusal::kCalculationHessianNotCaptured,
+                "calculation: the captured Hessian is not a full Cartesian 3N by 3N matrix"));
+        }
+
+        Eigen::MatrixXd inputOrder(dimension, dimension);
+
+        for (Eigen::Index c = 0; c < atoms; ++c)
+        {
+            const auto rowC =
+                static_cast<Eigen::Index>(canonicalOrder[static_cast<std::size_t>(c)]);
+
+            for (Eigen::Index d = 0; d < atoms; ++d)
+            {
+                const auto rowD =
+                    static_cast<Eigen::Index>(canonicalOrder[static_cast<std::size_t>(d)]);
+
+                for (Eigen::Index a = 0; a < 3; ++a)
+                {
+                    for (Eigen::Index b = 0; b < 3; ++b)
+                    {
+                        inputOrder(3 * rowC + a, 3 * rowD + b) =
+                            (*hessianCartesian)(3 * c + a, 3 * d + b);
+                    }
+                }
+            }
+        }
+
+        snapshot->hessianCartesian = std::move(inputOrder);
     }
 
     // The identity is the response module's own digest over the canonical
@@ -212,12 +250,17 @@ qcx::Result<void> Calculation::MoveTo(std::span<const std::array<double, 3>> coo
     return {};
 }
 
-qcx::Result<void> Calculation::Evaluate(bool withGradient) {
+qcx::Result<void> Calculation::Evaluate(bool withGradient, bool withHessian) {
     qcx::io::RunInput input = _state->input;
 
     if (withGradient)
     {
         input.properties.totalGradient = true;
+    }
+
+    if (withHessian)
+    {
+        input.properties.captureHessianForCalculation = true;
     }
 
     internal::ScfStateSink sink;
@@ -245,7 +288,8 @@ qcx::Result<void> Calculation::Evaluate(bool withGradient) {
                                  outcome->result,
                                  outcome->reportFacts.canonicalAtomOrder,
                                  _state->input,
-                                 _state->generation);
+                                 _state->generation,
+                                 outcome->hessianCartesian);
 
     if (!snapshot.has_value())
     {
@@ -260,7 +304,7 @@ qcx::Result<void> Calculation::Evaluate(bool withGradient) {
 qcx::Result<double> Calculation::Energy() {
     if (!_state->current)
     {
-        auto evaluated = Evaluate(false);
+        auto evaluated = Evaluate(false, false);
 
         if (!evaluated.has_value())
         {
@@ -274,7 +318,7 @@ qcx::Result<double> Calculation::Energy() {
 qcx::Result<Eigen::VectorXd> Calculation::Gradient() {
     if (!_state->current || !_state->current->gradient.has_value())
     {
-        auto evaluated = Evaluate(true);
+        auto evaluated = Evaluate(true, false);
 
         if (!evaluated.has_value())
         {
@@ -285,10 +329,31 @@ qcx::Result<Eigen::VectorXd> Calculation::Gradient() {
     return *_state->current->gradient;
 }
 
+qcx::Result<Eigen::MatrixXd> Calculation::Hessian() {
+    if (!_state->current || !_state->current->hessianCartesian.has_value())
+    {
+        auto evaluated = Evaluate(false, true);
+
+        if (!evaluated.has_value())
+        {
+            return std::unexpected(evaluated.error());
+        }
+    }
+
+    if (!_state->current || !_state->current->hessianCartesian.has_value())
+    {
+        return std::unexpected(
+            qcx::Refuse(refusal::kCalculationHessianNotCaptured,
+                        "calculation: the requested analytic Cartesian Hessian was not captured"));
+    }
+
+    return *_state->current->hessianCartesian;
+}
+
 qcx::Result<std::shared_ptr<const CalculationSnapshot>> Calculation::Snapshot() {
     if (!_state->current)
     {
-        auto evaluated = Evaluate(false);
+        auto evaluated = Evaluate(false, false);
 
         if (!evaluated.has_value())
         {

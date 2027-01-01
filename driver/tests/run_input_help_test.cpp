@@ -816,6 +816,45 @@ const DefaultClaim kDefaultClaims[] = {
      [](const DefaultPair& documents) {
          return documents.written.properties.stability == documents.omitted.properties.stability;
      }},
+    {"vpt2.mode",
+     [](const DefaultPair& documents) {
+         return documents.written.vpt2.has_value() &&
+                documents.written.vpt2->mode == qcx::io::RunVpt2Input{}.mode;
+     }},
+    {"vpt2.step",
+     [](const DefaultPair& documents) {
+         return documents.written.vpt2.has_value() &&
+                documents.written.vpt2->step == qcx::io::RunVpt2Input{}.step;
+     }},
+    {"vpt2.fermi_window",
+     [](const DefaultPair& documents) {
+         return documents.written.vpt2.has_value() &&
+                documents.written.vpt2->fermiWindow == qcx::io::RunVpt2Input{}.fermiWindow;
+     }},
+    {"vpt2.fermi_martin_threshold",
+     [](const DefaultPair& documents) {
+         return documents.written.vpt2.has_value() &&
+                documents.written.vpt2->fermiMartinThreshold ==
+                    qcx::io::RunVpt2Input{}.fermiMartinThreshold;
+     }},
+    {"vpt2.include_darling_dennison",
+     [](const DefaultPair& documents) {
+         return documents.written.vpt2.has_value() &&
+                documents.written.vpt2->includeDarlingDennison ==
+                    qcx::io::RunVpt2Input{}.includeDarlingDennison;
+     }},
+    {"vpt2.darling_dennison_window",
+     [](const DefaultPair& documents) {
+         return documents.written.vpt2.has_value() &&
+                documents.written.vpt2->darlingDennisonWindow ==
+                    qcx::io::RunVpt2Input{}.darlingDennisonWindow;
+     }},
+    {"vpt2.darling_dennison_threshold",
+     [](const DefaultPair& documents) {
+         return documents.written.vpt2.has_value() &&
+                documents.written.vpt2->darlingDennisonThreshold ==
+                    qcx::io::RunVpt2Input{}.darlingDennisonThreshold;
+     }},
     {"thermochemistry.temperature",
      [](const DefaultPair& documents) {
          return documents.written.thermochemistry.has_value() &&
@@ -898,7 +937,8 @@ constexpr const char* kAlternativeValues[] = {"true",
                                               "\"kLoose\"",
                                               "\"gwh\"",
                                               "\"qfmm\"",
-                                              "\"disk\""};
+                                              "\"disk\"",
+                                              "\"gvpt2\""};
 
 // One passthrough key's default: the value the ENGINE's own option struct
 // holds, which is what an omitted key leaves in place. The schema cannot state

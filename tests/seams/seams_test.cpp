@@ -202,7 +202,8 @@ TEST(RefusalSeamTest, TheCalculationRefusalsCarryTheirPinnedPhases) {
     EXPECT_EQ(r::kCalculationStaleResponseState.id, "driver.calculation.stale-response-state");
     EXPECT_EQ(r::kCalculationStaleResponseState.phase, OwningPhase::kContract);
     EXPECT_EQ(r::kCalculationGuessProjection.phase, OwningPhase::kPhase2);
-    EXPECT_EQ(r::kCalculationSurfaceHessian.phase, OwningPhase::kPhase2);
+    EXPECT_EQ(r::kCalculationHessianNotCaptured.id, "driver.calculation.hessian-not-captured");
+    EXPECT_EQ(r::kCalculationHessianNotCaptured.phase, OwningPhase::kContract);
     EXPECT_EQ(r::kCalculationDensityNotProjector.code, qcx::ErrorCode::kInvalidArgument);
 
     const qcx::Error error = qcx::Refuse(r::kCalculationMoveAtomCount, "any prose");

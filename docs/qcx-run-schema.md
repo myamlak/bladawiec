@@ -480,9 +480,9 @@ form = "d3"
 preset = "b3lyp"
 ```
 
-### 2.5 The `[frequencies]` and `[thermochemistry]` blocks
+### 2.5 The `[frequencies]`, `[vpt2]` and `[thermochemistry]` blocks
 
-Both blocks are optional and derive their numbers from the converged
+All three blocks are optional and derive their numbers from the converged
 closed-shell reference's analytic Cartesian Hessian. They are served on
 `rhf` and `rks` with the direct builder family only, and on serial runs; any
 other method, resolved builder family or distributed run is refused before
@@ -491,13 +491,26 @@ never silently drops a failure: a non-converged centre SCF, a Hessian failure
 or a harmonic-analysis failure fails the run.
 
 `[frequencies]` has no keys; writing the empty table requests the harmonic
-frequencies of the equilibrium geometry. `[thermochemistry]` has five
-optional keys and its table presence requests the thermochemistry. A
+frequencies of the equilibrium geometry. `[vpt2]` has seven optional keys and
+requests anharmonic VPT2/GVPT2; it implies the harmonic analysis and the
+`2M` displaced analytic Hessians (`2M+1` including the centre), is limited to
+five atoms, and requires a stationary minimum with positive non-degenerate
+modes (central gradient norm `<= 1e-5` Hartree/Bohr). `[thermochemistry]` has
+five optional keys and its table presence requests the thermochemistry. A
 `[thermochemistry]` table also runs the harmonic analysis; it does not emit
-the `frequencies` block unless `[frequencies]` was also written.
+the `frequencies` block unless `[frequencies]` was also written. With a
+`[vpt2]` table present, thermochemistry uses the deperturbed anharmonic
+zero-point energy in H, U and G while S, Cv and Cp stay harmonic RRHO.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
+| `[vpt2] mode` | string | `"dvpt2"` | `"dvpt2"` (Martin-tested Fermi deperturbation) or `"gvpt2"` (variational polyads) |
+| `[vpt2] step` | number | `0.4` | force-constant normal-coordinate displacement; finite and `> 0` |
+| `[vpt2] fermi_window` | number | `200.0` | Fermi resonance window, cm⁻¹; finite and `>= 0` |
+| `[vpt2] fermi_martin_threshold` | number | `1.0` | Martin criterion threshold, cm⁻¹; finite and `>= 0` |
+| `[vpt2] include_darling_dennison` | bool | `true` | include 1-1 and 2-2 Darling-Dennison couplings in GVPT2 |
+| `[vpt2] darling_dennison_window` | number | `100.0` | Darling-Dennison harmonic window, cm⁻¹; finite and `>= 0` |
+| `[vpt2] darling_dennison_threshold` | number | `10.0` | Darling-Dennison coupling threshold, cm⁻¹; finite and `>= 0` |
 | `[thermochemistry] temperature` | number | `298.15` | temperature, K; finite and `> 0` |
 | `[thermochemistry] pressure_bar` | number | `1.0` | standard-state pressure, bar; finite and `> 0`; converted once to Pa (`pressure_bar × 1e5`) |
 | `[thermochemistry] quasi_rrho` | bool | `false` | Grimme quasi-RRHO interpolation of the vibrational entropy only; enthalpy, internal energy and heat capacities stay harmonic |
@@ -634,6 +647,7 @@ contraction and the asymmetry before symmetrisation, so a reader can see the
 exact numeric Hessian the run reports.
 | `dispersion` | `form` (`"d3"` \| `"d4"`), `parameter_source` (`"method"` \| `"preset"` \| `"explicit"`), `parameter_set` (the preset name for `"preset"`, the method family for `"method"`; **absent** for `"explicit"`), `parameters` (the form's own key names: `s6, s8, rs6, alpha6, rs8, alpha8` for d3; `s6, s8, a1, a2, s9, alp` for d4 — the last two state the Axilrod-Teller-Muto term the evaluation sums), `energy_hartree` (the correction's own contribution to `total_energy_hartree`) | hartree; parameters are the form's published values |
 | `frequencies` | `harmonic_cm1` (signed harmonic frequencies, negative for imaginary modes), `imaginary` (bool per mode), `zero_point_energy_harmonic_hartree`, `linear` (bool; true for a collinear molecule of at least two atoms). Present exactly when `[frequencies]` was written | cm⁻¹; hartree |
+| `vpt2` | `mode` (`"dvpt2"` \| `"gvpt2"`), `step`, `displaced_hessian_calls` (`2M`), `total_hessian_calls` (`2M+1`), `central_gradient_norm_hartree_per_bohr`, `cubic` (`M³`), `quartic` (`M²`), `quartic_semi_diagonal` (`M³`), `chi_cm1` (`M²` symmetric), `chi0_cm1`, `fundamentals_deperturbed_cm1`, `fundamentals_cm1`, `overtones_deperturbed_cm1`, `overtones_cm1`, `combinations_deperturbed_cm1`, `combinations_cm1`, `zero_point_energy_harmonic_cm1`, `zero_point_energy_anharmonic_cm1`, `zero_point_energy_anharmonic_hartree`, `fermi_window_cm1`, `fermi_martin_threshold_cm1`, `darling_dennison_window_cm1`, `darling_dennison_threshold_cm1`, `resonances` (array of `{kind, left_modes, right_modes, harmonic_gap_cm1, coupling_cm1, martin_cm1}`). Present exactly when `[vpt2]` was written | cm⁻¹; hartree for force constants and `zero_point_energy_anharmonic_hartree` |
 | `thermochemistry` | `temperature_k`, `pressure_pa`, `symmetry_number`, `quasi_rrho`, `quasi_rrho_cutoff_cm1` (0 when off), `quasi_rrho_bav_kg_m2` (0 when off), `electronic_energy_hartree` (the run's total energy supplied), `zero_point_energy_harmonic_hartree`, `zero_point_energy_used_hartree`, `enthalpy_hartree`, `internal_energy_hartree`, `gibbs_free_energy_hartree`, `entropy_j_mol_k`, `heat_capacity_cv_j_mol_k`, `heat_capacity_cp_j_mol_k`, `translational_entropy_j_mol_k`, `rotational_entropy_j_mol_k`, `vibrational_entropy_j_mol_k`, `electronic_entropy_j_mol_k`. Present exactly when `[thermochemistry]` was written | K; Pa; J/(mol·K); hartree |
 `dispersion` is present exactly when the input wrote a `[dispersion]` block,
 and absent otherwise — never a zero-filled block standing in for a correction
@@ -652,12 +666,18 @@ with an element the D4 table does not cover) fails the run by name rather than
 being recorded as an absent block.
 
 `frequencies` is present exactly when the input wrote `[frequencies]`, and
-absent otherwise. `thermochemistry` is present exactly when the input wrote
-`[thermochemistry]`, and absent otherwise; the harmonic analysis it implies
-does not by itself emit the `frequencies` block. Every thermochemistry
-calculation records the resolved temperature, pressure in Pa, symmetry number,
-quasi-RRHO controls, the total energy it was given and both zero-point energy
-values, so H, U and G are readable from the document alone.
+absent otherwise. `vpt2` is present exactly when the input wrote `[vpt2]`, and
+absent otherwise; its `fundamentals_deperturbed_cm1`, `overtones_deperturbed_cm1`
+and `combinations_deperturbed_cm1` keep the deperturbed VPT2 values while the
+final arrays carry the GVPT2 values when `mode = "gvpt2"` (and equal the
+deperturbed arrays in DVPT2).
+`thermochemistry` is present exactly when the input wrote `[thermochemistry]`,
+and absent otherwise; the harmonic analysis it implies does not by itself emit
+the `frequencies` block. Every thermochemistry calculation records the resolved
+temperature, pressure in Pa, symmetry number, quasi-RRHO controls, the total
+energy it was given and both zero-point energy values, so H, U and G are
+readable from the document alone; with `[vpt2]` present, the used zero-point
+energy is the anharmonic one and H, U and G carry the corresponding shift.
 
 | `total_gradient` key | Type | Meaning |
 |---|---|---|
@@ -712,7 +732,7 @@ A JSON consumer must distinguish three cases:
 3. **Key absent** — applies to the opt-in analysis blocks (`charges`, `esp`,
    `eddb`, `fukui`, `nalewajski`, `nocv`, `density_at_nuclei`, `qtaim`,
    `molden`, `xc_gradient`, `total_gradient`, `total_hessian`,
-   `static_polarizability`, `stability`, `frequencies`, `thermochemistry`)
+   `static_polarizability`, `stability`, `frequencies`, `vpt2`, `thermochemistry`)
    when the run did not request the analysis, to the inner `terms.xc` member of a present `total_gradient`
    block on `rhf` (the reference integrates no functional), to the inner
    `terms.dispersion`/`energies.dispersion_hartree` members of a present
@@ -1355,7 +1375,8 @@ first-iterate integrations, the second a single iterate.
 | Populations, charges, valences, ESP fit charges, Fukui, EDDB, NOCV eigenvalues | electrons |
 | Density at the nuclei (`density_at_nuclei.values`), QTAIM `density` | electrons/bohr³ |
 | QTAIM `laplacian`, `eigenvalues` | electrons/bohr⁵ |
-| `frequencies.harmonic_cm1`, `thermochemistry.quasi_rrho_cutoff_cm1` | cm⁻¹ |
+| `frequencies.harmonic_cm1`, `vpt2.*_cm1`, `vpt2.resonances.*_cm1`, `thermochemistry.quasi_rrho_cutoff_cm1` | cm⁻¹ |
+| `vpt2.cubic`, `vpt2.quartic`, `vpt2.quartic_semi_diagonal`, `vpt2.zero_point_energy_anharmonic_hartree` | hartree (force constants in Procrustics normal coordinates) |
 | `thermochemistry.temperature_k` | K |
 | `thermochemistry.pressure_pa` | Pa |
 | `thermochemistry.entropy_j_mol_k`, `heat_capacity_*`, `*_entropy_j_mol_k` | J/(mol·K) |

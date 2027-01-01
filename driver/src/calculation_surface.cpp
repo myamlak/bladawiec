@@ -79,37 +79,69 @@ qcx::Result<qcx::molecule::HarmonicPoint> CalculationSurface::Evaluate(
                                            "the calculation's, in its input order"));
     }
 
-    if (Has(request, HarmonicRequest::kHessian))
+    // Reuse the current evaluation when the surface is asked for the geometry
+    // it already stands on (the equilibrium point of the force-constant walk).
+    auto current = _calculation->Snapshot();
+
+    if (!current.has_value())
     {
-        return std::unexpected(qcx::Refuse(
-            refusal::kCalculationSurfaceHessian,
-            "calculation surface: the analytic Hessian is not wired into this surface yet"));
+        return std::unexpected(current.error());
     }
 
-    std::vector<std::array<double, 3>> rows(_start.AtomCount());
+    const auto atomCount = static_cast<Eigen::Index>(_start.AtomCount());
+    const bool sameGeometry =
+        atomCount == 0 ||
+        ((*current)->coordinatesBohr.rows() == atomCount &&
+         ((*current)->coordinatesBohr - geometry.coordinatesBohr).cwiseAbs().maxCoeff() == 0.0);
 
-    for (std::size_t a = 0; a < rows.size(); ++a)
+    if (!sameGeometry)
     {
-        for (int d = 0; d < 3; ++d)
+        std::vector<std::array<double, 3>> rows(_start.AtomCount());
+
+        for (std::size_t a = 0; a < rows.size(); ++a)
         {
-            rows[a][static_cast<std::size_t>(d)] =
-                geometry.coordinatesBohr(static_cast<Eigen::Index>(a), d);
+            for (int d = 0; d < 3; ++d)
+            {
+                rows[a][static_cast<std::size_t>(d)] =
+                    geometry.coordinatesBohr(static_cast<Eigen::Index>(a), d);
+            }
+        }
+
+        auto moved = _calculation->MoveTo(rows);
+
+        if (!moved.has_value())
+        {
+            return std::unexpected(moved.error());
         }
     }
 
-    auto moved = _calculation->MoveTo(rows);
+    qcx::molecule::HarmonicPoint point;
+    unsigned fulfilled = 0;
 
-    if (!moved.has_value())
+    // A Hessian request runs the driver with the in-process Hessian capture
+    // on; if the input also asked for the gradient, that same run carries it.
+    if (Has(request, HarmonicRequest::kHessian))
     {
-        return std::unexpected(moved.error());
+        auto hessian = _calculation->Hessian();
+
+        if (!hessian.has_value())
+        {
+            return std::unexpected(hessian.error());
+        }
+
+        const auto expected = static_cast<Eigen::Index>(3 * _start.AtomCount());
+
+        if (hessian->rows() != expected || hessian->cols() != expected)
+        {
+            return std::unexpected(qcx::Refuse(
+                refusal::kVibrationHessianNotFullCartesian,
+                "calculation surface: the analytic Hessian is not full Cartesian 3N by 3N"));
+        }
+
+        point.hessian = std::move(*hessian);
+        fulfilled |= static_cast<unsigned>(HarmonicRequest::kHessian);
     }
 
-    qcx::molecule::HarmonicPoint point;
-    unsigned fulfilled = static_cast<unsigned>(HarmonicRequest::kEnergy);
-
-    // A gradient request runs the driver once with the gradient on; the energy
-    // then comes from that same run's snapshot. Energy first would run a
-    // second SCF for the gradient.
     if (Has(request, HarmonicRequest::kGradient))
     {
         auto gradient = _calculation->Gradient();
@@ -131,6 +163,7 @@ qcx::Result<qcx::molecule::HarmonicPoint> CalculationSurface::Evaluate(
     }
 
     point.energy = *energy;
+    fulfilled |= static_cast<unsigned>(HarmonicRequest::kEnergy);
 
     auto snapshot = _calculation->Snapshot();
 

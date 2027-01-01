@@ -382,8 +382,15 @@ TEST(CalculationSurfaceSeamTest, EvaluateIsMoveToPlusGradientBitwise) {
         << "a gradient surface evaluation must run the driver once";
 
     auto hessian = surface->Evaluate(geometry, qcx::molecule::HarmonicRequest::kHessian);
-    ASSERT_FALSE(hessian.has_value());
-    EXPECT_EQ(hessian.error().id, qcx::driver::refusal::kCalculationSurfaceHessian.id);
+    ASSERT_TRUE(hessian.has_value()) << hessian.error().message;
+    EXPECT_TRUE(
+        qcx::molecule::HasRequest(hessian->fulfilled, qcx::molecule::HarmonicRequest::kHessian));
+    EXPECT_EQ(hessian->hessian.rows(), 9);
+    EXPECT_EQ(hessian->hessian.cols(), 9);
+    EXPECT_TRUE(hessian->hessian.allFinite());
+    const double asymmetry =
+        (hessian->hessian - hessian->hessian.transpose()).cwiseAbs().maxCoeff();
+    EXPECT_LE(asymmetry, 1e-10 * hessian->hessian.cwiseAbs().maxCoeff());
 }
 
 } // namespace

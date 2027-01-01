@@ -864,6 +864,10 @@ struct RunPropertiesInput {
     /// report both kPlus and kMinus in the unrestricted coupling. Absent/false
     /// emits no `stability` block.
     bool stability = false;
+    /// Internal-only: request the in-process analytic Cartesian Hessian for a
+    /// Calculation's transient handoff without emitting a user-requested
+    /// `total_hessian` block. Never read from TOML; appended last.
+    bool captureHessianForCalculation = false;
 };
 
 /// The initial-guess selection. kGwh serves RHF and UHF (the RHF gwh

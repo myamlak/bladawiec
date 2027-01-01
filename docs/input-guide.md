@@ -463,6 +463,48 @@ pressure_bar = 1.0
 quasi_rrho = false
 ```
 
+### `[vpt2]`
+
+A present table requests anharmonic VPT2/GVPT2 from the analytic Hessians at the
+converged geometry and the `2M` normal-coordinate displaced geometries (plus the
+central Hessian, `2M+1` in all). Presence implies the harmonic analysis; the
+`frequencies` block is still emitted only when `[frequencies]` was also written.
+Default mode is `dvpt2` (Martin-tested Fermi deperturbation, no polyad
+diagonalisation); `gvpt2` enables the variational polyad treatment.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `mode` | string | `"dvpt2"` | `dvpt2` (deperturbed VPT2) or `gvpt2` (variational polyads) |
+| `step` | number | `0.4` | force-constant normal-coordinate displacement; finite and `> 0` |
+| `fermi_window` | number | `200.0` | Fermi resonance window, cm⁻¹; finite and `>= 0` |
+| `fermi_martin_threshold` | number | `1.0` | Martin criterion threshold, cm⁻¹; finite and `>= 0` |
+| `include_darling_dennison` | bool | `true` | include 1-1 and 2-2 Darling-Dennison couplings in GVPT2 |
+| `darling_dennison_window` | number | `100.0` | Darling-Dennison harmonic window, cm⁻¹; finite and `>= 0` |
+| `darling_dennison_threshold` | number | `10.0` | Darling-Dennison coupling threshold, cm⁻¹; finite and `>= 0` |
+
+VPT2 is served on the closed-shell lanes `rhf` and `rks` with the direct
+builder family only, on serial runs, and for at most five atoms. It requires a
+stationary minimum: the full analytic central gradient norm must be at most
+`1e-5` Hartree/Bohr, all vibrational frequencies positive and non-degenerate.
+Those failures refuse by name (`driver.vibration.vpt2-not-minimum`,
+`driver.vibration.degenerate-modes`, `driver.vibration.size-limit`, and the
+displaced-point refusal `driver.vibration.force-constant-evaluation-failed`).
+A `[vpt2]` table together with `[thermochemistry]` uses the deperturbed
+anharmonic zero-point energy in H, U and G (S, Cv and Cp stay harmonic RRHO).
+Anharmonic IR intensities, VCI and non-rigid/inversion treatments are not
+served. The full key table is `docs/qcx-run-schema.md` §2.5 and §3.4.
+
+```toml
+[vpt2]
+mode = "gvpt2"
+step = 0.4
+fermi_window = 200.0
+fermi_martin_threshold = 1.0
+include_darling_dennison = true
+darling_dennison_window = 100.0
+darling_dennison_threshold = 10.0
+```
+
 ### `[memory_instrument]`
 
 | Key | Type | Default | Meaning |

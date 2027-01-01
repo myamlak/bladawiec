@@ -359,6 +359,24 @@ input file keys (a key marked required must be written):
                                     (the indices count the atom rows as
                                     written). ETS-NOCV; not served on the
                                     restricted open-shell pair (rohf, roks)
+[vpt2]
+    mode = "dvpt2"                  string; dvpt2 | gvpt2; dvpt2 uses
+                                    Martin-tested Fermi deperturbation with no
+                                    polyad diagonalisation, gvpt2 enables the
+                                    variational polyad treatment
+    step = 0.4                      force-constant normal-coordinate
+                                    displacement; a finite number > 0
+    fermi_window = 200.0            Fermi resonance window, cm^-1; a finite
+                                    number >= 0
+    fermi_martin_threshold = 1.0    Martin test threshold, cm^-1; a finite
+                                    number >= 0
+    include_darling_dennison = true  bool; include 1-1 and 2-2
+                                    Darling-Dennison couplings in GVPT2
+    darling_dennison_window = 100.0  Darling-Dennison harmonic window, cm^-1;
+                                    a finite number >= 0
+    darling_dennison_threshold = 10.0
+                                    Darling-Dennison coupling threshold,
+                                    cm^-1; a finite number >= 0
 [thermochemistry]
     temperature = 298.15            temperature in K; a finite number > 0
     pressure_bar = 1.0              standard-state pressure in bar; a finite
@@ -377,9 +395,13 @@ input file keys (a key marked required must be written):
                                     even when quasi_rrho is false
 
 An empty [frequencies] table requests the harmonic frequencies of the
-converged geometry; it has no keys. A [thermochemistry] table also implies the
-harmonic analysis without repeating [frequencies]. Both are served on rhf and
-rks with the direct family only.
+converged geometry; it has no keys. A [vpt2] table requests anharmonic
+VPT2/GVPT2 and implies the harmonic analysis; a [thermochemistry] table also
+implies the harmonic analysis without repeating [frequencies]. All three are
+served on rhf and rks with the direct family only; VPT2 is limited to five
+atoms and requires a stationary minimum with positive, non-degenerate modes.
+When [vpt2] and [thermochemistry] are both present, H, U and G use the
+anharmonic zero-point energy.
 )";
 
 } // namespace qcx::driver::internal

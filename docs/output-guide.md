@@ -124,7 +124,7 @@ the record stating that the quantity was not measured — never a fabricated zer
 
 Other keys are **absent** entirely when the run had nothing to say about them: `functional` and
 `xc_grid` on a Hartree-Fock run, `dispersion` when the input wrote no `[dispersion]` block, every
-analysis block under `[properties]` that was not asked for, `frequencies` and `thermochemistry`
+analysis block under `[properties]` that was not asked for, `frequencies`, `vpt2` and `thermochemistry`
 when their input tables were not written, the `symmetry` blocks when the labeling
 stage did not run, and `term_counters`, `certified_bound` and `qfmm_model` outside the runs that
 fill them. Absent `functional` and `xc_grid` mean no density functional was named and no grid was
@@ -140,7 +140,7 @@ statement, not as a missing value.
 | symmetry | `symmetry`, `symmetry_beta`, `symmetry_blocking` |
 | properties | `populations`, `moments`, `charges`, `esp`, `eddb`, `fukui`, `nalewajski`, `nocv`, `density_at_nuclei`, `qtaim`, `molden`, `xc_gradient` |
 | gradient | `total_gradient` |
-| vibrations | `frequencies`, `thermochemistry` |
+| vibrations | `frequencies`, `vpt2`, `thermochemistry` |
 | integrity | `term_counters`, `certified_bound`, `qfmm_model` |
 | timings | `timings_ms` |
 
@@ -194,12 +194,19 @@ key table, with the term names and units, is `docs/qcx-run-schema.md` §3.4.
 `frequencies` is present exactly when the input wrote `[frequencies]`; it
 carries the signed harmonic frequencies in cm⁻¹, the per-mode imaginary flags,
 the harmonic zero-point energy in Hartree and the linear-geometry flag.
+`vpt2` is present exactly when the input wrote `[vpt2]`; it carries the
+VPT2/GVPT2 mode, force-constant step and Hessian counts, cubic and
+semi-diagonal quartic force constants, anharmonicity matrix, deperturbed and
+variational bands, zero-point energies, the four resonance thresholds and the
+detected resonances.
 `thermochemistry` is present exactly when the input wrote `[thermochemistry]`;
 it records the resolved temperature, pressure in Pa, symmetry number,
 quasi-RRHO controls, the total energy it was supplied, both harmonic and used
 zero-point energies, and H, U, G, S, Cv, Cp and the entropy components. A
 `[thermochemistry]` table implies the harmonic analysis but does not emit the
-`frequencies` block unless `[frequencies]` was also written. The full key
-table and units are `docs/qcx-run-schema.md` §2.5 and §3.4.
+`frequencies` block unless `[frequencies]` was also written; with a `[vpt2]`
+table present the used zero-point energy and H, U and G include the deperturbed
+anharmonic zero-point energy. The full key table and units are
+`docs/qcx-run-schema.md` §2.5 and §3.4.
 
 This page is linked from the project README.

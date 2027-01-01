@@ -28,9 +28,10 @@ public:
 
     /// \param geometry Coordinates in Bohr, input atom order, the same
     /// elements as the calculation's.
-    /// \param request Energy, gradient, or both; a Hessian is refused by name.
+    /// \param request Energy, gradient, Hessian, or any combination.
     /// \returns The point, or `driver.calculation-surface.atom-order`,
-    /// `driver.calculation-surface.hessian`, or the calculation's refusal.
+    /// `driver.vibration.hessian-not-full-cartesian`, or the calculation's
+    /// refusal.
     qcx::Result<qcx::molecule::HarmonicPoint> Evaluate(
         const qcx::molecule::MolecularGeometry& geometry,
         qcx::molecule::HarmonicRequest request) override;

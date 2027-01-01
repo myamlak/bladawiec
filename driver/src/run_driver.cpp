@@ -7360,7 +7360,8 @@ qcx::Result<std::optional<qcx::properties::TotalHessian>> BuildTotalHessianBlock
     const qcx::scf::HfResult& scf,
     const qcx::io::RunInput& input,
     qcx::io::BuilderKind builderKind) {
-    if (!input.frequencies.has_value() && !input.thermochemistry.has_value())
+    if (!input.frequencies.has_value() && !input.vpt2.has_value() &&
+        !input.thermochemistry.has_value() && !input.properties.captureHessianForCalculation)
     {
         return std::nullopt;
     }
@@ -12121,6 +12122,9 @@ qcx::Result<RunOutcome> RunDriverOutcome(const qcx::io::RunInput& input,
     }
 
     const auto started = std::chrono::steady_clock::now();
+    // In-process Hessian payload for CalculationSurface; never serialized in
+    // the run record.
+    std::optional<Eigen::MatrixXd> capturedHessian;
 
     // The hard memory cap goes on FIRST, before any computation - the OS
     // kills the process at the cap instead of the machine dying. Fail-
@@ -12263,8 +12267,8 @@ qcx::Result<RunOutcome> RunDriverOutcome(const qcx::io::RunInput& input,
     // reference only: refuse an unsupported method before any validation,
     // molecule, basis or SCF work rather than letting it fall through to a
     // Hessian route that does not exist for the spin lanes.
-    const bool vibrationRequested =
-        input.frequencies.has_value() || input.thermochemistry.has_value();
+    const bool vibrationRequested = input.frequencies.has_value() || input.vpt2.has_value() ||
+                                    input.thermochemistry.has_value();
 
     if (vibrationRequested && input.method.method != qcx::io::MethodType::kRhf &&
         input.method.method != qcx::io::MethodType::kRks)
@@ -14256,6 +14260,11 @@ qcx::Result<RunOutcome> RunDriverOutcome(const qcx::io::RunInput& input,
             return refuse(vibrationHessian.error());
         }
 
+        if (vibrationHessian->has_value())
+        {
+            capturedHessian = (*vibrationHessian)->hessian;
+        }
+
         if (vibrationRequested)
         {
             if (!vibrationHessian->has_value())
@@ -14319,6 +14328,7 @@ qcx::Result<RunOutcome> RunDriverOutcome(const qcx::io::RunInput& input,
     runOutcome.result = std::move(result);
     runOutcome.reportFacts.basisFunctionCount = nBasis;
     runOutcome.reportFacts.canonicalAtomOrder = canonicalOrder;
+    runOutcome.hessianCartesian = std::move(capturedHessian);
 
     return runOutcome;
 }

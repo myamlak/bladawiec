@@ -11,6 +11,7 @@
 
 #include <Eigen/Core>
 #include <cstdint>
+#include <functional>
 #include <optional>
 
 namespace qcx::driver::internal {
@@ -27,16 +28,29 @@ namespace qcx::driver::internal {
 qcx::Result<std::uint32_t> RotationalSymmetryNumber(
     const qcx::symmetry::SymmetryAnalysis& analysis);
 
-/// The harmonic and thermochemical blocks computed from the equilibrium
-/// Hessian. Each optional is engaged exactly when the corresponding input
-/// table requested it.
+/// One displaced-point evaluation for the VPT2 force constants: the total
+/// energy and the full analytic Cartesian Hessian in the molecule's canonical
+/// atom order, Hartree/Bohr^2.
+struct HessianEvaluation {
+    double energyHartree = 0.0;
+    Eigen::MatrixXd hessian;
+};
+
+/// Evaluates the displaced geometry (N x 3, Bohr, canonical atom order).
+using DisplacedHessianEvaluator =
+    std::function<qcx::Result<HessianEvaluation>(const Eigen::MatrixXd& coordinatesBohr)>;
+
+/// The harmonic, anharmonic and thermochemical blocks computed from the
+/// equilibrium Hessian. Each optional is engaged exactly when the
+/// corresponding input table requested it.
 struct VibrationalResults {
     std::optional<qcx::io::RunFrequencies> frequencies;
+    std::optional<qcx::io::RunVpt2> vpt2;
     std::optional<qcx::io::RunThermochemistry> thermochemistry;
 };
 
-/// Computes harmonic frequencies (and thermochemistry when requested) from
-/// the equilibrium Cartesian Hessian.
+/// Computes harmonic frequencies (and VPT2/GVPT2 and thermochemistry when
+/// requested) from the equilibrium Cartesian Hessian.
 ///
 /// The molecule supplies the resolved isotope masses and coordinates in its
 /// canonical atom order; \p hessian is in the same atom-major 3N x 3N order,
@@ -46,12 +60,19 @@ struct VibrationalResults {
 /// \param molecule The converged molecule.
 /// \param hessian Full Cartesian analytic Hessian, 3N x 3N, Hartree/Bohr^2.
 /// \param totalEnergyHartree The run's total energy (SCF plus dispersion).
-/// \param input The run input; at least one of frequencies or thermochemistry
-/// should be present for a non-empty result.
+/// \param input The run input; at least one of frequencies, vpt2 or
+/// thermochemistry should be present for a non-empty result.
+/// \param displacedHessian Displaced-point analytic Hessian surface; required
+/// when `[vpt2]` is present.
+/// \param centralGradientNormHartreePerBohr Euclidean norm of the central
+/// analytic gradient; required when `[vpt2]` is present.
 /// \returns The requested blocks, or a named refusal.
-qcx::Result<VibrationalResults> ComputeVibrationalResults(const qcx::molecule::Molecule& molecule,
-                                                          const Eigen::MatrixXd& hessian,
-                                                          double totalEnergyHartree,
-                                                          const qcx::io::RunInput& input);
+qcx::Result<VibrationalResults> ComputeVibrationalResults(
+    const qcx::molecule::Molecule& molecule,
+    const Eigen::MatrixXd& hessian,
+    double totalEnergyHartree,
+    const qcx::io::RunInput& input,
+    const DisplacedHessianEvaluator& displacedHessian = {},
+    std::optional<double> centralGradientNormHartreePerBohr = std::nullopt);
 
 } // namespace qcx::driver::internal

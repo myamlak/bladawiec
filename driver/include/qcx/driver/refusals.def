@@ -16,8 +16,9 @@ QcxRefusal(CalculationNoReference, "driver.calculation.no-reference", kInvalidAr
            "derived state cannot be admitted before the generation has a reference")
 QcxRefusal(CalculationStaleResponseState, "driver.calculation.stale-response-state", kInvalidArgument, kContract,
            "a response state from another geometry or density is refused by its identity")
-QcxRefusal(CalculationSurfaceHessian, "driver.calculation-surface.hessian", kUnimplemented, kPhase2,
-           "the analytic Hessian is not wired into CalculationSurface yet")
+QcxRefusal(CalculationHessianNotCaptured, "driver.calculation.hessian-not-captured", kInternalError,
+           kContract,
+           "the calculation did not capture the requested analytic Cartesian Hessian")
 QcxRefusal(CalculationSurfaceAtomOrder, "driver.calculation-surface.atom-order", kInvalidArgument, kContract,
            "a surface geometry must list the calculation's atoms in the same order and elements")
 QcxRefusal(ExchangeHalfOnPureKohnSham, "driver.fock-plan.exchange-half-on-pure-kohn-sham", kInvalidArgument,
@@ -118,6 +119,20 @@ QcxRefusal(VibrationCentreNotConverged, "driver.vibration.centre-not-converged",
 QcxRefusal(VibrationHarmonicAnalysisFailed, "driver.vibration.harmonic-analysis-failed",
            kInvalidArgument, kContract,
            "the central Cartesian Hessian could not be converted to harmonic data")
+QcxRefusal(VibrationCentralGradientMissing, "driver.vibration.central-gradient-missing",
+           kInvalidArgument, kContract,
+           "VPT2 requires the full analytic central nuclear gradient")
+QcxRefusal(VibrationNotMinimum, "driver.vibration.vpt2-not-minimum", kInvalidArgument, kContract,
+           "VPT2 is defined here only at a stationary minimum without imaginary modes")
+QcxRefusal(VibrationDegenerateModes, "driver.vibration.degenerate-modes", kUnimplemented, kPhase2,
+           "the current VPT2 formulas do not support degenerate vibrational frequencies")
+QcxRefusal(VibrationSizeLimit, "driver.vibration.size-limit", kUnimplemented, kPhase2,
+           "semi-numerical quartic force constants are currently limited to five atoms")
+QcxRefusal(VibrationForceConstantEvaluationFailed,
+           "driver.vibration.force-constant-evaluation-failed", kConvergenceFailure, kContract,
+           "a displaced analytic Hessian or cubic/quartic force constant evaluation failed")
+QcxRefusal(VibrationVpt2Failed, "driver.vibration.vpt2-failed", kInvalidArgument, kContract,
+           "the VPT2/GVPT2 solver rejected the supplied harmonic data or force constants")
 QcxRefusal(VibrationDistributedUnserved, "driver.vibration.distributed-unserved", kUnimplemented,
            kPhase2,
            "harmonic frequencies and thermochemistry are not served on distributed runs yet")

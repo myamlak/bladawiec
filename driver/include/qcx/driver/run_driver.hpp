@@ -16,6 +16,8 @@
 #include "qcx/io/result_report.hpp"
 #include "qcx/io/run_input.hpp"
 
+#include <Eigen/Core>
+#include <optional>
 #include <string>
 
 namespace qcx::backend {
@@ -41,6 +43,10 @@ struct RunOutcome {
     /// the atom canonicalization permutation the run resolved, so a caller
     /// that writes the report never re-derives either one.
     qcx::io::RunReportFacts reportFacts;
+    /// In-process analytic Cartesian Hessian (canonical atom order, 3N x 3N,
+    /// Hartree/Bohr^2) for CalculationSurface and the vibration surface; not
+    /// serialized into RunResult.
+    std::optional<Eigen::MatrixXd> hessianCartesian;
 };
 
 /// Runs one input end to end and returns the full outcome.

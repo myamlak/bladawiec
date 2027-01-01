@@ -97,6 +97,9 @@ struct CalculationSnapshot {
     int iterations = 0; ///< SCF iterations spent.
     double fixedPointResidual = 0.0; ///< The SCF's ||D_returned - D_seed||, worst spin.
     std::optional<Eigen::VectorXd> gradient; ///< 3N, Eh/Bohr, input atom order, atom-major.
+    /// 3N x 3N analytic Cartesian Hessian, Eh/Bohr^2, input atom order; absent
+    /// unless the evaluation requested it.
+    std::optional<Eigen::MatrixXd> hessianCartesian;
 
     /// \returns The spin-summed density D_alpha + D_beta.
     Eigen::MatrixXd TotalDensity() const {
@@ -161,6 +164,13 @@ public:
     /// (`properties.gradient.open-shell`, the stationarity gate) pass through.
     qcx::Result<Eigen::VectorXd> Gradient();
 
+    /// \returns The analytic Cartesian Hessian at the current geometry,
+    /// 3N x 3N in Eh/Bohr^2, input atom order. Runs the driver with the
+    /// in-process Hessian capture requested when the current snapshot has
+    /// none; a run whose Hessian was not captured refuses with
+    /// `driver.calculation.hessian-not-captured`.
+    qcx::Result<Eigen::MatrixXd> Hessian();
+
     /// \returns The current snapshot, evaluating the energy first when this
     /// generation has none. The pointer stays valid after any later MoveTo.
     qcx::Result<std::shared_ptr<const CalculationSnapshot>> Snapshot();
@@ -191,7 +201,7 @@ public:
 private:
     struct State;
     explicit Calculation(std::unique_ptr<State> state);
-    qcx::Result<void> Evaluate(bool withGradient);
+    qcx::Result<void> Evaluate(bool withGradient, bool withHessian = false);
     std::unique_ptr<State> _state;
 };
 
