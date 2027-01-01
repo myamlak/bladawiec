@@ -432,7 +432,9 @@ of the exchange-correlation energy the run integrated, with respect to the nucle
 density the run converged to and on the grid it integrated over. The density is held fixed, so the
 density's own response to a displaced nucleus is **not** in it — neither are the one-electron,
 Coulomb or exchange terms. It is the exchange-correlation contribution to the nuclear gradient and
-never the whole of one. The result block carries three numbers per atom, in Hartree per Bohr, in the
+never the whole of one. On a range-separated functional it differentiates the same grid
+exchange-correlation part; exact exchange stays outside the block, as on a global hybrid. The
+result block carries three numbers per atom, in Hartree per Bohr, in the
 molecule's canonical atom order — the order every per-atom block of the result uses, which is the
 renumbering the molecule applies on construction and not necessarily the order the `atoms` rows were
 written in.

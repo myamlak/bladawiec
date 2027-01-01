@@ -57,6 +57,7 @@ qcx::Result<StabilityResult> AnalyzeStabilitySpin(const qcx::molecule::Molecule&
     buildOptions.stationarityTolerance = options.stationarityTolerance;
     buildOptions.entry = "stability analysis";
     buildOptions.restrictedRefusal = &refusal::kStabilityRestrictedOpenShell;
+    buildOptions.rangeSeparatedExchange = true;
     auto data = internal::BuildSpinReferenceData(molecule, basisSet, reference, buildOptions);
 
     if (!data.has_value())

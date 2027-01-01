@@ -7507,8 +7507,19 @@ qcx::Result<std::optional<qcx::io::RunXcGradient>> BuildXcGradientBlock(
     const double tolerance =
         input.method.screeningTolerance.value_or(qcx::io::kDefaultScreeningTolerance);
 
-    auto grid =
-        qcx::driver::internal::CreateKsGrid(molecule, basis, functional->name, settings, tolerance);
+    // The walk differentiates the grid's exchange-correlation energy only;
+    // exact exchange is the separate two-electron term, as on a global
+    // hybrid. A range-separated functional still needs the grid engine
+    // created with range-separated support, exactly as the total-gradient and
+    // SCF grid engines do.
+    auto grid = qcx::driver::internal::CreateKsGrid(
+        molecule,
+        basis,
+        functional->name,
+        settings,
+        tolerance,
+        qcx::grid::XcSymmetry{},
+        excgrid::ConsumerSupport{functional->IsRangeSeparated()});
 
     if (!grid.has_value())
     {
@@ -13085,8 +13096,9 @@ qcx::Result<RunOutcome> RunAsGiven(const qcx::io::RunInput& input,
     // is wired on the direct FastPath and ri_j_link (and their mixed pair)
     // only. A functional whose ExactExchangeParts() carry a long-range term
     // is refused by name on every builder that cannot build K[erf] yet -
-    // before any pre-gate setup or SCF work - and its properties that still
-    // consume the full-range scalar are refused rather than mis-scaled.
+    // before any pre-gate setup or SCF work - and its remaining property
+    // that still consumes the full-range scalar (ETS-NOCV) is refused rather
+    // than mis-scaled.
     if (input.method.functional.has_value())
     {
         const auto rangePath = ResolveScfPath(input.method.method);
@@ -13127,15 +13139,6 @@ qcx::Result<RunOutcome> RunAsGiven(const qcx::io::RunInput& input,
                             (selection->leanMember ? " (lean member)" : "") +
                             ". Request [builder] integral_family = \"direct\" or \"ri_j_link\", "
                             "or use a global hybrid"));
-                }
-
-                if (input.properties.xcGradient)
-                {
-                    return refuse(qcx::Refuse(
-                        refusal::kRangeSeparatedGradientUnserved,
-                        "properties.xc_gradient on a range-separated functional is not wired yet: "
-                        "the long-range exchange kernel's derivative terms are not carried in the "
-                        "xc-gradient walk, so the run is refused before SCF"));
                 }
 
                 if (input.method.enforceCertifiedBound || input.method.forceCertifiedLane)

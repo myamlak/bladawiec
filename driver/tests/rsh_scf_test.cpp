@@ -299,17 +299,7 @@ fock_builder = "direct"
     EXPECT_NEAR(result.totalEnergyHartree, -75.279537255535999, 1e-8);
 }
 
-TEST(RshScfTest, RangeSeparatedPropertyAndPrecisionRequestsRefuseByName) {
-    const auto xcPath = TempInputPath("water-rs-xc-gradient");
-    auto xc = RunFile(xcPath,
-                      WaterToml(R"(type = "rks"
-functional = "cam_b3lyp"
-fock_builder = "direct"
-)",
-                                "[properties]\nxc_gradient = true\n"));
-    ASSERT_FALSE(xc.has_value());
-    EXPECT_EQ(xc.error().id, qcx::driver::refusal::kRangeSeparatedGradientUnserved.id);
-
+TEST(RshScfTest, RangeSeparatedPrecisionAndNocvRequestsRefuseByName) {
     const auto precisionPath = TempInputPath("water-rs-precision");
     auto precision = RunFile(precisionPath, WaterToml(R"(type = "rks"
 functional = "cam_b3lyp"
@@ -920,6 +910,122 @@ total_hessian = true
         }
 
         EXPECT_LT((matrix * translation).cwiseAbs().maxCoeff(), 1e-6) << "direction " << direction;
+    }
+}
+
+TEST(RshScfTest, CamB3LypH2RksXcGradientMatchesTheTotalGradientGridTerm) {
+    const std::string toml = R"(
+[molecule]
+charge = 0
+multiplicity = 1
+units = "bohr"
+atoms = [["H", 0.0, 0.0, 0.0], ["H", 2.5, 0.0, 0.0]]
+
+[basis]
+orbital = "sto-3g"
+
+[method]
+type = "rks"
+functional = "cam_b3lyp"
+fock_builder = "direct"
+accuracy = "kTight"
+screening_tolerance = 0.0
+[grid]
+radial_points = 20
+angular_points = 50
+[scf]
+energy_tolerance = 1e-10
+density_tolerance = 1e-8
+max_iterations = 100
+[properties]
+xc_gradient = true
+total_gradient = true
+)";
+    auto outcome = RunFile(TempInputPath("h2-rs-xc-gradient"), toml);
+    ASSERT_TRUE(outcome.has_value()) << outcome.error().message;
+    const qcx::io::RunResult& result = outcome->result;
+    ASSERT_TRUE(result.properties.has_value());
+    ASSERT_TRUE(result.properties->xcGradient.has_value());
+    ASSERT_TRUE(result.properties->totalGradient.has_value());
+    const qcx::io::RunTotalGradient& total = *result.properties->totalGradient;
+    ASSERT_TRUE(total.terms.xc.has_value());
+    const std::vector<double>& gradient = result.properties->xcGradient->gradient;
+    const std::vector<double>& gridTerm = *total.terms.xc;
+    ASSERT_EQ(gradient.size(), 6u);
+    ASSERT_EQ(gridTerm.size(), 6u);
+    double worst = 0.0;
+    double magnitude = 0.0;
+
+    for (std::size_t coordinate = 0; coordinate < gradient.size(); ++coordinate)
+    {
+        worst = std::max(worst, std::abs(gradient[coordinate] - gridTerm[coordinate]));
+        magnitude = std::max(magnitude, std::abs(gridTerm[coordinate]));
+    }
+
+    EXPECT_GT(magnitude, 1e-4);
+    EXPECT_LE(worst, 1e-9 * std::max(1.0, magnitude));
+    EXPECT_NE(result.properties->xcGradient->energyHartree, 0.0);
+}
+
+TEST(RshScfTest, CamB3LypH2RksStaticPolarizabilityAndStabilityRun) {
+    const std::string toml = R"(
+[molecule]
+charge = 0
+multiplicity = 1
+units = "bohr"
+atoms = [["H", 0.0, 0.0, 0.0], ["H", 1.4, 0.0, 0.0]]
+
+[basis]
+orbital = "sto-3g"
+
+[method]
+type = "rks"
+functional = "cam_b3lyp"
+fock_builder = "direct"
+accuracy = "kTight"
+screening_tolerance = 0.0
+[grid]
+radial_points = 20
+angular_points = 50
+[scf]
+energy_tolerance = 1e-10
+density_tolerance = 1e-8
+max_iterations = 100
+[properties]
+static_polarizability = true
+stability = true
+)";
+    auto outcome = RunFile(TempInputPath("h2-rs-polar-stability"), toml);
+    ASSERT_TRUE(outcome.has_value()) << outcome.error().message;
+    const qcx::io::RunResult& result = outcome->result;
+    ASSERT_TRUE(result.properties.has_value());
+    ASSERT_TRUE(result.properties->staticPolarizability.has_value());
+    const qcx::io::RunStaticPolarizability& polar = *result.properties->staticPolarizability;
+    ASSERT_EQ(polar.tensor.size(), 3u);
+
+    for (const std::vector<double>& row : polar.tensor)
+    {
+        ASSERT_EQ(row.size(), 3u);
+
+        for (const double value : row)
+        {
+            EXPECT_TRUE(std::isfinite(value));
+        }
+    }
+
+    EXPECT_LT(polar.responseAsymmetry, 1e-7);
+    EXPECT_GT(polar.responseKernelCalls, 0u);
+    ASSERT_TRUE(result.properties->stability.has_value());
+    const std::vector<qcx::io::RunStabilityChannel>& channels = *result.properties->stability;
+    ASSERT_EQ(channels.size(), 4u);
+
+    for (const qcx::io::RunStabilityChannel& channel : channels)
+    {
+        EXPECT_TRUE(channel.coupling == "singlet" || channel.coupling == "triplet");
+        EXPECT_TRUE(channel.symmetry == "plus" || channel.symmetry == "minus");
+        EXPECT_TRUE(std::isfinite(channel.lowestEigenvalue));
+        EXPECT_TRUE(std::isfinite(channel.residual));
+        EXPECT_GT(channel.builderCalls, 0u);
     }
 }
 

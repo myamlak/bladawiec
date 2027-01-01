@@ -1421,17 +1421,19 @@ The errors below are what a user actually sees when a limit is tripped.
   lane or certified-bound enforcement are refused
   (`driver.range-separated.precision-request-unserved`, the kernel walk runs
   fp64), and properties that still consume only the full-range scalar -
-  ETS-NOCV (`driver.range-separated.nocv-unserved`) and the analytic
-  `properties.xc_gradient` block (`driver.range-separated.gradient-unserved`) -
-  are refused before SCF rather than built with the long-range part dropped.
-  The closed-shell and spin-resolved `properties.total_gradient` assemblies are
+  ETS-NOCV (`driver.range-separated.nocv-unserved`) - are refused before SCF
+  rather than built with the long-range part dropped. The analytic
+  `properties.xc_gradient` block differentiates the grid's exchange-correlation
+  energy (exact exchange is the separate exchange term) and is served. The
+  closed-shell and spin-resolved `properties.total_gradient` assemblies are
   served for range-separated functionals on the direct FastPath, and on the
-  closed-shell `ri_j_link` route. The spin-resolved `properties.total_hessian`
-  assembly is served through the weighted combined exchange kernel; the
-  restricted closed-shell `properties.total_hessian` route, and the
-  `static_polarizability` and `stability` blocks, do not carry the long-range
-  split and are refused by `grid.xc.range-separated-exchange` when their
-  reference is rebuilt after SCF.
+  closed-shell `ri_j_link` route. The `static_polarizability` and `stability`
+  blocks are served through the paired response with the weighted combined
+  exchange kernel; the spin-resolved `properties.total_hessian` assembly is
+  served the same way, while the restricted closed-shell
+  `properties.total_hessian` route does not carry the long-range split and is
+  refused by `grid.xc.range-separated-exchange` when its reference is rebuilt
+  after SCF.
 
 - `ri_jk` runs on RHF (`integrals RiFullFockBuilder`, the composed `F = H
   + 2 J_RI - K_RI` with no nested direct-exchange call), on UHF through its

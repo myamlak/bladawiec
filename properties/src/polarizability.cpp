@@ -60,6 +60,7 @@ qcx::Result<StaticPolarizability> ComputePolarizabilitySpin(
     buildOptions.stationarityTolerance = options.stationarityTolerance;
     buildOptions.entry = "static polarizability";
     buildOptions.restrictedRefusal = &refusal::kPolarizabilityRestrictedOpenShell;
+    buildOptions.rangeSeparatedExchange = true;
     auto data = internal::BuildSpinReferenceData(molecule, basisSet, reference, buildOptions);
 
     if (!data.has_value())
