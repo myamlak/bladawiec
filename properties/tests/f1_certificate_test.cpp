@@ -370,7 +370,7 @@ TEST(F1CertificateTest, PublicHfRefusesUntilTheReferenceScopeIsSettled) {
     EXPECT_EQ(record.refusalId, qcx::properties::refusal::kF1HessianBuildBoundMissing.id);
     EXPECT_FALSE(record.refusalMessage.empty());
     EXPECT_EQ(record.scope, F1CertificateScope::kQcxModel);
-    EXPECT_EQ(record.intervalTierVersion, "excgrid-interval-tier-2");
+    EXPECT_EQ(record.intervalTierVersion, "excgrid-interval-tier-3");
     EXPECT_FALSE(record.hessianBuildEnvelopeCertified);
     EXPECT_FALSE(record.hessianEnvelope.allTermsCertified);
     EXPECT_EQ(record.hessianEnvelope.rotationDimension, kOccupied * kVirtual);
@@ -1487,7 +1487,7 @@ TEST(F1CertificateTest, CheckedSerializerRejectsInvalidAndRoundTripsOfferedRecor
     complete.inputLedger.eriReferenceValues = "represented_fp64";
     complete.inputEnclosureCertified = true;
     complete.xcProvenance = qcx::properties::F1XcProvenance{
-        "excgrid-interval-tier-2", "mpfr-directed-v1", "4.2.1", 256U, true, true, true};
+        "excgrid-interval-tier-3", "mpfr-directed-v1", "4.2.1", 256U, true, true, true};
     complete.hessianEnvelopeAvailable = true;
     complete.hessianBuildEnvelopeCertified = true;
     complete.hessianEnvelope.allTermsCertified = true;
@@ -1676,7 +1676,7 @@ TEST(F1CertificateTest, CheckedSerializerRejectsInvalidAndRoundTripsOfferedRecor
 
     auto badRefusedProvenance = *refusedResult;
     badRefusedProvenance.xcProvenance = qcx::properties::F1XcProvenance{
-        "excgrid-interval-tier-2", "libm-8ulp-empirical", "platform", 64U, false, false, false};
+        "excgrid-interval-tier-3", "libm-8ulp-empirical", "platform", 64U, false, false, false};
     EXPECT_FALSE(qcx::properties::TryF1CertificateRecordToJson(badRefusedProvenance).has_value());
 
     auto badTier = complete;

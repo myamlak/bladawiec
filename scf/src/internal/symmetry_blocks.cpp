@@ -28,6 +28,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <map>
 #include <numbers>
 #include <numeric>
@@ -39,7 +40,16 @@
 namespace qcx::scf::internal {
 namespace {
 
+// The largest distance of an element of a signed permutation from 0, 1 or -1.
+constexpr double kSignedPermutationTolerance = 1e-8;
+
 constexpr double kPositionToleranceBohr = 1e-4; // Atom matching (detection default).
+
+// The largest distance between an atom and the image of its partner for which
+// the integral builders and the grid use an operation. They compute a part of
+// the result and complete it with the operation, so an operation that holds
+// only roughly would change the energy.
+constexpr double kExactPositionToleranceBohr = 1e-9;
 constexpr double kAxisParallelTolerance = 1e-6; // |dot| above this counts as parallel.
 constexpr double kMatrixDedupTolerance = 1e-8; // Matrix equality within the group.
 constexpr double kProjectorEigenvalueCutoff = 0.5; // Rank cutoff of a projector's spectrum.
@@ -2413,6 +2423,111 @@ std::vector<std::size_t> LargestAxisAlignedSubgroup(const std::vector<Eigen::Mat
     return best;
 }
 
+namespace {
+
+// Whether an element maps every real spherical function to one such function:
+// it keeps the z axis up to sign and maps x and y to themselves or each other.
+bool IsAlignedElement(const Eigen::Matrix3d& element) {
+    const auto isUnit = [](double value) {
+        return std::abs(std::abs(value) - 1.0) <= kSignedPermutationTolerance;
+    };
+
+    return isUnit(element(2, 2)) && (isUnit(element(0, 0)) || isUnit(element(0, 1)));
+}
+
+// The smallest turn that brings a direction onto a coordinate axis.
+Eigen::Matrix3d TurnOntoNearestAxis(const Eigen::Vector3d& direction) {
+    Eigen::Index axis = 0;
+    direction.cwiseAbs().maxCoeff(&axis);
+    const Eigen::Vector3d target =
+        (direction(axis) < 0.0 ? -1.0 : 1.0) * Eigen::Vector3d::Unit(axis);
+
+    return Eigen::Quaterniond::FromTwoVectors(direction, target).toRotationMatrix();
+}
+
+} // namespace
+
+std::optional<Eigen::Matrix3d> FindSymmetryFrame(const qcx::molecule::Molecule& molecule,
+                                                 const qcx::symmetry::SymmetryAnalysis& analysis) {
+    const auto groupData = BuildGroupData(analysis, molecule);
+
+    if (!groupData.has_value())
+    {
+        return std::nullopt;
+    }
+
+    // An operation that holds only roughly is not used, so it earns no turn.
+    std::vector<Eigen::Matrix3d> elements;
+
+    for (const Eigen::Matrix3d& element : groupData->elements)
+    {
+        if (AtomPermutationFor(molecule, element, kExactPositionToleranceBohr).has_value())
+        {
+            elements.push_back(element);
+        }
+    }
+
+    if (std::ranges::all_of(elements, IsAlignedElement))
+    {
+        return std::nullopt;
+    }
+
+    // The elements are symmetric matrices that commute, so a sum with unequal
+    // weights has their common axes as eigenvectors.
+    Eigen::Matrix3d sum = Eigen::Matrix3d::Zero();
+    double weight = 1.0;
+
+    for (const Eigen::Matrix3d& element : elements)
+    {
+        sum += weight * 0.5 * (element + element.transpose());
+        weight *= 0.5;
+    }
+
+    const Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> solver(sum);
+    const Eigen::Vector3d values = solver.eigenvalues();
+    const Eigen::Matrix3d axes = solver.eigenvectors();
+    constexpr double kEqualEigenvalues = 1e-3;
+
+    // One axis is defined and the other two directions are free.
+    if (values(1) - values(0) < kEqualEigenvalues)
+    {
+        return TurnOntoNearestAxis(axes.col(2));
+    }
+
+    if (values(2) - values(1) < kEqualEigenvalues)
+    {
+        return TurnOntoNearestAxis(axes.col(0));
+    }
+
+    // Three axes: of all ways to bring them onto the coordinate axes the one
+    // that turns the molecule least, which has the largest trace.
+    Eigen::Matrix3d best = Eigen::Matrix3d::Identity();
+    double bestTrace = -std::numeric_limits<double>::infinity();
+    std::array<Eigen::Index, 3> order = {0, 1, 2};
+
+    do
+    {
+        for (int signs = 0; signs < 8; ++signs)
+        {
+            Eigen::Matrix3d turn;
+
+            for (int row = 0; row < 3; ++row)
+            {
+                turn.row(row) = ((signs >> row) % 2 == 0 ? 1.0 : -1.0) *
+                                axes.col(order[static_cast<std::size_t>(row)]).transpose();
+            }
+
+            if (turn.determinant() > 0.0 && turn.trace() > bestTrace + 1e-9)
+            {
+                best = turn;
+                bestTrace = turn.trace();
+            }
+        }
+    } while (std::next_permutation(order.begin(), order.end()));
+
+    return best;
+}
+
 qcx::Result<qcx::integrals::SymmetryReduction> BuildSymmetryReduction(
     const qcx::molecule::Molecule& molecule,
     const qcx::basisset::BasisSet& basisSet,
@@ -2455,7 +2570,6 @@ qcx::Result<qcx::integrals::SymmetryReduction> BuildSymmetryReduction(
     // dense row's entries are bounded away from +-1 by construction, so the
     // threshold cannot accept a near-axis molecule whose mixing would break
     // the machine-precision equivalence the petite list promises.)
-    constexpr double kSignedPermutationTolerance = 1e-8;
 
     std::vector<std::vector<std::size_t>> permutations(order);
     std::vector<std::vector<int>> signs(order);
@@ -2483,7 +2597,14 @@ qcx::Result<qcx::integrals::SymmetryReduction> BuildSymmetryReduction(
         std::vector<int> sign(n);
         std::optional<qcx::Error> gateError;
 
-        for (Eigen::Index i = 0; i < action->rows(); ++i)
+        if (!AtomPermutationFor(molecule, groupData->elements[g], kExactPositionToleranceBohr)
+                 .has_value())
+        {
+            gateError = qcx::Refuse(refusal::kSymmetryBlocksAoActionNotSignedPermutation,
+                                    "the molecule has this symmetry only approximately");
+        }
+
+        for (Eigen::Index i = 0; i < action->rows() && !gateError.has_value(); ++i)
         {
             std::size_t image = n;
             int imageSign = 0;
@@ -2572,10 +2693,26 @@ qcx::Result<qcx::integrals::SymmetryReduction> BuildSymmetryReduction(
     reduction.groupOrder = subset.size();
     reduction.permutation.resize(subset.size());
     reduction.sign.resize(subset.size());
+    reduction.operations.resize(subset.size());
+
+    const Eigen::Vector3d center =
+        qcx::molecule::ComputeMassProperties(molecule, kMomentLinearityThreshold).centerOfMass;
+    reduction.center = {center.x(), center.y(), center.z()};
 
     for (std::size_t r = 0; r < subset.size(); ++r)
     {
         const std::size_t g = subset[r];
+        const Eigen::Matrix3d& element = groupData->elements[g];
+
+        for (std::size_t axis = 0; axis < 3; ++axis)
+        {
+            for (std::size_t column = 0; column < 3; ++column)
+            {
+                reduction.operations[r][3 * axis + column] =
+                    element(static_cast<Eigen::Index>(axis), static_cast<Eigen::Index>(column));
+            }
+        }
+
         reduction.permutation[r] = std::move(permutations[g]);
         reduction.sign[r] = std::move(signs[g]);
     }

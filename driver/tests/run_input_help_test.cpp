@@ -752,6 +752,10 @@ const DefaultClaim kDefaultClaims[] = {
      [](const DefaultPair& documents) {
          return documents.written.symmetry.fullGroup == documents.omitted.symmetry.fullGroup;
      }},
+    {"symmetry.reorient",
+     [](const DefaultPair& documents) {
+         return documents.written.symmetry.reorient == documents.omitted.symmetry.reorient;
+     }},
     {"guess.type",
      [](const DefaultPair& documents) {
          return documents.written.guess == documents.omitted.guess;

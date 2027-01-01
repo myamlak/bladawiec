@@ -21,6 +21,7 @@
 #include "qcx/memory/tensor.hpp"
 #include "qcx/molecule/molecule.hpp"
 #include "qcx/properties/refusals.hpp"
+#include "qcx/properties/xc_symmetry.hpp"
 #include "qcx/response/block_solver.hpp"
 #include "qcx/response/direct_paired_response.hpp"
 #include "qcx/response/paired_response.hpp"
@@ -156,8 +157,9 @@ qcx::Result<TotalHessian> ComputeTotalHessianCore(
     if (options.xc.has_value())
     {
         const TotalGradientXcOptions& xcOptions = *options.xc;
-        auto created = qcx::grid::XcGridEngine::Create(
-            molecule, basisSet, xcOptions.functional, xcOptions.grid);
+        const Eigen::MatrixXd halfDensity = 0.5 * reference.density;
+        auto created = CreateXcGridEngine(
+            molecule, basisSet, xcOptions.functional, xcOptions.grid, halfDensity, halfDensity);
 
         if (!created.has_value())
         {
@@ -174,7 +176,6 @@ qcx::Result<TotalHessian> ComputeTotalHessianCore(
                         "; the reference belongs to another basis"));
         }
 
-        const Eigen::MatrixXd halfDensity = 0.5 * reference.density;
         auto evaluation = engine->EvaluateScreened(
             halfDensity, halfDensity, xcOptions.screeningTolerance, xcOptions.batch);
 
@@ -190,10 +191,8 @@ qcx::Result<TotalHessian> ComputeTotalHessianCore(
             return std::unexpected(geometry.error());
         }
 
-        auto builtProvider =
-            excgrid::CreateGridDerivativeProvider(*geometry,
-                                                  qcx::grid::ToExcgridParams(xcOptions.grid),
-                                                  excgrid::DerivativeOrder::kSecond);
+        auto builtProvider = excgrid::CreateGridDerivativeProvider(
+            *geometry, engine->GridParameters(), excgrid::DerivativeOrder::kSecond);
 
         if (!builtProvider.has_value())
         {

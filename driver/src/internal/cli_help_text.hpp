@@ -264,6 +264,11 @@ input file keys (a key marked required must be written):
                                     refused on rohf and roks, whose fixed
                                     closed/open split the stage does not
                                     preserve - write false on those lanes
+    reorient = true                 bool; calculate a molecule whose symmetry
+                                    axes are not along x, y and z in a turned
+                                    orientation, so that its Abelian
+                                    computational symmetry is used; results
+                                    are turned back
 [grid] read by rks, uks and roks only
     radial_points = 75              the radial points per atom; >= 1
     angular_points = 302            a Lebedev angular size: 6 | 14 | 26 | 38 |

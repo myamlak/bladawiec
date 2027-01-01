@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.27)
-project(qcx VERSION 0.29.0 LANGUAGES CXX)
+project(qcx VERSION 0.30.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -730,7 +730,24 @@ endif()
 # keeps the umbrella-only targets (the xc-device stub) out of the qcx build and
 # stops excgrid's install rules from attaching to qcx, which has none.
 set(BUILD_SHARED_LIBS OFF)
-add_subdirectory(${EXCGRID_ROOT} external/excgrid EXCLUDE_FROM_ALL)
+# excgrid's functionals are templates of many one-line functions. Without optimisation each
+# of them is a call, and a Debug build spends most of its exchange-correlation time there:
+# so excgrid is compiled with optimisation in a Debug build too. Assertions, debug
+# information and the debug runtime stay. The function gives the changed flags to this
+# subdirectory only.
+function(qcx_add_excgrid)
+    if (MSVC)
+        # /O2 is an error together with the run-time checks. CMake puts them into the flags
+        # or, since 4.1 and by policy CMP0184, takes them from the second variable.
+        string(REGEX REPLACE "[/-](RTC[1csu]+|Od|Ob[0-3])" "" flags "${CMAKE_CXX_FLAGS_DEBUG}")
+        set(CMAKE_CXX_FLAGS_DEBUG "${flags} /O2 /Ob2")
+        set(CMAKE_MSVC_RUNTIME_CHECKS "")
+    else()
+        set(CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG} -O2")
+    endif()
+    add_subdirectory(${EXCGRID_ROOT} external/excgrid EXCLUDE_FROM_ALL)
+endfunction()
+qcx_add_excgrid()
 
 # boys: the Boys function. Headers only (boys::boys); a dispatch build also
 # needs boys::compiled, which carries every instruction set and chooses at run

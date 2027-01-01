@@ -2122,9 +2122,8 @@ qcx::Result<RunInput> ParseRunInput(std::string_view tomlText) {
         input.diagnostics.forceDiskRi = forceDiskRi->value_or(false);
     }
 
-    // The [symmetry] block: the full-group labeling stage switch,
-    // strict vocabulary — full_group must be a bool when
-    // present; absent = true (the stage runs by default).
+    // The [symmetry] block: the full-group labeling stage and the turn into
+    // the symmetry axes, each a bool that is true when absent.
     const auto symmetry = table["symmetry"];
 
     if (symmetry.is_table())
@@ -2137,6 +2136,15 @@ qcx::Result<RunInput> ParseRunInput(std::string_view tomlText) {
         }
 
         input.symmetry.fullGroup = fullGroup->value_or(true);
+
+        auto reorient = ReadBool(symmetry, "symmetry.reorient");
+
+        if (!reorient.has_value())
+        {
+            return std::unexpected(reorient.error());
+        }
+
+        input.symmetry.reorient = reorient->value_or(true);
     }
 
     // The [grid] block: the XC integration grid's build parameters.

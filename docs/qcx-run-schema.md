@@ -61,6 +61,7 @@ is self-describing.
 | `[guess] restart_path` | `guessRestartPath` | optional; path. The checkpoint the `restart` guess seeds from; required non-empty when `type = "restart"` (parse-time error), inert with any other type (io stores what the file says) |
 | `[resources] memory_cap_gib` | `resources.memoryCapGiB` | default 16.0; finite `>= 0`; 0 = no input cap |
 | `[resources] thread_cap` | `resources.threadCap` | default 0; `>= 0`; 0 = all detected hardware threads; 1 = the serial path |
+| `[symmetry] reorient` | `symmetry.reorient` | default true; bool. Calculates a molecule whose symmetry axes are not along x, y and z in a turned orientation, in which all of its Abelian symmetry can be used, and turns the results back. Orbital files, density dumps and checkpoints stay in the turned orientation |
 | `[symmetry] full_group` | `symmetry.fullGroup` | default true; bool. The post-SCF full-group labeling stage; false restores the pre-stage behavior bit-identically (the output loses the `symmetry` block, nothing else changes). **Refused by name on `rohf`/`roks`** (the default included, so such a run must write `full_group = false`): the stage symmetrizes the occupied space it is handed without preserving the closed/open split the method's fixed occupation is built from, so a stage free to rotate within that space could mix a closed orbital into the open set. The refusal names the method and the key to write; the split-preserving label pass is a recorded gap |
 | `[memory_instrument] enabled` | `memoryInstrument.enabled` | default false; bool. The per-term allocation-attribution opt-in: true opens the instrumented window at run entry and closes it on every exit path |
 | `[memory_instrument] snapshot_interval_ms` | `memoryInstrument.snapshotIntervalMs` | default 250; `>= 1`. The watchdog's snapshot-row cadence in ms (the final row lands on close regardless) |
@@ -75,7 +76,11 @@ team before the fp64-half/fp32-full split. See
 §3.6 for the enforcement and the modeled
 pre-flight that refuses a configuration which cannot fit the cap.
 
-The `[symmetry]` block carries one switch: `full_group`, the
+The `[symmetry]` block carries two switches. `reorient` (default true)
+lets the driver calculate a molecule in a turned orientation when its
+symmetry axes are not along the coordinate axes; results are stated for the
+input's orientation, and the `orientation` block (§3.1.1) records the rotation.
+`full_group` is the
 post-SCF full-group labeling stage. The stage is a pure a-posteriori
 classification — the SCF energy and state are untouched — so it runs by
 default; it is the only analysis-stage switch that is **on** by default.
@@ -491,7 +496,7 @@ bumped whenever a consumer must notice a change (§7).
 
 | Key | Type | Meaning |
 |---|---|---|
-| `schema_version` | int | The schema version; currently 57 (`RunResult::kSchemaVersion`) |
+| `schema_version` | int | The schema version; currently 58 (`RunResult::kSchemaVersion`) |
 | `build` | object | The image's instruction-set identity: `isa_tiers_carried` — the tiers the binary carries, baseline first (`["baseline"]`, `["avx2"]`, or both in a dispatch image) — and `isa_selected` — the tier this host selected (`"avx2"` or `"baseline"`). **Always present**: every run is produced by an image that can answer both, so a consumer never has to tell an absent block from a baseline one. It is the record's own evidence of which instruction-set lane produced the numbers, which is what the cross-tier claim is checked against |
 | `molecule_units` | string | The unit the run's geometry was **read under** — the RESOLVED `[molecule] units` value, `"angstrom"` or `"bohr"`, never a request left for a consumer to apply. **Always present**, and `"angstrom"` is the value an absent key resolves to (the parser's default is a judgement, and the disclosure rule makes a judgement stateable). It exists so a record is self-describing on the one convention that is easy to misread (Ångström versus Bohr): a reader holding the JSON alone can tell at what scale the geometry was read without consulting the input file. It describes the INPUT, not the numbers — the internal geometry is Bohr under either value |
 | `converged` | bool | True when a convergence criterion fired |
@@ -518,6 +523,26 @@ In v1 the driver computes the population/moment block for **every completed run*
 converged or last-iterate density — so real output carries the
 `populations`/`moments` objects; `null` is the not-computed state (covered
 by the serializer's unit tests, not reachable from a completed run).
+
+### 3.1.1 `orientation`
+
+Present when the run applied a non-identity turn: `[symmetry] reorient = true`
+and the molecule had a usable symmetry frame not already on the coordinate
+axes. It is absent for an axis-aligned molecule and for `reorient = false`.
+`rotation` is a 3x3 matrix R, by rows: the run used the coordinates R x for
+the positions x of the input. Every other result is stated for the input's
+orientation and its atom order, except what belongs to a solver or an orbital
+basis: the iteration and residual arrays of each response column,
+`hessian_salc` of `total_hessian`, `stability[].lowest_eigenvector` (in the
+turned molecule's MO/AO basis and ordering), and `total_gradient.embedding`
+(no public embedding input is wired yet). Files with orbitals or densities
+(`[properties.molden]`, density dumps, checkpoints) are written from the turned
+molecule: their atom order is the turned canonical order, and an orbital or
+density matrix in the AO basis needs basis rotation, not a vector rotation.
+Set `reorient = false` for files in the input orientation; a checkpoint written
+with `reorient = true` must be resumed with the same setting. A `Calculation`
+evaluation keeps the molecule as given, runs as if `reorient = false`, and
+carries no orientation block.
 
 ### 3.2 `populations`
 
@@ -666,7 +691,8 @@ A JSON consumer must distinguish three cases:
    block on `rhf` (the reference integrates no functional), to the inner
    `terms.dispersion`/`energies.dispersion_hartree` members of a present
    `total_gradient` block when the input wrote no `[dispersion]` block, to
-   `dispersion` when the input wrote no `[dispersion]` block, to
+   `dispersion` when the input wrote no `[dispersion]` block, to `orientation`
+   when no non-identity turn was applied, to
    `certified_bound` (§3.9) when no Fock build reported the quantity, and to
    `qfmm_model` (§3.10) when the run wired no composed-QFMM builder. The key
    does not exist at all.
@@ -1319,8 +1345,8 @@ The errors below are what a user actually sees when a limit is tripped.
   shell-degeneracy table:
   `the Nalewajski-Mrozek Aufbau table covers Z = 1..19` /
   `the Aufbau table covers Z = 1..19`
-- **Becke partition: Z <= 46.** The Bragg-Slater radii are tabulated for
-  Z = 1..46; a heavier atom is refused by name
+- **DFT grids: Z <= 94.** The Bragg-Slater radii are tabulated for
+  Z = 1..94; a heavier atom is refused by name
   (`grid.becke-partition.bragg-slater-radius`).
 - **Dispersion: D3 Z = 1..94, D4 Z = 1..85.** The D3 reference-data table covers
   Z = 1..94 and excgrid refuses elements above it (translated to `kUnimplemented`
@@ -1543,7 +1569,7 @@ use_diis = true
       ]
     }
   },
-  "schema_version": 57,
+  "schema_version": 58,
   "spin_squared": null,
   "timings_ms": {
     "scf_loop": 0.839,
@@ -1584,7 +1610,7 @@ it and ignore keys they do not use: fields may be added in later versions. The
 number increments when a JSON consumer must notice a change: a key added or
 removed, a unit changed, or a nullability rule changed. An input alias that
 resolves to an existing canonical value does not change the record and does not
-increment it. This build writes `schema_version` **57**.
+increment it. This build writes `schema_version` **58**.
 
 ## 8. Builder selection
 

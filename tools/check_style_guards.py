@@ -106,7 +106,7 @@ ALLOWED_TOKENS = frozenset({
     # macOS vm_statistics64 field names (Apple's, not ours)
     "inactive_count",
     "speculative_count",
-    "ADD_FAILURE", "ASSERT_EQ", "ASSERT_FALSE", "ASSERT_GE", "ASSERT_GT",
+    "ADD_FAILURE", "INSTANTIATE_TEST_SUITE_P", "TEST_P", "next_permutation", "ASSERT_EQ", "ASSERT_FALSE", "ASSERT_GE", "ASSERT_GT",
     "ASSERT_LE", "ASSERT_LT", "ASSERT_NE", "ASSERT_NEAR", "ASSERT_TRUE", "BENCHMARK_MAIN", "EXPECT_DOUBLE_EQ",
     "EXPECT_EQ", "EXPECT_FALSE", "EXPECT_FLOAT_EQ", "EXPECT_GE",
     "EXPECT_GT", "EXPECT_LE", "EXPECT_LT", "EXPECT_NE", "EXPECT_NEAR",

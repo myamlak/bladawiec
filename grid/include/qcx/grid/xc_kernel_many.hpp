@@ -98,8 +98,12 @@ struct KernelManyStats {
 class XcKernelMany {
 public:
     /// Creates the action for a grid engine.
+    ///
+    /// On a grid reduced by symmetry each trial is split into its parts by
+    /// representation. A trial with one part costs one reduced walk, one with
+    /// parts in every representation about as much as a walk of the full grid.
     /// \param engine The engine whose grid, evaluator, functional and envelopes
-    /// the action walks. It must outlive the action.
+    /// the action walks. It must outlive the action and must not be moved.
     /// \param densityAlpha The alpha reference spin density, AOCount() x
     /// AOCount(), in the evaluator's AO order.
     /// \param densityBeta The beta reference spin density, same shape and order.
@@ -193,6 +197,18 @@ private:
                  double screeningTolerance,
                  bool needsGradient) noexcept;
 
+    // The walk of the action's own blocks, without a completion by symmetry.
+    qcx::Result<KernelManyStats> Walk(KernelSpinPattern pattern,
+                                      std::span<const KernelTrial> trials,
+                                      std::span<Eigen::MatrixXd> fockAlpha,
+                                      std::span<Eigen::MatrixXd> fockBeta) const;
+
+    // The action on a reduced grid: trials split by representation.
+    qcx::Result<KernelManyStats> ApplyBySymmetry(KernelSpinPattern pattern,
+                                                 std::span<const KernelTrial> trials,
+                                                 std::span<Eigen::MatrixXd> fockAlpha,
+                                                 std::span<Eigen::MatrixXd> fockBeta) const;
+
     std::span<const excgrid::Block> _blocks;
     const AoEvaluator* _evaluator;
     const excgrid::XcFunctional* _functional;
@@ -204,6 +220,8 @@ private:
     std::size_t _aoCount;
     double _screeningTolerance;
     bool _needsGradient;
+    const SymmetryAverage* _average = nullptr; ///< The engine's, for a reduced grid.
+    std::vector<std::vector<int>> _representations; ///< Of the group of a reduced grid.
 };
 
 } // namespace qcx::grid

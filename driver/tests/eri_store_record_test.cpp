@@ -177,6 +177,8 @@ std::string TempStorePath(std::string_view tag) {
 constexpr const char* kAsymmetricWater = R"(
 [molecule]
 atoms = [["O", 0.0, 0.0, 0.0], ["H", 0.62, 0.55, 0.0], ["H", -0.71, 0.41, 0.55]]
+[symmetry]
+reorient = false
 [basis]
 orbital = "sto-3g"
 )";
@@ -210,6 +212,8 @@ eri_cache_store = ")" +
 const std::string kDirectWaterWithoutStore = std::string(R"(
 [molecule]
 atoms = [["O", 0.0, 0.0, 0.0], ["H", 0.62, 0.55, 0.0], ["H", -0.71, 0.41, 0.55]]
+[symmetry]
+reorient = false
 [basis]
 orbital = "sto-3g"
 [method]
@@ -498,6 +502,8 @@ constexpr const char* kUnrestrictedWater = R"(
 charge = 1
 multiplicity = 2
 atoms = [["O", 0.0, 0.0, 0.0], ["H", 0.62, 0.55, 0.0], ["H", -0.71, 0.41, 0.55]]
+[symmetry]
+reorient = false
 [basis]
 orbital = "sto-3g"
 )";

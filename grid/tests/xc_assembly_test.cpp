@@ -575,12 +575,20 @@ TEST(GeometryTranslationTest, MapsTheGridBuildErrorsByName) {
               qcx::ErrorCode::kInternalError);
     EXPECT_EQ(TranslateExcgridError(excgrid::ErrorCode::kUnknownFunctional, "probe").code,
               qcx::ErrorCode::kInvalidArgument);
+    EXPECT_EQ(TranslateExcgridError(excgrid::ErrorCode::kNumericalFailure, "probe").code,
+              qcx::ErrorCode::kInvalidArgument);
+    EXPECT_EQ(TranslateExcgridError(excgrid::ErrorCode::kSpinEdgeA, "probe").code,
+              qcx::ErrorCode::kInternalError);
+    EXPECT_EQ(TranslateExcgridError(excgrid::ErrorCode::kSpinEdgeB, "probe").code,
+              qcx::ErrorCode::kInternalError);
+    EXPECT_EQ(TranslateExcgridError(excgrid::ErrorCode::kDeviceFailure, "probe").code,
+              qcx::ErrorCode::kInternalError);
 }
 
-// A KS grid over an atom past Z = 46 is refused by that name (excgrid 0.17.0);
-// the v0.14.0 pin built it with an invented 1.0 Angstrom radius.
+// A KS grid over an atom past Z = 94, where excgrid's table of radii ends, is
+// refused by that name.
 TEST(GeometryTranslationTest, AHeavyAtomGridIsRefusedByName) {
-    const excgrid::Geometry geometry{{{47, {0.0, 0.0, 0.0}}, {1, {0.0, 0.0, 3.0}}}};
+    const excgrid::Geometry geometry{{{95, {0.0, 0.0, 0.0}}, {1, {0.0, 0.0, 3.0}}}};
     auto grid = excgrid::BlockGrid::Create(geometry);
     ASSERT_FALSE(grid.has_value());
     const qcx::Error mapped = TranslateExcgridError(grid.error(), "probe");

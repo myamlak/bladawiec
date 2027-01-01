@@ -277,11 +277,47 @@ hardware thread is available; `thread_cap = 1` restricts the run to one.
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `full_group` | bool | `true` | the full-group labeling stage; `false` disables it |
+| `reorient` | bool | `true` | calculate a molecule whose symmetry axes are not along x, y and z in a turned orientation; `false` calculates it as given |
 
 With `full_group = true` the run labels its orbitals and states the point group it found. With
 `false` the stage does not run at all and the result carries no symmetry block. The `rohf` and
 `roks` methods require `false`: the stage does not preserve the closed/open split those methods are
 built from, so a `true` there is refused by name rather than run.
+
+The integrals and the integration grid use the symmetry operations along the coordinate axes. With
+`reorient = true` a molecule whose symmetry frame is usable and not already on those axes is turned
+about the origin first, so that the Abelian computational symmetry that acts on the basis as signed
+permutations can be used, and the results are turned back: positions, vectors, tensors and per-atom
+values are those of the input. The `orientation` block of the result has the rotation; it is absent
+when no turn was applied (an axis-aligned molecule, or `reorient = false`). Files with orbitals or
+densities (`[properties.molden]`, density dumps, checkpoints) are written from the turned molecule:
+their atom order is the turned canonical order, and an orbital or density matrix in the AO basis
+must be basis-rotated rather than turned as a vector. Set `reorient = false` for such files in the
+input's own orientation and atom order, and to continue from a checkpoint that an earlier version
+wrote for a molecule that is not along the axes. A checkpoint written with `reorient = true` must be
+resumed with the same setting (the default). A `Calculation` (the geometry optimiser and the Python
+binding) keeps the molecule as given and does not turn it, because its reference snapshot stores
+orbitals and density in the input orientation; its results match a run with `reorient = false`.
+
+The integral builders and the integration grid use an operation only if it maps every atom to its
+partner within 1e-9 Bohr; the full-group symmetry-blocking and labeling stage keeps its looser
+1e-4 Bohr tolerance. Coordinates rounded to a few digits in an orientation off the axes have lost
+their symmetry: write them with all their digits, or place the molecule on the axes, where rounding
+keeps it. Operations that fail the 1e-9 test are dropped; when no nontrivial exact operation
+remains, the default integral and grid symmetry reduction is skipped without an error, while
+`method.ri_orbit_expansion = true` (on the RI-J link path) still refuses the run by name.
+
+A Kohn-Sham run integrates over the symmetry-unique points of the grid only when every spin density
+is invariant under the group's operations to 1e-9; otherwise it uses the full grid. The energy is
+that of the full grid up to rounding for groups whose operations map the angular grid onto itself,
+and within the grid error otherwise. The property blocks that integrate on the XC grid
+(`total_gradient`, `total_hessian`, `static_polarizability`, `stability` and `xc_gradient`) choose
+the reduced grid when the density is invariant and the full grid otherwise; `hirshfeld` and
+`voronoi` use their own full local grid and `esp` uses its own fit points. The orbital-block
+Hessian kernels (`total_hessian`) also need the occupied and virtual orbital subspaces each
+invariant under the group and refuse by name (`grid.xc.reduced-grid`) when they are not;
+`static_polarizability` and `stability` act on density-matrix trials and need only self-inverse
+operations.
 
 ### `[grid]`
 
@@ -298,9 +334,13 @@ grid, and writing this block on one is refused.
 | `block_target` | integer | `1024` | points per spatial block; at least 1 |
 
 The Lebedev sizes this build carries are 6, 14, 26, 38, 50, 74, 86, 110, 146, 170, 194, 230, 266,
-302, 350 and 434. An unknown size is refused with that list. The Becke partitioning needs a
-Bragg-Slater radius; the table covers Z = 1..46 and a heavier atom is refused by name
-(`grid.becke-partition.bragg-slater-radius`).
+302, 350 and 434. An unknown size is refused with that list. The exchange-correlation grid
+partitions space with excgrid's nuclear-distance SSF partition, whose Bragg-Slater size shift uses
+the tabulated radii for Z = 1..94; a heavier atom is refused by name
+(`grid.becke-partition.bragg-slater-radius`). The local Becke grid used by Hirshfeld and Voronoi
+charges partitions by nuclear separation without the size shift. The partition affects
+density-functional energies at the 2×10⁻⁷ to 2×10⁻⁶ hartree scale and changes Hirshfeld and
+Voronoi charges.
 
 ### `[dispersion]`
 
@@ -402,7 +442,8 @@ channel pairing rule for a spectrum that is not `+-nu` paired, and neither exist
 `xc_gradient` is a Kohn-Sham key and is **refused** on `rhf`, `uhf` and `rohf`, like the
 `functional` key and the `[grid]` block: there is no functional on those methods to differentiate. It reports the derivative
 of the exchange-correlation energy the run integrated, with respect to the nuclear positions, at the
-density the run converged to and on the grid it integrated over. The density is held fixed, so the
+density the run converged to and on the grid it integrated over, chosen by the same symmetry and
+density rule as the energy path. The density is held fixed, so the
 density's own response to a displaced nucleus is **not** in it — neither are the one-electron,
 Coulomb or exchange terms. It is the exchange-correlation contribution to the nuclear gradient and
 never the whole of one. The result block carries three numbers per atom, in Hartree per Bohr, in the

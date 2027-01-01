@@ -1276,6 +1276,10 @@ TEST(XcGradientHessianTest, TheSyntheticLinearDensityHessianMatchesTheFieldEvalu
         }
     }
 
+    // A positive matrix, so that the density is not negative at any point.
+    densityAlpha = (densityAlpha * densityAlpha.transpose()).eval();
+    densityBeta = (densityBeta * densityBeta.transpose()).eval();
+
     std::vector<std::size_t> atomOfAo(aoCount);
 
     for (const ShellEnvelope& shell : engine->ShellEnvelopes())

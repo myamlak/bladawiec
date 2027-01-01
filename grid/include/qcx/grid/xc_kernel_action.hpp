@@ -170,6 +170,9 @@ private:
                    double screeningTolerance,
                    bool needsGradient) noexcept;
 
+    // The walk of the action's own blocks, added into the result.
+    qcx::Result<void> Walk(std::span<const double> amplitudes, std::span<double> result) const;
+
     std::span<const excgrid::Block> _blocks;
     const AoEvaluator* _evaluator;
     const excgrid::XcFunctional* _functional;
@@ -184,6 +187,11 @@ private:
     std::size_t _aoCount;
     double _screeningTolerance;
     bool _needsGradient;
+    // On a reduced grid: the operations in both orbital sets and the
+    // representations by which a trial vector is split.
+    std::vector<Eigen::MatrixXd> _occupiedActions;
+    std::vector<Eigen::MatrixXd> _virtualActions;
+    std::vector<std::vector<int>> _representations;
 };
 
 } // namespace qcx::grid

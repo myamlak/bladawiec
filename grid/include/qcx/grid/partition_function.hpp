@@ -8,22 +8,17 @@
 
 namespace qcx::grid {
 
-/// Bragg-Slater covalent radii in Bohr (used for the Becke partition's
-/// interatomic distances R_ab).  Slater, J. Chem. Phys. 41 (1964) 3199.
-/// \param atomicNumber Nuclear charge Z.
-/// \returns The radius in Bohr; elements without a tabulated value get
-/// the 1.0 A fallback radius.
-/// \ingroup qcx-grid
-double BraggSlaterRadiusBohr(int atomicNumber);
-
 /// Becke fuzzy-cell partition weights (Becke, J. Chem. Phys. 88 (1988)
 /// 2547, with the SSF smooth step: Stratmann, Scuseria, Frisch, Chem.
 /// Phys. Lett. 257 (1996) 213).
 ///
 /// For every atom a the raw weight is the product over b != a of the
 /// switching function s(mu_ab) with mu_ab = (r_a - r_b) / R_ab, where
-/// r_a is the distance from the point to atom a and R_ab = rho_a + rho_b
-/// is built from the Bragg-Slater radii.  The switch s(mu) is 1 deep
+/// r_a is the distance from the point to atom a and R_ab the distance between
+/// the two nuclei.  The interval boundary is therefore at equal distances from
+/// the two nuclei: this local grid does not use the Bragg-Slater size shift of
+/// excgrid's default distance partition, which the exchange-correlation grid
+/// uses.  The switch s(mu) is 1 deep
 /// inside atom a's cell (mu << -1), 0 deep inside atom b's (mu >> 1),
 /// and passes through 1/2 at the cell boundary; the SSF polynomial step
 /// is applied over the |mu| <= a window (a = 0.64) and the analytic

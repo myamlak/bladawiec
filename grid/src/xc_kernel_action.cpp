@@ -15,6 +15,9 @@ namespace qcx::grid {
 
 namespace {
 
+// Parts of a trial below this fraction of its largest element are rounding.
+constexpr double kEmptyPart = 1e-15;
+
 using internal::ContractSelectedSpinDensity;
 using internal::PointDensity;
 
@@ -99,15 +102,46 @@ qcx::Result<XcKernelAction> XcKernelAction::Create(const XcGridEngine& engine,
                                                    std::size_t numOccupied,
                                                    std::size_t numVirtual,
                                                    const XcKernelSettings& settings) {
-    return Create(engine.Grid().Blocks(),
-                  engine.Evaluator(),
-                  engine.Functional(),
-                  engine.ShellEnvelopes(),
-                  moCoefficients,
-                  density,
-                  numOccupied,
-                  numVirtual,
-                  settings);
+    auto symmetric = engine.CheckSymmetry("XcKernelAction::Create", density, density);
+
+    if (!symmetric.has_value())
+    {
+        return std::unexpected(symmetric.error());
+    }
+
+    auto action = Create(engine.Grid().Blocks(),
+                         engine.Evaluator(),
+                         engine.Functional(),
+                         engine.ShellEnvelopes(),
+                         moCoefficients,
+                         density,
+                         numOccupied,
+                         numVirtual,
+                         settings);
+
+    if (!action.has_value() || !engine.IsReduced())
+    {
+        return action;
+    }
+
+    auto occupiedActions = engine.Average().InOrbitals(
+        moCoefficients.leftCols(static_cast<Eigen::Index>(numOccupied)));
+    auto virtualActions = engine.Average().InOrbitals(
+        moCoefficients.rightCols(static_cast<Eigen::Index>(numVirtual)));
+    action->_representations = engine.Average().SignRepresentations();
+
+    if (!occupiedActions.has_value() || !virtualActions.has_value() ||
+        action->_representations.empty())
+    {
+        return std::unexpected(qcx::Refuse(
+            refusal::kXcReducedGrid,
+            "XcKernelAction::Create: the symmetry by which the grid is reduced mixes the "
+            "orbitals with others or is not its own inverse; use an engine without symmetry"));
+    }
+
+    action->_occupiedActions = std::move(*occupiedActions);
+    action->_virtualActions = std::move(*virtualActions);
+    return action;
 }
 
 qcx::Result<XcKernelAction> XcKernelAction::Create(std::span<const excgrid::Block> blocks,
@@ -216,6 +250,58 @@ qcx::Result<void> XcKernelAction::Apply(std::span<const double> amplitudes,
         return {};
     }
 
+    if (_representations.empty())
+    {
+        return Walk(amplitudes, result);
+    }
+
+    using Amplitudes = Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
+
+    const Eigen::Index rows = static_cast<Eigen::Index>(_numOccupied);
+    const Eigen::Index columns = static_cast<Eigen::Index>(_numVirtual);
+
+    // The part of an amplitude matrix in one representation.
+    const auto project = [&](const Amplitudes& matrix, const std::vector<int>& characters) {
+        Amplitudes sum = Amplitudes::Zero(rows, columns);
+
+        for (std::size_t g = 0; g < characters.size(); ++g)
+        {
+            sum.noalias() += static_cast<double>(characters[g]) *
+                             (_occupiedActions[g].transpose() * matrix * _virtualActions[g]);
+        }
+
+        return Amplitudes(sum / static_cast<double>(characters.size()));
+    };
+
+    const Amplitudes trial = Eigen::Map<const Amplitudes>(amplitudes.data(), rows, columns);
+    const double scale = trial.cwiseAbs().maxCoeff();
+    Eigen::Map<Amplitudes> total(result.data(), rows, columns);
+
+    for (const std::vector<int>& characters : _representations)
+    {
+        const Amplitudes part = project(trial, characters);
+
+        if (!(part.cwiseAbs().maxCoeff() > kEmptyPart * scale))
+        {
+            continue;
+        }
+
+        Amplitudes reduced = Amplitudes::Zero(rows, columns);
+        auto walked = Walk({part.data(), Dimension()}, {reduced.data(), Dimension()});
+
+        if (!walked.has_value())
+        {
+            return walked;
+        }
+
+        total += project(reduced, characters);
+    }
+
+    return {};
+}
+
+qcx::Result<void> XcKernelAction::Walk(std::span<const double> amplitudes,
+                                       std::span<double> result) const {
     const std::size_t nAO = _aoCount;
     const std::size_t nOrb = _numOrbitals;
 

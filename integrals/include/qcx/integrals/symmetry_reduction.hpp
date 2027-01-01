@@ -71,6 +71,12 @@ struct SymmetryReduction {
     /// quotes the count rather than the flag (the flag is the caller's
     /// assertion; the count is the measurement).
     bool isTrivial = true;
+    /// [g]: the operation in space as an orthogonal 3 x 3 matrix, row by row,
+    /// in the order of permutation. The integration grid is reduced with it.
+    /// Empty in a reduction built by hand.
+    std::vector<std::array<double, 9>> operations;
+    /// The point that all operations keep in place, Bohr.
+    std::array<double, 3> center{0.0, 0.0, 0.0};
 };
 
 /// One orbit of canonical shell pairs under the group action: the

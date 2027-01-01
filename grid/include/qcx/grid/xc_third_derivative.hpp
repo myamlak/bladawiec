@@ -9,14 +9,10 @@ namespace qcx::grid {
 
 /// Evaluates one point through excgrid's third-derivative seam.
 ///
-/// excgrid 0.36.0 ships the tier for a tranche of 31 functionals (the LDA and
-/// GGA kernels and composites listed in the seam test, including the
-/// range-separated cam_b3lyp recipe); every other functional keeps the seam's
-/// default refusal. qcx's full-range engine still refuses cam_b3lyp as
-/// range-separated before this seam is reached. This tree contributes no
-/// contraction arithmetic of its own: a refusal is an error, never a zero-filled
-/// contraction. The layout is excgrid's pair form: `rightHandSide`
-/// holds K pairs (u_k, v_k) back to back, each of length m (the active
+/// Every functional of excgrid has third derivatives; a functional of another
+/// source may refuse them. This tree contributes no contraction arithmetic of
+/// its own: a refusal is an error, never a zero-filled contraction. The layout is excgrid's pair
+/// form: `rightHandSide` holds K pairs (u_k, v_k) back to back, each of length m (the active
 /// components), and `contracted` receives K*m values; any other size is
 /// refused by excgrid as kRefusedUnsupportedCombination.
 /// \param functional The functional kernel. It must outlive the call.

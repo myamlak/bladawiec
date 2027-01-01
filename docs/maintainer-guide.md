@@ -46,6 +46,10 @@ matches CI:
 | `wsl-gcc-shared`, `wsl-clang-shared` | the same configurations with one composed `libqcx.so`, local-only |
 | `wsl-gcc-shared-release`, `wsl-clang-shared-release` | the shared configurations in Release, for the link-mode comparison |
 
+A Debug build compiles the `excgrid` submodule with optimisation (`-O2`, `/O2`) and everything else
+without. Its functionals are templates of many one-line functions, and without optimisation the
+functional alone takes half of the exchange-correlation time with GCC and most of it with MSVC.
+
 The shared mode is one library per platform. The first-party modules are static
 archives in the shipped configuration; with `QCX_BUILD_SHARED` each module target is an
 OBJECT library and a single `qcx` shared library is composed from their objects, and

@@ -605,9 +605,9 @@ struct RunResourcesInput {
     int threadCap = 0;
 };
 
-/// The [symmetry] block: the post-SCF full-group labeling stage
-/// switch. Every field optional with the documented default; io is the
-/// pure schema layer and stores what the file says.
+/// The [symmetry] block: the full-group labeling stage switch and the
+/// reorientation switch. Every field optional with the documented default; io
+/// is the pure schema layer and stores what the file says.
 /// \ingroup qcx-io
 struct RunSymmetryInput {
     /// The full-group labeling stage runs by default (the stage is a
@@ -615,6 +615,10 @@ struct RunSymmetryInput {
     /// untouched); false restores the pre-stage behavior bit-identically
     /// (the run output loses the symmetry block, nothing else changes).
     bool fullGroup = true;
+    /// `reorient`; whether a molecule whose symmetry axes are not along the
+    /// coordinate axes is calculated in a turned orientation, in which its
+    /// Abelian computational symmetry can be used. Results are turned back.
+    bool reorient = true;
 };
 
 /// The [memory_instrument] block: the per-term allocation

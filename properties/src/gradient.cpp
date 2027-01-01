@@ -27,6 +27,7 @@
 #include "qcx/integrals/two_electron.hpp"
 #include "qcx/molecule/mass_properties.hpp"
 #include "qcx/properties/refusals.hpp"
+#include "qcx/properties/xc_symmetry.hpp"
 #include "qcx/response/response_gradient.hpp"
 #include "qcx/response/response_operator.hpp"
 #include "qcx/scf/density_energy.hpp"
@@ -452,8 +453,8 @@ qcx::Result<SpinKohnShamContext> BuildSpinKohnShamContext(const qcx::molecule::M
     // provider answers for a block only when it was built from the parameters
     // that produced the block, so a second derivation of them would let the
     // two disagree about which points exist.
-    auto engine =
-        qcx::grid::XcGridEngine::Create(molecule, basisSet, xcOptions.functional, xcOptions.grid);
+    auto engine = CreateXcGridEngine(
+        molecule, basisSet, xcOptions.functional, xcOptions.grid, densityAlpha, densityBeta);
 
     if (!engine.has_value())
     {
@@ -488,8 +489,8 @@ qcx::Result<SpinKohnShamContext> BuildSpinKohnShamContext(const qcx::molecule::M
         return std::unexpected(geometry.error());
     }
 
-    auto provider = excgrid::CreateGridDerivativeProvider(
-        *geometry, qcx::grid::ToExcgridParams(xcOptions.grid));
+    auto provider =
+        excgrid::CreateGridDerivativeProvider(*geometry, sharedEngine->GridParameters());
 
     if (!provider.has_value())
     {

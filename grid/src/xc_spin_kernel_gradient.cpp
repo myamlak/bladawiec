@@ -50,6 +50,8 @@ std::string_view DerivativeStatusName(excgrid::DerivativeStatus status) noexcept
         return "the caller's buffers are too small for the block";
     case excgrid::DerivativeStatus::kRefusedUndifferentiableGrid:
         return "the block is not a point set this geometry's grid produces";
+    case excgrid::DerivativeStatus::kRefusedSizeOverflow:
+        return "the dense derivative layout does not fit in std::size_t";
     }
 
     return "unrecognised status";
@@ -439,6 +441,14 @@ qcx::Result<XcSpinKernelDerivativeBlocks> EvaluateXcSpinKernelDerivativeBlock(
         }
     }
 
+    auto symmetric =
+        engine.CheckSymmetry("EvaluateXcSpinKernelDerivativeBlock", densityAlpha, densityBeta);
+
+    if (!symmetric.has_value())
+    {
+        return std::unexpected(symmetric.error());
+    }
+
     const std::span<const ShellEnvelope> envelopes = engine.ShellEnvelopes();
 
     if (envelopes.size() != engine.Evaluator().ShellRanges().size())
@@ -477,7 +487,16 @@ qcx::Result<XcSpinKernelDerivativeBlocks> EvaluateXcSpinKernelDerivativeBlock(
     }
 
     const std::vector<std::size_t>& atomOfAo = *builtAtomOfAo;
+
+    // The atoms of the points and of the shells: a grid reduced by symmetry has
+    // no points at some atoms.
     std::size_t atomCount = 0;
+
+    for (const ShellEnvelope& shell : envelopes)
+    {
+        atomCount = std::max(atomCount, shell.atomIndex + 1);
+    }
+
     std::size_t totalPoints = 0;
 
     for (const excgrid::Block& block : engine.Grid().Blocks())
@@ -1107,6 +1126,33 @@ qcx::Result<XcSpinKernelDerivativeBlocks> EvaluateXcSpinKernelDerivativeBlock(
                     }
                 }
             }
+        }
+    }
+
+    if (engine.IsReduced())
+    {
+        auto completed = internal::CompleteOrbitalBlocks(engine.Average(),
+                                                         "EvaluateXcSpinKernelDerivativeBlock",
+                                                         moCoefficientsAlpha,
+                                                         numOccupiedAlpha,
+                                                         numVirtualAlpha,
+                                                         blocks.alphaValues,
+                                                         blocks.alphaOccupiedOccupied);
+
+        if (completed.has_value())
+        {
+            completed = internal::CompleteOrbitalBlocks(engine.Average(),
+                                                        "EvaluateXcSpinKernelDerivativeBlock",
+                                                        moCoefficientsBeta,
+                                                        numOccupiedBeta,
+                                                        numVirtualBeta,
+                                                        blocks.betaValues,
+                                                        blocks.betaOccupiedOccupied);
+        }
+
+        if (!completed.has_value())
+        {
+            return std::unexpected(completed.error());
         }
     }
 
