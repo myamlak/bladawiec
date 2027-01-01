@@ -22,4 +22,4 @@ QcxRefusal(BraggSlaterRadiusMissing, "grid.becke-partition.bragg-slater-radius",
 QcxRefusal(XcRangeSeparatedExchange, "grid.xc.range-separated-exchange", kUnimplemented, kPhase2,
            "a range-separated functional needs the long-range exact-exchange operator, which qcx does not build yet")
 QcxRefusal(XcReducedGrid, "grid.xc.reduced-grid", kUnimplemented, kPhase2,
-           "a reduced grid needs symmetry operations that are their own inverse; an orbital kernel walk also needs the occupied and virtual orbital subspaces each invariant under them")
+           "an orbital kernel walk on a reduced grid needs symmetry operations that are their own inverse; it also needs the occupied and virtual orbital subspaces each invariant under them")
