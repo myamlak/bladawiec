@@ -291,7 +291,9 @@ std::string ShippedFunctionalNames() {
     if (count > kNamed)
     {
         names += " and " + std::to_string(count - kNamed) +
-                 " others, listed at "
+                 " other shipped names; the full excgrid lists (including "
+                 "names qcx refuses) are at "
+                 "https://github.com/myamlak/excgrid/blob/v1.1.0/docs/functionals.md and "
                  "https://github.com/myamlak/excgrid/blob/v1.1.0/docs/functional-list.md";
     }
 

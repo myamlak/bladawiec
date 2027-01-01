@@ -333,7 +333,7 @@ grid, and writing this block on one is refused.
 | `angular_points` | integer | `302` | Lebedev size; one of the sizes this build carries |
 | `alpha` | float | `0.5` | radial mapping scale, in Bohr; finite and greater than 0 |
 | `radial_exponent` | integer | `2` | radial mapping exponent; at least 1 |
-| `trim_weight` | float | `1e-15` | finite and at least 0; points whose weight is below it are dropped |
+| `trim_weight` | float | `1e-15` | finite and at least 0; points whose weight magnitude is below it are dropped |
 | `block_target` | integer | `1024` | points per spatial block; at least 1 |
 
 The Lebedev sizes this build carries are 6, 14, 26, 38, 50, 74, 86, 110, 146, 170, 194, 230, 266,
