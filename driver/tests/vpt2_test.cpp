@@ -313,13 +313,12 @@ TEST(Vpt2, CoriolisDropControlChangesFundamentals) {
                                    2000.0 / qcx::molecule::kWavenumbersPerHartree};
     harmonic.eigenvalues = {0.001, 0.004};
     harmonic.imaginary = {false, false};
-    harmonic.normalModes.assign(3 * 2, 0.0);
+    // One atom, two modes along x and y: the z-axis Coriolis constant
+    // zeta_z(0,1) = -1 is computed by ComputeVpt2 from these mode vectors.
+    harmonic.normalModes = {1.0, 0.0, 0.0, 1.0, 0.0, 0.0};
     harmonic.principalMoments = {1.0, 2.0, 3.0};
     harmonic.principalAxes = {{{1.0, 0.0, 0.0}, {0.0, 1.0, 0.0}, {0.0, 0.0, 1.0}}};
-    harmonic.rotationalConstants = {30.0, 20.0, 10.0};
-    harmonic.zeta.assign(3 * 2 * 2, 0.0);
-    harmonic.zeta[(0 * 2 + 0) * 2 + 1] = 0.8;
-    harmonic.zeta[(0 * 2 + 1) * 2 + 0] = -0.8;
+    harmonic.rotationalConstants = {30.0, 20.0, 30.0};
     harmonic.zeroPointEnergy = 0.0;
 
     procrustics::CubicQuarticResult forceConstants;
@@ -332,7 +331,7 @@ TEST(Vpt2, CoriolisDropControlChangesFundamentals) {
     const auto full = procrustics::ComputeVpt2(harmonic, forceConstants, options);
     ASSERT_EQ(full.status, procrustics::Status::kOk) << full.message;
     auto withoutCoriolis = harmonic;
-    std::fill(withoutCoriolis.zeta.begin(), withoutCoriolis.zeta.end(), 0.0);
+    std::fill(withoutCoriolis.normalModes.begin(), withoutCoriolis.normalModes.end(), 0.0);
     const auto dropped = procrustics::ComputeVpt2(withoutCoriolis, forceConstants, options);
     ASSERT_EQ(dropped.status, procrustics::Status::kOk) << dropped.message;
     double maxShift = 0.0;
