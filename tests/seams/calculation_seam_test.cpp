@@ -393,4 +393,26 @@ TEST(CalculationSurfaceSeamTest, EvaluateIsMoveToPlusGradientBitwise) {
     EXPECT_LE(asymmetry, 1e-10 * hessian->hessian.cwiseAbs().maxCoeff());
 }
 
+TEST(CalculationSeamTest, HessianCapturesTheAnalyticMatrixOncePerGeneration) {
+    auto calculation = MakeCalculation(WaterToml("type = \"rhf\"\n"));
+    const std::size_t before = calculation.RunCount();
+    auto hessian = calculation.Hessian();
+    ASSERT_TRUE(hessian.has_value()) << hessian.error().message;
+    EXPECT_EQ(calculation.RunCount(), before + 1);
+    EXPECT_EQ(hessian->rows(), 9);
+    EXPECT_EQ(hessian->cols(), 9);
+    EXPECT_TRUE(hessian->allFinite());
+    const double asymmetry = (*hessian - hessian->transpose()).cwiseAbs().maxCoeff();
+    EXPECT_LE(asymmetry, 1e-10 * hessian->cwiseAbs().maxCoeff());
+
+    auto again = calculation.Hessian();
+    ASSERT_TRUE(again.has_value()) << again.error().message;
+    EXPECT_EQ(calculation.RunCount(), before + 1);
+    EXPECT_DOUBLE_EQ((*again - *hessian).cwiseAbs().maxCoeff(), 0.0);
+
+    auto snapshot = calculation.Snapshot();
+    ASSERT_TRUE(snapshot.has_value()) << snapshot.error().message;
+    ASSERT_TRUE((*snapshot)->hessianCartesian.has_value());
+}
+
 } // namespace
