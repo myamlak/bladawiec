@@ -291,7 +291,8 @@ std::string ShippedFunctionalNames() {
     if (count > kNamed)
     {
         names += " and " + std::to_string(count - kNamed) +
-                 " others, listed in external/excgrid/docs/functional-list.md";
+                 " others, listed at "
+                 "https://github.com/myamlak/excgrid/blob/v1.1.0/docs/functional-list.md";
     }
 
     return names;
