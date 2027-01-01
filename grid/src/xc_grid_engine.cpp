@@ -292,7 +292,7 @@ std::string ShippedFunctionalNames() {
     {
         names += " and " + std::to_string(count - kNamed) +
                  " others, listed at "
-                 "https://github.com/myamlak/excgrid/blob/v1.1.0/docs/functional-list.md";
+                 "https://github.com/myamlak/excgrid/blob/v1.2.0/docs/functional-list.md";
     }
 
     return names;

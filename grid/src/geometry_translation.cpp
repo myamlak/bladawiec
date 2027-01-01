@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cstddef>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -107,6 +108,8 @@ excgrid::GridParams ToExcgridParams(const XcGridSettings& settings) noexcept {
     params.radialExponent = settings.radialExponent;
     params.trimWeight = settings.trimWeight;
     params.blockTarget = settings.blockTarget;
+    // The molecular grid of qcx has no limit for the distance either.
+    params.farthestPoint = std::numeric_limits<double>::infinity();
 
     return params;
 }
