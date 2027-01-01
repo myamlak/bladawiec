@@ -128,8 +128,8 @@ An `ri_tensor_mode` value of `"forced_disk"` is refused by name; the force is sp
 
 `rks`, `uks` and `roks` are the Kohn-Sham methods: a Kohn-Sham run folds an
 exchange-correlation potential into the Fock build. Such a run needs `functional`, and a run
-without one is refused with the common usable names and a link to excgrid's full functional list,
-which also names the functionals qcx refuses.
+without one is refused with the common usable names and a link to excgrid's list of the other
+names, which also includes range-separated and VV10 names that qcx refuses.
 
 The [common functionals](https://github.com/myamlak/excgrid/blob/v1.1.0/docs/functionals.md)
 and the [list of other names](https://github.com/myamlak/excgrid/blob/v1.1.0/docs/functional-list.md)
