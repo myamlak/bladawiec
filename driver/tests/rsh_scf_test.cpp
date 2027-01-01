@@ -12,6 +12,7 @@
 #include "qcx/io/validate_input.hpp"
 #include "qcx/molecule/molecule.hpp"
 
+#include <Eigen/Core>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -857,6 +858,69 @@ TEST(RshScfTest, CamB3LypNh2UksHessianMatchesGradientFiniteDifference) {
     }
 
     std::cout << "[cam-b3lyp NH2 UKS hessian] worst = " << worst << " Hartree/Bohr^2" << std::endl;
+}
+
+TEST(RshScfTest, CamB3LypH2UksHessianIsTranslationInvariant) {
+    const std::string toml = R"(
+[molecule]
+charge = 0
+multiplicity = 1
+units = "bohr"
+atoms = [["H", 0.0, 0.0, 0.0], ["H", 1.4, 0.0, 0.0]]
+
+[basis]
+orbital = "sto-3g"
+
+[method]
+type = "uks"
+functional = "cam_b3lyp"
+fock_builder = "direct"
+accuracy = "kTight"
+screening_tolerance = 0.0
+[grid]
+radial_points = 20
+angular_points = 50
+[scf]
+energy_tolerance = 1e-10
+density_tolerance = 1e-8
+max_iterations = 100
+[properties]
+total_hessian = true
+)";
+    auto outcome = RunFile(TempInputPath("h2-rs-hessian"), toml);
+    ASSERT_TRUE(outcome.has_value()) << outcome.error().message;
+    const qcx::io::RunResult& result = outcome->result;
+    ASSERT_TRUE(result.properties.has_value());
+    ASSERT_TRUE(result.properties->totalHessian.has_value());
+    const qcx::io::RunTotalHessian& total = *result.properties->totalHessian;
+    constexpr std::size_t kCoordinates = 6;
+    ASSERT_EQ(total.hessian.size(), kCoordinates);
+    Eigen::MatrixXd matrix(kCoordinates, kCoordinates);
+
+    for (std::size_t row = 0; row < kCoordinates; ++row)
+    {
+        ASSERT_EQ(total.hessian[row].size(), kCoordinates);
+
+        for (std::size_t column = 0; column < kCoordinates; ++column)
+        {
+            matrix(static_cast<Eigen::Index>(row), static_cast<Eigen::Index>(column)) =
+                total.hessian[row][column];
+        }
+    }
+
+    EXPECT_LE((matrix - matrix.transpose()).cwiseAbs().maxCoeff(), 1e-7);
+
+    for (std::size_t direction = 0; direction < 3; ++direction)
+    {
+        Eigen::VectorXd translation = Eigen::VectorXd::Zero(kCoordinates);
+
+        for (std::size_t atom = 0; atom < 2; ++atom)
+        {
+            translation(static_cast<Eigen::Index>(3 * atom + direction)) = 1.0;
+        }
+
+        EXPECT_LT((matrix * translation).cwiseAbs().maxCoeff(), 1e-6) << "direction " << direction;
+    }
 }
 
 } // namespace

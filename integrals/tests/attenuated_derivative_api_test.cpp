@@ -3,11 +3,14 @@
 // legacy bit-identity, and the explicit route/warm-start refusals.
 #include "h2_sto3g.hpp"
 #include "qcx/basisset/basis_set.hpp"
+#include "qcx/integrals/fock_build.hpp"
+#include "qcx/integrals/jk_many.hpp"
 #include "qcx/integrals/refusals.hpp"
 #include "qcx/integrals/two_electron.hpp"
 #include "qcx/integrals/two_electron_kernel.hpp"
 #include "qcx/memory/tensor.hpp"
 #include "qcx/molecule/molecule.hpp"
+#include "tensor_conversions.hpp"
 
 #include <Eigen/Core>
 #include <algorithm>
@@ -165,6 +168,54 @@ double SkeletonExchangeEnergy(const Fixture& fixture,
     return skeleton->exchangeEnergy;
 }
 
+// The AO exchange matrix K[D] of the fixture at one geometry, through the
+// value engine's many-density K walk; the independent reference for the
+// derivative blocks' finite differences.
+qcx::Result<Eigen::MatrixXd> ExchangeFockMatrix(const Fixture& fixture,
+                                                const qcx::molecule::Molecule& molecule,
+                                                const TwoElectronKernel& kernel) {
+    const auto n = static_cast<std::size_t>(fixture.matrix.rows());
+    auto core = CpuTensor2::Create({n, n});
+
+    if (!core.has_value())
+    {
+        return std::unexpected(core.error());
+    }
+
+    for (std::size_t row = 0; row < n; ++row)
+    {
+        for (std::size_t column = 0; column < n; ++column)
+        {
+            (*core)(row, column) = 0.0;
+        }
+    }
+
+    core->MarkHostDirty();
+    qcx::integrals::FockBuildOptions buildOptions;
+    buildOptions.accuracy = qcx::integrals::AccuracyPreset::kTight;
+    buildOptions.useCertifiedMixedPrecision = false;
+    buildOptions.maxParallelChunks = 1;
+    auto builder =
+        qcx::integrals::DirectJkFockBuilder::Create(molecule, fixture.basis, *core, buildOptions);
+
+    if (!builder.has_value())
+    {
+        return std::unexpected(builder.error());
+    }
+
+    const qcx::integrals::JkRequest request{
+        &fixture.density, qcx::integrals::DensitySymmetry::kSymmetric, false, true};
+    auto built =
+        builder->BuildJkMany(std::span<const qcx::integrals::JkRequest>(&request, 1), &kernel);
+
+    if (!built.has_value())
+    {
+        return std::unexpected(built.error());
+    }
+
+    return qcx::testing::ToMatrix(*built->matrices[0].exchange);
+}
+
 TEST(AttenuatedDerivativeApiTest, EriGradientWithKernelMatchesFiniteDifferences) {
     auto fixture = MakeFixture();
     ASSERT_TRUE(fixture.has_value()) << fixture.error().message;
@@ -287,6 +338,46 @@ TEST(AttenuatedDerivativeApiTest, SkeletonAndFockExchangeKernelMatchFiniteDiffer
         fixture->molecule, fixture->basis, fixture->density, fixture->coefficients, 2, screened);
     ASSERT_TRUE(screenedSkeleton.has_value()) << screenedSkeleton.error().message;
     EXPECT_NEAR(screenedSkeleton->exchangeEnergy, skeleton->exchangeEnergy, 1e-9);
+}
+
+TEST(AttenuatedDerivativeApiTest, ExchangeFockDerivativeBlocksMatchFiniteDifferences) {
+    auto fixture = MakeFixture();
+    ASSERT_TRUE(fixture.has_value()) << fixture.error().message;
+    const TwoElectronKernel kernel = CamKernel();
+    qcx::integrals::TwoElectronFockDerivativeOptions options;
+    options.useDensityScreening = false;
+    options.exchangeKernel = kernel;
+    auto fock = qcx::integrals::ComputeTwoElectronFockDerivative(
+        fixture->molecule, fixture->basis, fixture->density, fixture->coefficients, 1, 1, options);
+    ASSERT_TRUE(fock.has_value()) << fock.error().message;
+    using RowMajor = Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
+    const Eigen::MatrixXd coefficients =
+        Eigen::Map<const RowMajor>(fixture->coefficients.data(), 2, 2);
+    constexpr double kBlockTolerance = 1e-6;
+    double worstVirtual = 0.0;
+    double worstOccupied = 0.0;
+
+    for (std::size_t coordinate = 0; coordinate < 6; ++coordinate)
+    {
+        auto forward = Displaced(fixture->molecule, coordinate, kFiniteDifferenceStep);
+        auto backward = Displaced(fixture->molecule, coordinate, -kFiniteDifferenceStep);
+        ASSERT_TRUE(forward.has_value() && backward.has_value());
+        auto plus = ExchangeFockMatrix(*fixture, *forward, kernel);
+        auto minus = ExchangeFockMatrix(*fixture, *backward, kernel);
+        ASSERT_TRUE(plus.has_value()) << plus.error().message;
+        ASSERT_TRUE(minus.has_value()) << minus.error().message;
+        const Eigen::MatrixXd numeric = coefficients.transpose() *
+                                        ((*plus - *minus) / (2.0 * kFiniteDifferenceStep)) *
+                                        coefficients;
+        const Eigen::Index row = static_cast<Eigen::Index>(coordinate);
+        worstVirtual =
+            std::max(worstVirtual, std::abs(fock->exchangeOccupiedVirtual(row, 0) - numeric(1, 0)));
+        worstOccupied = std::max(worstOccupied,
+                                 std::abs(fock->exchangeOccupiedOccupied(row, 0) - numeric(0, 0)));
+    }
+
+    EXPECT_LT(worstVirtual, kBlockTolerance);
+    EXPECT_LT(worstOccupied, kBlockTolerance);
 }
 
 TEST(AttenuatedDerivativeApiTest, WarmStartAndOutsideConeRefuseByName) {
