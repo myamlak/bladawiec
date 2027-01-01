@@ -729,8 +729,27 @@ endif()
 # variable set here wins over the subproject's option (CMP0077). EXCLUDE_FROM_ALL
 # keeps the umbrella-only targets (the xc-device stub) out of the qcx build and
 # stops excgrid's install rules from attaching to qcx, which has none.
+#
+# excgrid is compiled optimized in Debug too. Its templated point evaluators are
+# roughly 28 times slower unoptimized in an MSVC Debug build than the generated
+# scalar kernels excgrid 1.0.0 replaced (measured SVWN: 86 us per point at /Od
+# against 3.1 us for the 0.36 kernel; Release is faster than 0.36 at 0.72 us).
+# Left at /Od the XC-heavy Debug tests take two to three times longer and the
+# long cation Hessian test passes its 2400 s ctest timeout. The Debug runtime,
+# debug information and assertions stay; only the optimization and the
+# incompatible /RTC1 flag are changed, and only for the vendored subdirectory.
+# GCC and Clang carry their own -ffp-contract=off target option from excgrid.
+set(_qcx_saved_cxx_debug_flags "${CMAKE_CXX_FLAGS_DEBUG}")
+if (MSVC)
+    string(REGEX REPLACE "/Ob0|/Od|/RTC1" "" _qcx_excgrid_debug_flags
+                         "${CMAKE_CXX_FLAGS_DEBUG}")
+    set(CMAKE_CXX_FLAGS_DEBUG "${_qcx_excgrid_debug_flags} /O2")
+else()
+    set(CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG} -O2")
+endif()
 set(BUILD_SHARED_LIBS OFF)
 add_subdirectory(${EXCGRID_ROOT} external/excgrid EXCLUDE_FROM_ALL)
+set(CMAKE_CXX_FLAGS_DEBUG "${_qcx_saved_cxx_debug_flags}")
 
 # boys: the Boys function. Headers only (boys::boys); a dispatch build also
 # needs boys::compiled, which carries every instruction set and chooses at run
