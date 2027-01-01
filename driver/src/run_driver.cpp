@@ -7066,8 +7066,15 @@ qcx::Result<std::optional<qcx::io::RunXcGradient>> BuildXcGradientBlock(
     const double tolerance =
         input.method.screeningTolerance.value_or(qcx::io::kDefaultScreeningTolerance);
 
-    auto grid =
-        qcx::driver::internal::CreateKsGrid(molecule, basis, functional->name, settings, tolerance);
+    auto symmetry = qcx::properties::BuildXcSymmetry(molecule, basis);
+
+    if (!symmetry.has_value())
+    {
+        return std::unexpected(symmetry.error());
+    }
+
+    auto grid = qcx::driver::internal::CreateKsGrid(
+        molecule, basis, functional->name, settings, tolerance, *symmetry);
 
     if (!grid.has_value())
     {

@@ -79,7 +79,7 @@ pre-flight that refuses a configuration which cannot fit the cap.
 The `[symmetry]` block carries two switches. `reorient` (default true)
 lets the driver calculate a molecule in a turned orientation when its
 symmetry axes are not along the coordinate axes; results are stated for the
-input's orientation, and the `orientation` block (§3.1) records the rotation.
+input's orientation, and the `orientation` block (§3.1.1) records the rotation.
 `full_group` is the
 post-SCF full-group labeling stage. The stage is a pure a-posteriori
 classification — the SCF energy and state are untouched — so it runs by
@@ -526,16 +526,23 @@ by the serializer's unit tests, not reachable from a completed run).
 
 ### 3.1.1 `orientation`
 
-Present exactly when the run was calculated in a turned orientation
-(`[symmetry] reorient`). `rotation` is a 3x3 matrix R, by rows: the run used
-the coordinates R x for the positions x of the input. Every other result is
-stated for the input's orientation and its atom order, except what belongs to a
-solver or an orbital basis: the iterations and residuals of each response
-column, and `hessian_salc` of `total_hessian`. Files with orbitals or
-densities are in the turned orientation; multiply their positions and vectors
-by the transpose of R to turn them back. A `Calculation` evaluation keeps the
-molecule as given, runs as if `reorient = false`, and carries no orientation
-block.
+Present when the run applied a non-identity turn: `[symmetry] reorient = true`
+and the molecule had a usable symmetry frame not already on the coordinate
+axes. It is absent for an axis-aligned molecule and for `reorient = false`.
+`rotation` is a 3x3 matrix R, by rows: the run used the coordinates R x for
+the positions x of the input. Every other result is stated for the input's
+orientation and its atom order, except what belongs to a solver or an orbital
+basis: the iteration and residual arrays of each response column,
+`hessian_salc` of `total_hessian`, `stability[].lowest_eigenvector` (in the
+turned molecule's MO/AO basis and ordering), and `total_gradient.embedding`
+(no public embedding input is wired yet). Files with orbitals or densities
+(`[properties.molden]`, density dumps, checkpoints) are written from the turned
+molecule: their atom order is the turned canonical order, and an orbital or
+density matrix in the AO basis needs basis rotation, not a vector rotation.
+Set `reorient = false` for files in the input orientation; a checkpoint written
+with `reorient = true` must be resumed with the same setting. A `Calculation`
+evaluation keeps the molecule as given, runs as if `reorient = false`, and
+carries no orientation block.
 
 ### 3.2 `populations`
 
@@ -684,7 +691,8 @@ A JSON consumer must distinguish three cases:
    block on `rhf` (the reference integrates no functional), to the inner
    `terms.dispersion`/`energies.dispersion_hartree` members of a present
    `total_gradient` block when the input wrote no `[dispersion]` block, to
-   `dispersion` when the input wrote no `[dispersion]` block, to
+   `dispersion` when the input wrote no `[dispersion]` block, to `orientation`
+   when no non-identity turn was applied, to
    `certified_bound` (§3.9) when no Fock build reported the quantity, and to
    `qfmm_model` (§3.10) when the run wired no composed-QFMM builder. The key
    does not exist at all.
