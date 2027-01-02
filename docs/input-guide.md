@@ -128,12 +128,15 @@ An `ri_tensor_mode` value of `"forced_disk"` is refused by name; the force is sp
 
 `rks`, `uks` and `roks` are the Kohn-Sham methods: a Kohn-Sham run folds an
 exchange-correlation potential into the Fock build. Such a run needs `functional`, and a run
-without one is refused with the list of names this build ships.
+without one is refused with the common usable names and a link to excgrid's list of the other
+names, which also includes range-separated and VV10 names that qcx refuses.
 
-Shipped functionals: `slater`, `vwn5`, `vwn3`, `pw92`, `svwn`, `spw92`, `becke88`, `pw91`, `pbe`,
-`revpbe`, `rpbe`, `mpw91`, `pbesol`, `lyp`, `pbe_c`, `pw91_c`, `p86`, `b3lyp`, `pbe0`, `b3pw91`,
-`mpw1pw91`, `bhandhlyp`, `b3p86`. The first seventeen are pure (non-hybrid) functionals; the last
-six are hybrids, and carry a fraction of exact exchange.
+The [common functionals](https://github.com/myamlak/excgrid/blob/v1.1.0/docs/functionals.md)
+and the [list of other names](https://github.com/myamlak/excgrid/blob/v1.1.0/docs/functional-list.md)
+describe the available functionals, for example `pbe`, `blyp`, `b3lyp`, `pbe0`, `r2scan` and
+`m06_2x`. A name ending in `_x` or `_c` is only exchange or only correlation. For a hybrid, the
+exact exchange is built with its fraction. Functionals with range-separated exchange, such as
+`cam_b3lyp`, or with the nonlocal correlation VV10, such as `b97m_v`, are refused.
 
 `functional`, `screening_tolerance` and the whole `[grid]` block belong to this family. Writing any
 of them on an `rhf`, `uhf` or `rohf` run is refused, never ignored: a `functional` on a Hartree-Fock
@@ -330,7 +333,7 @@ grid, and writing this block on one is refused.
 | `angular_points` | integer | `302` | Lebedev size; one of the sizes this build carries |
 | `alpha` | float | `0.5` | radial mapping scale, in Bohr; finite and greater than 0 |
 | `radial_exponent` | integer | `2` | radial mapping exponent; at least 1 |
-| `trim_weight` | float | `1e-15` | finite and at least 0; points whose weight is below it are dropped |
+| `trim_weight` | float | `1e-15` | finite and at least 0; points whose weight magnitude is below it are dropped |
 | `block_target` | integer | `1024` | points per spatial block; at least 1 |
 
 The Lebedev sizes this build carries are 6, 14, 26, 38, 50, 74, 86, 110, 146, 170, 194, 230, 266,

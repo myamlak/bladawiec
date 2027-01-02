@@ -281,7 +281,8 @@ qcx::Result<TotalHessian> ComputeTotalHessian(const qcx::molecule::Molecule& mol
     if (options.xc.has_value())
     {
         const auto resolved = excgrid::ResolveFunctional(
-            options.xc->functional, excgrid::ConsumerSupport{/*rangeSeparatedExchange=*/true});
+            options.xc->functional,
+            excgrid::ConsumerSupport{.rangeSeparatedExchange = true, .nonlocalCorrelation = true});
 
         if (resolved.has_value() && (*resolved)->IsRangeSeparated())
         {

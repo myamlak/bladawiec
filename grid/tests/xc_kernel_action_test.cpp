@@ -269,7 +269,8 @@ TEST(XcKernelActionTest, ThePinnedRegistryCarriesTheKnownSecondDerivativeTiers) 
     // qcx's own engine resolves full-range names only.
     for (const std::string_view name : excgrid::FunctionalNames())
     {
-        const auto resolved = excgrid::ResolveFunctional(name, excgrid::ConsumerSupport{true});
+        const auto resolved =
+            excgrid::ResolveFunctional(name, excgrid::ConsumerSupport{true, true});
         ASSERT_TRUE(resolved.has_value()) << name;
         const excgrid::XcFunctional* functional = *resolved;
 

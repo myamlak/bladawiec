@@ -23,30 +23,6 @@ namespace {
 // The Fock builders use the same tolerance for the symmetry of a density.
 constexpr double kDensitySymmetryTolerance = 1e-9;
 
-// The full-range names qcx can build, comma-separated, for the unknown-name
-// message. The range-separated names are refused by their own row and are
-// not advertised as usable here.
-std::string ShippedFunctionalNames() {
-    std::string names;
-
-    for (const std::string_view name : excgrid::FunctionalNames())
-    {
-        if (excgrid::FindFunctional(name) == nullptr)
-        {
-            continue;
-        }
-
-        if (!names.empty())
-        {
-            names += ", ";
-        }
-
-        names += name;
-    }
-
-    return names;
-}
-
 // The components a mask names, comma-separated, for the refusal message.
 std::string ComponentNames(const excgrid::ComponentMask& mask) {
     std::string names;
@@ -290,6 +266,71 @@ void AccumulateSelectedPotential(
 
 } // namespace
 
+std::string ShippedFunctionalNames() {
+    // excgrid lists its common functionals first.
+    constexpr std::size_t kNamed = 40;
+    std::string names;
+    std::size_t count = 0;
+
+    for (const std::string_view name : excgrid::FunctionalNames())
+    {
+        if (excgrid::FindFunctional(name) == nullptr)
+        {
+            continue;
+        }
+
+        if (count < kNamed)
+        {
+            names += names.empty() ? "" : ", ";
+            names += name;
+        }
+
+        ++count;
+    }
+
+    if (count > kNamed)
+    {
+        names += " and " + std::to_string(count - kNamed) +
+                 " other shipped names; the full excgrid lists (including "
+                 "names qcx refuses) are at "
+                 "https://github.com/myamlak/excgrid/blob/v1.1.0/docs/functionals.md and "
+                 "https://github.com/myamlak/excgrid/blob/v1.1.0/docs/functional-list.md";
+    }
+
+    return names;
+}
+
+qcx::Result<const excgrid::XcFunctional*> ResolveXcFunctional(std::string_view name) {
+    constexpr excgrid::ConsumerSupport kEverything{.rangeSeparatedExchange = true,
+                                                   .nonlocalCorrelation = true};
+    const auto resolved = excgrid::ResolveFunctional(name, kEverything);
+    const std::string quoted = "functional '" + std::string(name) + "'";
+
+    if (!resolved.has_value())
+    {
+        return std::unexpected(
+            qcx::Error{qcx::ErrorCode::kInvalidArgument,
+                       "unknown XC " + quoted + "; shipped names: " + ShippedFunctionalNames()});
+    }
+
+    if ((*resolved)->IsRangeSeparated())
+    {
+        return std::unexpected(
+            qcx::Refuse(refusal::kXcRangeSeparatedExchange,
+                        quoted + " needs range-separated exact exchange, which qcx does not "
+                                 "build yet"));
+    }
+
+    if ((*resolved)->HasNonlocalCorrelation())
+    {
+        return std::unexpected(qcx::Refuse(refusal::kXcNonlocalCorrelation,
+                                           quoted + " needs the nonlocal correlation VV10, which "
+                                                    "qcx does not compute yet"));
+    }
+
+    return *resolved;
+}
+
 XcGridEngine::XcGridEngine(excgrid::BlockGrid grid,
                            const excgrid::XcFunctional* functional,
                            AoEvaluator evaluator,
@@ -328,22 +369,11 @@ qcx::Result<XcGridEngine> XcGridEngine::Create(const qcx::molecule::Molecule& mo
                                                std::string_view functionalName,
                                                const XcGridSettings& settings,
                                                const XcSymmetry& symmetry) {
-    const auto resolved = excgrid::ResolveFunctional(functionalName, excgrid::ConsumerSupport{});
+    const auto resolved = ResolveXcFunctional(functionalName);
 
     if (!resolved.has_value())
     {
-        if (resolved.error() == excgrid::ErrorCode::kUnsupported)
-        {
-            return std::unexpected(qcx::Refuse(
-                refusal::kXcRangeSeparatedExchange,
-                "XcGridEngine::Create: functional '" + std::string(functionalName) +
-                    "' needs range-separated exact exchange, which qcx does not build yet"));
-        }
-
-        return std::unexpected(qcx::Error{qcx::ErrorCode::kInvalidArgument,
-                                          "XcGridEngine::Create: unknown XC functional '" +
-                                              std::string(functionalName) +
-                                              "'; shipped names: " + ShippedFunctionalNames()});
+        return std::unexpected(resolved.error());
     }
 
     const excgrid::XcFunctional* functional = *resolved;
