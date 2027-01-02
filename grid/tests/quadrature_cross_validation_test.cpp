@@ -41,6 +41,7 @@
 #include <cstddef>
 #include <excgrid/grid.hpp>
 #include <gtest/gtest.h>
+#include <limits>
 
 namespace qcx::grid {
 namespace {
@@ -104,6 +105,8 @@ excgrid::GridParams SharedParams(std::size_t radial, std::size_t angular) {
     params.alpha = kAlpha;
     params.radialExponent = kRadialExponent;
     params.trimWeight = kTrimWeight;
+    // The molecular grid of qcx has no limit for the distance either.
+    params.farthestPoint = std::numeric_limits<double>::infinity();
 
     return params;
 }

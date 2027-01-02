@@ -45,8 +45,13 @@ qcx::Result<excgrid::Geometry> ToExcgridGeometry(const qcx::molecule::Molecule& 
 /// parameters a derivative provider is built with. A second copy of it would let
 /// the two disagree about which points exist, and a provider refuses a block its
 /// own parameters would not have produced.
+///
+/// The six settings map to the fields of the same name. `farthestPoint` is set
+/// to infinity, disabling excgrid's distance cutoff; excgrid's other defaults
+/// (the distance partition and no partition function) are left in place. The
+/// XC grid engine sets the symmetry parameters separately.
 /// \param settings The grid settings.
-/// \returns The parameters, field for field.
+/// \returns The parameters mapped from the settings, with no distance limit.
 /// \ingroup qcx-grid
 [[nodiscard]] excgrid::GridParams ToExcgridParams(const XcGridSettings& settings) noexcept;
 
